@@ -1,6 +1,6 @@
 use super::*;
-use meshmallow_core::Primitive;
 use glam::Vec3;
+use meshmallow_core::Primitive;
 
 /// Retain the old selection traversal with identical accelerated lighting, so
 /// selection correctness and its performance can be compared independently.
@@ -301,6 +301,78 @@ fn accelerated_selection_navigation_benchmark() {
     }
 }
 
+/// Attributes the frame-time gap between the legacy native Metal renderer and
+/// wgpu Metal: hardware ray tracing (native with and without acceleration
+/// structures) and presentation (an empty scene is mostly readback/handoff).
+/// Renderers alternate every frame to reduce clock and thermal ordering bias.
+#[test]
+#[ignore = "Run on a Mac with a Metal GPU to compare native Metal and wgpu Metal"]
+fn native_and_wgpu_frame_time_breakdown() {
+    let Some((mut hardware, mut software)) = renderer_pair() else {
+        return;
+    };
+    let mut portable =
+        pollster::block_on(crate::portable::Renderer::new_async(wgpu::Backends::METAL)).unwrap();
+    let full = Scene::default();
+    let mut empty = Scene::default();
+    empty.objects.clear();
+    // MESHMALLOW_BENCH_SIZE=WIDTHxHEIGHT checks how each cost scales.
+    let (width, height) = std::env::var("MESHMALLOW_BENCH_SIZE")
+        .ok()
+        .and_then(|size| {
+            let (w, h) = size.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((2020, 1390));
+    eprintln!(
+        "device={} resolution={width}x{height} frames=40 warmup=8",
+        hardware.device_name()
+    );
+    for (name, base, mode) in [
+        ("solid", &full, RenderMode::Solid),
+        ("material-preview", &full, RenderMode::MaterialPreview),
+        ("rendered", &full, RenderMode::Rendered),
+        ("empty-solid", &empty, RenderMode::Solid),
+    ] {
+        let mut scene = base.clone();
+        let settings = RenderSettings {
+            width,
+            height,
+            mode,
+            selected: scene.objects.first().map(|object| object.id),
+            ..Default::default()
+        };
+        let mut timings = [Vec::new(), Vec::new(), Vec::new()];
+        for i in 0..48 {
+            scene.camera.orbit(glam::Vec2::new(1.4, 0.0));
+            for index in [0, 1, 2].into_iter().cycle().skip(i % 3).take(3) {
+                let elapsed = match index {
+                    0 => hardware.render(&scene, &settings, 1).unwrap().elapsed_ms,
+                    1 => software.render(&scene, &settings, 1).unwrap().elapsed_ms,
+                    _ => {
+                        pollster::block_on(portable.render_async(&scene, &settings, 1))
+                            .unwrap()
+                            .elapsed_ms
+                    }
+                };
+                if i >= 8 {
+                    timings[index].push(elapsed);
+                }
+            }
+        }
+        for (label, mut samples) in ["native-metal-rt", "native-metal-software", "wgpu-metal"]
+            .into_iter()
+            .zip(timings)
+        {
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "{name:17} {label:22} median_ms={:6.2} p95_ms={:6.2}",
+                samples[20], samples[37]
+            );
+        }
+    }
+}
+
 fn accelerated_renderer() -> Option<Renderer> {
     let hardware = Renderer::with_preview_acceleration(true).unwrap();
     if !hardware.accelerated_preview {
@@ -577,8 +649,8 @@ fn accelerated_preview_preserves_materials_contact_ao_and_occluded_selection() {
     object.transform.scale = Vec3::new(-0.85, 0.9, 0.7);
     let material = scene.object_material_mut(sphere).unwrap();
     material.base_color = Vec3::new(0.75, 0.25, 0.06);
-    material.metallic = 0.7;
-    material.roughness = 0.3;
+    material.base_metalness = 0.7;
+    material.specular_roughness = 0.3;
     let floor = scene.add(Primitive::Plane);
     scene.object_mut(floor).unwrap().transform.scale = Vec3::splat(5.0);
     let occluder = scene.add(Primitive::Cube);
@@ -629,8 +701,8 @@ fn accelerated_preview_keeps_two_sided_thin_geometry_in_both_projections() {
     object.transform.scale = Vec3::new(-0.95, 1.0, 0.6);
     let material = scene.object_material_mut(plane).unwrap();
     material.base_color = Vec3::new(0.8, 0.35, 0.04);
-    material.metallic = 0.9;
-    material.roughness = 0.12;
+    material.base_metalness = 0.9;
+    material.specular_roughness = 0.12;
     scene.camera.target = Vec3::ZERO;
     scene.camera.distance = 3.5;
     scene.camera.pitch = 0.0;

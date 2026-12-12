@@ -35,13 +35,13 @@ pub use history::History;
 pub use mesh::{Mesh, Primitive};
 pub use object_ops::ApplyTransform;
 pub use scene::{
-    CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit, Light,
-    LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,
+    AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,
+    Light, LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,
     RenderPreferences, Scene, Transform, World,
 };
 
 pub use material::{
-    DEFAULT_SHADER_CODE, DEFAULT_WGSL_CODE, MAX_SCENE_TEXTURE_BYTES, MAX_SHADER_BYTES,
-    MAX_TEXTURE_PIXELS, Material, ShaderKind, ShaderLanguage, TextureImage, TextureMapping,
-    TextureSlot,
+    DEFAULT_SHADER_CODE, DEFAULT_WGSL_CODE, MAX_EMISSION_LUMINANCE, MAX_SCENE_TEXTURE_BYTES,
+    MAX_SHADER_BYTES, MAX_TEXTURE_PIXELS, Material, MaterialPreset, ShaderKind, ShaderLanguage,
+    TextureImage, TextureMapping, TextureSlot,
 };

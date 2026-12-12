@@ -1,8 +1,8 @@
 use std::{f32::consts::PI, path::PathBuf};
 
+use glam::Vec3;
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 struct Fixture(PathBuf);
 
@@ -92,8 +92,8 @@ fn fully_rough_metal_retains_directional_environment_lighting() {
     object.transform.rotation.x = PI * 0.5;
     let material = scene.object_material_mut(plane).unwrap();
     material.base_color = Vec3::splat(0.8);
-    material.metallic = 1.0;
-    material.roughness = 1.0;
+    material.base_metalness = 1.0;
+    material.specular_roughness = 1.0;
     scene.camera.target = Vec3::ZERO;
     scene.camera.yaw = 0.0;
     scene.camera.pitch = 0.0;

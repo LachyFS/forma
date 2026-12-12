@@ -183,7 +183,8 @@ impl Renderer {
                     .new_compute_pipeline_state_with_function(&function)
                     .map_err(|e| anyhow!(e))
             };
-            let opaque_preview_pipeline = specialized_preview("#define MESHMALLOW_PREVIEW_OPAQUE 1")?;
+            let opaque_preview_pipeline =
+                specialized_preview("#define MESHMALLOW_PREVIEW_OPAQUE 1")?;
             let plain_preview_pipeline = specialized_preview(
                 "#define MESHMALLOW_PREVIEW_OPAQUE 1\n#define MESHMALLOW_PREVIEW_PLAIN 1",
             )?;
@@ -332,13 +333,14 @@ impl Renderer {
                         geometry.lights.len() as u32,
                     ],
                     plain_preview: scene.materials.iter().all(|m| {
-                        m.material.shader == meshmallow_core::ShaderKind::Pbr
+                        crate::material::legacy_kind(&m.material)
+                            == meshmallow_core::ShaderKind::Pbr
                             && m.material.textures.iter().all(Option::is_none)
                     }),
-                    opaque_preview: scene
-                        .materials
-                        .iter()
-                        .all(|m| m.material.shader == meshmallow_core::ShaderKind::Pbr),
+                    opaque_preview: scene.materials.iter().all(|m| {
+                        crate::material::legacy_kind(&m.material)
+                            == meshmallow_core::ShaderKind::Pbr
+                    }),
                     preview_acceleration: None,
                     triangle_objects: geometry
                         .triangles

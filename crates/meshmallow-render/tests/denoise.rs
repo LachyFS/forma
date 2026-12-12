@@ -1,6 +1,6 @@
+use glam::Vec3;
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{DenoiseQuality, RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 #[test]
 fn path_guides_match_surface_colors_normals_and_reset_with_the_film() {

@@ -1,13 +1,19 @@
-//! GPU viewport and progressive path tracer for macOS, Windows, and Linux.
+//! GPU viewport and progressive path tracer for macOS, Windows, Linux and the
+//! web.
 //!
 //! Native Metal retains the zero-copy macOS display path. The portable wgpu
-//! implementation uses Metal, DirectX 12, or Vulkan behind the same render API.
+//! implementation uses Metal, DirectX 12, Vulkan or browser WebGPU behind the
+//! same render API. Browser builds expose only the asynchronous entry points
+//! (`Renderer::new_async`, `render_async`, `read_linear_pixels_async`).
+// Denoising guides and composition helpers serve the native OIDN path only.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 mod bvh;
 mod denoise;
 pub use denoise::{DenoiseInput, Denoiser};
 pub use meshmallow_core::{DenoiseQuality, DenoiseSettings};
 mod environment;
+mod lights;
 mod material;
 pub use material::load_texture;
 #[cfg(target_os = "macos")]
@@ -19,8 +25,17 @@ mod preview;
 mod render_data;
 
 mod backend;
-pub use backend::{Backend, Frame, Renderer, validate_custom_shaders};
+#[cfg(not(target_family = "wasm"))]
+pub use backend::validate_custom_shaders;
+pub use backend::{Backend, Frame, Renderer};
+
 pub use environment::validate_hdri;
+/// `std::time::Instant` panics in the browser; `web-time` reads
+/// `performance.now()` there instead.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use std::time::Instant;
+#[cfg(target_family = "wasm")]
+pub(crate) use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
@@ -95,6 +110,49 @@ impl Default for PreviewSettings {
     }
 }
 
+/// Image-based lighting for Rendered: a built-in studio or an HDRI, rotated
+/// about +Y (radians, as Material Preview rotates it) and scaled by strength.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderEnvironment {
+    pub studio: StudioLight,
+    pub hdri_path: Option<std::path::PathBuf>,
+    pub rotation: f32,
+    pub strength: f32,
+}
+
+impl Default for RenderEnvironment {
+    fn default() -> Self {
+        Self {
+            studio: StudioLight::Studio,
+            hdri_path: None,
+            rotation: 0.0,
+            strength: 1.0,
+        }
+    }
+}
+
+/// Rendered-mode integrator options of the wgpu path tracer. Native Metal
+/// ignores them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathTracingSettings {
+    /// Importance-sampled environment lighting. `None` lights the scene with
+    /// the project's constant world color.
+    pub environment: Option<RenderEnvironment>,
+    /// Largest contribution, per sample and channel, of light that bounced
+    /// at least once, as Cycles' Clamp Indirect. 0 disables clamping.
+    pub indirect_clamp: f32,
+}
+
+impl Default for PathTracingSettings {
+    fn default() -> Self {
+        Self {
+            environment: None,
+            // Cycles' default.
+            indirect_clamp: 10.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
     pub mode: RenderMode,
@@ -122,6 +180,7 @@ pub struct RenderSettings {
     pub selection_rgb: u32,
     pub preview: PreviewSettings,
     pub denoise: DenoiseSettings,
+    pub path_tracing: PathTracingSettings,
 }
 
 impl Default for RenderSettings {
@@ -143,6 +202,7 @@ impl Default for RenderSettings {
             selection_rgb: 0,
             preview: PreviewSettings::default(),
             denoise: DenoiseSettings::default(),
+            path_tracing: PathTracingSettings::default(),
         }
     }
 }

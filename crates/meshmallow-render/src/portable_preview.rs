@@ -1,5 +1,5 @@
 //! Cached HDR environments and GPU image-based lighting preparation for wgpu.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;
@@ -9,11 +9,16 @@ use crate::{
         CACHE_CAPACITY, ENV_HEIGHT, ENV_WIDTH, EnvironmentKey, SPECULAR_HEIGHT, SPECULAR_SLICES,
         SPECULAR_WIDTH, load_environment,
     },
+    lights::EnvironmentMap,
     portable::{buffer_layout, checked_gpu, pipeline, storage_texture_layout, texture_layout},
 };
 
 pub(super) struct Environment {
     pub group: wgpu::BindGroup,
+    /// Full-resolution radiance with its mip chain, for Rendered lighting.
+    pub radiance: wgpu::TextureView,
+    /// Importance sampling tables for Rendered lighting.
+    pub map: Arc<EnvironmentMap>,
 }
 
 pub(super) struct PreviewResources {
@@ -57,15 +62,16 @@ impl PreviewResources {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Meshmallow IBL preparation layout"),
-            bind_group_layouts: &[&empty, &empty, &bake_bindings],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&empty), Some(&empty), Some(&bake_bindings)],
+            immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Meshmallow IBL preparation"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
                     include_str!("shader.wgsl"),
+                    include_str!("pathtrace.wgsl"),
                     include_str!("ibl.wgsl")
                 )
                 .into(),
@@ -100,9 +106,17 @@ impl PreviewResources {
             return Ok(());
         }
         let pixels = load_environment(key)?;
+        let map = Arc::new(EnvironmentMap::new(&pixels, ENV_WIDTH, ENV_HEIGHT));
         let (environment, new_brdf) =
             checked_gpu(device, "Prepare Material Preview environment", || {
-                let radiance = texture(device, "Meshmallow HDR radiance", ENV_WIDTH, ENV_HEIGHT, 10, 1);
+                let radiance = texture(
+                    device,
+                    "Meshmallow HDR radiance",
+                    ENV_WIDTH,
+                    ENV_HEIGHT,
+                    10,
+                    1,
+                );
                 upload_mips(queue, &radiance, pixels, ENV_WIDTH, ENV_HEIGHT);
                 let radiance_view = radiance.create_view(&wgpu::TextureViewDescriptor::default());
                 let diffuse = texture(device, "Meshmallow diffuse irradiance", 64, 32, 1, 1);
@@ -215,7 +229,14 @@ impl PreviewResources {
                     ],
                 });
                 // Bind groups retain their views and textures; they outlive this bake.
-                Ok((Environment { group }, new_brdf))
+                Ok((
+                    Environment {
+                        group,
+                        radiance: radiance_view.clone(),
+                        map,
+                    },
+                    new_brdf,
+                ))
             })?;
         if new_brdf.is_some() {
             self.brdf = new_brdf;
@@ -251,6 +272,7 @@ fn texture(
             | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

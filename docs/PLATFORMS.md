@@ -6,9 +6,9 @@ Linux. The viewport renderer is independent of GPUI's own UI compositor.
 
 | Selection | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| `auto` | Native Metal | wgpu DirectX 12 | wgpu Vulkan |
+| `auto` | wgpu Metal | wgpu DirectX 12 | wgpu Vulkan |
 | `wgpu` | wgpu Metal | wgpu DirectX 12 | wgpu Vulkan |
-| `native-metal` | Native Metal | Error | Error |
+| `native-metal` | Legacy native Metal | Error | Error |
 | `metal` | wgpu Metal | Error | Error |
 | `dx12` | Error | wgpu DirectX 12 | Error |
 | `vulkan` | Error | wgpu Vulkan | wgpu Vulkan |
@@ -32,6 +32,10 @@ selection, scene revisions, progressive sample resume, lighting controls, export
 and worker scheduling use a shared contract. Windows/Linux use Ctrl for primary
 shortcuts and Alt where macOS uses Option; shortcut labels follow the platform.
 
+wgpu is the default on every platform, and WGSL is the only renderer source
+that receives new rendering features. The native Metal renderer remains
+selectable with `--renderer native-metal` as a legacy option; it keeps its
+existing transport and Material Preview and does not gain new features.
 Native Metal keeps the existing IOSurface/CoreVideo NV12 display and hardware
 preview ray tracing where available. wgpu runs the same transport and preview
 algorithms as GPU compute, traversing the shared BVH without requiring hardware

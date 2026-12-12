@@ -1,7 +1,7 @@
 //! Numerical transport checks shared by native Metal and every wgpu backend.
+use glam::Vec3;
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 fn mean_linear(renderer: &Renderer) -> Vec3 {
     let pixels = renderer.read_linear_pixels().unwrap();
@@ -19,7 +19,7 @@ fn white_furnace_preserves_diffuse_energy_and_linear_world_scaling() {
     plane.transform.scale = Vec3::splat(100.0);
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::splat(0.5);
-    material.roughness = 1.0;
+    material.specular_roughness = 1.0;
     scene.camera.target = Vec3::ZERO;
     scene.camera.distance = 2.0;
     scene.camera.pitch = 1.3;
@@ -82,7 +82,7 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     };
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::splat(0.5);
-    material.roughness = 1.0;
+    material.specular_roughness = 1.0;
     renderer.render(&scene, &settings, 1).unwrap();
     let diffuse = mean_linear(&renderer);
     assert!(
@@ -91,8 +91,8 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     );
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::new(0.7, 0.4, 0.2);
-    material.roughness = 0.025;
-    material.metallic = 1.0;
+    material.specular_roughness = 0.025;
+    material.base_metalness = 1.0;
     renderer.render(&scene, &settings, 2).unwrap();
     let mirror = mean_linear(&renderer);
     assert!(
@@ -103,7 +103,10 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     renderer.render(&scene, &settings, 2).unwrap();
     assert!((mean_linear(&renderer) - mirror * 2.0).abs().max_element() < 0.002);
     scene.world.strength = 0.0;
-    scene.object_material_mut(id).unwrap().emission = Vec3::new(3.0, 1.5, 0.5);
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::new(3.0, 1.5, 0.5));
     renderer.render(&scene, &settings, 3).unwrap();
     assert!(
         (mean_linear(&renderer) - Vec3::new(3.0, 1.5, 0.5))
@@ -123,15 +126,20 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     );
     // The baked texture route must retain the same linear radiometry as
     // an analytic constant world, including HDR values above one.
-    let path =
-        std::env::temp_dir().join(format!("meshmallow-preview-furnace-{}.hdr", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "meshmallow-preview-furnace-{}.hdr",
+        std::process::id()
+    ));
     let pixels = vec![image::Rgb([2.0_f32, 1.0, 0.5]); 16 * 8];
     image::codecs::hdr::HdrEncoder::new(std::fs::File::create(&path).unwrap())
         .encode(&pixels, 16, 8)
         .unwrap();
     settings.preview.hdri_path = Some(path.clone());
     settings.preview.strength = 1.0;
-    scene.object_material_mut(id).unwrap().emission = Vec3::ZERO;
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::ZERO);
     renderer.render(&scene, &settings, 4).unwrap();
     let baked = mean_linear(&renderer);
     assert!(
@@ -144,5 +152,270 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     settings.preview.strength = 2.0;
     renderer.render(&scene, &settings, 4).unwrap();
     assert!((mean_linear(&renderer) - baked * 2.0).abs().max_element() < 0.003);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn preview_layers_keep_a_white_furnace_bounded() {
+    use meshmallow_core::Material;
+    use meshmallow_render::Backend;
+    // Material Preview approximates coat, fuzz, anisotropy and thin film. In
+    // a uniform white world a white material under any of them must neither
+    // glow nor go dark: the layering scales the base by what the top keeps.
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let mut scene = Scene::default();
+    scene.objects.clear();
+    let id = scene.add(Primitive::Plane);
+    scene.object_mut(id).unwrap().transform.scale = Vec3::splat(100.0);
+    scene.camera.target = Vec3::ZERO;
+    scene.camera.distance = 2.0;
+    scene.camera.pitch = 1.0;
+    scene.world.color = Vec3::ONE;
+    scene.world.strength = 1.0;
+    let settings = RenderSettings {
+        width: 16,
+        height: 16,
+        mode: RenderMode::MaterialPreview,
+        show_grid: false,
+        preview: meshmallow_render::PreviewSettings {
+            use_scene_world: true,
+            ambient_occlusion: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let white = Material {
+        base_color: Vec3::ONE,
+        specular_roughness: 0.4,
+        coat_color: Vec3::ONE,
+        coat_darkening: 0.0,
+        fuzz_color: Vec3::ONE,
+        ..Material::default()
+    };
+    let cases = [
+        ("base", white.clone()),
+        (
+            "coat",
+            Material {
+                coat_weight: 1.0,
+                coat_roughness: 0.1,
+                ..white.clone()
+            },
+        ),
+        (
+            "fuzz",
+            Material {
+                fuzz_weight: 1.0,
+                ..white.clone()
+            },
+        ),
+        (
+            "anisotropic metal",
+            Material {
+                base_metalness: 1.0,
+                specular_roughness_anisotropy: 0.8,
+                ..white.clone()
+            },
+        ),
+        (
+            "thin film",
+            Material {
+                thin_film_weight: 1.0,
+                ..white.clone()
+            },
+        ),
+    ];
+    let mut revision = 0;
+    for (name, material) in cases {
+        revision += 1;
+        *scene.object_material_mut(id).unwrap() = material;
+        renderer.render(&scene, &settings, revision).unwrap();
+        let mean = mean_linear(&renderer);
+        println!("preview furnace {name:20} {mean:.4}");
+        assert!(
+            (mean - Vec3::ONE).abs().max_element() < 0.02,
+            "{name}: {mean:?}"
+        );
+    }
+    // Coat tint absorbs and a darker coat darkens the base below it.
+    *scene.object_material_mut(id).unwrap() = Material {
+        coat_weight: 1.0,
+        coat_color: Vec3::new(1.0, 0.5, 0.2),
+        ..white
+    };
+    renderer.render(&scene, &settings, revision + 1).unwrap();
+    let tinted = mean_linear(&renderer);
+    assert!(tinted.x > tinted.y && tinted.y > tinted.z, "{tinted:?}");
+}
+
+/// Irradiance at a point below one corner of an a x b Lambertian rectangle
+/// at height h, divided by its radiance (pi times the form factor).
+fn rectangle_corner(a: f32, b: f32, h: f32) -> f32 {
+    let (x, y) = (a / h, b / h);
+    let (sx, sy) = ((1.0 + x * x).sqrt(), (1.0 + y * y).sqrt());
+    0.5 * (x / sx * (y / sx).atan() + y / sy * (x / sy).atan())
+}
+
+#[test]
+fn rendered_lights_match_closed_form_irradiance() {
+    use meshmallow_core::{AreaShape, Light, LightKind};
+    use meshmallow_render::Backend;
+    use std::f32::consts::PI;
+
+    // A Lambertian floor seen through a narrow camera below every emitter:
+    // its radiance is albedo * E / pi for the irradiance E at the origin.
+    // Lights use Blender units: watts, or W/m^2 for the sun. The WGSL path
+    // tracer is the renderer that implements these lights.
+    const ALBEDO: f32 = 0.8;
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let settings = RenderSettings {
+        width: 16,
+        height: 16,
+        mode: RenderMode::Rendered,
+        max_samples: 256,
+        max_bounces: 1,
+        show_grid: false,
+        ..Default::default()
+    };
+    let base = || {
+        let mut scene = Scene::empty();
+        scene.world.strength = 0.0;
+        let id = scene.add(Primitive::Plane);
+        scene.object_mut(id).unwrap().transform.scale = Vec3::splat(50.0);
+        let material = scene.object_material_mut(id).unwrap();
+        material.base_color = Vec3::splat(ALBEDO);
+        material.specular_weight = 0.0;
+        scene.camera.target = Vec3::ZERO;
+        scene.camera.distance = 0.5;
+        scene.camera.pitch = 0.6;
+        scene.camera.fov_y = 0.02;
+        scene
+    };
+    let with_light = |light: Light| {
+        let mut scene = base();
+        let id = scene.add_light("Light", light).unwrap();
+        scene.object_mut(id).unwrap().transform.translation = Vec3::Y;
+        scene
+    };
+    let side = 0.5_f32;
+    let rect_radiance = 50.0 / (PI * side * side);
+    let disk_radiance = 50.0 / (PI * 0.25 * PI * side * side);
+    let mut emissive = base();
+    let id = emissive.add(Primitive::Plane);
+    let object = emissive.object_mut(id).unwrap();
+    object.transform.translation = Vec3::Y;
+    object.transform.scale = Vec3::splat(0.5 * side);
+    emissive
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::splat(rect_radiance));
+    let rect_irradiance = rect_radiance * 4.0 * rectangle_corner(0.5 * side, 0.5 * side, 1.0);
+    let r2 = 0.25 * side * side;
+    let point = |kind: LightKind, radius: f32| Light {
+        kind,
+        energy: 100.0,
+        radius,
+        ..Default::default()
+    };
+    let area = |shape: AreaShape| Light {
+        kind: LightKind::Area,
+        shape,
+        energy: 50.0,
+        width: side,
+        height: side,
+        ..Default::default()
+    };
+    let sun = Light {
+        kind: LightKind::Sun,
+        energy: 3.0,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            "point, radius 0",
+            with_light(point(LightKind::Point, 0.0)),
+            100.0 / (4.0 * PI),
+        ),
+        (
+            "point, radius 0.1",
+            with_light(point(LightKind::Point, 0.1)),
+            100.0 / (4.0 * PI),
+        ),
+        (
+            "spot, inside the cone",
+            with_light(point(LightKind::Spot, 0.05)),
+            100.0 / (4.0 * PI),
+        ),
+        ("sun, 3 W/m^2", with_light(sun), 3.0),
+        (
+            "rectangle 0.5 x 0.5, 50 W",
+            with_light(area(AreaShape::Rectangle)),
+            rect_irradiance,
+        ),
+        (
+            "disk 0.5, 50 W",
+            with_light(area(AreaShape::Disk)),
+            PI * disk_radiance * r2 / (1.0 + r2),
+        ),
+        (
+            "emissive mesh matching the rectangle",
+            emissive,
+            rect_irradiance,
+        ),
+    ];
+    let mut revision = 0;
+    for (name, scene, irradiance) in cases {
+        revision += 1;
+        for _ in 0..settings.max_samples {
+            renderer.render(&scene, &settings, revision).unwrap();
+        }
+        let mean = mean_linear(&renderer);
+        let expected = ALBEDO * irradiance / PI;
+        let error = (mean.x / expected - 1.0).abs();
+        println!(
+            "{name:40} {:.4} expected {expected:.4} error {:.2}%",
+            mean.x,
+            100.0 * error
+        );
+        assert!(error < 0.02, "{name}: {mean:?} expected {expected}");
+    }
+
+    // An importance-sampled HDRI: radiance 3 above the horizon and 0.25
+    // below. The upward floor sees only the sky, so it reflects albedo * 3
+    // times the strength.
+    let (width, height) = (128_usize, 64_usize);
+    let pixels: Vec<_> = (0..width * height)
+        .map(|i| {
+            let v = if i / width < height / 2 { 3.0 } else { 0.25 };
+            image::Rgb([v, v, v])
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!(
+        "meshmallow-rendered-sky-{}.hdr",
+        std::process::id()
+    ));
+    image::codecs::hdr::HdrEncoder::new(std::fs::File::create(&path).unwrap())
+        .encode(&pixels, width, height)
+        .unwrap();
+    let mut sky = settings.clone();
+    sky.path_tracing.environment = Some(meshmallow_render::RenderEnvironment {
+        hdri_path: Some(path.clone()),
+        strength: 0.5,
+        ..Default::default()
+    });
+    let scene = base();
+    for _ in 0..sky.max_samples {
+        renderer.render(&scene, &sky, revision + 1).unwrap();
+    }
+    let mean = mean_linear(&renderer);
+    let expected = ALBEDO * 3.0 * 0.5;
+    println!(
+        "{:40} {:.4} expected {expected:.4}",
+        "HDRI sky, strength 0.5", mean.x
+    );
+    assert!(
+        (mean.x / expected - 1.0).abs() < 0.02,
+        "{mean:?} expected {expected}"
+    );
     std::fs::remove_file(path).unwrap();
 }

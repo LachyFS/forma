@@ -298,7 +298,7 @@ fn scene_round_trip_is_versioned_atomic_and_validated() {
     assert_eq!(json["format"], "meshmallow");
     let mut invalid = scene.clone();
     let id = invalid.objects[0].id;
-    invalid.object_material_mut(id).unwrap().roughness = f32::NAN;
+    invalid.object_material_mut(id).unwrap().specular_roughness = f32::NAN;
     assert!(invalid.save(&path).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -569,10 +569,10 @@ fn linked_instances_share_data_and_can_be_made_single_user() {
     assert_eq!(scene.material_users(shared_material), 2);
     let private_material = scene.make_material_single_user(linked, 0).unwrap();
     assert_ne!(private_material, shared_material);
-    scene.object_material_mut(linked).unwrap().metallic = 1.0;
+    scene.object_material_mut(linked).unwrap().base_metalness = 1.0;
     assert_ne!(
-        scene.object_material(original).unwrap().metallic,
-        scene.object_material(linked).unwrap().metallic
+        scene.object_material(original).unwrap().base_metalness,
+        scene.object_material(linked).unwrap().base_metalness
     );
     scene.validate().unwrap();
 }
@@ -776,5 +776,51 @@ fn denoising_preferences_migrate_round_trip_and_validate() {
     for start_sample in [0, 4097] {
         scene.render.denoise.start_sample = start_sample;
         assert!(scene.validate().is_err());
+    }
+}
+
+#[test]
+fn lights_without_shape_fields_load_and_new_fields_are_validated() {
+    // A light as stored before area shapes, spot blend and sun angle existed.
+    let old: Light = serde_json::from_value(serde_json::json!({
+        "kind": "area",
+        "color": [1.0, 0.9, 0.8],
+        "energy": 250.0,
+        "radius": 0.1,
+        "spot_angle": 0.785,
+    }))
+    .unwrap();
+    assert_eq!(old.shape, meshmallow_core::AreaShape::Rectangle);
+    assert_eq!((old.width, old.height), (1.0, 1.0));
+    assert_eq!(old.spot_blend, Light::default().spot_blend);
+    assert_eq!(old.sun_angle, Light::default().sun_angle);
+    let round_trip: Light = serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();
+    assert_eq!(round_trip, old);
+
+    let mut scene = empty_scene();
+    let id = scene
+        .add_light(
+            "Softbox",
+            Light {
+                shape: meshmallow_core::AreaShape::Disk,
+                width: 2.0,
+                height: 0.5,
+                ..old
+            },
+        )
+        .unwrap();
+    scene.validate().unwrap();
+    for edit in [
+        |light: &mut Light| light.spot_blend = 1.5,
+        |light: &mut Light| light.width = -1.0,
+        |light: &mut Light| light.height = f32::NAN,
+        |light: &mut Light| light.sun_angle = 4.0,
+    ] {
+        let mut invalid = scene.clone();
+        let ObjectData::Light { light } = &mut invalid.object_mut(id).unwrap().data else {
+            unreachable!()
+        };
+        edit(light);
+        assert!(invalid.validate().is_err());
     }
 }

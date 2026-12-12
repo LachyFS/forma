@@ -100,8 +100,8 @@ fn stage(s: &mut Studio, cx: &mut Context<Studio>) -> Stage {
     scene.object_mut(base).unwrap().transform.translation = Vec3::new(0.6, 0.0, 0.2);
     *scene.object_material_mut(base).unwrap() = meshmallow_core::Material {
         base_color: Vec3::new(0.78, 0.8, 0.83),
-        metallic: 0.85,
-        roughness: 0.34,
+        base_metalness: 0.85,
+        specular_roughness: 0.34,
         ..Default::default()
     };
     let mut ring = Sketch::new(SketchPlane::ground());

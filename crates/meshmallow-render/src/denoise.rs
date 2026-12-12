@@ -2,7 +2,9 @@
 //! missing runtime never prevents editing or raw rendering. All device memory
 //! is owned by OIDN; explicit copies work on CPU, Metal, CUDA, HIP and SYCL.
 use crate::{DenoiseQuality, Frame};
+#[cfg_attr(target_family = "wasm", allow(unused_imports))]
 use anyhow::{Context, Result, bail, ensure};
+#[cfg_attr(target_family = "wasm", allow(unused_imports))]
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     path::PathBuf,
@@ -11,6 +13,7 @@ use std::{
     time::Instant,
 };
 
+#[cfg(not(target_family = "wasm"))]
 type Handle = *mut c_void;
 pub(crate) type GuidePixels = (Vec<[f32; 4]>, Vec<[f32; 4]>);
 
@@ -85,6 +88,7 @@ impl DenoiseInput {
 
 // Signatures and enum values from OpenImageDenoise/oidn.h, v2.4.1. Keep this
 // small boundary private. No borrowed host pointers survive a synchronous call.
+#[cfg(not(target_family = "wasm"))]
 macro_rules! api {
     ($($field:ident: $ty:ty = $symbol:literal),* $(,)?) => {
         struct Api { $($field: $ty,)* _library: libloading::Library }
@@ -96,6 +100,7 @@ macro_rules! api {
         }
     }
 }
+#[cfg(not(target_family = "wasm"))]
 api! {
     new_device: unsafe extern "C" fn(c_int) -> Handle = "oidnNewDevice",
     commit_device: unsafe extern "C" fn(Handle) = "oidnCommitDevice",
@@ -116,6 +121,7 @@ api! {
     execute_filter: unsafe extern "C" fn(Handle) = "oidnExecuteFilter",
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Api {
     fn check(&self, device: Handle) -> Result<()> {
         let mut message = ptr::null();
@@ -136,6 +142,7 @@ impl Api {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn runtime_candidates() -> Vec<PathBuf> {
     // An explicit override is authoritative, including a missing/invalid path.
     if let Some(path) = std::env::var_os("MESHMALLOW_OIDN_LIBRARY") {
@@ -177,6 +184,7 @@ fn runtime_candidates() -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn load_api() -> Result<Arc<Api>> {
     let mut errors = Vec::new();
     for path in runtime_candidates() {
@@ -206,6 +214,7 @@ fn load_api() -> Result<Arc<Api>> {
 
 /// Create and use on a background thread. Device, weights, filters and buffers
 /// are reused across viewport updates; resolution/quality changes rebuild them.
+#[cfg(not(target_family = "wasm"))]
 pub struct Denoiser {
     api: Arc<Api>,
     device: Handle,
@@ -213,6 +222,7 @@ pub struct Denoiser {
     session: Option<Session>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct Session {
     api: Arc<Api>,
     key: (u32, u32, DenoiseQuality, bool),
@@ -220,6 +230,7 @@ struct Session {
     filters: Vec<Handle>, // optional albedo/normal prefilters, then beauty
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: synchronous operations have completed; release filters before
@@ -236,6 +247,7 @@ impl Drop for Session {
         }
     }
 }
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Denoiser {
     fn drop(&mut self) {
         self.session.take();
@@ -246,6 +258,7 @@ impl Drop for Denoiser {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Denoiser {
     pub fn new() -> Result<Self> {
         let api = load_api()?;
@@ -449,6 +462,39 @@ impl Denoiser {
             self.api.check(self.device)?;
         }
         Ok(session)
+    }
+}
+
+/// The browser build has no native Open Image Denoise runtime. Creation fails
+/// with an explicit error, so callers keep showing the raw progressive film.
+#[cfg(target_family = "wasm")]
+pub struct Denoiser {
+    pub device_name: String,
+}
+
+#[cfg(target_family = "wasm")]
+impl Denoiser {
+    pub fn new() -> Result<Self> {
+        bail!("Open Image Denoise is unavailable in the browser build")
+    }
+
+    pub fn denoise(
+        &mut self,
+        _input: &DenoiseInput,
+        _quality: DenoiseQuality,
+        _prefilter: bool,
+    ) -> Result<Vec<[f32; 4]>> {
+        bail!("Open Image Denoise is unavailable in the browser build")
+    }
+
+    pub fn denoise_frame(
+        &mut self,
+        _input: &DenoiseInput,
+        _quality: DenoiseQuality,
+        _prefilter: bool,
+        _exposure: f32,
+    ) -> Result<Frame> {
+        bail!("Open Image Denoise is unavailable in the browser build")
     }
 }
 

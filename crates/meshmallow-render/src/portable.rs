@@ -4,10 +4,12 @@
 //! its platforms; the scene-linear accumulation stays on the rendering device.
 use std::{
     collections::hash_map::DefaultHasher,
+    future::Future,
     hash::{Hash, Hasher},
     path::Path,
-    sync::{Arc, mpsc},
-    time::Instant,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context as TaskContext, Poll, Waker},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -16,9 +18,10 @@ use meshmallow_core::{Scene, ShaderLanguage};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Backend, RenderMode, RenderSettings,
+    Backend, Instant, RenderMode, RenderSettings,
     bvh::Geometry,
     environment::EnvironmentKey,
+    lights::{EmissiveGeometry, EnvironmentLight, light_table},
     material::{
         MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_source,
     },
@@ -51,7 +54,7 @@ struct Film {
 struct GpuGeometry {
     triangles: wgpu::Buffer,
     nodes: wgpu::Buffer,
-    lights: wgpu::Buffer,
+    emissive: EmissiveGeometry,
     materials: wgpu::Buffer,
     texture_pixels: wgpu::Buffer,
     texture_levels: wgpu::Buffer,
@@ -70,6 +73,12 @@ pub(crate) struct Renderer {
     bindings: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     preview_resources: PreviewResources,
+    /// Directional albedo tables of the OpenPBR lobes, baked once.
+    bsdf_tables: wgpu::TextureView,
+    /// Stand-in for the Rendered environment when none is used.
+    no_environment: wgpu::TextureView,
+    /// Light table of the last frame and its key.
+    light_table: Option<(u64, wgpu::Buffer)>,
     geometry: Option<GpuGeometry>,
     geometry_hash: Option<u64>,
     checked_revision: Option<u64>,
@@ -81,17 +90,21 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    pub(crate) fn new(backends: wgpu::Backends) -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends,
-            ..Default::default()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .with_context(|| format!("No compatible GPU adapter is available for {backends:?}"))?;
+    /// Adapter and device requests are asynchronous on every platform; the
+    /// browser cannot block on them, so this is the only constructor there.
+    pub(crate) async fn new_async(backends: wgpu::Backends) -> Result<Self> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .with_context(|| format!("No compatible GPU adapter is available for {backends:?}"))?;
         let adapter_info = adapter.get_info();
         let supported = adapter.limits();
         let limits = wgpu::Limits {
@@ -99,18 +112,20 @@ impl Renderer {
             max_buffer_size: supported.max_buffer_size,
             ..wgpu::Limits::default().using_resolution(supported)
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Meshmallow portable rendering device"),
-            required_limits: limits,
-            ..Default::default()
-        }))
-        .with_context(|| {
-            format!(
-                "Could not initialize {:?} GPU {}",
-                adapter_info.backend, adapter_info.name
-            )
-        })?;
-        let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources) =
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Meshmallow portable rendering device"),
+                required_limits: limits,
+                ..Default::default()
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "Could not initialize {:?} GPU {}",
+                    adapter_info.backend, adapter_info.name
+                )
+            })?;
+        let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources, module) =
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Meshmallow viewport and path tracer"),
@@ -129,20 +144,22 @@ impl Renderer {
                         buffer_layout(7, wgpu::BufferBindingType::Storage { read_only: true }),
                         buffer_layout(8, wgpu::BufferBindingType::Storage { read_only: true }),
                         buffer_layout(9, wgpu::BufferBindingType::Storage { read_only: false }),
+                        texture_layout(10, wgpu::TextureViewDimension::D2Array),
+                        texture_layout(11, wgpu::TextureViewDimension::D2),
                     ],
                 });
                 let preview_resources = PreviewResources::new(&device)?;
                 let render_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Meshmallow render layout"),
-                        bind_group_layouts: &[&bindings],
-                        push_constant_ranges: &[],
+                        bind_group_layouts: &[Some(&bindings)],
+                        immediate_size: 0,
                     });
                 let preview_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Meshmallow Material Preview layout"),
-                        bind_group_layouts: &[&bindings, &preview_resources.bindings],
-                        push_constant_ranges: &[],
+                        bind_group_layouts: &[Some(&bindings), Some(&preview_resources.bindings)],
+                        immediate_size: 0,
                     });
                 let render_pipeline = pipeline(&device, &module, &render_layout, "render_main");
                 let preview_pipeline = pipeline(&device, &module, &preview_layout, "preview_main");
@@ -158,7 +175,12 @@ impl Renderer {
                     bindings,
                     uniforms,
                     preview_resources,
+                    module,
                 ))
+            })?;
+        let (bsdf_tables, no_environment) =
+            checked_gpu(&device, "Bake OpenPBR albedo tables", || {
+                Ok(bake_bsdf_tables(&device, &queue, &module))
             })?;
         Ok(Self {
             device,
@@ -172,6 +194,9 @@ impl Renderer {
             bindings,
             uniforms,
             preview_resources,
+            bsdf_tables,
+            no_environment,
+            light_table: None,
             geometry: None,
             geometry_hash: None,
             checked_revision: None,
@@ -195,24 +220,24 @@ impl Renderer {
                     label: Some("Custom surface code"),
                     source: wgpu::ShaderSource::Wgsl(wgsl_source(&custom_sources(scene)).into()),
                 });
-            let layout = |groups: &[&wgpu::BindGroupLayout]| {
+            let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
                 self.device
                     .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Custom surface layout"),
                         bind_group_layouts: groups,
-                        push_constant_ranges: &[],
+                        immediate_size: 0,
                     })
             };
             let render = pipeline(
                 &self.device,
                 &module,
-                &layout(&[&self.bindings]),
+                &layout(&[Some(&self.bindings)]),
                 "render_main",
             );
             let preview = pipeline(
                 &self.device,
                 &module,
-                &layout(&[&self.bindings, &self.preview_resources.bindings]),
+                &layout(&[Some(&self.bindings), Some(&self.preview_resources.bindings)]),
                 "preview_main",
             );
             Ok((render, preview))
@@ -232,13 +257,16 @@ impl Renderer {
             wgpu::Backend::Metal => Backend::Metal,
             wgpu::Backend::Dx12 => Backend::Dx12,
             wgpu::Backend::Vulkan => Backend::Vulkan,
+            wgpu::Backend::BrowserWebGpu => Backend::WebGpu,
             _ => Backend::Wgpu,
         }
     }
 
     /// One progressive sample per call. The stopping target can be increased
     /// without discarding the existing estimator, just as with native Metal.
-    pub fn render(
+    /// The GPU sample is submitted immediately; the future resolves once the
+    /// display film has been read back.
+    pub async fn render_async(
         &mut self,
         scene: &Scene,
         settings: &RenderSettings,
@@ -302,6 +330,27 @@ impl Renderer {
         } else {
             None
         };
+        let render_environment = match (&settings.path_tracing.environment, settings.mode) {
+            (Some(environment), RenderMode::Rendered) => {
+                ensure!(
+                    environment.rotation.is_finite()
+                        && environment.strength.is_finite()
+                        && (0.0..=1000.0).contains(&environment.strength),
+                    "Render environment rotation must be finite and strength 0–1000"
+                );
+                let key =
+                    EnvironmentKey::new(environment.studio, environment.hdri_path.as_deref())?;
+                self.preview_resources
+                    .prepare(&key, &self.device, &self.queue)?;
+                Some(key)
+            }
+            _ => None,
+        };
+        ensure!(
+            settings.path_tracing.indirect_clamp.is_finite()
+                && settings.path_tracing.indirect_clamp >= 0.0,
+            "Indirect clamp must be finite and nonnegative"
+        );
 
         if self.checked_revision != Some(revision) {
             scene.validate().context("Cannot render invalid scene")?;
@@ -326,10 +375,18 @@ impl Renderer {
                 let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
                     Ok(GpuGeometry {
-                        triangles: upload(&self.device, &geometry.triangles, "Meshmallow triangles")?,
+                        triangles: upload(
+                            &self.device,
+                            &geometry.triangles,
+                            "Meshmallow triangles",
+                        )?,
                         nodes: upload(&self.device, &geometry.nodes, "Meshmallow BVH")?,
-                        lights: upload(&self.device, &geometry.lights, "Meshmallow emissive triangles")?,
-                        materials: upload(&self.device, &materials.materials, "Meshmallow materials")?,
+                        emissive: EmissiveGeometry::new(&geometry.triangles, &geometry.lights),
+                        materials: upload(
+                            &self.device,
+                            &materials.openpbr,
+                            "Meshmallow materials",
+                        )?,
                         texture_pixels: upload(
                             &self.device,
                             &materials.pixels,
@@ -367,6 +424,51 @@ impl Renderer {
             })?);
             self.accumulation_key = None;
         }
+        // The light table follows every scene edit (lights are not geometry)
+        // and the Rendered environment and clamp settings.
+        let light_key = {
+            let mut hasher = DefaultHasher::new();
+            revision.hash(&mut hasher);
+            self.geometry_hash.hash(&mut hasher);
+            render_environment.hash(&mut hasher);
+            if let Some(environment) = &settings.path_tracing.environment {
+                environment.rotation.to_bits().hash(&mut hasher);
+                environment.strength.to_bits().hash(&mut hasher);
+            }
+            settings
+                .path_tracing
+                .indirect_clamp
+                .to_bits()
+                .hash(&mut hasher);
+            hasher.finish()
+        };
+        if self.light_table.as_ref().map(|(key, _)| *key) != Some(light_key) {
+            let geometry = self.geometry.as_ref().context("Missing GPU geometry")?;
+            let environment = match (&render_environment, &settings.path_tracing.environment) {
+                (Some(key), Some(options)) => {
+                    let prepared = self
+                        .preview_resources
+                        .get(key)
+                        .context("Missing prepared render environment")?;
+                    Some(EnvironmentLight {
+                        map: &prepared.map,
+                        rotation: options.rotation,
+                        strength: options.strength,
+                    })
+                }
+                _ => None,
+            };
+            let table = light_table(
+                scene,
+                &geometry.emissive,
+                environment,
+                settings.path_tracing.indirect_clamp,
+            );
+            let buffer = checked_gpu(&self.device, "Upload light table", || {
+                upload(&self.device, &table, "Meshmallow light table")
+            })?;
+            self.light_table = Some((light_key, buffer));
+        }
         let geometry = self.geometry.as_ref().context("Missing GPU geometry")?;
         let mut uniforms = Uniforms::new(
             scene,
@@ -389,6 +491,9 @@ impl Renderer {
             revision.hash(&mut hasher);
         }
         environment_key.hash(&mut hasher);
+        if settings.mode == RenderMode::Rendered {
+            light_key.hash(&mut hasher);
+        }
         let key = hasher.finish();
         if self.accumulation_key != Some(key) {
             self.samples = 0;
@@ -412,7 +517,18 @@ impl Renderer {
         }
         uniforms.image[2] = self.samples;
         let film = self.film.as_ref().context("Missing GPU film")?;
-        let pixels = checked_gpu(&self.device, "Render viewport sample", || {
+        let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
+        let environment_view = match &render_environment {
+            Some(key) => {
+                &self
+                    .preview_resources
+                    .get(key)
+                    .context("Missing prepared render environment")?
+                    .radiance
+            }
+            None => &self.no_environment,
+        };
+        checked_gpu(&self.device, "Render viewport sample", || {
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -433,7 +549,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: geometry.lights.as_entire_binding(),
+                        resource: light_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
@@ -458,6 +574,14 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 9,
                         resource: film.guides.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(&self.bsdf_tables),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(environment_view),
                     },
                 ],
             });
@@ -509,13 +633,13 @@ impl Renderer {
                 },
             );
             self.queue.submit([encoder.finish()]);
-            let padded = read_buffer(&self.device, &film.readback)?;
-            let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-            for row in padded.chunks_exact(film.stride as usize) {
-                pixels.extend_from_slice(&row[..width as usize * 4]);
-            }
-            Ok(pixels)
+            Ok(())
         })?;
+        let padded = read_buffer_async(&self.device, &film.readback).await?;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in padded.chunks_exact(film.stride as usize) {
+            pixels.extend_from_slice(&row[..width as usize * 4]);
+        }
         if !refresh {
             self.samples += 1;
         }
@@ -549,26 +673,32 @@ impl Renderer {
     }
 
     /// Normalized scene-linear RGBA before exposure/tonemapping, with alpha 1.
-    pub fn read_linear_pixels(&self) -> Result<Vec<[f32; 4]>> {
+    pub async fn read_linear_pixels_async(&self) -> Result<Vec<[f32; 4]>> {
         let film = self
             .film
             .as_ref()
             .filter(|_| self.frame.is_some())
             .context("Render an image before reading pixels")?;
         Ok(self
-            .read_float_buffer(&film.accumulation)?
+            .read_float_buffer(&film.accumulation)
+            .await?
             .iter()
             .map(|value| crate::denoise::normalized(*value, value[3]))
             .collect())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_denoise_guides(&self) -> Result<crate::denoise::GuidePixels> {
+        pollster::block_on(self.read_denoise_guides_async())
+    }
+
+    pub async fn read_denoise_guides_async(&self) -> Result<crate::denoise::GuidePixels> {
         let film = self
             .film
             .as_ref()
             .filter(|f| f.has_guides && self.frame.is_some())
             .context("Render a path-traced image before reading denoising guides")?;
-        let values = self.read_float_buffer(&film.guides)?;
+        let values = self.read_float_buffer(&film.guides).await?;
         let (albedo, normal) = values
             .as_chunks::<2>()
             .0
@@ -578,8 +708,8 @@ impl Renderer {
         Ok((albedo, normal))
     }
 
-    fn read_float_buffer(&self, source: &wgpu::Buffer) -> Result<Vec<[f32; 4]>> {
-        checked_gpu(&self.device, "Read scene-linear film", || {
+    async fn read_float_buffer(&self, source: &wgpu::Buffer) -> Result<Vec<[f32; 4]>> {
+        let readback = checked_gpu(&self.device, "Read scene-linear film", || {
             let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Meshmallow scene-linear readback"),
                 size: source.size(),
@@ -591,16 +721,17 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             encoder.copy_buffer_to_buffer(source, 0, &readback, 0, readback.size());
             self.queue.submit([encoder.finish()]);
-            let bytes = read_buffer(&self.device, &readback)?;
-            // Read POD values without assuming Vec<u8> has float alignment. Sums
-            // stay unnormalized: only the caller knows which weight applies.
-            Ok(bytes
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|bytes| bytemuck::pod_read_unaligned::<[f32; 4]>(bytes))
-                .collect())
-        })
+            Ok(readback)
+        })?;
+        let bytes = read_buffer_async(&self.device, &readback).await?;
+        // Read POD values without assuming Vec<u8> has float alignment. Sums
+        // stay unnormalized: only the caller knows which weight applies.
+        Ok(bytes
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|bytes| bytemuck::pod_read_unaligned::<[f32; 4]>(bytes))
+            .collect())
     }
 }
 
@@ -619,6 +750,7 @@ impl Film {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = rgba.create_view(&wgpu::TextureViewDescriptor::default());
         let accumulation = device.create_buffer(&wgpu::BufferDescriptor {
@@ -694,46 +826,103 @@ fn check_storage_size(device: &wgpu::Device, size: u64, label: &str) -> Result<(
     Ok(())
 }
 
-fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
+/// Completion state shared between a `map_async` callback and its future.
+#[derive(Default)]
+struct MapState {
+    result: Option<std::result::Result<(), wgpu::BufferAsyncError>>,
+    waker: Option<Waker>,
+}
+
+struct MapFuture(Arc<Mutex<MapState>>);
+
+impl Future for MapFuture {
+    type Output = std::result::Result<(), wgpu::BufferAsyncError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match state.result.take() {
+            Some(result) => Poll::Ready(result),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+/// Map a `MAP_READ` buffer and copy its bytes. Natively this blocks in
+/// `Device::poll` until the GPU finishes, so the future is already complete
+/// when awaited. In the browser the event loop resolves it later.
+pub(crate) async fn read_buffer_async(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+) -> Result<Vec<u8>> {
+    let state = Arc::new(Mutex::new(MapState::default()));
+    let callback_state = state.clone();
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
+            let mut state = callback_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.result = Some(result);
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
         });
+    #[cfg(not(target_family = "wasm"))]
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .context("GPU command completion failed")?;
-    receiver
-        .recv()
-        .context("GPU readback callback was lost")?
+    #[cfg(target_family = "wasm")]
+    let _ = device;
+    MapFuture(state)
+        .await
         .context("Could not map GPU readback")?;
-    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| anyhow!("{error}"))?
+        .to_vec();
     buffer.unmap();
     Ok(bytes)
 }
 
 /// wgpu reports validation/allocation failures asynchronously. Capture every
 /// scope even on early returns so malformed resources produce usable errors.
+/// The browser cannot block on the scopes; WebGPU reports uncaptured errors to
+/// the console there, and the action's own result is returned.
 pub(super) fn checked_gpu<T>(
     device: &wgpu::Device,
     label: &str,
     action: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    device.push_error_scope(wgpu::ErrorFilter::Internal);
-    device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let result = action();
-    let mut errors = Vec::new();
-    for _ in 0..3 {
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
-            errors.push(error.to_string());
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = action();
+        // Scopes pop innermost first; each pop takes effect immediately.
+        let pending = [validation.pop(), internal.pop(), out_of_memory.pop()];
+        let errors: Vec<String> = pending
+            .into_iter()
+            .filter_map(pollster::block_on)
+            .map(|error| error.to_string())
+            .collect();
+        if !errors.is_empty() {
+            return Err(anyhow!("{label}: {}", errors.join("; ")));
         }
+        result.with_context(|| label.to_string())
     }
-    if !errors.is_empty() {
-        return Err(anyhow!("{label}: {}", errors.join("; ")));
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = device;
+        action().with_context(|| label.to_string())
     }
-    result.with_context(|| label.to_string())
 }
 
 pub(super) fn pipeline(
@@ -798,4 +987,95 @@ pub(super) fn storage_texture_layout(
         },
         count: None,
     }
+}
+
+/// Bake the directional albedo tables of pathtrace.wgsl once per device:
+/// 32 x 32 texels in 18 layers, written by the `bake_bsdf_tables` kernel.
+/// Also returns a 1 x 1 black environment for frames without one.
+fn bake_bsdf_tables(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    module: &wgpu::ShaderModule,
+) -> (wgpu::TextureView, wgpu::TextureView) {
+    let texture = |label, width, height, layers, storage: bool| {
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING;
+        if storage {
+            usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let tables = texture("Meshmallow OpenPBR albedo tables", 32, 32, 18, true);
+    let view = tables.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let empty = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Meshmallow empty table bake bindings"),
+        entries: &[],
+    });
+    let output = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Meshmallow albedo table output"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba32Float,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+            },
+            count: None,
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Meshmallow albedo table bake layout"),
+        bind_group_layouts: &[Some(&empty), Some(&empty), Some(&empty), Some(&output)],
+        immediate_size: 0,
+    });
+    let bake = pipeline(device, module, &layout, "bake_bsdf_tables");
+    let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Meshmallow empty table bake group"),
+        layout: &empty,
+        entries: &[],
+    });
+    let output_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Meshmallow albedo table output"),
+        layout: &output,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Meshmallow albedo table bake"),
+    });
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Meshmallow albedo table bake"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&bake);
+        for group in 0..3 {
+            pass.set_bind_group(group, &empty_group, &[]);
+        }
+        pass.set_bind_group(3, &output_group, &[]);
+        pass.dispatch_workgroups(4, 4, 18);
+    }
+    queue.submit([encoder.finish()]);
+    let black = texture("Meshmallow absent environment", 1, 1, 1, false);
+    let black_view = black.create_view(&wgpu::TextureViewDescriptor::default());
+    (view, black_view)
 }

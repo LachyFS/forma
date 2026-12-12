@@ -1,7 +1,7 @@
 //! Image-space regressions for the modelling grid, including density transitions.
+use glam::Vec3;
 use meshmallow_core::Scene;
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 fn render(renderer: &mut Renderer, scene: &Scene, settings: &RenderSettings) -> Vec<[f32; 4]> {
     renderer.render(scene, settings, 1).unwrap();

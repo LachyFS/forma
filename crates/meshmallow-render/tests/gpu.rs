@@ -1,8 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use glam::{Vec2, Vec3};
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::{Vec2, Vec3};
 
 fn surface_bytes(frame: &meshmallow_render::Frame) -> Vec<u8> {
     if let Some(rgba) = frame.rgba() {

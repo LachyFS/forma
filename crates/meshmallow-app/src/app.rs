@@ -433,6 +433,7 @@ impl Studio {
                 selected,
                 preview: PreviewSettings::default(),
                 denoise: Default::default(),
+                path_tracing: Default::default(),
             },
             samples: 0,
             denoised_generation: None,
@@ -1519,9 +1520,9 @@ impl Studio {
                 self.edit_material(cx, |m| {
                     if kind == ShaderKind::Glass && m.shader != kind {
                         m.base_color = Vec3::ONE;
-                        m.roughness = 0.06;
-                        m.metallic = 0.0;
-                        m.emission = Vec3::ZERO;
+                        m.specular_roughness = 0.06;
+                        m.base_metalness = 0.0;
+                        m.set_emission(Vec3::ZERO);
                     }
                     m.shader = kind;
                 });
@@ -1566,9 +1567,9 @@ impl Studio {
                 self.edit_material(cx, |m| {
                     m.shader = ShaderKind::Pbr;
                     m.base_color = color;
-                    m.metallic = metallic;
-                    m.roughness = roughness;
-                    m.emission = emission;
+                    m.base_metalness = metallic;
+                    m.specular_roughness = roughness;
+                    m.set_emission(emission);
                 });
             }
             Command::TogglePalette => {
@@ -2216,13 +2217,13 @@ impl Studio {
                     .as_ref()
                     .and_then(|(_, dimensions)| dimensions.map(|size| size[axis]))
             }),
-            Field::Roughness => object.map(|o| o.material.roughness),
-            Field::Ior => object.map(|o| o.material.ior),
+            Field::Roughness => object.map(|o| o.material.specular_roughness),
+            Field::Ior => object.map(|o| o.material.specular_ior),
             Field::NormalStrength => object.map(|o| o.material.normal_strength),
             Field::TextureScale(axis) => object.map(|o| o.material.texture_scale[axis]),
             Field::TextureOffset(axis) => object.map(|o| o.material.texture_offset[axis]),
-            Field::Metallic => object.map(|o| o.material.metallic),
-            Field::Emission => object.map(|o| o.material.emission.max_element()),
+            Field::Metallic => object.map(|o| o.material.base_metalness),
+            Field::Emission => object.map(|o| o.material.emission().max_element()),
             Field::Exposure => Some(self.settings.exposure),
             Field::WorldStrength => Some(self.scene.world.strength),
             Field::PreviewRotation => Some(self.settings.preview.rotation.to_degrees()),
@@ -2540,11 +2541,12 @@ impl Studio {
                                 srgb_to_linear(value.clamp(0., 1.))
                         }
                         Field::Roughness => {
-                            self.scene.object_material_mut(id).unwrap().roughness =
+                            self.scene.object_material_mut(id).unwrap().specular_roughness =
                                 value.clamp(0.02, 1.)
                         }
                         Field::Ior => {
-                            self.scene.object_material_mut(id).unwrap().ior = value.clamp(1.01, 3.0)
+                            self.scene.object_material_mut(id).unwrap().specular_ior =
+                                value.clamp(1.01, 3.0)
                         }
                         Field::NormalStrength => {
                             self.scene.object_material_mut(id).unwrap().normal_strength =
@@ -2559,12 +2561,14 @@ impl Studio {
                                 value.clamp(-1000.0, 1000.0)
                         }
                         Field::Metallic => {
-                            self.scene.object_material_mut(id).unwrap().metallic =
+                            self.scene.object_material_mut(id).unwrap().base_metalness =
                                 value.clamp(0., 1.)
                         }
                         Field::Emission => {
-                            self.scene.object_material_mut(id).unwrap().emission =
-                                Vec3::splat(value.clamp(0., 1000.))
+                            self.scene
+                                .object_material_mut(id)
+                                .unwrap()
+                                .set_emission(Vec3::splat(value.clamp(0., 1000.)))
                         }
                         Field::Translation(axis) => {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value

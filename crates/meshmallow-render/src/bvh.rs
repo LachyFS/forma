@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
-use meshmallow_core::{Mesh, Scene};
 use glam::Vec3;
+use meshmallow_core::{Mesh, Scene};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]
@@ -392,15 +392,15 @@ impl Geometry {
                     base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
                     emission: instance
                         .material
-                        .emission
+                        .emission()
                         .max(Vec3::ZERO)
                         .extend(f32::from(
                             instance.material.shader == meshmallow_core::ShaderKind::Custom,
                         ))
                         .to_array(),
                     params: [
-                        instance.material.metallic.clamp(0.0, 1.0),
-                        instance.material.roughness.clamp(0.02, 1.0),
+                        instance.material.resolved_metalness().clamp(0.0, 1.0),
+                        instance.material.specular_roughness.clamp(0.02, 1.0),
                         (object_index + 1) as f32,
                         triangle.edge_bits as f32,
                     ],

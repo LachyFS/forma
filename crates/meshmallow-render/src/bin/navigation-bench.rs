@@ -1,11 +1,17 @@
 //! Repeatable full-resolution orbit benchmark. Run with --release; timings are
 //! observations, not pass/fail thresholds tied to a particular GPU.
+#![cfg_attr(target_family = "wasm", allow(unused))]
 use anyhow::Result;
+use glam::Vec2;
 use meshmallow_core::Scene;
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec2;
 use std::path::PathBuf;
 
+/// Native tool: blocking GPU readback and file output are unavailable in the browser.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     let output = std::env::args()
         .nth(1)
@@ -30,7 +36,8 @@ fn main() -> Result<()> {
         .unwrap_or(1390);
     let mut renderer = Renderer::new()?;
     println!(
-        "device={} resolution={width}x{height} objects={} frames=40 warmup=8",
+        "backend={} device={} resolution={width}x{height} objects={} frames=40 warmup=8",
+        renderer.backend(),
         renderer.device_name(),
         scene.objects.len()
     );
@@ -59,6 +66,16 @@ fn main() -> Result<()> {
         ),
         ("solid", RenderMode::Solid, true, true, true),
         ("solid-no-selection", RenderMode::Solid, true, false, true),
+        // Each orbit step resets the film, so every frame is one full path
+        // traced sample plus the selection overlay at this resolution.
+        ("rendered", RenderMode::Rendered, true, true, true),
+        (
+            "rendered-no-selection",
+            RenderMode::Rendered,
+            true,
+            false,
+            true,
+        ),
     ] {
         let mut scene = scene.clone();
         let mut settings = RenderSettings {
