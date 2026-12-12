@@ -13,7 +13,9 @@
 //   4. an agent session through WebMCP (`document.modelContext`, native or
 //      web/webmcp-shim.js): add a sphere, apply a material preset, undo and
 //      redo, a failing transaction, Rendered shading and render_viewport_png;
-//   5. reload: the autosave in IndexedDB brings the agent's sphere back.
+//   5. reload: the autosave in IndexedDB brings the agent's sphere back;
+//   6. files through the Studio's commands: Save (a download), Open and
+//      Import OBJ (the file input), Export OBJ and STL (downloads).
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
 // DevTools protocol with Node's built-in WebSocket (Node 22 or later).
@@ -31,7 +33,7 @@
 // falls back to WebGL2; the viewport needs WebGPU); --no-gpu hides both and
 // expects the page's "WebGPU is not available" error.
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
@@ -144,6 +146,7 @@ try {
   const pending = new Map();
   const consoleLines = [];
   const webmcpEvents = [];
+  const fileChoosers = [];
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id !== undefined) {
@@ -160,6 +163,8 @@ try {
     } else if (message.method === "Log.entryAdded") {
       const { level, text, url: source } = message.params.entry;
       consoleLines.push({ level: level === "error" ? "error" : level, text: `${text}${source ? ` (${source})` : ""}` });
+    } else if (message.method === "Page.fileChooserOpened") {
+      fileChoosers.push(message.params);
     } else if (message.method?.startsWith("WebMCP.")) {
       webmcpEvents.push(message);
     }
@@ -381,6 +386,8 @@ try {
     check("read tools are marked read-only",
       tools.find((tool) => tool.name === "get_scene_info")?.annotations?.readOnlyHint === true &&
       tools.find((tool) => tool.name === "add")?.annotations?.readOnlyHint === false);
+    // The untouched startup scene, for the Open check further down.
+    const pristine = await direct("save_scene_json");
     const before = await agent("get_scene_info", { include_objects: false });
     const added = await agent("add", { kind: "sphere", name: "Agent Sphere", at: [1.35, 0.4, 1.45], size: 0.8 });
     check("add a sphere", added.ok && added.outcome.name === "Agent Sphere" && added.selection.active?.name === "Agent Sphere", added);
@@ -465,6 +472,146 @@ try {
     const sphere = restored.objects?.find((object) => object.name === "Agent Sphere");
     check("reload restores the autosave", restarted.state === "running" && !!sphere, { objects: restored.stats?.objects, project: restored.project });
     await screenshot("restored");
+
+    // 6. Files, through the Studio's own commands and the browser's file
+    // input and downloads (File System Access pickers need a person).
+    const downloads = join(out, `${label}-downloads`);
+    rmSync(downloads, { recursive: true, force: true });
+    mkdirSync(downloads, { recursive: true });
+    const inputs = join(out, `${label}-inputs`);
+    mkdirSync(inputs, { recursive: true });
+    writeFileSync(join(inputs, "Other study.mallow"), JSON.stringify(pristine.scene));
+    writeFileSync(join(inputs, "Tetra.obj"), [
+      "o Tetra", "v 0 0 0", "v 0.8 0 0", "v 0 0 0.8", "v 0 0.8 0",
+      "f 1 3 2", "f 1 2 4", "f 1 4 3", "f 2 3 4", "",
+    ].join("\n"));
+    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    await send("Page.setInterceptFileChooserDialog", { enabled: true });
+    await evaluate("(globalThis.meshmallowFiles ??= { written: [] }).download = true");
+    const written = () => evaluate("globalThis.meshmallowFiles.written.length");
+    const key = async (keyName, code, keyCode, modifiers = 0) => {
+      const base = { key: keyName, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers };
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+      await sleep(150);
+    };
+    const command = process.platform === "darwin" ? 4 : 2;
+    const palette = async (text) => {
+      await key("k", "KeyK", 75, command);
+      await sleep(300);
+      // GPUI's web text input reads key events; Input.insertText alone does
+      // not reach it.
+      for (const ch of text) {
+        const code = ch === " " ? "Space" : /[a-z]/i.test(ch) ? `Key${ch.toUpperCase()}` : "";
+        const keyCode = ch === " " ? 32 : ch.toUpperCase().charCodeAt(0);
+        const shift = ch !== ch.toLowerCase() ? 8 : 0;
+        const base = { key: ch, code, windowsVirtualKeyCode: keyCode, modifiers: shift };
+        await send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: ch, unmodifiedText: ch });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+      }
+      await sleep(300);
+      await key("Enter", "Enter", 13);
+    };
+    // Count choosers before the trigger: the chooser can open before the
+    // key helper returns.
+    const choose = async (trigger, path) => {
+      const count = fileChoosers.length;
+      await trigger();
+      for (let i = 0; i < 100 && fileChoosers.length === count; i += 1) await sleep(100);
+      if (fileChoosers.length === count) throw new Error("no file chooser opened");
+      await send("DOM.setFileInputFiles", { files: [path], backendNodeId: fileChoosers.at(-1).backendNodeId });
+    };
+    const waitFor = async (test, timeout = 15_000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        const value = await test();
+        if (value) return value;
+        await sleep(150);
+      }
+      return null;
+    };
+    const download = (extension) => readdirSync(downloads).find((name) => name.endsWith(extension));
+    // Focus the window: a click on the status bar's hints, which does nothing.
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 300, y: height - 10, button: "left", buttons: 1, clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 300, y: height - 10, button: "left", buttons: 0, clickCount: 1 });
+    try {
+      let count = await written();
+      await key("s", "KeyS", 83, command);
+      const saved = await waitFor(async () => (await written()) > count && download(".mallow"));
+      const savedScene = saved && JSON.parse(readFileSync(join(downloads, saved), "utf8"));
+      check("Save downloads the project", savedScene?.format === "meshmallow" &&
+        JSON.stringify(savedScene).includes("Agent Sphere"), { file: saved });
+
+      await choose(() => key("o", "KeyO", 79, command), join(inputs, "Other study.mallow"));
+      const opened = await waitFor(async () => {
+        const info = await direct("get_scene_info", { include_objects: false });
+        return info.project.name === "Other study" && info;
+      });
+      check("Open reads a picked .mallow file", opened?.stats.objects === 6, opened?.project);
+
+      await choose(() => palette("Import Wavefront OBJ"), join(inputs, "Tetra.obj"));
+      const imported = await waitFor(async () => {
+        const info = await direct("get_scene_info", {});
+        return info.objects.find((object) => object.name.startsWith("Tetra")) && info;
+      });
+      check("Import OBJ adds the picked mesh", !!imported, imported?.objects.map((object) => object.name));
+      // The opened file keeps the camera the orbit test left behind.
+      await direct("frame_all", {});
+      await settle();
+      await screenshot("imported-obj");
+
+      count = await written();
+      await palette("Export Wavefront OBJ");
+      const exported = await waitFor(async () => (await written()) > count && download(".obj"));
+      const obj = exported && readFileSync(join(downloads, exported), "utf8");
+      check("Export OBJ downloads the scene", !!obj && obj.includes("Tetra") && /\nf /.test(obj),
+        { file: exported, bytes: obj?.length });
+
+      count = await written();
+      await palette("Export STL");
+      await sleep(800);
+      // The STL dialog asks for units and scope; Enter accepts it.
+      if ((await written()) === count) await key("Enter", "Enter", 13);
+      const stl = await waitFor(async () => (await written()) > count && download(".stl"));
+      check("Export STL downloads the scene", !!stl, { file: stl, written: await evaluate("globalThis.meshmallowFiles.written") });
+
+      const objectCount = async () => (await direct("get_scene_info", { include_objects: false })).stats.objects;
+      let before = await objectCount();
+      if (stl) {
+        // The STL import dialog asks for units first; Enter picks the file.
+        await choose(async () => {
+          await palette("Import STL");
+          await sleep(800);
+          await key("Enter", "Enter", 13);
+        }, join(downloads, stl));
+        const after = await waitFor(async () => {
+          const objects = await objectCount();
+          return objects > before && objects;
+        });
+        check("Import STL reads the exported file back", !!after, { before, after });
+      }
+
+      // STEP: export the bracket Part, then import the file it wrote.
+      await direct("select", { targets: ["Bracket"] });
+      count = await written();
+      await palette("Export STEP");
+      const step = await waitFor(async () => (await written()) > count && download(".step"), 30_000);
+      check("Export STEP downloads the Part", !!step, { file: step });
+      if (step) {
+        before = await objectCount();
+        await choose(() => palette("Import STEP"), join(downloads, step));
+        const after = await waitFor(async () => {
+          const objects = await objectCount();
+          return objects > before && objects;
+        }, 60_000);
+        check("Import STEP adds a Part", !!after, { before, after });
+      }
+      await settle();
+      await screenshot("files-done");
+    } catch (error) {
+      check("files", false, String(error.message ?? error));
+      await screenshot("files-failed");
+    }
   }
 
   const expected = [
