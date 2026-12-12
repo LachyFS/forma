@@ -4,6 +4,7 @@
 pub mod attributes;
 mod builder;
 mod camera;
+mod dissolve;
 mod edit;
 mod history;
 mod material;
@@ -39,6 +40,10 @@ pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use weld::WeldMap;
 
+pub use dissolve::{
+    DissolveEdgesOptions, DissolveFacesOptions, DissolveReport, DissolveVerticesOptions,
+    LimitedDissolveOptions,
+};
 pub use merge_ops::MergeMode;
 
 pub use camera::{Camera, Ray};
