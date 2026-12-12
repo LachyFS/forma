@@ -381,9 +381,15 @@ pub(crate) fn wgsl_source(codes: &[&str]) -> String {
         ));
     }
     functions.push_str("default: { return surface; }\n}\n}\n");
-    format!("{}\n{}", include_str!("shader.wgsl").replace(
-        "fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface { return surface; }",
-        &functions), include_str!("preview.wgsl"))
+    format!(
+        "{}\n{}\n{}",
+        include_str!("shader.wgsl").replace(
+            "fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface { return surface; }",
+            &functions
+        ),
+        include_str!("pathtrace.wgsl"),
+        include_str!("preview.wgsl")
+    )
 }
 
 pub(crate) fn custom_cache_key(scene: &Scene) -> Vec<(ShaderLanguage, String)> {

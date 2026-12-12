@@ -8,6 +8,7 @@ use naga::{
 };
 
 const SHADER: &str = include_str!("../src/shader.wgsl");
+const PATH_TRACER: &str = include_str!("../src/pathtrace.wgsl");
 const PREVIEW: &str = include_str!("../src/preview.wgsl");
 const IBL: &str = include_str!("../src/ibl.wgsl");
 
@@ -109,22 +110,28 @@ fn validate_and_translate(source: &str, expected_entries: &[&str]) {
 #[test]
 fn render_and_preview_compile_for_vulkan_metal_and_dx12() {
     validate_and_translate(
-        &format!("{SHADER}\n{PREVIEW}"),
-        &["render_main", "preview_main"],
+        &format!("{SHADER}\n{PATH_TRACER}\n{PREVIEW}"),
+        &["render_main", "bake_bsdf_tables", "preview_main"],
     );
 }
 
 #[test]
 fn environment_bake_compiles_for_vulkan_metal_and_dx12() {
     validate_and_translate(
-        &format!("{SHADER}\n{IBL}"),
-        &["render_main", "bake_diffuse", "bake_specular", "bake_brdf"],
+        &format!("{SHADER}\n{PATH_TRACER}\n{IBL}"),
+        &[
+            "render_main",
+            "bake_bsdf_tables",
+            "bake_diffuse",
+            "bake_specular",
+            "bake_brdf",
+        ],
     );
 }
 
 #[test]
 fn shader_structs_preserve_native_scene_buffer_layouts() {
-    let module = naga::front::wgsl::parse_str(SHADER).unwrap();
+    let module = naga::front::wgsl::parse_str(&format!("{SHADER}\n{PATH_TRACER}")).unwrap();
     for (name, expected_span, expected_offsets) in [
         ("Triangle", 192, (0..12).map(|i| i * 16).collect::<Vec<_>>()),
         (

@@ -14,10 +14,31 @@ struct Uniforms {
 }
 struct Ray { origin: vec3<f32>, direction: vec3<f32> }
 struct Hit { distance: f32, bary: vec2<f32>, triangle: u32 }
+// Shading inputs of one hit. color, metallic, roughness, ior and emission
+// keep their original names for custom shaders; they are OpenPBR's
+// base_color, base_metalness, specular_roughness, specular_ior and the
+// emitted radiance (emission_luminance * emission_color). Every other OpenPBR
+// Surface 1.1 parameter uses its specification name. glass is the legacy
+// transmission switch: custom code that toggles it sets transmission_weight.
 struct Surface {
     position: vec3<f32>, normal: vec3<f32>, geometric_normal: vec3<f32>,
     color: vec3<f32>, emission: vec3<f32>, metallic: f32, roughness: f32,
     ior: f32, front_face: bool, glass: bool,
+    tangent: vec3<f32>,
+    base_weight: f32, base_diffuse_roughness: f32,
+    specular_weight: f32, specular_color: vec3<f32>, specular_roughness_anisotropy: f32,
+    transmission_weight: f32, transmission_color: vec3<f32>, transmission_depth: f32,
+    transmission_scatter: vec3<f32>, transmission_scatter_anisotropy: f32,
+    transmission_dispersion_scale: f32, transmission_dispersion_abbe_number: f32,
+    // subsurface_radius already multiplied by subsurface_radius_scale.
+    subsurface_weight: f32, subsurface_color: vec3<f32>, subsurface_radius: vec3<f32>,
+    subsurface_scatter_anisotropy: f32,
+    coat_weight: f32, coat_color: vec3<f32>, coat_roughness: f32, coat_roughness_anisotropy: f32,
+    coat_ior: f32, coat_darkening: f32,
+    fuzz_weight: f32, fuzz_color: vec3<f32>, fuzz_roughness: f32,
+    // thin_film_thickness is in micrometres, as in the material.
+    thin_film_weight: f32, thin_film_thickness: f32, thin_film_ior: f32,
+    opacity: f32, thin_walled: bool, material: u32,
 }
 struct BsdfSample { direction: vec3<f32>, value: vec3<f32>, pdf: f32 }
 struct BsdfValue { value: vec3<f32>, pdf: f32 }
@@ -26,13 +47,18 @@ struct Basis { tangent: vec3<f32>, bitangent: vec3<f32> }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> triangles: array<Triangle>;
 @group(0) @binding(2) var<storage, read> nodes: array<BvhNode>;
-@group(0) @binding(3) var<storage, read> lights: array<u32>;
+// Light table for Rendered; see lights.rs for its layout.
+@group(0) @binding(3) var<storage, read> light_data: array<u32>;
 @group(0) @binding(4) var<storage, read_write> accumulation: array<vec4<f32>>;
 // Pack both guides into one binding to stay within the portable limit of eight
 // storage buffers alongside geometry, materials, image textures and beauty.
 struct DenoiseGuide { albedo: vec4<f32>, normal: vec4<f32> }
 @group(0) @binding(9) var<storage, read_write> denoise_guides: array<DenoiseGuide>;
 @group(0) @binding(5) var output: texture_storage_2d<rgba8unorm, write>;
+// Directional albedo tables baked at startup (bake_bsdf_tables).
+@group(0) @binding(10) var bsdf_tables: texture_2d_array<f32>;
+// Equirectangular environment radiance for Rendered; 1x1 when unused.
+@group(0) @binding(11) var render_environment: texture_2d<f32>;
 
 const PI_F: f32 = 3.14159265358979323846;
 const INV_PI_F: f32 = 0.31830988618379067154;
@@ -177,9 +203,99 @@ fn surface_at(ray: Ray, hit: Hit) -> Surface {
     let front_face = dot(geometric, ray.direction) < 0.0;
     if dot(geometric, ray.direction) > 0.0 { geometric = -geometric; normal = -normal; }
     if dot(normal, -ray.direction) < 1e-4 { normal = geometric; }
-    return Surface(ray.origin + ray.direction * hit.distance, normal, geometric,
-        clamp(tri.base_color.xyz, vec3(0.0), vec3(1.0)), max(tri.emission.xyz, vec3(0.0)),
-        clamp(tri.params.x, 0.0, 1.0), clamp(tri.params.y, 0.025, 1.0), 1.5, front_face, false);
+    var s = default_surface();
+    s.position = ray.origin + ray.direction * hit.distance;
+    s.normal = normal; s.geometric_normal = geometric;
+    s.color = clamp(tri.base_color.xyz, vec3(0.0), vec3(1.0));
+    s.emission = max(tri.emission.xyz, vec3(0.0));
+    s.metallic = clamp(tri.params.x, 0.0, 1.0); s.roughness = clamp(tri.params.y, 0.025, 1.0);
+    s.front_face = front_face; s.material = u32(tri.generated0.w);
+    return s;
+}
+fn default_surface() -> Surface {
+    var s: Surface;
+    s.normal = vec3(0.0, 1.0, 0.0); s.geometric_normal = s.normal; s.tangent = vec3(1.0, 0.0, 0.0);
+    s.color = vec3(0.8); s.roughness = 0.5; s.ior = 1.5; s.front_face = true;
+    s.base_weight = 1.0; s.specular_weight = 1.0; s.specular_color = vec3(1.0);
+    s.transmission_color = vec3(1.0); s.transmission_dispersion_abbe_number = 20.0;
+    s.subsurface_color = vec3(0.8); s.subsurface_radius = vec3(1.0);
+    s.coat_color = vec3(1.0); s.coat_ior = 1.6; s.coat_darkening = 1.0;
+    s.fuzz_color = vec3(1.0); s.fuzz_roughness = 0.5;
+    s.thin_film_thickness = 0.5; s.thin_film_ior = 1.4; s.opacity = 1.0;
+    return s;
+}
+// Radial tangent around world up, as Blender's default anisotropy tangent is
+// radial; flat horizontal faces fall back to a fixed direction.
+fn default_tangent(n: vec3<f32>) -> vec3<f32> {
+    let radial = cross(vec3(0.0, 1.0, 0.0), n);
+    if dot(radial, radial) > 1e-6 { return normalize(radial); }
+    return basis(n).tangent;
+}
+fn read_openpbr(s: ptr<function, Surface>, m: GpuMaterial) {
+    (*s).color = m.color.xyz; (*s).emission = m.emission.xyz;
+    (*s).metallic = m.params.x; (*s).roughness = m.params.y; (*s).ior = m.params.z;
+    (*s).glass = m.info.x == 1u;
+    (*s).base_weight = m.color.w;
+    (*s).specular_color = m.specular.xyz; (*s).specular_weight = m.specular.w;
+    (*s).specular_roughness_anisotropy = m.specular_extra.x;
+    (*s).base_diffuse_roughness = m.specular_extra.z; (*s).fuzz_roughness = m.specular_extra.w;
+    (*s).transmission_color = m.transmission.xyz; (*s).transmission_weight = m.transmission.w;
+    (*s).transmission_scatter = m.transmission_medium.xyz; (*s).transmission_depth = m.transmission_medium.w;
+    (*s).transmission_scatter_anisotropy = m.transmission_extra.x;
+    (*s).transmission_dispersion_scale = m.transmission_extra.y;
+    (*s).transmission_dispersion_abbe_number = m.transmission_extra.z;
+    (*s).subsurface_color = m.subsurface.xyz; (*s).subsurface_weight = m.subsurface.w;
+    (*s).subsurface_radius = m.subsurface_radius.xyz; (*s).subsurface_scatter_anisotropy = m.subsurface_radius.w;
+    (*s).coat_color = m.coat.xyz; (*s).coat_weight = m.coat.w;
+    (*s).coat_roughness = m.coat_params.x; (*s).coat_roughness_anisotropy = m.coat_params.y;
+    (*s).coat_ior = m.coat_params.z; (*s).coat_darkening = m.coat_params.w;
+    (*s).fuzz_color = m.fuzz.xyz; (*s).fuzz_weight = m.fuzz.w;
+    (*s).thin_film_weight = m.thin_film.x; (*s).thin_film_thickness = m.thin_film.y; (*s).thin_film_ior = m.thin_film.z;
+    (*s).opacity = m.emission.w; (*s).thin_walled = (m.info.w & 1u) != 0u;
+    let rotation = m.specular_extra.y;
+    let t = default_tangent((*s).normal);
+    (*s).tangent = t * cos(rotation) + cross((*s).normal, t) * sin(rotation);
+}
+fn sane(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
+    return select(fallback, clamp(value, lo, hi), abs(value) <= FAR);
+}
+fn sane3(value: vec3<f32>, fallback: vec3<f32>, lo: f32, hi: f32) -> vec3<f32> {
+    return select(fallback, clamp(value, vec3(lo), vec3(hi)), finite3(value));
+}
+// Custom code may write anything; keep every lobe parameter in its valid range.
+fn sanitize_openpbr(s: ptr<function, Surface>, before: Surface) {
+    (*s).base_weight = sane((*s).base_weight, before.base_weight, 0.0, 1.0);
+    (*s).base_diffuse_roughness = sane((*s).base_diffuse_roughness, before.base_diffuse_roughness, 0.0, 1.0);
+    (*s).specular_weight = sane((*s).specular_weight, before.specular_weight, 0.0, 1.0);
+    (*s).specular_color = sane3((*s).specular_color, before.specular_color, 0.0, 1.0);
+    (*s).specular_roughness_anisotropy = sane((*s).specular_roughness_anisotropy, before.specular_roughness_anisotropy, 0.0, 1.0);
+    if (*s).glass != before.glass { (*s).transmission_weight = select(0.0, 1.0, (*s).glass); }
+    (*s).transmission_weight = sane((*s).transmission_weight, before.transmission_weight, 0.0, 1.0);
+    (*s).transmission_color = sane3((*s).transmission_color, before.transmission_color, 0.0, 1.0);
+    (*s).transmission_depth = sane((*s).transmission_depth, before.transmission_depth, 0.0, 1e6);
+    (*s).transmission_scatter = sane3((*s).transmission_scatter, before.transmission_scatter, 0.0, 1.0);
+    (*s).transmission_scatter_anisotropy = sane((*s).transmission_scatter_anisotropy, before.transmission_scatter_anisotropy, -0.99, 0.99);
+    (*s).transmission_dispersion_scale = sane((*s).transmission_dispersion_scale, before.transmission_dispersion_scale, 0.0, 1.0);
+    (*s).transmission_dispersion_abbe_number = sane((*s).transmission_dispersion_abbe_number, before.transmission_dispersion_abbe_number, 1.0, 1000.0);
+    (*s).subsurface_weight = sane((*s).subsurface_weight, before.subsurface_weight, 0.0, 1.0);
+    (*s).subsurface_color = sane3((*s).subsurface_color, before.subsurface_color, 0.0, 1.0);
+    (*s).subsurface_radius = sane3((*s).subsurface_radius, before.subsurface_radius, 0.0, 1e6);
+    (*s).subsurface_scatter_anisotropy = sane((*s).subsurface_scatter_anisotropy, before.subsurface_scatter_anisotropy, -0.99, 0.99);
+    (*s).coat_weight = sane((*s).coat_weight, before.coat_weight, 0.0, 1.0);
+    (*s).coat_color = sane3((*s).coat_color, before.coat_color, 0.0, 1.0);
+    (*s).coat_roughness = sane((*s).coat_roughness, before.coat_roughness, 0.0, 1.0);
+    (*s).coat_roughness_anisotropy = sane((*s).coat_roughness_anisotropy, before.coat_roughness_anisotropy, 0.0, 1.0);
+    (*s).coat_ior = sane((*s).coat_ior, before.coat_ior, 1.01, 3.0);
+    (*s).coat_darkening = sane((*s).coat_darkening, before.coat_darkening, 0.0, 1.0);
+    (*s).fuzz_weight = sane((*s).fuzz_weight, before.fuzz_weight, 0.0, 1.0);
+    (*s).fuzz_color = sane3((*s).fuzz_color, before.fuzz_color, 0.0, 1.0);
+    (*s).fuzz_roughness = sane((*s).fuzz_roughness, before.fuzz_roughness, 0.0, 1.0);
+    (*s).thin_film_weight = sane((*s).thin_film_weight, before.thin_film_weight, 0.0, 1.0);
+    (*s).thin_film_thickness = sane((*s).thin_film_thickness, before.thin_film_thickness, 0.0, 5.0);
+    (*s).thin_film_ior = sane((*s).thin_film_ior, before.thin_film_ior, 1.0, 3.0);
+    (*s).opacity = sane((*s).opacity, before.opacity, 0.0, 1.0);
+    (*s).tangent = select(before.tangent, safe_normalize((*s).tangent, before.tangent), finite3((*s).tangent));
+    (*s).material = before.material;
 }
 // OpenPBR Surface 1.1 record; see GpuOpenPbr in material.rs for each lane.
 struct GpuMaterial {
@@ -239,9 +355,7 @@ fn image_texture(index: u32, uv: vec2<f32>, footprint: f32) -> vec4<f32> {
 fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
     var s = surface_at(ray, hit);
     let tri = triangles[hit.triangle]; let m = materials[u32(tri.generated0.w)];
-    s.color = m.color.xyz; s.emission = m.emission.xyz;
-    s.metallic = m.params.x; s.roughness = m.params.y;
-    s.ior = m.params.z; s.glass = m.info.x == 1u;
+    read_openpbr(&s, m);
     var before = s;
     // Plain materials need neither generated UVs nor texture derivatives.
     // Custom shaders still receive the complete ShaderInput without textures.
@@ -265,7 +379,6 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
         s.metallic = m.params.x; s.roughness = m.params.y;
         if m.textures[2] != NO_HIT { s.metallic = image_texture(m.textures[2], uv, footprint).x; }
         if m.textures[1] != NO_HIT { s.roughness = image_texture(m.textures[1], uv, footprint).x; }
-        s.ior = m.params.z; s.glass = m.info.x == 1u;
         let determinant = d1.x * d2.y - d1.y * d2.x;
         if m.textures[3] != NO_HIT && abs(determinant) > 1e-8 {
             var t = (e1 * d2.y - e2 * d1.y) / determinant;
@@ -276,6 +389,8 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
             var map = image_texture(m.textures[3], uv, footprint).xyz * 2.0 - vec3(1.0);
             map.x *= m.params.w; map.y *= m.params.w;
             s.normal = safe_normalize(t * map.x + b * map.y + s.normal * map.z, s.normal);
+            let rotation = m.specular_extra.y; let radial = default_tangent(s.normal);
+            s.tangent = radial * cos(rotation) + cross(s.normal, radial) * sin(rotation);
         }
         before = s;
         if m.info.x == 2u { s = meshmallow_custom(m.info.z, s, ShaderInput(uv, generated, s.position, s.normal, -ray.direction)); }
@@ -289,6 +404,7 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
     s.ior = select(m.params.z, clamp(s.ior, 1.01, 3.0), abs(s.ior) <= FAR);
     s.normal = select(s.geometric_normal, safe_normalize(s.normal, s.geometric_normal), finite3(s.normal));
     if dot(s.normal, s.geometric_normal) < 1e-4 || dot(s.normal, -ray.direction) < 1e-4 { s.normal = s.geometric_normal; }
+    sanitize_openpbr(&s, before);
     return s;
 }
 fn dielectric_f0(ior: f32) -> f32 { let r = (ior - 1.0) / (ior + 1.0); return r * r; }
@@ -300,30 +416,6 @@ fn dielectric_fresnel(cosine: f32, eta: f32) -> f32 {
     let rp = (eta * c - ct) / max(1e-12, eta * c + ct);
     return 0.5 * (rs * rs + rp * rp);
 }
-fn evaluate_glass(s: Surface, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
-    let nv = dot(s.normal, wo); let nl = dot(s.normal, wi);
-    if nv <= 0.0 || abs(nl) < 1e-7 || nl * dot(s.geometric_normal, wi) <= 0.0 { return BsdfValue(vec3(0.0), 0.0); }
-    let reflection = nl > 0.0; let eta = select(1.0 / s.ior, s.ior, s.front_face);
-    var h = safe_normalize(wo + wi * select(eta, 1.0, reflection), s.normal);
-    if dot(h, s.normal) < 0.0 { h = -h; }
-    let vh = dot(wo, h); let lh = dot(wi, h);
-    if vh <= 0.0 || lh * nl <= 0.0 { return BsdfValue(vec3(0.0), 0.0); }
-    let alpha = s.roughness * s.roughness;
-    let D = ggx_D(max(0.0, dot(s.normal, h)), alpha);
-    let Gv = ggx_G1(nv, alpha); let Gl = ggx_G1(abs(nl), alpha);
-    let F = dielectric_fresnel(vh, eta); let half_pdf = D * Gv * vh / nv;
-    if reflection {
-        return BsdfValue(vec3(F * D * Gv * Gl / max(1e-12, 4.0 * nv * nl)), half_pdf * F / (4.0 * vh));
-    }
-    let d = lh + vh / eta; let denom = max(1e-16, d * d);
-    return BsdfValue(s.color * ((1.0 - F) * D * Gv * Gl * abs(lh * vh / (nl * nv)) / (denom * eta * eta)),
-                     half_pdf * (1.0 - F) * abs(lh) / denom);
-}
-
-fn fresnel(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
-    let x = clamp(1.0 - cos_theta, 0.0, 1.0); let x2 = x * x;
-    return f0 + (vec3(1.0) - f0) * (x2 * x2 * x);
-}
 fn ggx_D(n_dot_h: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
     let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
@@ -332,27 +424,6 @@ fn ggx_D(n_dot_h: f32, alpha: f32) -> f32 {
 fn ggx_G1(n_dot_v: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
     return (2.0 * n_dot_v) / max(1e-12, n_dot_v + sqrt(a2 + (1.0 - a2) * n_dot_v * n_dot_v));
-}
-fn specular_probability(s: Surface, wo: vec3<f32>) -> f32 {
-    let f0 = mix(vec3(dielectric_f0(s.ior)), s.color, s.metallic);
-    let reflectance = luminance(fresnel(max(0.0, dot(s.normal, wo)), f0));
-    let diffuse = luminance(s.color) * (1.0 - s.metallic);
-    return select(clamp(reflectance / max(1e-6, reflectance + diffuse), 0.1, 0.95), 1.0, s.metallic > 0.999);
-}
-fn evaluate_bsdf(s: Surface, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
-    if s.glass { return evaluate_glass(s, wo, wi); }
-    let nv = dot(s.normal, wo); let nl = dot(s.normal, wi);
-    if nv <= 0.0 || nl <= 0.0 || dot(s.geometric_normal, wi) <= 0.0 { return BsdfValue(vec3(0.0), 0.0); }
-    let h = safe_normalize(wo + wi, s.normal);
-    let nh = max(0.0, dot(s.normal, h)); let vh = max(0.0, dot(wo, h));
-    let alpha = s.roughness * s.roughness;
-    let D = ggx_D(nh, alpha); let Gv = ggx_G1(nv, alpha); let Gl = ggx_G1(nl, alpha);
-    let F = fresnel(vh, mix(vec3(dielectric_f0(s.ior)), s.color, s.metallic));
-    let specular = F * (D * Gv * Gl / max(1e-12, 4.0 * nv * nl));
-    let diffuse = (vec3(1.0) - F) * (1.0 - s.metallic) * s.color * INV_PI_F;
-    let p_spec = specular_probability(s, wo);
-    let spec_pdf = D * Gv / max(1e-12, 4.0 * nv);
-    return BsdfValue(diffuse + specular, mix(nl * INV_PI_F, spec_pdf, p_spec));
 }
 fn sample_visible_ggx(wo: vec3<f32>, n: vec3<f32>, alpha: f32, uv: vec2<f32>) -> vec3<f32> {
     let frame = basis(n); let t = frame.tangent; let b = frame.bitangent;
@@ -369,138 +440,6 @@ fn sample_visible_ggx(wo: vec3<f32>, n: vec3<f32>, alpha: f32, uv: vec2<f32>) ->
     let nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
     let h = safe_normalize(vec3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)), vec3(0.0, 0.0, 1.0));
     return reflect(-wo, t * h.x + b * h.y + n * h.z);
-}
-fn sample_bsdf(s: Surface, wo: vec3<f32>, rng: ptr<function, u32>) -> BsdfSample {
-    let choose = random_float(rng); let uv = random_pair(rng);
-    var direction: vec3<f32>;
-    if s.glass {
-        let reflected = sample_visible_ggx(wo, s.normal, s.roughness * s.roughness, uv);
-        let h = safe_normalize(wo + reflected, s.normal);
-        let eta = select(1.0 / s.ior, s.ior, s.front_face);
-        let F = dielectric_fresnel(dot(wo, h), eta);
-        direction = select(refract(-wo, h, 1.0 / eta), reflected, choose < F);
-        let bsdf = evaluate_glass(s, wo, direction);
-        return BsdfSample(direction, bsdf.value, bsdf.pdf);
-    }
-    if choose < specular_probability(s, wo) {
-        direction = sample_visible_ggx(wo, s.normal, s.roughness * s.roughness, uv);
-    } else { direction = cosine_sample(uv, s.normal); }
-    let bsdf = evaluate_bsdf(s, wo, direction);
-    return BsdfSample(direction, bsdf.value, bsdf.pdf);
-}
-fn environment(direction: vec3<f32>) -> vec3<f32> {
-    return max(u.world.xyz, vec3(0.0)) * max(u.world.w, 0.0);
-}
-fn environment_pdf(direction: vec3<f32>, normal: vec3<f32>) -> f32 {
-    return max(0.0, dot(normal, direction)) * INV_PI_F;
-}
-fn sample_environment(normal: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    let unused = random_float(rng);
-    return cosine_sample(random_pair(rng), normal);
-}
-fn triangle_area(tri: Triangle) -> f32 {
-    return 0.5 * length(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
-}
-fn area_light_pdf(light: Triangle, source_position: vec3<f32>, target_position: vec3<f32>, count: u32) -> f32 {
-    let displacement = target_position - source_position; let distance_squared = dot(displacement, displacement);
-    let area = triangle_area(light);
-    if area <= 1e-16 || distance_squared <= 1e-16 || count == 0u { return 0.0; }
-    let light_normal = safe_normalize(cross(light.v1.xyz - light.v0.xyz, light.v2.xyz - light.v0.xyz), vec3(0.0, 1.0, 0.0));
-    let cosine = abs(dot(light_normal, displacement * inverseSqrt(distance_squared)));
-    if cosine > 1e-8 { return distance_squared / (f32(count) * area * cosine); }
-    return 0.0;
-}
-fn direct_lighting(s: Surface, wo: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    var result = vec3(0.0);
-    if u.scene.z > 0u {
-        let light_index = lights[min(u.scene.z - 1u, u32(random_float(rng) * f32(u.scene.z)))];
-        if light_index < u.scene.x {
-            let light = triangles[light_index];
-            let uv = random_pair(rng); let r = sqrt(uv.x);
-            let light_position = light.v0.xyz * (1.0 - r) + light.v1.xyz * (r * (1.0 - uv.y)) + light.v2.xyz * (r * uv.y);
-            let delta = light_position - s.position; let distance_squared = dot(delta, delta);
-            if distance_squared > 1e-12 {
-                let wi = delta * inverseSqrt(distance_squared);
-                let light_pdf = area_light_pdf(light, s.position, light_position, u.scene.z);
-                let bsdf = evaluate_bsdf(s, wo, wi);
-                if light_pdf > 0.0 && bsdf.pdf > 0.0 {
-                    let origin = offset_origin(s.position, s.geometric_normal, wi);
-                    let shadow_delta = light_position - origin; let distance = length(shadow_delta);
-                    let shadow = Ray(origin, shadow_delta / distance);
-                    if trace(shadow, distance * (1.0 - 1e-5), true).triangle == NO_HIT {
-                        let light_hit = Hit(distance, vec2(r * (1.0 - uv.y), r * uv.y), light_index);
-                        let emission = evaluate_surface(shadow, light_hit).emission;
-                        result += emission * bsdf.value * abs(dot(s.normal, wi))
-                            * (power_heuristic(light_pdf, bsdf.pdf) / light_pdf);
-                    }
-                }
-            }
-        }
-    }
-    let wi = sample_environment(s.normal, rng);
-    let light_pdf = environment_pdf(wi, s.normal);
-    let bsdf = evaluate_bsdf(s, wo, wi);
-    if light_pdf > 0.0 && bsdf.pdf > 0.0 {
-        let shadow = Ray(offset_origin(s.position, s.geometric_normal, wi), wi);
-        if trace(shadow, FAR, true).triangle == NO_HIT {
-            result += environment(wi) * bsdf.value * abs(dot(s.normal, wi))
-                * (power_heuristic(light_pdf, bsdf.pdf) / light_pdf);
-        }
-    }
-    return result;
-}
-fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f32> {
-    var ray = initial_ray;
-    var radiance = vec3(0.0); var throughput = vec3(1.0);
-    var previous_position = vec3(0.0); var previous_normal = vec3(0.0); var previous_pdf = 0.0;
-    let max_bounces = clamp(u.scene.w, 1u, 32u);
-    for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
-        var hit = primary;
-        if bounce > 0u { hit = trace(ray, FAR, false); }
-        if hit.triangle == NO_HIT {
-            var weight = 1.0;
-            if bounce > 0u { weight = power_heuristic(previous_pdf, environment_pdf(ray.direction, previous_normal)); }
-            radiance += throughput * environment(ray.direction) * weight;
-            break;
-        }
-        let s = evaluate_surface(ray, hit);
-        if max_component(s.emission) > 0.0 {
-            var weight = 1.0;
-            if bounce > 0u {
-                let light_pdf = area_light_pdf(triangles[hit.triangle], previous_position, s.position, u.scene.z);
-                weight = power_heuristic(previous_pdf, light_pdf);
-            }
-            radiance += throughput * s.emission * weight;
-        }
-        let wo = -ray.direction;
-        radiance += throughput * direct_lighting(s, wo, rng);
-        let next = sample_bsdf(s, wo, rng);
-        if !(next.pdf > 1e-12) || max_component(next.value) <= 0.0 { break; }
-        throughput *= next.value * (abs(dot(s.normal, next.direction)) / next.pdf);
-        if !finite3(throughput) || max_component(throughput) <= 0.0 { break; }
-        previous_position = s.position; previous_normal = s.normal; previous_pdf = next.pdf;
-        ray = Ray(offset_origin(s.position, s.geometric_normal, next.direction), next.direction);
-        // Include the complementary terminal emission path to preserve MIS energy.
-        if bounce + 1u == max_bounces {
-            let terminal = trace(ray, FAR, false);
-            if terminal.triangle == NO_HIT {
-                radiance += throughput * environment(ray.direction)
-                    * power_heuristic(previous_pdf, environment_pdf(ray.direction, previous_normal));
-            } else {
-                let emitter = evaluate_surface(ray, terminal);
-                let light_pdf = area_light_pdf(triangles[terminal.triangle], previous_position, emitter.position, u.scene.z);
-                radiance += throughput * emitter.emission * power_heuristic(previous_pdf, light_pdf);
-            }
-            break;
-        }
-        if bounce >= 3u {
-            let survive = clamp(max_component(throughput), 0.05, 0.95);
-            if random_float(rng) >= survive { break; }
-            throughput /= survive;
-        }
-    }
-    if finite3(radiance) { return max(radiance, vec3(0.0)); }
-    return vec3(0.0);
 }
 fn camera_ray(pixel: vec2<f32>) -> Ray {
     let ndc = vec2(2.0 * pixel.x / f32(u.image.x) - 1.0, 1.0 - 2.0 * pixel.y / f32(u.image.y));
@@ -858,7 +797,7 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         var normal = vec4(0.0, 0.0, 0.0, 1.0);
         if primary.triangle != NO_HIT {
             let surface = evaluate_surface(ray, primary);
-            albedo = vec4(select(clamp(surface.color, vec3(0.0), vec3(1.0)), vec3(1.0), surface.glass), 1.0);
+            albedo = vec4(denoise_albedo(surface), 1.0);
             normal = vec4(surface.normal, 1.0);
         }
         if u.image.z != 0u {

@@ -21,6 +21,7 @@ use crate::{
     Backend, Instant, RenderMode, RenderSettings,
     bvh::Geometry,
     environment::EnvironmentKey,
+    lights::{EmissiveGeometry, EnvironmentLight, light_table},
     material::{
         MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_source,
     },
@@ -53,7 +54,7 @@ struct Film {
 struct GpuGeometry {
     triangles: wgpu::Buffer,
     nodes: wgpu::Buffer,
-    lights: wgpu::Buffer,
+    emissive: EmissiveGeometry,
     materials: wgpu::Buffer,
     texture_pixels: wgpu::Buffer,
     texture_levels: wgpu::Buffer,
@@ -72,6 +73,12 @@ pub(crate) struct Renderer {
     bindings: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     preview_resources: PreviewResources,
+    /// Directional albedo tables of the OpenPBR lobes, baked once.
+    bsdf_tables: wgpu::TextureView,
+    /// Stand-in for the Rendered environment when none is used.
+    no_environment: wgpu::TextureView,
+    /// Light table of the last frame and its key.
+    light_table: Option<(u64, wgpu::Buffer)>,
     geometry: Option<GpuGeometry>,
     geometry_hash: Option<u64>,
     checked_revision: Option<u64>,
@@ -118,7 +125,7 @@ impl Renderer {
                     adapter_info.backend, adapter_info.name
                 )
             })?;
-        let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources) =
+        let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources, module) =
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Meshmallow viewport and path tracer"),
@@ -137,6 +144,8 @@ impl Renderer {
                         buffer_layout(7, wgpu::BufferBindingType::Storage { read_only: true }),
                         buffer_layout(8, wgpu::BufferBindingType::Storage { read_only: true }),
                         buffer_layout(9, wgpu::BufferBindingType::Storage { read_only: false }),
+                        texture_layout(10, wgpu::TextureViewDimension::D2Array),
+                        texture_layout(11, wgpu::TextureViewDimension::D2),
                     ],
                 });
                 let preview_resources = PreviewResources::new(&device)?;
@@ -166,7 +175,12 @@ impl Renderer {
                     bindings,
                     uniforms,
                     preview_resources,
+                    module,
                 ))
+            })?;
+        let (bsdf_tables, no_environment) =
+            checked_gpu(&device, "Bake OpenPBR albedo tables", || {
+                Ok(bake_bsdf_tables(&device, &queue, &module))
             })?;
         Ok(Self {
             device,
@@ -180,6 +194,9 @@ impl Renderer {
             bindings,
             uniforms,
             preview_resources,
+            bsdf_tables,
+            no_environment,
+            light_table: None,
             geometry: None,
             geometry_hash: None,
             checked_revision: None,
@@ -313,6 +330,27 @@ impl Renderer {
         } else {
             None
         };
+        let render_environment = match (&settings.path_tracing.environment, settings.mode) {
+            (Some(environment), RenderMode::Rendered) => {
+                ensure!(
+                    environment.rotation.is_finite()
+                        && environment.strength.is_finite()
+                        && (0.0..=1000.0).contains(&environment.strength),
+                    "Render environment rotation must be finite and strength 0–1000"
+                );
+                let key =
+                    EnvironmentKey::new(environment.studio, environment.hdri_path.as_deref())?;
+                self.preview_resources
+                    .prepare(&key, &self.device, &self.queue)?;
+                Some(key)
+            }
+            _ => None,
+        };
+        ensure!(
+            settings.path_tracing.indirect_clamp.is_finite()
+                && settings.path_tracing.indirect_clamp >= 0.0,
+            "Indirect clamp must be finite and nonnegative"
+        );
 
         if self.checked_revision != Some(revision) {
             scene.validate().context("Cannot render invalid scene")?;
@@ -343,11 +381,7 @@ impl Renderer {
                             "Meshmallow triangles",
                         )?,
                         nodes: upload(&self.device, &geometry.nodes, "Meshmallow BVH")?,
-                        lights: upload(
-                            &self.device,
-                            &geometry.lights,
-                            "Meshmallow emissive triangles",
-                        )?,
+                        emissive: EmissiveGeometry::new(&geometry.triangles, &geometry.lights),
                         materials: upload(
                             &self.device,
                             &materials.openpbr,
@@ -390,6 +424,51 @@ impl Renderer {
             })?);
             self.accumulation_key = None;
         }
+        // The light table follows every scene edit (lights are not geometry)
+        // and the Rendered environment and clamp settings.
+        let light_key = {
+            let mut hasher = DefaultHasher::new();
+            revision.hash(&mut hasher);
+            self.geometry_hash.hash(&mut hasher);
+            render_environment.hash(&mut hasher);
+            if let Some(environment) = &settings.path_tracing.environment {
+                environment.rotation.to_bits().hash(&mut hasher);
+                environment.strength.to_bits().hash(&mut hasher);
+            }
+            settings
+                .path_tracing
+                .indirect_clamp
+                .to_bits()
+                .hash(&mut hasher);
+            hasher.finish()
+        };
+        if self.light_table.as_ref().map(|(key, _)| *key) != Some(light_key) {
+            let geometry = self.geometry.as_ref().context("Missing GPU geometry")?;
+            let environment = match (&render_environment, &settings.path_tracing.environment) {
+                (Some(key), Some(options)) => {
+                    let prepared = self
+                        .preview_resources
+                        .get(key)
+                        .context("Missing prepared render environment")?;
+                    Some(EnvironmentLight {
+                        map: &prepared.map,
+                        rotation: options.rotation,
+                        strength: options.strength,
+                    })
+                }
+                _ => None,
+            };
+            let table = light_table(
+                scene,
+                &geometry.emissive,
+                environment,
+                settings.path_tracing.indirect_clamp,
+            );
+            let buffer = checked_gpu(&self.device, "Upload light table", || {
+                upload(&self.device, &table, "Meshmallow light table")
+            })?;
+            self.light_table = Some((light_key, buffer));
+        }
         let geometry = self.geometry.as_ref().context("Missing GPU geometry")?;
         let mut uniforms = Uniforms::new(
             scene,
@@ -412,6 +491,9 @@ impl Renderer {
             revision.hash(&mut hasher);
         }
         environment_key.hash(&mut hasher);
+        if settings.mode == RenderMode::Rendered {
+            light_key.hash(&mut hasher);
+        }
         let key = hasher.finish();
         if self.accumulation_key != Some(key) {
             self.samples = 0;
@@ -435,6 +517,17 @@ impl Renderer {
         }
         uniforms.image[2] = self.samples;
         let film = self.film.as_ref().context("Missing GPU film")?;
+        let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
+        let environment_view = match &render_environment {
+            Some(key) => {
+                &self
+                    .preview_resources
+                    .get(key)
+                    .context("Missing prepared render environment")?
+                    .radiance
+            }
+            None => &self.no_environment,
+        };
         checked_gpu(&self.device, "Render viewport sample", || {
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -456,7 +549,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: geometry.lights.as_entire_binding(),
+                        resource: light_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
@@ -481,6 +574,14 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 9,
                         resource: film.guides.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(&self.bsdf_tables),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(environment_view),
                     },
                 ],
             });
@@ -886,4 +987,95 @@ pub(super) fn storage_texture_layout(
         },
         count: None,
     }
+}
+
+/// Bake the directional albedo tables of pathtrace.wgsl once per device:
+/// 32 x 32 texels in 18 layers, written by the `bake_bsdf_tables` kernel.
+/// Also returns a 1 x 1 black environment for frames without one.
+fn bake_bsdf_tables(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    module: &wgpu::ShaderModule,
+) -> (wgpu::TextureView, wgpu::TextureView) {
+    let texture = |label, width, height, layers, storage: bool| {
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING;
+        if storage {
+            usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let tables = texture("Meshmallow OpenPBR albedo tables", 32, 32, 18, true);
+    let view = tables.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let empty = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Meshmallow empty table bake bindings"),
+        entries: &[],
+    });
+    let output = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Meshmallow albedo table output"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba32Float,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+            },
+            count: None,
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Meshmallow albedo table bake layout"),
+        bind_group_layouts: &[Some(&empty), Some(&empty), Some(&empty), Some(&output)],
+        immediate_size: 0,
+    });
+    let bake = pipeline(device, module, &layout, "bake_bsdf_tables");
+    let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Meshmallow empty table bake group"),
+        layout: &empty,
+        entries: &[],
+    });
+    let output_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Meshmallow albedo table output"),
+        layout: &output,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Meshmallow albedo table bake"),
+    });
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Meshmallow albedo table bake"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&bake);
+        for group in 0..3 {
+            pass.set_bind_group(group, &empty_group, &[]);
+        }
+        pass.set_bind_group(3, &output_group, &[]);
+        pass.dispatch_workgroups(4, 4, 18);
+    }
+    queue.submit([encoder.finish()]);
+    let black = texture("Meshmallow absent environment", 1, 1, 1, false);
+    let black_view = black.create_view(&wgpu::TextureViewDescriptor::default());
+    (view, black_view)
 }

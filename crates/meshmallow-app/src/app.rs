@@ -432,6 +432,7 @@ impl Studio {
                 selected,
                 preview: PreviewSettings::default(),
                 denoise: Default::default(),
+                path_tracing: Default::default(),
             },
             samples: 0,
             denoised_generation: None,
