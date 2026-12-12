@@ -229,7 +229,9 @@ pub struct Material {
     pub geometry_opacity: f32,
     pub geometry_thin_walled: bool,
     /// Rotation in radians of the anisotropy tangent about the shading normal.
-    /// The unrotated tangent follows the texture mapping's U direction.
+    /// The unrotated tangent is up x normal, radial about the world up axis
+    /// in the spirit of Blender's default radial tangent, with a fixed
+    /// fallback on faces that point straight up or down.
     pub geometry_tangent_rotation: f32,
 
     pub shader: ShaderKind,

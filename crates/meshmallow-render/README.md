@@ -3,8 +3,8 @@
 Portable wgpu compute renderers, plus the legacy native Metal renderer, behind
 one `Renderer` API. wgpu is the default everywhere: Metal on macOS, DirectX 12
 on Windows, Vulkan on Linux and WebGPU in the browser. New rendering features
-are written in WGSL only (`shader.wgsl`, `preview.wgsl`); `shader.metal` is
-frozen. Native Metal stays selectable with `--renderer native-metal`.
+are written in WGSL only (`shader.wgsl`, `pathtrace.wgsl`, `preview.wgsl`,
+`ibl.wgsl`); `shader.metal` is frozen. Native Metal stays selectable with `--renderer native-metal`.
 Every backend implements all four modes, HDR lighting, and PNG export.
 
 ## Modes
@@ -13,8 +13,8 @@ Every backend implements all four modes, HDR lighting, and PNG export.
 | --- | --- |
 | Wireframe | Blender-style X-ray original polygon edges: bright opaque front edges with dimmed occluded edges, antialiased line widths; triangulation diagonals are excluded. |
 | Solid | Depth-correct neutral clay shading under camera-relative studio lights. |
-| Material Preview | Deterministic, single-frame metallic/roughness IBL with filtered HDR reflections, diffuse irradiance and optional contact shading. |
-| Rendered | Progressive scene world and mesh-emission path tracing; no editor grid or selection decorations in the film. |
+| Material Preview | Deterministic, single-frame image-based approximation of the OpenPBR material with filtered HDR reflections, diffuse irradiance and optional contact shading. |
+| Rendered | Progressive OpenPBR path tracing with analytic lights, emissive meshes and the world or an importance-sampled environment (wgpu); no editor grid or selection decorations in the film. |
 
 Wireframe uses transparent faces with X-ray edges; Material Preview
 has its own immediate shading pipeline; Rendered performs progressive path tracing.
@@ -44,10 +44,18 @@ glass and custom shaders keep the full material pipeline.
 Both Metal and wgpu skip UV/texture derivative preparation for untextured built-in
 materials. Custom shaders always receive their complete coordinate inputs.
 This follows [Metal's acceleration-structure model](https://developer.apple.com/documentation/metal/ray-tracing-with-acceleration-structures).
-Actual base color, metallic weight, roughness and visible emission
-drive a split-sum GGX environment response and diffuse irradiance. Cached GPU
-textures contain the diffuse convolution, nine directional specular roughness slices,
-and integrated BRDF lookup. Camera and material edits reuse these textures.
+The material drives a split-sum GGX environment response and diffuse
+irradiance. On wgpu the preview also approximates the OpenPBR layers: fuzz
+and coat scale the base by the energy they keep, the coat tints, darkens and
+roughens the base, anisotropy bends the reflection vector, thin film replaces
+F0 with the film reflectance at the view angle, the split sum gets
+multiple-scattering compensation, and glass applies its transmission color
+per interface or by Beer-Lambert absorption over `transmission_depth`. In a
+uniform white world a white base, coat, fuzz, anisotropic metal and thin film
+each stay within 0.07 percent of 1 (`preview_layers_keep_a_white_furnace_bounded`).
+Cached GPU textures contain the diffuse convolution, nine directional specular
+roughness slices, and integrated BRDF lookup. Camera and material edits reuse
+these textures.
 
 Three built-in procedural HDR rigs provide Studio, Courtyard and Sunset lighting.
 Custom Radiance `.hdr` panoramas are decoded as scene-linear float RGB and reduced
@@ -58,7 +66,8 @@ Four prepared environments can remain cached across lighting changes.
 Rotation and strength affect the selected environment. Background opacity and
 blur affect only camera misses. The optional Scene World uses the project's
 constant world radiance and ignores studio settings. Preview displays a surface's
-own emission, without scene-emitter lighting or indirect color bounces. Contact
+own emission, without scene lights, scene-emitter lighting or indirect color
+bounces. Contact
 shading is a bounded ambient-occlusion approximation. Environment reflections do
 not reflect nearby scene objects. Rendered remains available for full transport.
 
@@ -69,25 +78,93 @@ are ignored by studio-preview frame identity when Scene World is disabled.
 
 ## Transport and geometry
 
-The PBR surface model combines energy-partitioned Lambert diffuse and
-single-scattering isotropic GGX, with Schlick Fresnel and configurable dielectric IOR (1.5 by default).
-Glass adds a rough GGX dielectric BSDF with exact Fresnel, refraction, total
-internal reflection, matched sampling/PDFs and radiance IOR scaling.
-A shared evaluator applies embedded image maps and optional custom Metal/WGSL code
-in both Material Preview and Rendered. Preview follows glass interfaces through
-scene objects and uses environment reflections; Rendered samples full light paths.
-See the [material guide](../../docs/MATERIALS.md) for the shader contract, texture
-mapping, persistence and fallback behavior.
-GGX uses visible-normal sampling. Every scattering vertex samples finite area
-emitters and the environment, combining each with BSDF sampling via power-
-heuristic multiple importance sampling. Russian roulette starts after four
-scattering events. The finite bounce limit includes the final emission/escape
-evaluation so direct-light estimates retain their complementary MIS sample.
+Rendered on wgpu runs the OpenPBR path tracer in `pathtrace.wgsl`; the
+[material guide](../../docs/MATERIALS.md#openpbr-parameters) lists what each
+lobe does. A shared evaluator applies embedded image maps and optional custom
+Metal/WGSL code in both Material Preview and Rendered. See the material guide
+for the shader contract, texture mapping, persistence and fallback behavior.
 
-Emission is two-sided radiance. The world is a constant linear RGB radiance.
-In Rendered mode, a float32 accumulation buffer stores linear radiance, followed
-by exposure, a fitted ACES-style tone curve and sRGB encoding. No firefly clamp
-or fabricated fill light is applied to Rendered mode.
+Every scattering vertex picks one light, samples it (next event estimation)
+and combines it with BSDF sampling by the power heuristic. Lights are
+invisible to camera rays, so a lamp does not draw itself in the film. Russian
+roulette starts at the third bounce with survival equal to the throughput's
+largest component, at least 0.05. The finite bounce limit (at most 32)
+includes the final emission/escape evaluation, so direct-light estimates keep
+their complementary MIS sample. `PathTracingSettings::indirect_clamp`
+(default 10, as Cycles' Clamp Indirect) scales down any contribution that has
+taken at least one bounce so its largest channel is at most the limit; 0
+disables it. Direct light is never clamped.
+
+### Lights
+
+Units follow Blender and Cycles; the formulas were checked against Cycles'
+source and are measured by `rendered_lights_match_closed_form_irradiance`.
+
+| Light | Emission |
+| --- | --- |
+| Point, spot | A sphere of `radius` with radiance P / (4 pi^2 r^2); with radius 0, intensity P / (4 pi). Spots mask that by the cone with a smoothstep over `spot_blend` and no extra cosine falloff. |
+| Sun | Irradiance `energy` W/m^2 from a disk of angular diameter `sun_angle`, radiance E / (pi sin^2(angle / 2)). |
+| Area | A one-sided rectangle or disk (ellipse) of `width` x `height`, radiance P / (pi A). Rectangles use spherical rectangle sampling (Urena et al. 2013). |
+| Emissive mesh | Two-sided radiance `emission_luminance * emission_color`, triangles chosen by power and sampled by area. |
+| Environment | The constant world color, or an equirectangular map importance sampled by luminance times sin(theta) through a row CDF and per-row CDFs. |
+
+Light selection keeps two groups: local lights (points, spots, areas and
+emissive triangles) chosen in proportion to power, and distant lights (suns
+and the environment) in proportion to irradiance. Each group's share follows
+the irradiance it is estimated to deliver at the centre of the scene bounds,
+clamped to 10 to 90 percent. A spot is weighted like a point light of the same
+power. There is no light tree, so scenes with many lights of very different
+reach stay noisier than in Cycles.
+
+The light table is one `array<u32>` (binding 3) with floats stored as their
+bits, so no backend can canonicalize them. The albedo tables (binding 10, 32 x
+32 x 18 RGBA32F, baked once per device by `bake_bsdf_tables`) and the
+importance-sampled environment (binding 11) are textures, which keeps the
+renderer within WebGPU's eight storage buffers per stage.
+
+### Measured energy conservation and light units
+
+White furnace (`tests/furnace.rs`): a closed white sphere in a uniform world of
+radiance 1, 64 x 64 pixels, 256 samples, mean over the fully covered pixels.
+Roughness 0 is bounded to 0.025 by the renderer. Measured on an Apple M4 Pro:
+
+| Lobes | Mean | Error |
+| --- | --- | --- |
+| Lambert; EON roughness 1 | 0.9999; 1.0004 | 0.01; 0.04 % |
+| Dielectric over diffuse, roughness 0 / 0.3 / 1 | 1.0001 / 1.0000 / 0.9999 | at most 0.01 % |
+| Metal, roughness 0 / 0.3 / 1 | 0.9999 / 0.9982 / 0.9995 | at most 0.18 % |
+| Metal, anisotropy 0.8, roughness 0.5 | 1.0039 | 0.39 % |
+| Coat over dielectric; rough coat over metal | 1.0001; 0.9999 | 0.01 % |
+| Fuzz over diffuse; over dielectric | 1.0000; 0.9996 | at most 0.04 % |
+| Thin film over dielectric; over metal | 1.0001; 0.9984 | at most 0.17 % |
+| Glass, roughness 0 / 0.3 / 1 | 0.9994 / 0.9868 / 0.9970 | 1.32 % worst |
+| Glass with dispersion | 1.0012, 0.9977, 0.9995 (RGB) | 0.23 % |
+| Thin-walled glass, roughness 0.2 | 0.9970 | 0.30 % |
+| Glass with a scattering interior | 1.0005 | 0.05 % |
+| Subsurface random walk; thin-walled | 0.9993; 0.9994 | 0.07 % |
+| Everything at once | 0.9979 | 0.22 % |
+
+The test fails above 2 percent. Rough glass loses the most; the 32-bounce
+limit on long internal paths and the interpolated albedo tables are the
+likely causes, not yet separated by measurement. Before the furnace existed,
+rough glass measured 1.50 (refractions that landed above the surface were
+counted twice) and anisotropic metal 0.94 (the compensation used the
+geometric mean of the two alphas); both are fixed.
+
+Light units (`tests/radiometry.rs`): a Lambertian floor of albedo 0.8 under
+each light, against closed-form irradiance. Point (radius 0 and 0.1) and spot
+lights are within 0.01 percent, the sun 0.00 percent, the rectangle, disk and
+an emissive mesh matching the rectangle within 0.02 percent, and an HDRI sky
+of radiance 3 at strength 0.5 within 0.27 percent.
+
+Emission is two-sided radiance. In Rendered mode a float32 accumulation buffer
+stores linear radiance, followed by exposure, a fitted ACES-style tone curve and
+sRGB encoding. No fabricated fill light is applied.
+
+The legacy native Metal renderer keeps its earlier transport: Lambert diffuse
+and single-scattering isotropic GGX with Schlick Fresnel, the rough Glass BSDF,
+the constant world and emissive meshes. It ignores lights, the OpenPBR lobes
+and `PathTracingSettings`.
 
 A CPU-built binned-SAH BVH indexes transformed triangles; GPU traversal visits
 nearer nodes first. A 48-level build cap fits the 64-entry traversal stack, with
@@ -137,6 +214,20 @@ float32 texture-filtering requirements on adapters. Preview lighting preparation
 uses GPU compute and a bounded four-environment cache.
 
 ## Native Metal and wgpu Metal frame times
+
+After the OpenPBR path tracer landed, the same test on the same machine and
+profile measured wgpu Metal at 22.6 ms Solid, 25.2 ms Material Preview, 25.2
+ms per Rendered sample and 20.1 ms for the empty scene at 2020 x 1390, against
+11.4 / 11.6 / 17.2 / 11.0 ms for native Metal with hardware RT. Against the
+table below, the Rendered sample costs 2.2 ms more while doing far more work
+(lights, the layered BSDF, table lookups). Solid and the empty scene also rose
+by 1.8 and 1.3 ms although their kernels were not deliberately changed; the
+larger shared `Surface` struct is a suspect, not profiled. The
+`material-gallery` binary measured 35.4 ms per sample for its 15-sphere scene
+and 11.9 ms for the light study at 1280 x 720, and Material Preview at 29.2
+and 15.9 ms per frame.
+
+The table below is the earlier measurement, before the OpenPBR path tracer:
 
 Measured on an Apple M4 Pro with the ignored `native_and_wgpu_frame_time_breakdown`
 test (dev profile, which builds this crate and its dependencies at opt-level 2).
@@ -218,6 +309,9 @@ cargo run --release -p meshmallow-render --bin navigation-bench -- artifacts/nav
 cargo run --release -p meshmallow-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.mallow 2560 1600
 cargo test --locked --release -p meshmallow-render --lib accelerated_selection_navigation_benchmark -- --ignored --nocapture --test-threads=1
 cargo test --locked --release -p meshmallow-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo test -p meshmallow-render --test furnace -- --nocapture
+cargo test -p meshmallow-render --test radiometry -- --nocapture
+cargo run --release -p meshmallow-render --bin material-gallery -- artifacts/gallery 512
 ```
 
 The tests execute the selected backend’s real GPU kernels and cover film reset/resume, mode behavior,
@@ -245,12 +339,14 @@ SPIR-V, MSL and HLSL without a GPU. See [platform validation](../../docs/PLATFOR
 
 ## Deliberate scope
 
-This is a foundational path tracer, not Cycles feature parity. Volumes,
-nested dielectric media, subsurface scattering, anisotropy, displacement, alpha
-cutouts, adaptive sampling, motion blur and animation are not yet
-implemented. Very smooth roughness values are bounded at 0.025 to avoid a delta
-BSDF singularity. GGX uses single scattering, so rough metals lose the energy
-that a multiple-scattering model would recover. Mesh lights are sampled uniformly
-by triangle, which is unbiased but can be noisy for uneven emitter tessellation.
-Rendered uses a software BVH in GPU compute; native preview acceleration does not change
-its estimator or sample sequence.
+This is not yet Cycles feature parity. Not implemented: a light tree or
+many-light sampling, path guiding, nested dielectric media, heterogeneous or
+standalone volumes, displacement, alpha cutouts, adaptive sampling, motion
+blur and animation. Fuzz uses a Charlie sheen lobe rather than the LTC sheen
+of the OpenPBR reference. Dispersion collapses a path to one wavelength, so
+dispersive glass converges more slowly than clear glass. Very smooth
+roughness values are bounded at 0.025 to avoid a delta BSDF singularity.
+Rendered uses a software BVH in GPU compute; native preview acceleration does
+not change its estimator or sample sequence. The application passes the
+default `PathTracingSettings`, so it renders with the constant world until it
+exposes an environment choice for Rendered.
