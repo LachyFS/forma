@@ -228,10 +228,13 @@ impl Default for PackOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectionAxis {
+    /// The object's X axis.
     X,
-    /// Up in Meshmallow's +Y-up coordinates.
+    /// The object's Y axis: up in Meshmallow's +Y-up coordinates (Blender's
+    /// Z-up projections correspond to this).
     #[default]
     Y,
+    /// The object's Z axis.
     Z,
 }
 

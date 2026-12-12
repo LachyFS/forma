@@ -918,30 +918,48 @@ fn unwrap_of_a_10k_triangle_sphere_is_fast() {
 #[test]
 #[ignore]
 fn bench_unwrap_10k_triangle_sphere() {
-    for method in [UnwrapMethod::AngleBased, UnwrapMethod::Conformal] {
-        let mut best = f32::MAX;
-        for _ in 0..5 {
-            let mut mesh = sphere(72, 70);
-            mesh.set_seams(meridian(72, 70), true).unwrap();
-            let start = std::time::Instant::now();
-            let report = mesh
-                .unwrap(
-                    &all(),
-                    &UnwrapOptions {
-                        method,
-                        ..UnwrapOptions::default()
-                    },
-                )
-                .unwrap();
-            best = best.min(start.elapsed().as_secs_f32());
-            assert_eq!(report.flipped(), 0);
+    for (segments, rings, label) in [(72, 70, "10k"), (144, 140, "40k")] {
+        for seams in [true, false] {
+            for method in [UnwrapMethod::AngleBased, UnwrapMethod::Conformal] {
+                let mut best = f32::MAX;
+                let mut iterations = 0;
+                for _ in 0..3 {
+                    let mut mesh = sphere(segments, rings);
+                    if seams {
+                        mesh.set_seams(meridian(segments, rings), true).unwrap();
+                    }
+                    let start = std::time::Instant::now();
+                    let report = mesh
+                        .unwrap(
+                            &all(),
+                            &UnwrapOptions {
+                                method,
+                                ..UnwrapOptions::default()
+                            },
+                        )
+                        .unwrap();
+                    best = best.min(start.elapsed().as_secs_f32());
+                    iterations = report.charts[0].iterations;
+                    assert_eq!(report.flipped(), 0);
+                }
+                eprintln!(
+                    "{method:?}, {label}-triangle sphere, seam {seams}: {:.1} ms ({iterations} iterations)",
+                    best * 1e3
+                );
+                if label == "10k" {
+                    assert!(best < 1.0);
+                }
+            }
         }
-        eprintln!(
-            "{method:?}: 10k-triangle sphere unwrap {:.1} ms",
-            best * 1e3
-        );
-        assert!(best < 1.0);
     }
+    let mut mesh = sphere(72, 70);
+    let start = std::time::Instant::now();
+    mesh.smart_uv_project(&all(), &SmartProjectOptions::default())
+        .unwrap();
+    eprintln!(
+        "Smart UV Project, 10k-triangle sphere: {:.1} ms",
+        start.elapsed().as_secs_f32() * 1e3
+    );
 }
 
 // ---------------------------------------------------------------- islands and seams
@@ -1075,8 +1093,8 @@ fn packing_keeps_islands_inside_the_unit_square_with_margin() {
             assert_unflipped(&mesh, 0..23);
             // One common scale factor: relative areas are kept.
             let scale = uv_area(&mesh.active_uv_map().unwrap().uvs[0]) / areas[0];
-            for f in 0..23 {
-                let ratio = uv_area(&mesh.active_uv_map().unwrap().uvs[f]) / areas[f];
+            for (f, area) in areas.iter().enumerate() {
+                let ratio = uv_area(&mesh.active_uv_map().unwrap().uvs[f]) / area;
                 assert!(
                     (ratio / scale - 1.0).abs() < 1e-3,
                     "rotate {rotate}: {ratio} vs {scale}"
@@ -1141,9 +1159,9 @@ fn pack_without_scaling_keeps_island_size() {
         },
     )
     .unwrap();
-    for f in 0..23 {
+    for (f, before) in areas.iter().enumerate() {
         let area = uv_area(&mesh.active_uv_map().unwrap().uvs[f]);
-        assert!((area - areas[f]).abs() < 1e-4 * areas[f].max(1.0));
+        assert!((area - before).abs() < 1e-4 * before.max(1.0));
     }
     // No overlaps, and the strip is one unit wide.
     let islands = mesh.uv_islands(&all(), 0);

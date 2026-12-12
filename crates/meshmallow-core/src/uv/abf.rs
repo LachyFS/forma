@@ -250,10 +250,9 @@ pub(crate) fn solve(
                     spread[corner] = entry.dot(x);
                 }
                 out.iter_mut().for_each(|o| *o = 0.0);
-                for t in 0..triangles.len() {
+                for (t, &scale) in a_inv.iter().enumerate() {
                     let corners = [3 * t, 3 * t + 1, 3 * t + 2];
-                    let mean =
-                        corners.iter().map(|&c| inverse[c] * spread[c]).sum::<f64>() * a_inv[t];
+                    let mean = corners.iter().map(|&c| inverse[c] * spread[c]).sum::<f64>() * scale;
                     for &c in &corners {
                         let value = inverse[c] * (spread[c] - mean);
                         entries[c].scatter(value, out);
