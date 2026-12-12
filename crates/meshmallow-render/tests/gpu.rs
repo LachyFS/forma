@@ -471,3 +471,49 @@ fn occluded_selection_preserves_holes_and_respects_object_visibility() {
         assert!(renderer.read_denoise_input().unwrap().selection.is_empty());
     }
 }
+
+/// Adaptive sampling stops a film once its noise is under the threshold: a
+/// looser threshold stops sooner, and a restarted film starts unconverged.
+#[test]
+fn adaptive_sampling_converges_sooner_at_looser_thresholds() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut scene = Scene::default();
+    scene.objects.clear();
+    scene.add(Primitive::Sphere);
+    scene.world.color = Vec3::ONE;
+    scene.world.strength = 1.0;
+    let mut stops = Vec::new();
+    for (revision, threshold) in [(1, 0.08), (2, 0.02)] {
+        let mut settings = RenderSettings {
+            width: 32,
+            height: 32,
+            mode: RenderMode::Rendered,
+            max_samples: 4096,
+            max_bounces: 4,
+            show_grid: false,
+            ..Default::default()
+        };
+        settings.path_tracing.noise_threshold = threshold;
+        let samples = loop {
+            let frame = renderer.render(&scene, &settings, revision).unwrap();
+            if frame.converged || frame.samples >= settings.max_samples {
+                break frame.samples;
+            }
+        };
+        assert!(samples < 4096, "threshold {threshold} never converged");
+        stops.push(samples);
+    }
+    assert!(stops[0] < stops[1], "{stops:?}");
+    // Without a threshold the film never reports convergence.
+    let settings = RenderSettings {
+        width: 32,
+        height: 32,
+        mode: RenderMode::Rendered,
+        max_samples: 64,
+        show_grid: false,
+        ..Default::default()
+    };
+    for _ in 0..64 {
+        assert!(!renderer.render(&scene, &settings, 3).unwrap().converged);
+    }
+}

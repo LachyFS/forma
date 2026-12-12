@@ -181,6 +181,14 @@ WGSL `view_display` and the CPU `view_transform.rs` used for denoised frames and
 exports agree within one level (`cpu_and_gpu_view_transforms_agree`). Native
 Metal always displays the ACES fit.
 
+Adaptive sampling (`PathTracingSettings::noise_threshold`, 0 off) reads the
+linear film back at each power-of-two sample count from 8 and, from 16 on,
+compares it with the film at half the count using Cycles' per-pixel error:
+the difference over the square root of the pixel's brightness. When the 99th
+percentile is under the threshold, `Frame::converged` turns on and stays on
+until the film restarts; callers stop requesting samples. Pixels are not
+stopped individually.
+
 The legacy native Metal renderer keeps its earlier transport: Lambert diffuse
 and single-scattering isotropic GGX with Schlick Fresnel, the rough Glass BSDF,
 the constant world and emissive meshes. It ignores lights, the OpenPBR lobes

@@ -153,6 +153,9 @@ pub struct Frame {
     pub shader_error: Option<String>,
     pub denoised: bool,
     pub denoise_device: Option<String>,
+    /// Adaptive sampling found the film's noise below
+    /// `PathTracingSettings::noise_threshold`: more samples are not needed.
+    pub converged: bool,
 }
 
 impl Frame {
@@ -176,6 +179,7 @@ impl Frame {
             shader_error: input.shader_error.clone(),
             denoised: true,
             denoise_device: Some(device),
+            converged: false,
         }
     }
 
@@ -241,6 +245,38 @@ pub struct Renderer {
     exposure: f32,
     selection_rgb: u32,
     view_transform: crate::ViewTransform,
+    adaptive: Option<Checkpoint>,
+}
+
+/// Adaptive sampling's last look at the film: its linear pixels at a
+/// power-of-two sample count, and whether the noise had converged there.
+struct Checkpoint {
+    samples: u32,
+    film: Vec<[f32; 4]>,
+    converged: bool,
+}
+
+/// Films are compared from this sample count on, against the film at half it.
+const ADAPTIVE_MIN_SAMPLES: u32 = 16;
+
+/// Cycles' per-pixel error estimate (Dammertz et al.): the difference between
+/// the film and the film at half the samples, relative to the square root of
+/// its brightness. Returns the 99th percentile, so rare fireflies do not keep
+/// an otherwise converged image sampling.
+fn film_noise(film: &[[f32; 4]], half: &[[f32; 4]]) -> f32 {
+    let mut errors: Vec<f32> = film
+        .iter()
+        .zip(half)
+        .map(|(i, a)| {
+            let difference = (i[0] - a[0]).abs() + (i[1] - a[1]).abs() + (i[2] - a[2]).abs();
+            difference / (1e-4 + (i[0] + i[1] + i[2]).max(0.0).sqrt())
+        })
+        .collect();
+    if errors.is_empty() {
+        return 0.0;
+    }
+    let index = (errors.len() - 1) * 99 / 100;
+    *errors.select_nth_unstable_by(index, f32::total_cmp).1
 }
 
 impl Renderer {
@@ -282,6 +318,7 @@ impl Renderer {
             exposure: 0.0,
             selection_rgb: 0,
             view_transform: crate::ViewTransform::Aces,
+            adaptive: None,
         })
     }
 
@@ -339,20 +376,59 @@ impl Renderer {
                 (frame.samples, frame.elapsed_ms, frame.shader_error.clone())
             }
         };
-        let frame = Frame {
+        let mut frame = Frame {
             storage,
             samples,
             elapsed_ms,
             shader_error,
             denoised: false,
             denoise_device: None,
+            converged: false,
         };
+        frame.converged = self.adaptive_sampling(settings, samples).await?;
         self.last_frame = Some(frame.clone());
         self.last_mode = settings.mode;
         self.exposure = settings.exposure;
         self.selection_rgb = settings.selection_rgb;
         self.view_transform = settings.view_transform;
         Ok(frame)
+    }
+
+    /// Adaptive sampling: at each power-of-two sample count the film is read
+    /// back and compared with the film at half the count. Once the noise
+    /// estimate is under the threshold the film stays converged until its
+    /// accumulation restarts. The caller stops requesting samples.
+    async fn adaptive_sampling(&mut self, settings: &RenderSettings, samples: u32) -> Result<bool> {
+        let threshold = settings.path_tracing.noise_threshold;
+        if settings.mode != RenderMode::Rendered || !(threshold > 0.0) {
+            self.adaptive = None;
+            return Ok(false);
+        }
+        // A restarted film has fewer samples than the last checkpoint.
+        if self.adaptive.as_ref().is_some_and(|c| samples < c.samples) {
+            self.adaptive = None;
+        }
+        if let Some(checkpoint) = &self.adaptive
+            && (checkpoint.converged || samples == checkpoint.samples)
+        {
+            return Ok(checkpoint.converged);
+        }
+        if !samples.is_power_of_two() || samples < ADAPTIVE_MIN_SAMPLES / 2 {
+            return Ok(false);
+        }
+        let film = self.read_linear_pixels_async().await?;
+        let converged = match &self.adaptive {
+            Some(half) if half.samples * 2 == samples && half.film.len() == film.len() => {
+                film_noise(&film, &half.film) <= threshold
+            }
+            _ => false,
+        };
+        self.adaptive = Some(Checkpoint {
+            samples,
+            film,
+            converged,
+        });
+        Ok(converged)
     }
 
     pub fn export_png(&mut self, path: &Path) -> Result<()> {
@@ -460,6 +536,22 @@ pub fn validate_custom_shaders(scene: &Scene) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn film_noise_is_relative_and_ignores_rare_fireflies() {
+        let film = vec![[1.0, 1.0, 1.0, 1.0]; 1000];
+        assert_eq!(film_noise(&film, &film), 0.0);
+        // 3 percent off in every channel of a white film reads 0.052.
+        let half = vec![[0.97, 0.97, 0.97, 1.0]; 1000];
+        let noise = film_noise(&film, &half);
+        assert!((noise - 0.09 / 3f32.sqrt()).abs() < 1e-3, "{noise}");
+        // Five fireflies in a thousand pixels do not hold the film back.
+        let mut sparks = film.clone();
+        for pixel in sparks.iter_mut().take(5) {
+            *pixel = [50.0, 50.0, 50.0, 1.0];
+        }
+        assert_eq!(film_noise(&sparks, &film), 0.0);
+    }
 
     #[test]
     fn backend_names_round_trip_and_reject_typos() {
