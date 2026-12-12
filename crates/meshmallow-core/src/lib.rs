@@ -18,6 +18,7 @@ mod sketch;
 mod stl;
 mod surface_query;
 mod topology;
+mod uv;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
@@ -36,6 +37,10 @@ pub use sketch::{
 };
 pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
+pub use uv::{
+    ChartReport, ChartSolver, CubeProjectOptions, PackOptions, ProjectionAxis, SmartProjectOptions,
+    UnwrapMethod, UnwrapOptions, UnwrapReport, WrapProjectOptions,
+};
 pub use weld::WeldMap;
 
 pub use camera::{Camera, Ray};
