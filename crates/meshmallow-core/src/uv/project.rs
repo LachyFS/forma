@@ -344,13 +344,12 @@ impl Mesh {
                 work.uvs[face] = uvs.into_iter().map(|p| (p - low).as_vec2()).collect();
             }
         }
-        if options.correct_aspect && options.aspect_ratio != 1.0 {
-            for &face in &targets {
-                for uv in &mut work.uvs[face] {
-                    uv.x /= options.aspect_ratio;
-                }
-            }
-        }
+        // Islands keep their shape in texels; U is divided by the aspect.
+        let aspect = if options.correct_aspect {
+            f64::from(options.aspect_ratio)
+        } else {
+            1.0
+        };
         pack_islands(
             &mut work.uvs,
             &islands,
@@ -359,6 +358,7 @@ impl Mesh {
                 rotate: true,
                 scale: true,
             },
+            aspect,
         )?;
         if options.scale_to_bounds {
             stretch_to_unit(&mut work.uvs, &targets);

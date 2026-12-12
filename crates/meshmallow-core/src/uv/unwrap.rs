@@ -121,13 +121,12 @@ impl Mesh {
             }
             report.charts.push(chart_report);
         }
-        if options.correct_aspect && options.aspect_ratio != 1.0 {
-            for &face in &targets {
-                for uv in &mut work.uvs[face] {
-                    uv.x /= options.aspect_ratio;
-                }
-            }
-        }
+        // Charts keep their shape in texels; U is divided by the aspect.
+        let aspect = if options.correct_aspect {
+            f64::from(options.aspect_ratio)
+        } else {
+            1.0
+        };
         if options.pack {
             pack_islands(
                 &mut work.uvs,
@@ -137,12 +136,14 @@ impl Mesh {
                     rotate: true,
                     scale: true,
                 },
+                aspect,
             )?;
         } else {
             // Keep relative texel density; the largest chart fits the square.
             let extent = align_islands(&mut work.uvs, &charts);
-            if extent > 0.0 {
-                let scale = (1.0 / extent) as f32;
+            let side = (extent.x / aspect).max(extent.y);
+            if side > 0.0 {
+                let scale = DVec2::new(1.0 / (side * aspect), 1.0 / side).as_vec2();
                 for &face in &targets {
                     for uv in &mut work.uvs[face] {
                         *uv *= scale;
@@ -337,4 +338,92 @@ fn unwrap_chart(
         area_distortion_max: quality.area_max as f32,
     };
     Ok((chart, uv, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Primitive;
+
+    /// The single chart of `mesh` (all faces), cut into a disc.
+    fn disc_chart(mesh: &Mesh) -> (Chart, Vec<[u32; 3]>, Vec<[f64; 3]>) {
+        let topology = MeshTopology::new(mesh);
+        let mask = vec![true; mesh.faces.len()];
+        let partners = glue_partners(&topology, &mask, &edge_seams(mesh, &topology));
+        let slot: Vec<u32> = (0..mesh.faces.len() as u32).collect();
+        let faces: Vec<usize> = (0..mesh.faces.len()).collect();
+        let mut cut = vec![false; topology.edge_count()];
+        let mut chart =
+            Chart::build(mesh, &topology, faces.clone(), &slot, &partners, &cut).unwrap();
+        if !chart.is_disc() {
+            for edge in chart.cut_edges() {
+                cut[edge as usize] = true;
+            }
+            chart = Chart::build(mesh, &topology, faces, &slot, &partners, &cut).unwrap();
+        }
+        assert!(chart.is_disc());
+        let (triangles, _) = chart.triangulate(mesh);
+        let angles = triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| chart.positions[v as usize]);
+                clamp_angles(triangle_angles(a, b, c))
+            })
+            .collect();
+        (chart, triangles, angles)
+    }
+
+    #[test]
+    fn convex_fallback_never_folds_a_curved_disc() {
+        for primitive in [Primitive::Sphere, Primitive::Torus, Primitive::Cube] {
+            let mesh = Mesh::primitive(primitive);
+            let (chart, triangles, angles) = disc_chart(&mesh);
+            assert_eq!(chart.loops.len(), 1);
+            let (uv, stats) =
+                convex_layout(&triangles, &angles, &chart.positions, &chart.loops[0]).unwrap();
+            assert!(stats.converged, "{primitive:?}");
+            assert_eq!(count_flips(&triangles, &uv), 0, "{primitive:?}");
+            for t in &triangles {
+                let [a, b, c] = t.map(|v| uv[v as usize]);
+                assert!((b - a).perp_dot(c - a) > 0.0, "{primitive:?}: degenerate");
+            }
+        }
+    }
+
+    #[test]
+    fn abf_satisfies_its_constraints() {
+        for primitive in [Primitive::Sphere, Primitive::Torus] {
+            let mesh = Mesh::primitive(primitive);
+            let (chart, triangles, angles) = disc_chart(&mesh);
+            let mut interior = vec![true; chart.positions.len()];
+            for boundary in &chart.loops {
+                for &v in boundary {
+                    interior[v as usize] = false;
+                }
+            }
+            let solution = abf::solve(&triangles, &angles, &interior, 20).unwrap();
+            assert!(solution.iterations > 0 && solution.iterations <= 20);
+            let mut sums = vec![0.0; interior.len()];
+            for (t, a) in triangles.iter().zip(&solution.angles) {
+                assert!((a.iter().sum::<f64>() - std::f64::consts::PI).abs() < 1e-7);
+                for k in 0..3 {
+                    sums[t[k] as usize] += a[k];
+                }
+            }
+            for (v, sum) in sums.iter().enumerate() {
+                if interior[v] {
+                    assert!((sum - std::f64::consts::TAU).abs() < 1e-7, "{primitive:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn planar_charts_need_no_abf_iterations() {
+        let mesh = Mesh::primitive(Primitive::Plane);
+        let (chart, triangles, angles) = disc_chart(&mesh);
+        let interior = vec![false; chart.positions.len()];
+        let solution = abf::solve(&triangles, &angles, &interior, 20).unwrap();
+        assert_eq!(solution.iterations, 0);
+    }
 }

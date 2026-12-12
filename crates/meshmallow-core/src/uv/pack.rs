@@ -173,9 +173,10 @@ fn shelves(sizes: &[DVec2], order: &[usize], width: f64) -> (Vec<Placement>, DVe
     (placements, used)
 }
 
-/// Pack rectangles as squarely as possible: returns placements and the
-/// side of the square that holds them.
-fn pack_square(sizes: &[DVec2], fixed_width: Option<f64>) -> (Vec<Placement>, f64) {
+/// Pack rectangles into a strip of `fixed_width`, or (without one) as
+/// squarely as possible in a texture `aspect` times wider than tall.
+/// Returns placements and the texture height that holds them.
+fn pack_square(sizes: &[DVec2], fixed_width: Option<f64>, aspect: f64) -> (Vec<Placement>, f64) {
     let mut order: Vec<usize> = (0..sizes.len()).collect();
     order.sort_by(|&a, &b| {
         sizes[b]
@@ -203,13 +204,13 @@ fn pack_square(sizes: &[DVec2], fixed_width: Option<f64>) -> (Vec<Placement>, f6
         vec![0.85, 0.95, 1.0, 1.05, 1.15, 1.3, 1.5, 2.0]
     };
     let mut best: Option<(Vec<Placement>, f64)> = None;
-    for factor in candidates
+    for width in candidates
         .into_iter()
-        .map(|f| (area.sqrt() * f).max(widest))
+        .map(|f| ((area * aspect).sqrt() * f).max(widest))
         .chain([widest])
     {
-        let (placements, used) = pack(factor);
-        let side = used.max_element();
+        let (placements, used) = pack(width);
+        let side = (used.x / aspect).max(used.y);
         if best.as_ref().is_none_or(|(_, b)| side < *b) {
             best = Some((placements, side));
         }
@@ -254,12 +255,13 @@ fn island_points(uvs: &[Vec<Vec2>], island: &[usize]) -> Vec<DVec2> {
 }
 
 /// Rotate each island to its minimum-area bounding rectangle (landscape)
-/// with its lower left corner at the origin. Returns the largest side.
-pub(crate) fn align_islands(uvs: &mut [Vec<Vec2>], islands: &[Vec<usize>]) -> f64 {
-    let mut largest = 0.0f64;
+/// with its lower left corner at the origin. Returns the largest width and
+/// the largest height.
+pub(crate) fn align_islands(uvs: &mut [Vec<Vec2>], islands: &[Vec<usize>]) -> DVec2 {
+    let mut largest = DVec2::ZERO;
     for island in islands {
         let (angle, low, high) = island_frame(&island_points(uvs, island), true);
-        largest = largest.max((high - low).max_element());
+        largest = largest.max(high - low);
         let rotation = DVec2::from_angle(angle);
         for &face in island {
             for uv in &mut uvs[face] {
@@ -271,12 +273,19 @@ pub(crate) fn align_islands(uvs: &mut [Vec<Vec2>], islands: &[Vec<usize>]) -> f6
 }
 
 /// Pack `islands` (lists of faces whose corners in `uvs` move together).
+/// `aspect` is the texture's width over height: islands keep their shape in
+/// texels and U is divided by it at the end (1 for square textures).
 pub(crate) fn pack_islands(
     uvs: &mut [Vec<Vec2>],
     islands: &[Vec<usize>],
     options: &PackOptions,
+    aspect: f64,
 ) -> Result<()> {
     check_margin(options.margin)?;
+    ensure!(
+        aspect.is_finite() && aspect > 0.0,
+        "Aspect ratio must be positive"
+    );
     if islands.is_empty() {
         return Ok(());
     }
@@ -295,33 +304,37 @@ pub(crate) fn pack_islands(
         *size = size.max(DVec2::splat(floor));
     }
     let margin = f64::from(options.margin);
+    // The margin must also hold along U, which is divided by the aspect.
+    let stretch = aspect.max(1.0);
     let (placements, padding, scale) = if options.scale {
         let mut padding = 0.0;
         let mut solved = None;
         for _ in 0..40 {
             let padded: Vec<DVec2> = sizes.iter().map(|s| *s + padding).collect();
-            let (placements, side) = pack_square(&padded, None);
-            if padding >= margin * side * (1.0 - 1.0e-9) {
+            let (placements, side) = pack_square(&padded, None, aspect);
+            if padding >= margin * side * stretch * (1.0 - 1.0e-9) {
                 solved = Some((placements, padding, 1.0 / side.max(1.0e-30)));
                 break;
             }
-            padding = margin * side * 1.0001;
+            padding = margin * side * stretch * 1.0001;
         }
         solved.ok_or_else(|| {
             anyhow::anyhow!("Island margin is too large to pack this many islands")
         })?
     } else {
-        let padded: Vec<DVec2> = sizes.iter().map(|s| *s + margin).collect();
-        let (placements, _) = pack_square(&padded, Some(1.0));
-        (placements, margin, 1.0)
+        let padding = margin * stretch;
+        let padded: Vec<DVec2> = sizes.iter().map(|s| *s + padding).collect();
+        let (placements, _) = pack_square(&padded, Some(aspect), aspect);
+        (placements, padding, 1.0)
     };
+    let squeeze = DVec2::new(scale / aspect, scale);
     for (index, island) in islands.iter().enumerate() {
         let (angle, low) = frames[index];
         let rotation = DVec2::from_angle(angle);
         let offset = placements[index] + DVec2::splat(padding * 0.5) - low;
         for &face in island {
             for uv in &mut uvs[face] {
-                let q = (rotation.rotate(uv.as_dvec2()) + offset) * scale;
+                let q = (rotation.rotate(uv.as_dvec2()) + offset) * squeeze;
                 *uv = q.as_vec2();
             }
         }
@@ -371,7 +384,7 @@ impl Mesh {
         let mut work = UvWork::new(self);
         let topology = MeshTopology::new(self);
         let islands = islands_of(&topology, &mask, &work.uvs);
-        pack_islands(&mut work.uvs, &islands, options)?;
+        pack_islands(&mut work.uvs, &islands, options, 1.0)?;
         work.commit(self)
     }
 
