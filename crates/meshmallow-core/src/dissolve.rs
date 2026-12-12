@@ -446,13 +446,14 @@ fn endpoints(topology: &MeshTopology, edges: &[usize]) -> Vec<u32> {
     set.into_iter().collect()
 }
 
+/// A region of selected faces and the edges inside it, in breadth-first
+/// order.
+type Region = (Vec<usize>, Vec<usize>);
+
 /// Connected regions (two or more faces) of `faces` through manifold edges
 /// whose two faces are both selected, with the edges inside each region in
 /// breadth-first order. Also returns all those edges in the same order.
-fn face_regions(
-    topology: &MeshTopology,
-    faces: &BTreeSet<usize>,
-) -> (Vec<(Vec<usize>, Vec<usize>)>, Vec<usize>) {
+fn face_regions(topology: &MeshTopology, faces: &BTreeSet<usize>) -> (Vec<Region>, Vec<usize>) {
     let mut seen = BTreeSet::new();
     let mut used_edges = BTreeSet::new();
     let mut regions = Vec::new();
@@ -882,9 +883,9 @@ fn execute(
     let mut roots = vec![0; face_total];
     let mut emitted = vec![usize::MAX; face_total];
     let mut faces: Vec<OutFace> = Vec::new();
-    for face in 0..face_total {
+    for (face, slot) in roots.iter_mut().enumerate() {
         let root = joiner.find(face);
-        roots[face] = root;
+        *slot = root;
         if emitted[root] != usize::MAX {
             continue;
         }

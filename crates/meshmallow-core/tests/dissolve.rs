@@ -737,10 +737,7 @@ fn limited_dissolve_leaves_curved_surfaces_below_the_limit_alone() {
     assert_closed_manifold(&mesh);
     assert!(report.faces_removed > 0);
     // The equator band (11.25 degrees apart) is untouched.
-    assert_eq!(
-        mesh.faces.iter().filter(|f| f.len() == 4).count() >= 32 * 8,
-        true
-    );
+    assert!(mesh.faces.iter().filter(|f| f.len() == 4).count() >= 32 * 8);
 
     // A wide limit merges patches but keeps the sphere closed and valid.
     let mut mesh = original.clone();

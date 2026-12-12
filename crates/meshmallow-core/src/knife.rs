@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
 
 /// Most polyline points [`Mesh::knife_cut`] accepts.
 const MAX_KNIFE_POINTS: usize = 10_000;
@@ -36,6 +37,18 @@ const SNAP: f64 = 1.0e-5;
 const MERGE: f64 = 1.0e-6;
 /// Largest outline, holes bridged in, that a bisect cap is triangulated from.
 const MAX_CAP_TRIANGULATION: usize = 4096;
+
+/// A bisect cap face: its vertex loop, the source face it takes its group
+/// from, and its corner UVs.
+type Cap = (Vec<u32>, usize, Vec<Vec2>);
+
+/// An outer cut outline with its source face, area and the holes inside it.
+struct Outline {
+    vertices: Vec<u32>,
+    origin: usize,
+    area: f64,
+    holes: Vec<Vec<u32>>,
+}
 
 /// Options for [`Mesh::knife_cut`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -158,16 +171,19 @@ impl Mesh {
             let mut events = Vec::new();
             for k in 0..face.len() {
                 let key = edge_key(face[k], face[(k + 1) % face.len()]);
-                if !hits.contains_key(&key) {
-                    work += path.segments();
-                    ensure!(
-                        work <= MAX_KNIFE_WORK,
-                        "The knife path is too long for this mesh"
-                    );
-                    let found = edge_hits(&path, key, flat[key[0] as usize], flat[key[1] as usize]);
-                    hits.insert(key, found);
-                }
-                events.extend(hits[&key].events.iter().copied());
+                let known = match hits.entry(key) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        work += path.segments();
+                        ensure!(
+                            work <= MAX_KNIFE_WORK,
+                            "The knife path is too long for this mesh"
+                        );
+                        let [a, b] = key.map(|v| flat[v as usize]);
+                        slot.insert(edge_hits(&path, key, a, b))
+                    }
+                };
+                events.extend(known.events.iter().copied());
             }
             for j in path.bend_points() {
                 if strictly_inside(&polygon, path.points[j], margin) {
@@ -977,7 +993,7 @@ fn cap_outlines(
     on_plane: &[bool],
     face_source: &[usize],
     cap_normal: DVec3,
-) -> Result<Vec<(Vec<u32>, usize, Vec<Vec2>)>> {
+) -> Result<Vec<Cap>> {
     let mut next: FxHashMap<u32, (u32, usize)> = FxHashMap::default();
     for (i, face) in builder.faces().iter().enumerate() {
         if !keep[i] {
@@ -1033,7 +1049,7 @@ fn cap_outlines(
             .sum::<f64>()
             * 0.5
     };
-    let mut outers: Vec<(Vec<u32>, usize, f64, Vec<Vec<u32>>)> = Vec::new();
+    let mut outers: Vec<Outline> = Vec::new();
     let mut holes = Vec::new();
     for (outline, origin) in loops {
         let points: Vec<DVec2> = outline.iter().map(|&vertex| flat(vertex)).collect();
@@ -1041,7 +1057,12 @@ fn cap_outlines(
         let tiny = 1.0e-12 * (high - low).length_squared();
         let signed = area(&outline);
         if signed > tiny {
-            outers.push((outline, origin, signed, Vec::new()));
+            outers.push(Outline {
+                vertices: outline,
+                origin,
+                area: signed,
+                holes: Vec::new(),
+            });
         } else if signed < -tiny {
             holes.push(outline);
         }
@@ -1051,18 +1072,25 @@ fn cap_outlines(
         let owner = outers
             .iter()
             .enumerate()
-            .filter(|(_, (outline, ..))| {
-                let polygon: Vec<DVec2> = outline.iter().map(|&vertex| flat(vertex)).collect();
+            .filter(|(_, outer)| {
+                let polygon: Vec<DVec2> =
+                    outer.vertices.iter().map(|&vertex| flat(vertex)).collect();
                 strictly_inside(&polygon, probe, 0.0)
             })
-            .min_by(|a, b| a.1.2.total_cmp(&b.1.2))
+            .min_by(|a, b| a.1.area.total_cmp(&b.1.area))
             .map(|(index, _)| index)
             .context("Cannot fill the cut: an inner outline lies outside every outer outline")?;
-        outers[owner].3.push(hole);
+        outers[owner].holes.push(hole);
     }
 
     let mut caps = Vec::new();
-    for (outline, origin, _, holes) in outers {
+    for Outline {
+        vertices: outline,
+        origin,
+        holes,
+        ..
+    } in outers
+    {
         let points: Vec<DVec2> = outline.iter().map(|&vertex| flat(vertex)).collect();
         let (low, high) = bounds(&points);
         let scale = (high - low).max_element().max(1.0e-30);
