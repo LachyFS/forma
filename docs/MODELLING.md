@@ -111,6 +111,16 @@ are listed in parentheses.
 | Smooth | `smooth_vertices`, `laplacian_smooth`; pure `smoothed`, `laplacian_smoothed` | Uniform Laplacian, and implicit cotangent smoothing with volume preservation. Optional per-vertex weights. |
 | Proportional editing | `ProportionalFalloff`, `proportional_weights`, `apply_proportional_transform` | Blender's falloff curves (smooth, sphere, root, inverse square, sharp, linear, constant, random); straight, connected-only or view-projected distance. |
 
+### Whole-mesh operations
+
+These return a new mesh and back the modifiers of the same name.
+
+| Operation | Method | Notes |
+| --- | --- | --- |
+| Decimate | `decimated(DecimateOptions)` | Quadric error edge collapse to a triangle ratio. Keeps borders, optionally UV seams, symmetry about an axis plane, vertex group restriction; rejoins untouched quads unless triangulating. Closed manifold input stays closed. |
+| Voxel remesh | `remeshed_voxel(VoxelRemeshOptions)` | Even quad surface from a voxel grid, optional adaptivity, voxel budget up to 2^27, weights copied from the nearest vertex. |
+| Boolean | `boolean(other, BooleanOperation, BooleanOptions)` | Union, difference or intersection with exact predicates (Blender's Exact solver). Shares vertices along cut curves, so closed operands give a closed result; coplanar and touching faces are handled. Optional hole tolerant mode for open operands. |
+
 Existing destructive tools (`triangulate_faces`, `flip_faces`,
 `recalculate_normals`, `bevel_edges`, `subdivide`, `extrude_region`,
 `inset_region`, `duplicate_faces`, `delete_elements`, `merge_by_distance`)
@@ -199,6 +209,7 @@ and removing an object clears references to it.
 | Screw | axis (or axis object), angle, screw offset, iterations, viewport and render steps, merge | Sweeps the open boundary of the input; closed inputs fail. |
 | Decimate | Collapse: ratio, symmetry, triangulate, preserve seams, vertex group and factor. Planar: angle limit and delimits | Quadric error collapse that keeps UVs and weights; planar mode is limited dissolve. Un-subdivide is not available. |
 | Remesh | voxel size, adaptivity, voxel budget, transfer weights | Voxel mode only. Output is a closed quad surface; UVs are dropped. Fails with a suggested voxel size when the grid exceeds the budget. |
+| Boolean | operation (union, difference, intersect), object, hole tolerant | Uses the other object's evaluated mesh placed by the relative transform (a reflection keeps it outward). Without an object the input passes through, as in Blender. A mesh reference: cycles are rejected. |
 
 All modifiers keep UV maps, weight layers and seam and sharp flags aligned
 with the output topology.
@@ -229,10 +240,14 @@ layer (`cargo run -p meshmallow-core --bin decimate-bench`):
 
 | Input triangles | Ratio | Output triangles | Time |
 | --- | --- | --- | --- |
-| 9,800 | 0.5 | 4,900 | 7.1 ms |
+| 9,800 | 0.5 | 4,900 | 6.7 ms |
 | 9,800 | 0.1 | 980 | 10.4 ms |
-| 99,224 | 0.5 | 49,612 | 71.3 ms |
-| 99,224 | 0.1 | 9,922 | 130.0 ms |
+| 99,224 | 0.5 | 49,612 | 70.4 ms |
+| 99,224 | 0.1 | 9,922 | 123.8 ms |
+
+Voxel remesh of a unit sphere at voxel size 0.02 (46,902 output faces) takes
+35.8 ms. Boolean of two overlapping 9,800-triangle spheres (same bench) takes
+15.8 ms for union, 14.8 ms for intersect and 15.3 ms for difference.
 
 UV unwrap of one sphere chart, single run
 (`cargo test -p meshmallow-core --test uv -- --ignored --nocapture`):
@@ -265,8 +280,16 @@ Smart UV Project on the 10,000-triangle sphere takes 3.1 ms.
 - Laplacian Smooth's lambda is normalized and not on Blender's scale.
 - Unwrap has no multigrid solver; packing uses bounding rectangles, not
   island outlines.
-- Decimate has no Un-Subdivide mode. Remesh has Voxel mode only and drops UVs.
+- Decimate has no Un-Subdivide mode; with symmetry, edges from the mirror
+  plane to a vertex off it never collapse. Remesh has Voxel mode only, drops
+  UVs and needs a closed input thicker than one voxel.
+- Boolean has no self-intersection mode and handles at most 200,000
+  triangles per operand. Faces crossed by a cut come out as triangles. Where
+  operands touch along a line or at a point, a difference is non-manifold
+  there (the exact answer, as in Blender). The second operand may move by a
+  few float units in the last place when snapped onto the first. An empty
+  result is an error.
 - Subdivision Surface interpolates UVs linearly (no UV smoothing options).
-- Modifier references resolve through the scene: Mirror, Array and Screw
-  object references need `Scene` evaluation, and the pure functions report a
-  clear error for them.
+- Modifier references resolve through the scene: Mirror, Array, Screw and
+  Boolean object references need `Scene` evaluation, and the pure functions
+  report a clear error for them.
