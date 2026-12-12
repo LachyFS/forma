@@ -5,14 +5,19 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, OpenOptions},
-    io::{Read, Write},
     ops::Deref,
     path::Path,
+};
+// Path-based I/O needs a filesystem; the browser has none (see the crate docs).
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 pub(crate) const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// A named, reusable material data block. Objects refer to this by ID instead
@@ -1547,7 +1552,10 @@ impl Scene {
         Some((center, radius.max(0.001)))
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// Encode the scene as a `.mallow` document (versioned JSON) in memory.
+    /// [`Scene::save`] writes exactly these bytes; this is the browser's
+    /// save path, where there is no filesystem.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
         self.validate().context("Cannot save an invalid scene")?;
         let document = SceneFile {
             format: "meshmallow".into(),
@@ -1559,13 +1567,29 @@ impl Scene {
             bytes.len() as u64 <= MAX_FILE_BYTES,
             "Scene exceeds the 256 MiB file limit"
         );
+        Ok(bytes)
+    }
+
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let bytes = self.to_bytes()?;
         atomic_write(path, &bytes).with_context(|| format!("Could not save {}", path.display()))
     }
 
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = read_limited(path)?;
+        Self::from_bytes(&read_limited(path)?)
+    }
+
+    /// Decode a `.mallow` document from memory, with the same size limit,
+    /// version migrations and validation as [`Scene::load`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() as u64 <= MAX_FILE_BYTES,
+            "File exceeds the 256 MiB limit"
+        );
         let document: SceneFile =
-            serde_json::from_slice(&bytes).context("Invalid Meshmallow scene JSON")?;
+            serde_json::from_slice(bytes).context("Invalid Meshmallow scene JSON")?;
         ensure!(
             matches!(document.format.as_str(), "meshmallow" | "forma"),
             "This is not a Meshmallow scene"
@@ -1591,18 +1615,42 @@ impl Scene {
         Ok(scene)
     }
 
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_obj(&mut self, path: &Path) -> Result<u64> {
         self.check_import_capacity()?;
         let mesh = crate::obj::read(path)?;
         self.insert_imported_mesh(path, mesh)
     }
 
+    /// Import OBJ text held in memory (a browser `File`, a download) as one
+    /// editable object. `file_name` names the object the way a path would:
+    /// `"bracket.obj"` becomes "bracket".
+    pub fn import_obj_bytes(&mut self, file_name: &str, bytes: &[u8]) -> Result<u64> {
+        self.check_import_capacity()?;
+        let mesh = crate::obj::parse(bytes)?;
+        self.insert_imported_mesh(Path::new(file_name), mesh)
+    }
+
     /// Import ASCII or binary STL, converting its unitless coordinates to
     /// metres. For example, millimetres use `metres_per_unit = 0.001`.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64> {
         self.check_import_capacity()?;
         let mesh = crate::stl::read(path, metres_per_unit)?;
         self.insert_imported_mesh(path, mesh)
+    }
+
+    /// [`Scene::import_stl`] from memory; `file_name` names the object as in
+    /// [`Scene::import_obj_bytes`].
+    pub fn import_stl_bytes(
+        &mut self,
+        file_name: &str,
+        bytes: &[u8],
+        metres_per_unit: f32,
+    ) -> Result<u64> {
+        self.check_import_capacity()?;
+        let mesh = crate::stl::parse(bytes, metres_per_unit)?;
+        self.insert_imported_mesh(Path::new(file_name), mesh)
     }
 
     fn check_import_capacity(&self) -> Result<()> {
@@ -1656,13 +1704,20 @@ impl Scene {
         Ok(self.add_mesh_object(label, mesh))
     }
 
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn export_obj(&self, path: &Path) -> Result<()> {
         crate::obj::write(self, path)
+    }
+
+    /// The OBJ text [`Scene::export_obj`] writes, in memory.
+    pub fn export_obj_bytes(&self) -> Result<Vec<u8>> {
+        crate::obj::encode(self).map(String::into_bytes)
     }
 
     /// Export visible mesh geometry as binary STL, baking world transforms.
     /// Coordinates are divided by `metres_per_unit`; STL itself has no units.
     /// An optional object selection further restricts the visible geometry.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn export_stl(
         &self,
         path: &Path,
@@ -1670,6 +1725,15 @@ impl Scene {
         selection: Option<&BTreeSet<u64>>,
     ) -> Result<()> {
         crate::stl::write(self, path, metres_per_unit, selection)
+    }
+
+    /// The binary STL [`Scene::export_stl`] writes, in memory.
+    pub fn export_stl_bytes(
+        &self,
+        metres_per_unit: f32,
+        selection: Option<&BTreeSet<u64>>,
+    ) -> Result<Vec<u8>> {
+        crate::stl::encode(self, metres_per_unit, selection)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -2282,6 +2346,7 @@ pub(crate) fn intersect_triangle(
         .then_some(distance as f32)
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>> {
     let file =
         fs::File::open(path).with_context(|| format!("Could not open {}", path.display()))?;
@@ -2300,6 +2365,7 @@ pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>> {
 
 /// A same-directory temporary file followed by rename prevents a failed save
 /// from truncating the user's existing document.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()

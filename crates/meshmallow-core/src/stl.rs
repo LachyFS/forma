@@ -1,13 +1,14 @@
 //! Bounded STL exchange. Facet winding is authoritative; stored facet normals
 //! and vendor-specific binary attributes never override editable geometry.
 use crate::mesh::Triangulation;
-use crate::scene::{MAX_FILE_BYTES, atomic_write, read_limited};
+use crate::scene::MAX_FILE_BYTES;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use crate::scene::{atomic_write, read_limited};
 use crate::{Mesh, Scene, Vec3};
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::Path,
-};
+use std::collections::{BTreeSet, HashMap};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use std::path::Path;
 
 const HEADER_BYTES: usize = 84;
 const FACET_BYTES: usize = 50;
@@ -21,9 +22,19 @@ fn check_units(metres_per_unit: f32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn read(path: &Path, metres_per_unit: f32) -> Result<Mesh> {
     check_units(metres_per_unit)?;
-    let bytes = read_limited(path)?;
+    parse(&read_limited(path)?, metres_per_unit)
+}
+
+/// Parse ASCII or binary STL from memory, with the same limits as a file.
+pub(crate) fn parse(bytes: &[u8], metres_per_unit: f32) -> Result<Mesh> {
+    check_units(metres_per_unit)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_FILE_BYTES,
+        "File exceeds the 256 MiB limit"
+    );
     let mut builder = MeshBuilder::new(metres_per_unit);
     let count = bytes
         .get(80..84)
@@ -33,8 +44,8 @@ pub(crate) fn read(path: &Path, metres_per_unit: f32) -> Result<Mesh> {
     if count
         .is_some_and(|n| HEADER_BYTES as u64 + n as u64 * FACET_BYTES as u64 == bytes.len() as u64)
     {
-        read_binary(&bytes, count.unwrap(), &mut builder)?;
-    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+        read_binary(bytes, count.unwrap(), &mut builder)?;
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         if text
             .split_ascii_whitespace()
@@ -274,12 +285,25 @@ impl<'a> AsciiTokens<'a> {
     }
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn write(
     scene: &Scene,
     path: &Path,
     metres_per_unit: f32,
     selection: Option<&BTreeSet<u64>>,
 ) -> Result<()> {
+    // Encoding completes before the destination is touched, so a failed
+    // export never truncates an existing file.
+    let output = encode(scene, metres_per_unit, selection)?;
+    atomic_write(path, &output).with_context(|| format!("Could not export {}", path.display()))
+}
+
+/// Binary STL of the visible (and optionally selected) mesh instances.
+pub(crate) fn encode(
+    scene: &Scene,
+    metres_per_unit: f32,
+    selection: Option<&BTreeSet<u64>>,
+) -> Result<Vec<u8>> {
     check_units(metres_per_unit)?;
     scene.validate().context("Cannot export invalid scene")?;
     if let Some(selected) = selection {
@@ -361,5 +385,5 @@ pub(crate) fn write(
         output.len() == bytes,
         "STL export could not triangulate all polygons"
     );
-    atomic_write(path, &output).with_context(|| format!("Could not export {}", path.display()))
+    Ok(output)
 }

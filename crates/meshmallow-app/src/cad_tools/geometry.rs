@@ -1292,6 +1292,7 @@ mod tests {
             positions,
             faces: vec![vec![0, 2, 1], vec![4, 3, 2]],
             groups: vec![0, 0],
+            attributes: Default::default(),
         };
         let boundary = group_boundary(&mesh, &[0, 1]);
         assert_eq!(boundary.len(), 4, "{boundary:?}");

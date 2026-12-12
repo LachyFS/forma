@@ -1,8 +1,17 @@
 //! CPU visibility benchmark; run with --release from any working directory.
 //! Scene construction/loading and ray generation are outside timed sections.
+// The benchmark reads a scene file, and the browser has no filesystem.
+#![cfg_attr(
+    all(target_family = "wasm", target_os = "unknown"),
+    allow(dead_code, unused_imports)
+)]
 use meshmallow_core::{Primitive, Ray, Scene, SurfaceQuery, Vec2, Vec3};
 use std::{hint::black_box, path::Path, time::Instant};
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn main() {}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn main() {
     println!("samples=31 warmup=5; build includes destruction; queries reuse one index");
     let v8 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/scenes/v8-engine.mallow");

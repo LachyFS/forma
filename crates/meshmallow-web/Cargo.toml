@@ -1,0 +1,43 @@
+[package]
+name = "meshmallow-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Meshmallow in the browser: a GPUI 0.3 web entry point, in-browser CAD and WebMCP tools."
+publish = false
+
+[lib]
+# `cdylib` is what wasm-bindgen consumes; `rlib` keeps the portable modules
+# (tools, preview) testable natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+meshmallow-core = { path = "../meshmallow-core" }
+# Parts regenerate in the browser through the in-process CAD host.
+meshmallow-cad = { path = "../meshmallow-cad" }
+glam.workspace = true
+serde_json.workspace = true
+
+# Everything browser-bound is wasm-only, so native and workspace builds on
+# the pinned toolchain compile just the portable modules. GPUI 0.3 needs a
+# newer toolchain than the workspace pin: build with `cargo +1.100.0`.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+gpui = { version = "0.3", default-features = false }
+# Without the default `multithreaded` feature: one thread and no
+# SharedArrayBuffer, so the page needs no COOP/COEP headers.
+gpui_platform = { version = "0.3", default-features = false }
+futures = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "CustomEvent",
+    "CustomEventInit",
+    "Document",
+    "Element",
+    "Navigator",
+    "Window",
+    "console",
+] }

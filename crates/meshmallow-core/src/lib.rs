@@ -1,5 +1,12 @@
 //! Geometry and scene data shared by the native editor and renderer.
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
+//!
+//! The crate builds for the browser (`wasm32-unknown-unknown`). There is no
+//! filesystem there, so path-based I/O (`Scene::save`/`load`, OBJ and STL
+//! import and export by path) is compiled out on that target; the
+//! byte-based forms (`Scene::to_bytes`/`from_bytes`, `import_obj_bytes`,
+//! `export_stl_bytes` and so on) work everywhere and produce exactly the
+//! bytes the path-based forms write.
 
 pub mod attributes;
 mod bevel;
@@ -35,6 +42,7 @@ mod sketch;
 mod smooth;
 mod spin;
 mod stl;
+pub mod studio;
 mod surface_query;
 mod topology;
 mod uv;

@@ -6,6 +6,7 @@ members = [
     "crates/meshmallow-app",
     "crates/meshmallow-update",
     "crates/meshmallow-cli",
+    "crates/meshmallow-web",
 ]
 # Vendored third-party crates are path patches, not workspace members.
 exclude = ["vendor"]

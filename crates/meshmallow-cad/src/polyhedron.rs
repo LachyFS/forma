@@ -494,6 +494,8 @@ mod tests {
     fn coplanar_triangles_merge_and_open_meshes_are_refused() {
         // A cube whose top is split into two triangles still has six faces.
         let mut mesh = Mesh::primitive(Primitive::Cube);
+        // Raw face edits below do not maintain UV maps.
+        mesh.attributes = Default::default();
         let top = mesh.faces.remove(3);
         mesh.faces.push(vec![top[0], top[1], top[2]]);
         mesh.faces.push(vec![top[0], top[2], top[3]]);

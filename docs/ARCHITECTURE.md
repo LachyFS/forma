@@ -15,6 +15,11 @@ without knowing about B-reps.
 | `meshmallow-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
 | `meshmallow-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
 | `meshmallow` (`crates/meshmallow-app`) | GPUI workspace, built as a library whose `run_studio` opens the studio on a GPUI application and as the native `meshmallow` executable that adds the process-level pieces (CAD worker mode, update startup, command-line harnesses): commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
+| `meshmallow-web` | The browser build (`wasm32-unknown-unknown`): a GPUI 0.3 web entry point, in-browser CAD through the in-process host, and WebMCP tools for in-browser agents. See [WEB.md](WEB.md) and [WEBMCP.md](WEBMCP.md). |
+
+`meshmallow-core` and `meshmallow-cad` also build for the browser. There,
+file I/O gives way to byte-based scene, OBJ and STL I/O, and CAD runs in the
+page through `InProcessHost` instead of a worker process (see below).
 
 ## Scene and geometry
 
@@ -313,6 +318,16 @@ own stdin reader exits the process as soon as the editor's pipe closes, even
 mid-computation, and `Studio::shutdown_cad` kills it from the app-quit hook.
 `WorkerMode::InProcess` runs the same request handler without isolation for
 tests.
+
+Callers that do not care where the kernel runs use the `CadBackend` trait
+(`submit`, `regenerate`, `pending`, `shutdown`) and `default_backend(sink)`,
+which is the process host natively and `InProcessHost` in the browser, where
+there are no processes or threads. `InProcessHost` runs the same protocol and
+handler in the calling thread, one job per scheduled task (`setTimeout(0)` in
+the browser), coalescing queued regenerations of a part. It has no isolation:
+a kernel panic ends the WebAssembly instance, a hang freezes the page, and
+the per-feature timeout cannot apply. [WEB.md](WEB.md) covers the limits and
+the Web Worker that would restore isolation.
 
 In the editor (`crates/meshmallow-app/src/cad.rs`), every geometry invalidation calls
 `sync_parts`, which submits each part whose cache is stale and not already
