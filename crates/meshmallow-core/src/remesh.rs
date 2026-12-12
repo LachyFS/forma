@@ -253,7 +253,7 @@ impl Grid {
                 let total: i32 = slice.iter().map(|e| i32::from(e.2)).sum();
                 let parity = if total == 0 {
                     false
-                } else if slice.len() % 2 == 0 {
+                } else if slice.len().is_multiple_of(2) {
                     true
                 } else {
                     continue; // An odd crossing count cannot vote.
