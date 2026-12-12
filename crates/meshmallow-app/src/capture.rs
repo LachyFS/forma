@@ -567,6 +567,41 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
             leave: |s, _, cx| s.set_inspector_tab(InspectorTab::Object, cx),
         },
         Scenario {
+            name: "material-tab",
+            enter: |s, _, cx| s.set_inspector_tab(InspectorTab::Material, cx),
+            leave: |s, _, cx| s.set_inspector_tab(InspectorTab::Object, cx),
+        },
+        Scenario {
+            // Car paint turns its coat on; the base colour picker is open.
+            name: "material-picker",
+            enter: |s, w, cx| {
+                use crate::props::PropCommand;
+                use crate::ui::color_picker::{ColorTarget, MaterialColor};
+                use crate::ui::material_tab::MaterialCommand;
+                s.set_inspector_tab(InspectorTab::Material, cx);
+                s.execute(
+                    Command::Prop(PropCommand::Material(MaterialCommand::ApplyPreset(
+                        meshmallow_core::MaterialPreset::CarPaint,
+                    ))),
+                    w,
+                    cx,
+                );
+                s.panels
+                    .props
+                    .color
+                    .toggle(ColorTarget::Material(MaterialColor::Base));
+            },
+            leave: |s, w, cx| {
+                use crate::ui::color_picker::{ColorTarget, MaterialColor};
+                s.panels
+                    .props
+                    .color
+                    .toggle(ColorTarget::Material(MaterialColor::Base));
+                s.execute(Command::Undo, w, cx);
+                s.set_inspector_tab(InspectorTab::Object, cx);
+            },
+        },
+        Scenario {
             name: "rendered-mode",
             enter: |s, w, cx| {
                 s.execute(Command::SetMode(RenderMode::Rendered), w, cx);

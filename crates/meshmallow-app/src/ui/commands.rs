@@ -159,7 +159,6 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::SetDenoiseQuality(_) => {
             explained("Viewport denoise quality", "Exports always use High")
         }
-        Command::MaterialPreset(_) => info("Apply surface preset"),
         Command::SetShader(_) => info("Surface shader"),
         Command::SetTextureMapping(_) => info("Generated image coordinates"),
         Command::LoadTexture(_) => info("Choose a PNG or JPEG image"),

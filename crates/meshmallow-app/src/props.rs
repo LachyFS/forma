@@ -6,6 +6,7 @@
 use crate::app::{Field, Studio};
 use crate::ui::InspectorTab;
 use crate::ui::assets::Icon;
+use crate::ui::color_picker::{ColorPickerUi, ColorProp};
 use crate::ui::commands::CommandInfo;
 use crate::ui::light_inspector::{LightCommand, LightProp, LightUi};
 use crate::ui::material_tab::{MaterialCommand, MaterialProp, MaterialUi};
@@ -20,6 +21,8 @@ pub enum Prop {
     Material(MaterialProp),
     Light(LightProp),
     Render(RenderProp),
+    /// The hex field of a colour picker.
+    Color(ColorProp),
 }
 
 macro_rules! each {
@@ -28,6 +31,7 @@ macro_rules! each {
             Prop::Material($p) => $body,
             Prop::Light($p) => $body,
             Prop::Render($p) => $body,
+            Prop::Color($p) => $body,
         }
     };
 }
@@ -74,6 +78,20 @@ impl Prop {
             Prop::Material(_) => InspectorTab::Material,
             Prop::Light(_) => InspectorTab::Object,
             Prop::Render(_) => InspectorTab::Render,
+            Prop::Color(p) => p.tab(),
+        }
+    }
+
+    /// Edited as free text (a hex colour) rather than an expression.
+    pub(crate) fn is_text(self) -> bool {
+        matches!(self, Prop::Color(p) if p.is_text())
+    }
+
+    /// Text shown and edited in place of the formatted number, if any.
+    pub(crate) fn text(self, s: &Studio) -> Option<String> {
+        match self {
+            Prop::Color(p) => p.text(s),
+            _ => None,
         }
     }
 
@@ -128,6 +146,7 @@ pub(crate) struct PropsUi {
     pub material: MaterialUi,
     pub light: LightUi,
     pub render: RenderUi,
+    pub color: ColorPickerUi,
 }
 
 /// A command label with an explanation, for `CommandInfo`.
