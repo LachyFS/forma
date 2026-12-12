@@ -2,6 +2,7 @@
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
 
 pub mod attributes;
+mod boolean;
 mod builder;
 mod camera;
 mod decimate;
@@ -13,6 +14,7 @@ mod mesh_tools;
 mod obj;
 mod object_ops;
 mod part;
+mod remesh;
 mod scene;
 mod selection;
 mod sketch;
@@ -31,6 +33,7 @@ pub use part::{
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
 };
+pub use remesh::VoxelRemeshOptions;
 pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
