@@ -1,6 +1,6 @@
 use super::*;
-use meshmallow_core::Primitive;
 use glam::Vec3;
+use meshmallow_core::Primitive;
 
 /// Retain the old selection traversal with identical accelerated lighting, so
 /// selection correctness and its performance can be compared independently.

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
-use meshmallow_core::{Mesh, Scene};
 use glam::Vec3;
+use meshmallow_core::{Mesh, Scene};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]

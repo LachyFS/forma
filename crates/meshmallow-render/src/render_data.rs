@@ -1,8 +1,8 @@
 //! Common GPU layout and scene fingerprint shared by Metal and wgpu.
 use crate::{RenderMode, RenderSettings};
 use bytemuck::{Pod, Zeroable};
-use meshmallow_core::Scene;
 use glam::Vec3;
+use meshmallow_core::Scene;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},

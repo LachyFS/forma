@@ -1,8 +1,8 @@
 use std::{f32::consts::PI, path::PathBuf};
 
+use glam::Vec3;
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 struct Fixture(PathBuf);
 

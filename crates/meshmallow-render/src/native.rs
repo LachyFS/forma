@@ -183,7 +183,8 @@ impl Renderer {
                     .new_compute_pipeline_state_with_function(&function)
                     .map_err(|e| anyhow!(e))
             };
-            let opaque_preview_pipeline = specialized_preview("#define MESHMALLOW_PREVIEW_OPAQUE 1")?;
+            let opaque_preview_pipeline =
+                specialized_preview("#define MESHMALLOW_PREVIEW_OPAQUE 1")?;
             let plain_preview_pipeline = specialized_preview(
                 "#define MESHMALLOW_PREVIEW_OPAQUE 1\n#define MESHMALLOW_PREVIEW_PLAIN 1",
             )?;

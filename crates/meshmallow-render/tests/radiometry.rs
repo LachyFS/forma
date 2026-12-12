@@ -1,7 +1,7 @@
 //! Numerical transport checks shared by native Metal and every wgpu backend.
+use glam::Vec3;
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec3;
 
 fn mean_linear(renderer: &Renderer) -> Vec3 {
     let pixels = renderer.read_linear_pixels().unwrap();
@@ -123,8 +123,10 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     );
     // The baked texture route must retain the same linear radiometry as
     // an analytic constant world, including HDR values above one.
-    let path =
-        std::env::temp_dir().join(format!("meshmallow-preview-furnace-{}.hdr", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "meshmallow-preview-furnace-{}.hdr",
+        std::process::id()
+    ));
     let pixels = vec![image::Rgb([2.0_f32, 1.0, 0.5]); 16 * 8];
     image::codecs::hdr::HdrEncoder::new(std::fs::File::create(&path).unwrap())
         .encode(&pixels, 16, 8)

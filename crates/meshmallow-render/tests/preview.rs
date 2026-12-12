@@ -3,10 +3,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use meshmallow_core::{Primitive, Scene};
-use meshmallow_render::{RenderMode, RenderSettings, Renderer, StudioLight, validate_hdri};
 use glam::Vec3;
 use image::RgbImage;
+use meshmallow_core::{Primitive, Scene};
+use meshmallow_render::{RenderMode, RenderSettings, Renderer, StudioLight, validate_hdri};
 
 const WIDTH: u32 = 96;
 const HEIGHT: u32 = 72;

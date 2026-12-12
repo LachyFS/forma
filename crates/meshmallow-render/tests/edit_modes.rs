@@ -3,7 +3,10 @@ use meshmallow_core::{Primitive, Scene, Vec3};
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
 
 fn display(renderer: &mut Renderer) -> Vec<[f32; 4]> {
-    let path = std::env::temp_dir().join(format!("meshmallow-edit-overlay-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "meshmallow-edit-overlay-{}.png",
+        std::process::id()
+    ));
     renderer.export_png(&path).unwrap();
     let pixels = image::open(&path)
         .unwrap()

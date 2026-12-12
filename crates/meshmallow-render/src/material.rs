@@ -2,10 +2,10 @@
 //! testable without a GPU. Both renderers compile custom code transactionally.
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use meshmallow_core::{
     MAX_TEXTURE_PIXELS, Scene, ShaderKind, ShaderLanguage, TextureImage, TextureSlot,
 };
-use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::{
     collections::HashMap,
     io::{Cursor, Read},
