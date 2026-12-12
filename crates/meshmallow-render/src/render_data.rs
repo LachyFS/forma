@@ -1,5 +1,5 @@
 //! Common GPU layout and scene fingerprint shared by Metal and wgpu.
-use crate::{RenderMode, RenderSettings};
+use crate::{RenderMode, RenderSettings, ViewTransform};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use meshmallow_core::Scene;
@@ -66,10 +66,17 @@ impl Uniforms {
                     0.0
                 },
             ),
-            // Display flags: 1 light backdrop, 2 ghosted scene while drawing.
+            // Display flags: 1 light backdrop, 2 ghosted scene while drawing,
+            // bits 2-3 the view transform, 16 scene lights in Material Preview.
             cam_up: with_w(
                 vector(Vec3::Y),
-                (u32::from(settings.light_viewport) | u32::from(settings.ghost_scene) << 1) as f32,
+                (u32::from(settings.light_viewport)
+                    | u32::from(settings.ghost_scene) << 1
+                    | view_transform_code(settings) << 2
+                    | u32::from(
+                        settings.mode == RenderMode::MaterialPreview
+                            && settings.preview.scene_lights,
+                    ) << 4) as f32,
             ),
             // 24-bit RGB is exact in an f32 lane.
             cam_forward: with_w(
@@ -145,6 +152,22 @@ impl Uniforms {
                 [0.0; 4]
             },
         }
+    }
+}
+
+/// `view_display`'s code in shader.wgsl. Solid and Wireframe keep the ACES
+/// fit whatever the scene's view transform.
+fn view_transform_code(settings: &RenderSettings) -> u32 {
+    if !matches!(
+        settings.mode,
+        RenderMode::MaterialPreview | RenderMode::Rendered
+    ) {
+        return 0;
+    }
+    match settings.view_transform {
+        ViewTransform::Aces => 0,
+        ViewTransform::Standard => 1,
+        ViewTransform::Agx => 2,
     }
 }
 

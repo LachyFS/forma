@@ -240,6 +240,7 @@ pub struct Renderer {
     last_mode: RenderMode,
     exposure: f32,
     selection_rgb: u32,
+    view_transform: crate::ViewTransform,
 }
 
 impl Renderer {
@@ -280,6 +281,7 @@ impl Renderer {
             last_mode: RenderMode::Solid,
             exposure: 0.0,
             selection_rgb: 0,
+            view_transform: crate::ViewTransform::Aces,
         })
     }
 
@@ -349,6 +351,7 @@ impl Renderer {
         self.last_mode = settings.mode;
         self.exposure = settings.exposure;
         self.selection_rgb = settings.selection_rgb;
+        self.view_transform = settings.view_transform;
         Ok(frame)
     }
 
@@ -406,6 +409,12 @@ impl Renderer {
             normal,
             selection,
             outline_rgb: self.selection_rgb,
+            // Native Metal's frozen shaders always display the ACES fit.
+            view_transform: match &self.implementation {
+                #[cfg(target_os = "macos")]
+                Implementation::Native(_) => crate::ViewTransform::Aces,
+                Implementation::Portable(_) => self.view_transform,
+            },
         })
     }
 

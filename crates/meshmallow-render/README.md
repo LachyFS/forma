@@ -66,8 +66,14 @@ Four prepared environments can remain cached across lighting changes.
 Rotation and strength affect the selected environment. Background opacity and
 blur affect only camera misses. The optional Scene World uses the project's
 constant world radiance and ignores studio settings. Preview displays a surface's
-own emission, without scene lights, scene-emitter lighting or indirect color
-bounces. Contact
+own emission, without scene-emitter lighting or indirect color bounces. With
+`PreviewSettings::scene_lights` (wgpu only; native Metal ignores it) the scene's
+point, spot, sun and area lights add their direct light through the same OpenPBR
+closure and light sampling as Rendered, with one shadow ray per light for each
+of the four antialiasing samples; the four samples take rotated strata of an
+area light, so its penumbra is soft. Under a black world a floor below each light
+is within 0.1 percent of the closed-form irradiance
+(`preview_scene_lights_match_closed_form_irradiance`). Contact
 shading is a bounded ambient-occlusion approximation. Environment reflections do
 not reflect nearby scene objects. Rendered remains available for full transport.
 
@@ -158,8 +164,22 @@ an emissive mesh matching the rectangle within 0.02 percent, and an HDRI sky
 of radiance 3 at strength 0.5 within 0.27 percent.
 
 Emission is two-sided radiance. In Rendered mode a float32 accumulation buffer
-stores linear radiance, followed by exposure, a fitted ACES-style tone curve and
-sRGB encoding. No fabricated fill light is applied.
+stores linear radiance, followed by exposure, the view transform and sRGB
+encoding. No fabricated fill light is applied.
+
+`RenderSettings::view_transform` chooses the display transform of Material
+Preview and Rendered: Standard (the clipped sRGB encoding), AgX, or the fitted
+ACES-style curve the renderer always used (the struct default; Solid and
+Wireframe keep it). AgX reproduces Blender 5's "AgX Base" view analytically:
+Rec.2020 inset, a log2 encoding from -10 to +6.5 stops around 0.18, the AgX
+power sigmoid, a hue restore keeping 40 percent of the per-channel shift, the
+outset and the sRGB display encoding. Over 3,598 test colours saved as 8-bit PNG
+through Blender 5.0.1, it differs by 0.30 levels on average (grey ramp 0.10,
+skin and sky 0.20); only the darkest channel of pure saturated primaries differs
+by more, up to 19 levels, where Blender's 57-point LUT interpolates steeply. The
+WGSL `view_display` and the CPU `view_transform.rs` used for denoised frames and
+exports agree within one level (`cpu_and_gpu_view_transforms_agree`). Native
+Metal always displays the ACES fit.
 
 The legacy native Metal renderer keeps its earlier transport: Lambert diffuse
 and single-scattering isotropic GGX with Schlick Fresnel, the rough Glass BSDF,

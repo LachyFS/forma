@@ -23,6 +23,7 @@ mod portable_preview;
 #[cfg(target_os = "macos")]
 mod preview;
 mod render_data;
+mod view_transform;
 
 mod backend;
 #[cfg(not(target_family = "wasm"))]

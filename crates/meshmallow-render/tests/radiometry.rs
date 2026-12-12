@@ -419,3 +419,100 @@ fn rendered_lights_match_closed_form_irradiance() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn preview_scene_lights_match_closed_form_irradiance() {
+    use meshmallow_core::{AreaShape, Light, LightKind};
+    use meshmallow_render::{Backend, PreviewSettings};
+    use std::f32::consts::PI;
+
+    // Material Preview adds the analytic lights to its image-based lighting
+    // when asked to. With a black world, a Lambertian floor below each light
+    // shows the same albedo * E / pi as Rendered's direct light.
+    const ALBEDO: f32 = 0.8;
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let mut settings = RenderSettings {
+        width: 16,
+        height: 16,
+        mode: RenderMode::MaterialPreview,
+        show_grid: false,
+        preview: PreviewSettings {
+            use_scene_world: true,
+            ambient_occlusion: false,
+            scene_lights: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let with_light = |light: Light| {
+        let mut scene = Scene::empty();
+        scene.world.strength = 0.0;
+        let floor = scene.add(Primitive::Plane);
+        scene.object_mut(floor).unwrap().transform.scale = Vec3::splat(50.0);
+        let material = scene.object_material_mut(floor).unwrap();
+        material.base_color = Vec3::splat(ALBEDO);
+        material.specular_weight = 0.0;
+        scene.camera.target = Vec3::ZERO;
+        scene.camera.distance = 0.5;
+        scene.camera.pitch = 0.6;
+        scene.camera.fov_y = 0.02;
+        let id = scene.add_light("Light", light).unwrap();
+        scene.object_mut(id).unwrap().transform.translation = Vec3::Y;
+        scene
+    };
+    let side = 0.5_f32;
+    let rect_radiance = 50.0 / (PI * side * side);
+    let cases = [
+        (
+            "point, radius 0",
+            with_light(Light {
+                kind: LightKind::Point,
+                energy: 100.0,
+                radius: 0.0,
+                ..Default::default()
+            }),
+            100.0 / (4.0 * PI),
+        ),
+        (
+            "sun, 3 W/m^2",
+            with_light(Light {
+                kind: LightKind::Sun,
+                energy: 3.0,
+                ..Default::default()
+            }),
+            3.0,
+        ),
+        (
+            "rectangle 0.5 x 0.5, 50 W",
+            with_light(Light {
+                kind: LightKind::Area,
+                shape: AreaShape::Rectangle,
+                energy: 50.0,
+                width: side,
+                height: side,
+                ..Default::default()
+            }),
+            rect_radiance * 4.0 * rectangle_corner(0.5 * side, 0.5 * side, 1.0),
+        ),
+    ];
+    let mut revision = 0;
+    for (name, scene, irradiance) in &cases {
+        revision += 1;
+        renderer.render(scene, &settings, revision).unwrap();
+        let mean = mean_linear(&renderer);
+        let expected = ALBEDO * irradiance / PI;
+        let error = (mean.x / expected - 1.0).abs();
+        println!(
+            "{name:40} {:.4} expected {expected:.4} error {:.2}%",
+            mean.x,
+            100.0 * error
+        );
+        assert!(error < 0.03, "{name}: {mean:?} expected {expected}");
+    }
+    // Without the flag the preview keeps to its image-based lighting.
+    settings.preview.scene_lights = false;
+    renderer
+        .render(&cases[0].1, &settings, revision + 1)
+        .unwrap();
+    assert!(mean_linear(&renderer).max_element() < 1e-4);
+}

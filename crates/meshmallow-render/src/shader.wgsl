@@ -730,12 +730,71 @@ fn solid_supersampled(pixel: vec2<f32>, center: Hit) -> SolidSample {
 // samples off the selected object rather than over the whole pixel.
 fn outline_base(display: vec3<f32>, band: f32, outside: vec4<f32>, exposure: f32, ink: f32) -> vec3<f32> {
     if band <= 0.0 || outside.w <= 0.0 { return display; }
-    return composite_features(display_transform(outside.xyz / outside.w, exposure), ink * (1.0 - band));
+    return composite_features(view_display(outside.xyz / outside.w, exposure), ink * (1.0 - band));
 }
 fn display_transform(linear: vec3<f32>, exposure: f32) -> vec3<f32> {
     let x = max(linear, vec3(0.0)) * exp2(clamp(exposure, -20.0, 20.0));
     let mapped = clamp((x * (2.51 * x + vec3(0.03))) / (x * (2.43 * x + vec3(0.59)) + vec3(0.14)), vec3(0.0), vec3(1.0));
     return select(1.055 * pow(mapped, vec3(1.0 / 2.4)) - vec3(0.055), 12.92 * mapped, mapped <= vec3(0.0031308));
+}
+// The scene's view transform for Material Preview and Rendered, in sync with
+// view_transform.rs. Its code rides in bits 2-3 of cam_up.w: 0 the ACES fit
+// above (also Solid and Wireframe), 1 Standard, 2 Blender's AgX Base.
+fn view_transform_code() -> u32 { return (u32(u.cam_up.w + 0.5) >> 2u) & 3u; }
+fn srgb_encode(linear: vec3<f32>) -> vec3<f32> {
+    let c = clamp(linear, vec3(0.0), vec3(1.0));
+    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - vec3(0.055), 12.92 * c, c <= vec3(0.0031308));
+}
+// AgX power sigmoid on the log encoding, through (0, 0), its pivot at 0.18
+// and (1, 1); the result is a 2.4-power encoding.
+fn agx_sigmoid(x: vec3<f32>) -> vec3<f32> {
+    let d = 2.4 * (x - vec3(10.0 / 16.5));
+    let scale = select(vec3(0.7151982862790444), vec3(0.5656756066543747), d < vec3(0.0));
+    return vec3(0.4894370895738783) + d / pow(vec3(1.0) + pow(abs(d) / scale, vec3(1.5)), vec3(1.0 / 1.5));
+}
+fn agx_hue(c: vec3<f32>) -> f32 {
+    let top = max(c.r, max(c.g, c.b));
+    let delta = top - min(c.r, min(c.g, c.b));
+    if delta <= 0.0 { return 0.0; }
+    var h: f32;
+    if top == c.r { h = (c.g - c.b) / delta; if h < 0.0 { h += 6.0; } }
+    else if top == c.g { h = (c.b - c.r) / delta + 2.0; }
+    else { h = (c.r - c.g) / delta + 4.0; }
+    return h / 6.0;
+}
+fn agx_with_hue(c: vec3<f32>, h: f32) -> vec3<f32> {
+    let v = max(c.r, max(c.g, c.b));
+    if v <= 0.0 { return vec3(0.0); }
+    let s = (v - min(c.r, min(c.g, c.b))) / v;
+    let k = (vec3(5.0, 3.0, 1.0) + vec3(h * 6.0)) % vec3(6.0);
+    return vec3(v) - v * s * clamp(min(k, vec3(4.0) - k), vec3(0.0), vec3(1.0));
+}
+fn agx_display(x: vec3<f32>) -> vec3<f32> {
+    // Rec.709 to Rec.2020 and the AgX inset; then the outset and Rec.2020 to
+    // Rec.709. Columns, as WGSL matrices are column-major.
+    let inset = mat3x3<f32>(
+        vec3(0.5448148158838267, 0.14041675882690663, 0.0888105397580592),
+        vec3(0.3737864660846888, 0.7541371002874192, 0.17887152236561357),
+        vec3(0.08139819451206926, 0.10544469543469456, 0.7323175926176142));
+    let outset = mat3x3<f32>(
+        vec3(1.9648865734731156, -0.29931300596717303, -0.16435319848747504),
+        vec3(-0.8559858717811577, 1.3263977763316406, -0.2381837525316096),
+        vec3(-0.1089011098165509, -0.02708278263418931, 1.402536986462909));
+    let c = inset * x;
+    let before = agx_hue(c);
+    // log2(0.18) - 10 to log2(0.18) + 6.5 stops.
+    let encoded = clamp((log2(max(c, vec3(1e-10))) + vec3(12.473931188332411)) / 16.5, vec3(0.0), vec3(1.0));
+    let formed = pow(max(agx_sigmoid(encoded), vec3(0.0)), vec3(2.4));
+    // Keep 40 percent of the per-channel hue shift, as Blender's AgX does.
+    let shift = fract(agx_hue(formed) - before + 0.5) - 0.5;
+    return srgb_encode(outset * agx_with_hue(formed, fract(before + shift * 0.4)));
+}
+fn view_display(linear: vec3<f32>, exposure: f32) -> vec3<f32> {
+    let code = view_transform_code();
+    if code == 0u { return display_transform(linear, exposure); }
+    let x = min(max(linear, vec3(0.0)) * exp2(clamp(exposure, -20.0, 20.0)), vec3(65504.0));
+    if code == 1u { return srgb_encode(x); }
+    return agx_display(x);
 }
 // Composited after the tone curve so exposure neither dims nor blows out the
 // overlay, and so the outline never enters the film the exports read.
@@ -832,7 +891,7 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // the guide weight both guides share.
     if progressive { denoise_guides[index].normal.w = coverage; }
     let exposure = select(0.0, u.settings.x, progressive);
-    let display = composite_edit(composite_features(display_transform(color, exposure), ink * (1.0 - band)), camera_ray(overlay_pixel), overlay_hit, overlay_pixel);
+    let display = composite_edit(composite_features(view_display(color, exposure), ink * (1.0 - band)), camera_ray(overlay_pixel), overlay_hit, overlay_pixel);
     let base = outline_base(display, band, outside, exposure, ink);
     textureStore(output, vec2<i32>(gid), vec4(composite_selection(base, coverage), 1.0));
 }

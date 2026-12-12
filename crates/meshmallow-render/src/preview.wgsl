@@ -37,6 +37,32 @@ fn preview_reflection(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     return mix(sample_env_array(specular_texture, uv, lo).xyz,
                sample_env_array(specular_texture, uv, hi).xyz, fract(layer)) * u.preview_lighting.z;
 }
+// Scene lights (flag 16 of cam_up.w): direct light from the path tracer's
+// analytic lights through the full OpenPBR closure, with one shadow ray per
+// light for each antialiasing sample. The four samples of a pixel take the
+// four strata of an area or sphere light, rotated per pixel, so penumbrae
+// soften without noise building up. Emissive meshes and the world are not
+// sampled; the image-based lighting stands in for them.
+var<private> preview_light_u: vec2<f32>;
+fn preview_scene_lights_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 16u) != 0u; }
+fn preview_scene_lights(s: Surface, ray: Ray) -> vec3<f32> {
+    let count = min(lt_u32(LT_ANALYTIC), 32u);
+    if count == 0u { return vec3(0.0); }
+    let c = make_closure(s, -ray.direction, 0.0);
+    var total = vec3(0.0);
+    for (var i = 0u; i < count; i += 1u) {
+        let ls = sample_analytic(analytic_light(i), s.position, preview_light_u);
+        if !(ls.pdf > 0.0) || max_component(ls.radiance) <= 0.0 { continue; }
+        let e = closure_eval(c, ls.direction);
+        if max_component(e.f) <= 0.0 { continue; }
+        let origin = offset_origin(s.position, s.geometric_normal, ls.direction);
+        var limit = ls.distance;
+        if limit < FAR { limit = max(0.0, length(s.position + ls.direction * ls.distance - origin) * (1.0 - 1e-5)); }
+        let visible = shadow_transmittance(origin, ls.direction, limit);
+        total += e.f * abs(dot(c.n, ls.direction)) * ls.radiance * (visible / ls.pdf);
+    }
+    return total;
+}
 // Split-sum directional albedo of a GGX lobe with Schlick Fresnel from f0.
 fn preview_albedo(f0: vec3<f32>, nv: f32, roughness: f32) -> vec3<f32> {
     let ab = sample_lut(brdf_texture, vec2(nv, roughness)).xy;
@@ -106,7 +132,9 @@ fn preview_pbr(s: Surface, ray: Ray, ao: f32) -> vec3<f32> {
     let x = 1.0 - nv; let x2 = x * x;
     let F = f0 + (max(vec3(1.0 - roughness), f0) - f0) * (x2 * x2 * x);
     let diffuse = (vec3(1.0) - F) * (1.0 - s.metallic) * diffuse_color * irradiance;
-    return max((top + below * (diffuse + specular)) * ao + s.emission, vec3(0.0));
+    var lights = vec3(0.0);
+    if preview_scene_lights_enabled() { lights = preview_scene_lights(s, ray); }
+    return max((top + below * (diffuse + specular)) * ao + lights + s.emission, vec3(0.0));
 }
 fn preview_surface(initial_ray: Ray, initial_hit: Hit, ao: f32) -> vec3<f32> {
     var ray = initial_ray; var hit = initial_hit;
@@ -166,8 +194,11 @@ fn preview_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var ao = 1.0;
     if center_hit.triangle != NO_HIT { ao = preview_contact_ao(surface_at(center_ray, center_hit)); }
     let offsets = array<vec2<f32>, 4>(vec2(-0.25, -0.25), vec2(0.25, -0.25), vec2(-0.25, 0.25), vec2(0.25, 0.25));
+    // Interleaved gradient noise rotates the light strata from pixel to pixel.
+    let rotation = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
     var color = vec3(0.0); var ink = 0.0; var outside = vec4(0.0);
     for (var i = 0u; i < 4u; i += 1u) {
+        preview_light_u = fract(offsets[i] + vec2(0.5) + vec2(rotation, fract(rotation * 7.0 + 0.37)));
         let p = pixel + offsets[i]; let ray = camera_ray(p); let hit = trace(ray, FAR, false);
         ink += sample_ink(ray, hit, center_hit) * 0.25;
         var sample_color: vec3<f32>;
@@ -194,7 +225,7 @@ fn preview_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // The outline replaces the line work under it rather than mixing with it.
     let band = selection_coverage(pixel, center_hit);
     let coverage = smooth_selection(band, pixel);
-    let display = composite_edit(composite_features(display_transform(color, u.settings.x), ink * (1.0 - band)), center_ray, center_hit, pixel);
+    let display = composite_edit(composite_features(view_display(color, u.settings.x), ink * (1.0 - band)), center_ray, center_hit, pixel);
     let base = outline_base(display, band, outside, u.settings.x, ink);
     textureStore(output, vec2<i32>(gid), vec4(composite_selection(base, coverage), 1.0));
 }
