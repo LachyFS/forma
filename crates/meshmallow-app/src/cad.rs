@@ -7,14 +7,14 @@
 //! `Scene::set_part_tessellation`, which ignores stamps that no longer match.
 //! Nothing here blocks the UI thread: the kernel runs in `meshmallow --cad-worker`.
 use crate::app::{Command, EditMode, Studio};
+use glam::{Mat4, Vec3};
+use gpui::{Context, PathPromptOptions};
 use meshmallow_cad::host::{CadHost, HostConfig, HostEvent, Job, WorkerMode};
 use meshmallow_cad::{FaceInfo, RegenStats, StepPart};
 use meshmallow_core::{
     CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation, Mesh,
     ObjectData, PartData, Placement, PrimitiveFeature, PrimitiveShape, Scene, ToolBody,
 };
-use glam::{Mat4, Vec3};
-use gpui::{Context, PathPromptOptions};
 use std::collections::HashMap;
 use std::path::PathBuf;
 

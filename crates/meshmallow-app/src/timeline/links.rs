@@ -408,8 +408,8 @@ pub fn world_normal(plane: &SketchPlane, matrix: Mat4) -> meshmallow_core::Vec3 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshmallow_core::{ExtrudeExtent, ExtrudeFeature, FeatureOperation, RevolveFeature, Vec3};
     use glam::Quat;
+    use meshmallow_core::{ExtrudeExtent, ExtrudeFeature, FeatureOperation, RevolveFeature, Vec3};
 
     fn line(a: (f32, f32), b: (f32, f32)) -> SketchEntity {
         SketchCurve::Line {

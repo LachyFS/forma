@@ -12,8 +12,8 @@ use crate::sketch::overlay::{
     to_point,
 };
 use crate::theme::Colors;
-use meshmallow_core::{Mat4, Vec2, Vec3};
 use gpui::{App, Bounds, FillOptions, FillRule, PathBuilder, PathStyle, Pixels, Point, Window};
+use meshmallow_core::{Mat4, Vec2, Vec3};
 use std::rc::Rc;
 
 /// A highlighted region or face: polygons (outer loops and holes) in world space.

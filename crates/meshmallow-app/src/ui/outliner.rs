@@ -6,8 +6,8 @@ use super::tokens::*;
 use super::{Anchor, MenuKind};
 use crate::app::{Command, EditMode, Field, Studio};
 use crate::theme::Colors;
-use meshmallow_core::{Object, Scene};
 use gpui::{prelude::*, *};
+use meshmallow_core::{Object, Scene};
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) const ROW: f32 = 26.;

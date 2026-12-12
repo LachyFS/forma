@@ -1,7 +1,7 @@
 //! Document transactions for the mesh finishing commands.
 use crate::app::{Command, EditMode, Studio};
-use meshmallow_core::{ApplyTransform, MeshElement};
 use gpui::Context;
+use meshmallow_core::{ApplyTransform, MeshElement};
 use std::collections::BTreeSet;
 
 impl Studio {

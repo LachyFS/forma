@@ -12,8 +12,8 @@ use crate::app::{Command, Field, Studio};
 use crate::cad::CadCommand;
 use crate::theme::Colors;
 use crate::timeline::{self, ExtentMode, FeatureField, TimelineCommand};
-use meshmallow_core::{BaseBody, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape};
 use gpui::{prelude::*, *};
+use meshmallow_core::{BaseBody, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape};
 
 /// A tinted callout for feature issues and cautions.
 fn notice(t: Colors, glyph: Icon, ink: u32, title: String, detail: Option<String>) -> Div {

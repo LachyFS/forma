@@ -14,8 +14,8 @@ use crate::smoke::{capture_window, prepare_capture};
 use crate::theme::Theme;
 use crate::ui::{Anchor, InspectorTab, MenuKind, PanelSection};
 use anyhow::{Result, ensure};
-use meshmallow_render::RenderMode;
 use gpui::{App, AsyncApp, WindowHandle};
+use meshmallow_render::RenderMode;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -909,7 +909,9 @@ pub fn start(window: WindowHandle<Studio>, output: PathBuf, filter: Vec<String>,
 async fn settle(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        cx.background_executor().timer(Duration::from_millis(60)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
         let ready = window.update(cx, |s, _, _| s.samples > 0 && s.frame.is_some())?;
         if ready {
             return Ok(());
@@ -930,7 +932,9 @@ async fn run(
     std::fs::create_dir_all(output)?;
     settle(window, cx).await?;
     // Let progressive modes accumulate enough samples to look representative.
-    cx.background_executor().timer(Duration::from_millis(1200)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(1200))
+        .await;
     let mut count = 0;
     for scenario in scenarios() {
         if !filter.is_empty() && !filter.iter().any(|name| name == scenario.name) {
@@ -947,9 +951,13 @@ async fn run(
                 Instant::now() < deadline,
                 "CAD parts did not regenerate within 60 seconds"
             );
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
         }
-        cx.background_executor().timer(Duration::from_millis(450)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(450))
+            .await;
         // A hidden window (covered, or with its display asleep) gets no display
         // link frames, so it draws only when `prepare_capture` forces it. Render
         // settings that follow the chrome, such as the theme's viewport backdrop,
@@ -957,7 +965,9 @@ async fn run(
         prepare_capture(window, cx).await?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while window.update(cx, |s, _, _| s.samples == 0)? && Instant::now() < deadline {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
         }
         // Progressive modes: capture the converged image, as a user would see it
         // after a moment, rather than the first noisy samples.
@@ -966,7 +976,9 @@ async fn run(
             s.settings.mode.progressive() && s.samples < s.settings.max_samples.min(96)
         })? && Instant::now() < deadline
         {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
         }
         prepare_capture(window, cx).await?;
         let path = output.join(format!("{}.png", scenario.name));
@@ -977,7 +989,9 @@ async fn run(
             (scenario.leave)(s, w, cx);
             cx.notify();
         })?;
-        cx.background_executor().timer(Duration::from_millis(150)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
     }
     ensure!(count > 0, "no capture scenario matched {filter:?}");
     Ok(count)

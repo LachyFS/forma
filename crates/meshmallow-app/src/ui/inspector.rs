@@ -8,9 +8,9 @@ use super::tokens::*;
 use super::{InspectorTab, PanelSection};
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
+use gpui::{prelude::*, *};
 use meshmallow_core::{DenoiseQuality, ShaderKind, TextureMapping, TextureSlot};
 use meshmallow_render::RenderMode;
-use gpui::{prelude::*, *};
 
 /// Below this sidebar width, vector rows put their label above the fields.
 const STACK_BELOW: f32 = 284.;

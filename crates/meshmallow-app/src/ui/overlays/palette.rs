@@ -16,8 +16,8 @@ use crate::cad::{CadCommand, PartShape};
 use crate::cad_tools::ToolCommand;
 use crate::sketch::DrawCommand;
 use crate::theme::Colors;
-use meshmallow_core::{FeatureOperation, ObjectData, Primitive};
 use gpui::{prelude::*, *};
+use meshmallow_core::{FeatureOperation, ObjectData, Primitive};
 use std::{cell::RefCell, ops::Range};
 
 const WIDTH: f32 = 600.;

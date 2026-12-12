@@ -39,12 +39,12 @@ pub(crate) use push_pull::PushPullTool;
 pub(crate) use sketch_tool::{Operation, Regions, SketchTool, SketchToolKind};
 
 use crate::app::{Command, EditMode, Studio};
-use meshmallow_core::Ray;
 use geometry::Prism;
 use glam::{Vec2, Vec3};
 use gpui::{
     Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window,
 };
+use meshmallow_core::Ray;
 use std::{cell::RefCell, rc::Rc};
 
 /// Pointer travel that turns a press into a drag.
@@ -150,7 +150,12 @@ pub(crate) struct RegionHover {
 
 type Cached<K, T> = RefCell<Option<(K, Rc<T>)>>;
 /// A cached face highlight: scene revision, camera, refined, mask.
-pub(crate) type FaceCacheEntry = (u64, meshmallow_core::Camera, bool, Rc<overlay::FaceHighlight>);
+pub(crate) type FaceCacheEntry = (
+    u64,
+    meshmallow_core::Camera,
+    bool,
+    Rc<overlay::FaceHighlight>,
+);
 /// Per-part topology for one scene revision.
 type TopologyCache = RefCell<Option<(u64, Vec<(u64, Rc<edit::Topology>)>)>>;
 
@@ -826,7 +831,9 @@ impl Studio {
         self.cad_tool.preview_token += 1;
         let token = self.cad_tool.preview_token;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(220)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(220))
+                .await;
             let _ = this.update(cx, |s, cx| {
                 if s.cad_tool.preview_token == token {
                     s.apply_kernel_preview(cx);

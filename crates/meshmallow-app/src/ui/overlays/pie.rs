@@ -7,8 +7,8 @@ use super::{float_border, float_shadow};
 use crate::app::{Command, Studio};
 use crate::shading_pie::{CARD_HALF_SIZE, CHOICES};
 use crate::theme::Colors;
-use meshmallow_render::RenderMode;
 use gpui::{prelude::*, *};
+use meshmallow_render::RenderMode;
 
 fn label(mode: RenderMode) -> &'static str {
     match mode {

@@ -463,10 +463,7 @@ fn reveal_field_offset(
     } else {
         px(0.)
     };
-    point(
-        current.x,
-        (current.y + delta).clamp(-maximum.y, px(0.)),
-    )
+    point(current.x, (current.y + delta).clamp(-maximum.y, px(0.)))
 }
 
 /// Display units per pointer pixel when scrubbing a numeric field, and the

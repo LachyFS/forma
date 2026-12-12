@@ -1,11 +1,10 @@
 use crate::app::{Command, EditMode, Studio, Tool};
-use meshmallow_render::RenderMode;
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{
     AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, ScrollEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    Point, ScrollEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
+use meshmallow_render::RenderMode;
 use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,7 +97,9 @@ fn measure_selection(
             let edges: BTreeSet<_> = components
                 .iter()
                 .filter_map(|element| match *element {
-                    meshmallow_core::MeshElement::Edge([a, b]) if a != b => Some([a.min(b), a.max(b)]),
+                    meshmallow_core::MeshElement::Edge([a, b]) if a != b => {
+                        Some([a.min(b), a.max(b)])
+                    }
                     _ => None,
                 })
                 .collect();
@@ -449,7 +450,11 @@ fn rotation_ring(
 /// Test the surface depth at a projected point, including orthographic cameras.
 #[cfg(test)]
 fn visible_point(scene: &meshmallow_core::Scene, point: Vec3) -> bool {
-    visible_in_query(scene.camera, &meshmallow_core::SurfaceQuery::new(scene), point)
+    visible_in_query(
+        scene.camera,
+        &meshmallow_core::SurfaceQuery::new(scene),
+        point,
+    )
 }
 
 /// Selected mesh components (or the outlines of other selected objects),
@@ -1877,7 +1882,7 @@ fn gpui_surface(
 ) -> objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {
     use core_foundation::base::TCFType;
     let raw = std::ptr::NonNull::new(
-        surface.as_concrete_TypeRef() as *mut objc2_core_video::CVPixelBuffer,
+        surface.as_concrete_TypeRef() as *mut objc2_core_video::CVPixelBuffer
     )
     .expect("a published native frame owns a pixel buffer");
     // SAFETY: `raw` is a live CVPixelBuffer kept alive by `surface`. Retaining

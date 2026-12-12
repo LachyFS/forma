@@ -22,12 +22,12 @@ pub(crate) mod smoke;
 
 use crate::app::{Command, Field, Studio};
 use crate::sketch::DrawTarget;
-use meshmallow_core::{
-    Feature, FeatureIssue, FeatureKind, FeatureOperation, PartData, SKETCH_TOLERANCE, Sketch,
-};
 use gpui::{
     Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollHandle, Window,
+};
+use meshmallow_core::{
+    Feature, FeatureIssue, FeatureKind, FeatureOperation, PartData, SKETCH_TOLERANCE, Sketch,
 };
 pub(crate) use params::{ExtentMode, FeatureField};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};

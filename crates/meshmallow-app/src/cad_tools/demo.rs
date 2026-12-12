@@ -5,11 +5,11 @@
 use super::{Tool, ToolCommand};
 use crate::app::{Command, EditMode, Studio};
 use crate::theme::Theme;
+use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, point, px};
 use meshmallow_core::{
     Camera, FeatureKind, FeatureOperation, PartData, Placement, Primitive, PrimitiveFeature,
     PrimitiveShape, Scene, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3,
 };
-use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, point, px};
 use std::cell::RefCell;
 
 thread_local! {

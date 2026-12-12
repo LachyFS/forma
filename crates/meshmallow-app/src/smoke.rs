@@ -3,14 +3,13 @@ use crate::app::{Command, EditMode, Field, Studio};
 use crate::cad::CadCommand;
 use crate::platform_shortcut;
 use anyhow::{Result, ensure};
-use meshmallow_core::{Primitive, Scene};
-use meshmallow_render::{PreviewSettings, RenderMode, StudioLight};
 use glam::Vec2;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, WindowHandle, point, px,
-    size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, WindowHandle, point, px, size,
 };
+use meshmallow_core::{Primitive, Scene};
+use meshmallow_render::{PreviewSettings, RenderMode, StudioLight};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -44,7 +43,9 @@ pub(crate) fn exit_after_failure(window: WindowHandle<Studio>, cx: &mut AsyncApp
 pub(crate) async fn settle(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        cx.background_executor().timer(Duration::from_millis(60)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
         let ready = window.update(cx, |s, w, _| {
             let expected = crate::viewport::render_dimensions(
                 s.bounds.get().size,
@@ -85,7 +86,9 @@ pub(crate) async fn keys(
         handle.update(cx, |_, window, cx| {
             window.dispatch_keystroke(key, cx);
         })?;
-        cx.background_executor().timer(Duration::from_millis(24)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(24))
+            .await;
     }
     Ok(())
 }
@@ -97,7 +100,9 @@ pub(crate) async fn wait_for(
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        cx.background_executor().timer(Duration::from_millis(30)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
         let (done, status) = window.update(cx, |s, _, _| (ready(s), s.status.clone()))?;
         if done {
             return Ok(());
@@ -250,7 +255,9 @@ async fn check_preview_workflow(
         s.execute(Command::SetPreviewStudio(StudioLight::Studio), w, cx);
     })?;
     settle(window, cx).await?;
-    cx.background_executor().timer(Duration::from_millis(250)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(250))
+        .await;
     window.update(cx, |s, w, cx| -> Result<()> {
         ensure!(
             !s.preview_loading
@@ -262,7 +269,9 @@ async fn check_preview_workflow(
         s.execute(Command::TogglePreviewWorld, w, cx);
         Ok(())
     })??;
-    cx.background_executor().timer(Duration::from_millis(250)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(250))
+        .await;
     window.update(cx, |s, w, cx| -> Result<()> {
         ensure!(
             !s.preview_loading
@@ -336,7 +345,9 @@ async fn check_preview_workflow(
                 cx,
             );
         })?;
-        cx.background_executor().timer(Duration::from_millis(16)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(16))
+            .await;
         window.update(cx, |s, _, _| {
             if let Some(frame) = &s.frame
                 && !frame.same_surface(&surface)
@@ -368,7 +379,9 @@ async fn check_preview_workflow(
             );
         })?;
         loop {
-            cx.background_executor().timer(Duration::from_millis(1)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
             if let Some(render_ms) = window.update(cx, |s, _, _| {
                 (s.samples > 0 && s.render_error.is_none()).then_some(s.render_ms)
             })? {
@@ -742,7 +755,9 @@ async fn check_denoise_workflow(
             s.invalidate(false, cx);
             assert!(s.denoised_generation.is_none());
         })?;
-        cx.background_executor().timer(Duration::from_millis(20)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(20))
+            .await;
     }
     wait_for(window, cx, |s| {
         s.denoised_generation.is_some() && s.frame.as_ref().is_some_and(|f| f.samples == 16)
@@ -1063,7 +1078,9 @@ async fn check_panel_resize(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> 
             );
             Ok(())
         })??;
-        cx.background_executor().timer(Duration::from_millis(60)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
     }
     let divider = window.update(cx, |s, _, _| {
         point(s.bounds.get().right() + px(4.), px(120.))
@@ -1261,7 +1278,9 @@ async fn check_startup_scene(window: WindowHandle<Studio>, cx: &mut AsyncApp) ->
             Instant::now() < deadline,
             "the startup part did not regenerate within 20 seconds"
         );
-        cx.background_executor().timer(Duration::from_millis(30)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
     }
     window.update(cx, |s, _, _| -> Result<()> {
         let selected = s.selected.and_then(|id| s.scene.object(id));
@@ -1402,7 +1421,9 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
                 cx,
             );
         })?;
-        cx.background_executor().timer(Duration::from_millis(8)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
         window.update(cx, |s, _, _| {
             if let Some(frame) = &s.frame
                 && !frame.same_surface(&surface)
@@ -1439,7 +1460,9 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
                 cx,
             );
         })?;
-        cx.background_executor().timer(Duration::from_millis(8)).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
         window.update(cx, |s, _, _| {
             if let Some(frame) = &s.frame
                 && !frame.same_surface(&surface)
@@ -1733,7 +1756,9 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
         Ok(())
     })??;
     settle(window, cx).await?;
-    cx.background_executor().timer(Duration::from_millis(180)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(180))
+        .await;
     prepare_capture(window, cx).await?;
     window.update(cx, |s, w, _| -> Result<()> {
         ensure!(
@@ -1849,7 +1874,9 @@ pub(crate) async fn prepare_capture(window: WindowHandle<Studio>, cx: &mut Async
         let _: () = msg_send![layer, setNeedsDisplay];
         let _: () = msg_send![layer, displayIfNeeded];
     }
-    cx.background_executor().timer(Duration::from_millis(100)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(100))
+        .await;
     Ok(())
 }
 
@@ -1926,7 +1953,11 @@ async fn check_shader_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) 
         let before = s.scene.clone();
         let history = std::mem::take(&mut s.history);
         let dirty = s.dirty;
-        s.execute(Command::SetShader(meshmallow_core::ShaderKind::Glass), w, cx);
+        s.execute(
+            Command::SetShader(meshmallow_core::ShaderKind::Glass),
+            w,
+            cx,
+        );
         (before, history, dirty)
     })?;
     window.update(cx, |s, w, cx| -> Result<()> {
@@ -1942,7 +1973,9 @@ async fn check_shader_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) 
     let source = window.update(cx, |s, _, cx| {
         s.shader_editor.as_ref().unwrap().read(cx).text.clone()
     })?;
-    cx.background_executor().timer(Duration::from_millis(100)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(100))
+        .await;
     keys(
         window,
         &[
@@ -2055,7 +2088,9 @@ async fn check_shader_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) 
 #[cfg(not(target_os = "macos"))]
 pub(crate) async fn prepare_capture(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, _| window.refresh())?;
-    cx.background_executor().timer(Duration::from_millis(100)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(100))
+        .await;
     Ok(())
 }
 
@@ -2256,14 +2291,22 @@ async fn check_precision_finishing_workflow(
             "Bevel cancellation failed to restore original"
         );
         s.execute(Command::SetEditMode(EditMode::Face), w, cx);
-        s.set_components([meshmallow_core::MeshElement::Face(0)].into_iter().collect());
+        s.set_components(
+            [meshmallow_core::MeshElement::Face(0)]
+                .into_iter()
+                .collect(),
+        );
         s.execute(Command::Triangulate, w, cx);
         ensure!(
             s.selected_object().unwrap().mesh.faces.len() == 7 && s.component_elements().len() == 2,
             "Triangulation failed to preserve selected replacement faces"
         );
         s.execute(Command::Undo, w, cx);
-        s.set_components([meshmallow_core::MeshElement::Face(0)].into_iter().collect());
+        s.set_components(
+            [meshmallow_core::MeshElement::Face(0)]
+                .into_iter()
+                .collect(),
+        );
         let before = s.selected_object().unwrap().mesh.face_normal(0);
         s.execute(Command::FlipNormals, w, cx);
         ensure!(
@@ -2334,7 +2377,9 @@ async fn check_precision_finishing_workflow(
         Ok(())
     })??;
     // Let the real GPUI overlay paint once before restoring the prior document.
-    cx.background_executor().timer(Duration::from_millis(120)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(120))
+        .await;
     window.update(cx, |s, _, cx| {
         s.scene = saved.0;
         s.history = saved.1;
@@ -2592,7 +2637,9 @@ async fn check_numeric_entry_workflow(
         s.panels.active_field_is_visible(Field::Translation(1))
     })
     .await?;
-    cx.background_executor().timer(Duration::from_millis(80)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
     window.update(cx, |s, w, cx| -> Result<()> {
         ensure!(
             s.panels.inspector_scroll_offset() == visible_offset,
@@ -2633,7 +2680,9 @@ async fn check_numeric_entry_workflow(
         }
         Ok(())
     })??;
-    cx.background_executor().timer(Duration::from_millis(120)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(120))
+        .await;
     window.update(cx, |s, _, _| -> Result<()> {
         ensure!(
             s.field_is_active(Field::Name) && s.panels.inspector_scroll_offset() == settled_offset,
@@ -3151,7 +3200,11 @@ async fn check_modelling_workflow(window: WindowHandle<Studio>, cx: &mut AsyncAp
         );
         s.execute(Command::Undo, w, cx);
         ensure!(s.scene == original, "Extrusion was not one undo step");
-        s.set_components([meshmallow_core::MeshElement::Face(0)].into_iter().collect());
+        s.set_components(
+            [meshmallow_core::MeshElement::Face(0)]
+                .into_iter()
+                .collect(),
+        );
         Ok(())
     })??;
     keys(window, &["i", ".", "2", "enter"], cx).await?;
@@ -3162,7 +3215,11 @@ async fn check_modelling_workflow(window: WindowHandle<Studio>, cx: &mut AsyncAp
         );
         s.execute(Command::Undo, w, cx);
         ensure!(s.scene == original, "Inset was not one undo step");
-        s.set_components([meshmallow_core::MeshElement::Face(0)].into_iter().collect());
+        s.set_components(
+            [meshmallow_core::MeshElement::Face(0)]
+                .into_iter()
+                .collect(),
+        );
         Ok(())
     })??;
     keys(window, &["i", "9", "enter"], cx).await?;
@@ -3364,7 +3421,9 @@ async fn pointer(
             s.navigation = None;
         }
     })?;
-    cx.background_executor().timer(Duration::from_millis(16)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(16))
+        .await;
     Ok(())
 }
 
@@ -3445,8 +3504,10 @@ async fn check_draw_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) ->
         let session = s.sketch.session.as_ref().unwrap();
         ensure!(session.label == "Ground plane", "D chose {}", session.label);
         ensure!(
-            crate::sketch::plane::view_angle(s.scene.camera, &meshmallow_core::SketchPlane::ground())
-                < 1.0e-3,
+            crate::sketch::plane::view_angle(
+                s.scene.camera,
+                &meshmallow_core::SketchPlane::ground()
+            ) < 1.0e-3,
             "entering Draw did not turn the camera to face the ground"
         );
         ensure!(

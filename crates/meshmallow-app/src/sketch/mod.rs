@@ -24,8 +24,10 @@ pub(crate) mod tools;
 
 use crate::app::{EditMode, Studio, Tool};
 use analysis::Analysis;
-use meshmallow_core::{Camera, Mat4, Ray, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3};
 use gpui::Context;
+use meshmallow_core::{
+    Camera, Mat4, Ray, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3,
+};
 use numeric::Numeric;
 use plane::CameraAnimation;
 use snap::{Snap, SnapContext};
@@ -570,7 +572,9 @@ impl Studio {
         self.sketch.animation_running = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(12)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(12))
+                    .await;
                 let running = this
                     .update(cx, |studio, cx| studio.step_camera_animation(cx))
                     .unwrap_or(false);

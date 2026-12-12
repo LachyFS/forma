@@ -1,9 +1,9 @@
 //! A latest-request mailbox keeps input responsive when rendering is slower than input.
+use gpui::RenderImage;
 use meshmallow_core::{Camera, Scene, World};
 use meshmallow_render::{
     Backend, DenoiseInput, DenoiseQuality, Denoiser, Frame, RenderSettings, Renderer,
 };
-use gpui::RenderImage;
 use std::{
     collections::VecDeque,
     path::PathBuf,

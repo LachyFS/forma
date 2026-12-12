@@ -15,8 +15,8 @@ use crate::app::{Command, Studio};
 use crate::cad::{CadCommand, PartShape};
 use crate::sketch::DrawCommand;
 use crate::theme::Colors;
-use meshmallow_core::Primitive;
 use gpui::{prelude::*, *};
+use meshmallow_core::Primitive;
 use std::ops::Range;
 
 const ADD_WIDTH: f32 = 280.;

@@ -11,8 +11,8 @@ use super::components::*;
 use super::tokens::*;
 use crate::app::Studio;
 use crate::theme::Colors;
-use meshmallow_core::{SketchCurve, SketchEntity};
 use gpui::{prelude::*, *};
+use meshmallow_core::{SketchCurve, SketchEntity};
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })

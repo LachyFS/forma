@@ -7,11 +7,11 @@ use super::snap::{GuideKind, SnapKind};
 use super::{Frame, Hover, Pointer};
 use crate::app::Studio;
 use crate::theme::Colors;
-use meshmallow_core::{ObjectData, SKETCH_TOLERANCE, SketchCurve, Vec2, Vec3};
 use glam::{Mat4, Vec4};
 use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, TextRun, Window, fill, point, px, size,
 };
+use meshmallow_core::{ObjectData, SKETCH_TOLERANCE, SketchCurve, Vec2, Vec3};
 use std::{collections::BTreeSet, rc::Rc};
 
 /// A visible sketch object other than the one being edited.

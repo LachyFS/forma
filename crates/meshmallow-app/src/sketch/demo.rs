@@ -2,8 +2,8 @@
 //! pointer handlers as real input.
 use super::{DrawCommand, DrawTarget, DrawTool};
 use crate::app::{Command, Studio};
-use meshmallow_core::{Camera, Primitive, Scene, SketchCurve, SketchEntity, Vec2, Vec3};
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, point, px};
+use meshmallow_core::{Camera, Primitive, Scene, SketchCurve, SketchEntity, Vec2, Vec3};
 use std::cell::RefCell;
 
 thread_local! {

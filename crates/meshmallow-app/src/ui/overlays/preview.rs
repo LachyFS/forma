@@ -7,8 +7,8 @@ use super::super::tokens::*;
 use super::{backdrop, contain, pop_in};
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
-use meshmallow_render::StudioLight;
 use gpui::{prelude::*, *};
+use meshmallow_render::StudioLight;
 
 fn studio_swatch(studio: StudioLight) -> AnyElement {
     let (sky, horizon, ground) = match studio {

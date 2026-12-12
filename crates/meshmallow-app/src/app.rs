@@ -7,13 +7,13 @@ use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
 use crate::{command_modifier, platform_shortcut};
+use glam::{Vec2, Vec3};
+use gpui::{prelude::*, *};
 use meshmallow_core::{
     DenoiseQuality, History, Material, MeshInstance, Object, Primitive, Scene, ShaderKind,
     TextureMapping, TextureSlot,
 };
 use meshmallow_render::{Backend, Frame, PreviewSettings, RenderMode, RenderSettings, StudioLight};
-use glam::{Vec2, Vec3};
-use gpui::{prelude::*, *};
 use std::collections::BTreeSet;
 use std::{
     cell::{Cell, OnceCell},
@@ -598,7 +598,9 @@ impl Studio {
         }
     }
 
-    pub(crate) fn component_elements(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+    pub(crate) fn component_elements(
+        &self,
+    ) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
         if !self.edit_mode.is_component() {
             return Default::default();
         }
@@ -622,7 +624,9 @@ impl Studio {
         self.components = elements;
     }
 
-    pub(crate) fn all_components(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+    pub(crate) fn all_components(
+        &self,
+    ) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
         use meshmallow_core::MeshElement;
         let Some(object) = self.selected_object() else {
             return Default::default();
@@ -1326,7 +1330,10 @@ impl Studio {
                 let mut stored = self.components.clone();
                 stored.extend(self.selected_face.map(meshmallow_core::MeshElement::Face));
                 stored.extend(self.selected_edge.map(meshmallow_core::MeshElement::Edge));
-                stored.extend(self.selected_vertex.map(meshmallow_core::MeshElement::Vertex));
+                stored.extend(
+                    self.selected_vertex
+                        .map(meshmallow_core::MeshElement::Vertex),
+                );
                 let vertices: std::collections::BTreeSet<_> = self
                     .selected_object()
                     .map(|o| {

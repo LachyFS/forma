@@ -4,8 +4,8 @@
 //!
 //! Everything here is pure and cheap enough to run per pointer move; the
 //! kernel only sees the final feature.
-use meshmallow_core::{FeatureOperation, Mesh, Ray, SketchPlane};
 use glam::{Mat4, Vec2, Vec3};
+use meshmallow_core::{FeatureOperation, Mesh, Ray, SketchPlane};
 use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------

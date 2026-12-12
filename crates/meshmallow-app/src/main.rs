@@ -76,7 +76,9 @@ impl LaunchOptions {
             Some(backend) => backend,
             None if help => Backend::Auto,
             None => match environment {
-                Some(value) => value.parse().context("invalid MESHMALLOW_RENDERER backend")?,
+                Some(value) => value
+                    .parse()
+                    .context("invalid MESHMALLOW_RENDERER backend")?,
                 None => Backend::Auto,
             },
         };

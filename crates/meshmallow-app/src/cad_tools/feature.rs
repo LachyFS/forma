@@ -16,8 +16,8 @@ use super::overlay::{
 use super::{AxisDrag, DRAG_PIXELS, HANDLE_PIXELS, PICK_PIXELS, Regions, segment_distance};
 use crate::app::Studio;
 use crate::timeline::FeatureField;
-use meshmallow_core::{ExtrudeExtent, Feature, FeatureKind, Mat4, PrimitiveShape, Vec2, Vec3};
 use gpui::Context;
+use meshmallow_core::{ExtrudeExtent, Feature, FeatureKind, Mat4, PrimitiveShape, Vec2, Vec3};
 use std::rc::Rc;
 
 /// What the selected feature looks like on the canvas, in world space.

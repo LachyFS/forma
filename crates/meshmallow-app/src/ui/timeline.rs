@@ -16,10 +16,10 @@ use super::tokens::*;
 use crate::app::{Command, Studio};
 use crate::theme::Colors;
 use crate::timeline::{self, TimelineCommand};
+use gpui::{prelude::*, *};
 use meshmallow_core::{
     BaseBody, ExtrudeExtent, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape,
 };
-use gpui::{prelude::*, *};
 
 /// Widest a chip's name may grow before it truncates.
 const NAME_MAX: f32 = 132.;

@@ -9,8 +9,8 @@ use super::{InspectorTab, STATUSBAR_HEIGHT};
 use crate::app::{Command, EditMode, Studio};
 use crate::platform_shortcut;
 use crate::theme::Colors;
-use meshmallow_render::RenderMode;
 use gpui::{prelude::*, *};
+use meshmallow_render::RenderMode;
 
 /// Input hints for what the pointer and keyboard do right now.
 pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
