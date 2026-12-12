@@ -1,11 +1,17 @@
 //! Headless GPU verification and reference image generator.
 //! cargo run -p meshmallow-render --bin render-smoke -- artifacts/render 32
+#![cfg_attr(target_family = "wasm", allow(unused))]
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 use meshmallow_core::Scene;
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
 
+/// Native tool: blocking GPU readback and file output are unavailable in the browser.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     let directory = std::env::args()
         .nth(1)

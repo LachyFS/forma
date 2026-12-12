@@ -4,10 +4,12 @@
 //! its platforms; the scene-linear accumulation stays on the rendering device.
 use std::{
     collections::hash_map::DefaultHasher,
+    future::Future,
     hash::{Hash, Hasher},
     path::Path,
-    sync::{Arc, mpsc},
-    time::Instant,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context as TaskContext, Poll, Waker},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -16,7 +18,7 @@ use meshmallow_core::{Scene, ShaderLanguage};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Backend, RenderMode, RenderSettings,
+    Backend, Instant, RenderMode, RenderSettings,
     bvh::Geometry,
     environment::EnvironmentKey,
     material::{
@@ -81,17 +83,21 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    pub(crate) fn new(backends: wgpu::Backends) -> Result<Self> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends,
-            ..Default::default()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .with_context(|| format!("No compatible GPU adapter is available for {backends:?}"))?;
+    /// Adapter and device requests are asynchronous on every platform; the
+    /// browser cannot block on them, so this is the only constructor there.
+    pub(crate) async fn new_async(backends: wgpu::Backends) -> Result<Self> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .with_context(|| format!("No compatible GPU adapter is available for {backends:?}"))?;
         let adapter_info = adapter.get_info();
         let supported = adapter.limits();
         let limits = wgpu::Limits {
@@ -99,17 +105,19 @@ impl Renderer {
             max_buffer_size: supported.max_buffer_size,
             ..wgpu::Limits::default().using_resolution(supported)
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Meshmallow portable rendering device"),
-            required_limits: limits,
-            ..Default::default()
-        }))
-        .with_context(|| {
-            format!(
-                "Could not initialize {:?} GPU {}",
-                adapter_info.backend, adapter_info.name
-            )
-        })?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Meshmallow portable rendering device"),
+                required_limits: limits,
+                ..Default::default()
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "Could not initialize {:?} GPU {}",
+                    adapter_info.backend, adapter_info.name
+                )
+            })?;
         let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources) =
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -135,14 +143,14 @@ impl Renderer {
                 let render_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Meshmallow render layout"),
-                        bind_group_layouts: &[&bindings],
-                        push_constant_ranges: &[],
+                        bind_group_layouts: &[Some(&bindings)],
+                        immediate_size: 0,
                     });
                 let preview_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Meshmallow Material Preview layout"),
-                        bind_group_layouts: &[&bindings, &preview_resources.bindings],
-                        push_constant_ranges: &[],
+                        bind_group_layouts: &[Some(&bindings), Some(&preview_resources.bindings)],
+                        immediate_size: 0,
                     });
                 let render_pipeline = pipeline(&device, &module, &render_layout, "render_main");
                 let preview_pipeline = pipeline(&device, &module, &preview_layout, "preview_main");
@@ -195,24 +203,24 @@ impl Renderer {
                     label: Some("Custom surface code"),
                     source: wgpu::ShaderSource::Wgsl(wgsl_source(&custom_sources(scene)).into()),
                 });
-            let layout = |groups: &[&wgpu::BindGroupLayout]| {
+            let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
                 self.device
                     .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Custom surface layout"),
                         bind_group_layouts: groups,
-                        push_constant_ranges: &[],
+                        immediate_size: 0,
                     })
             };
             let render = pipeline(
                 &self.device,
                 &module,
-                &layout(&[&self.bindings]),
+                &layout(&[Some(&self.bindings)]),
                 "render_main",
             );
             let preview = pipeline(
                 &self.device,
                 &module,
-                &layout(&[&self.bindings, &self.preview_resources.bindings]),
+                &layout(&[Some(&self.bindings), Some(&self.preview_resources.bindings)]),
                 "preview_main",
             );
             Ok((render, preview))
@@ -232,13 +240,16 @@ impl Renderer {
             wgpu::Backend::Metal => Backend::Metal,
             wgpu::Backend::Dx12 => Backend::Dx12,
             wgpu::Backend::Vulkan => Backend::Vulkan,
+            wgpu::Backend::BrowserWebGpu => Backend::WebGpu,
             _ => Backend::Wgpu,
         }
     }
 
     /// One progressive sample per call. The stopping target can be increased
     /// without discarding the existing estimator, just as with native Metal.
-    pub fn render(
+    /// The GPU sample is submitted immediately; the future resolves once the
+    /// display film has been read back.
+    pub async fn render_async(
         &mut self,
         scene: &Scene,
         settings: &RenderSettings,
@@ -326,10 +337,22 @@ impl Renderer {
                 let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
                     Ok(GpuGeometry {
-                        triangles: upload(&self.device, &geometry.triangles, "Meshmallow triangles")?,
+                        triangles: upload(
+                            &self.device,
+                            &geometry.triangles,
+                            "Meshmallow triangles",
+                        )?,
                         nodes: upload(&self.device, &geometry.nodes, "Meshmallow BVH")?,
-                        lights: upload(&self.device, &geometry.lights, "Meshmallow emissive triangles")?,
-                        materials: upload(&self.device, &materials.materials, "Meshmallow materials")?,
+                        lights: upload(
+                            &self.device,
+                            &geometry.lights,
+                            "Meshmallow emissive triangles",
+                        )?,
+                        materials: upload(
+                            &self.device,
+                            &materials.materials,
+                            "Meshmallow materials",
+                        )?,
                         texture_pixels: upload(
                             &self.device,
                             &materials.pixels,
@@ -412,7 +435,7 @@ impl Renderer {
         }
         uniforms.image[2] = self.samples;
         let film = self.film.as_ref().context("Missing GPU film")?;
-        let pixels = checked_gpu(&self.device, "Render viewport sample", || {
+        checked_gpu(&self.device, "Render viewport sample", || {
             self.queue
                 .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -509,13 +532,13 @@ impl Renderer {
                 },
             );
             self.queue.submit([encoder.finish()]);
-            let padded = read_buffer(&self.device, &film.readback)?;
-            let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-            for row in padded.chunks_exact(film.stride as usize) {
-                pixels.extend_from_slice(&row[..width as usize * 4]);
-            }
-            Ok(pixels)
+            Ok(())
         })?;
+        let padded = read_buffer_async(&self.device, &film.readback).await?;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in padded.chunks_exact(film.stride as usize) {
+            pixels.extend_from_slice(&row[..width as usize * 4]);
+        }
         if !refresh {
             self.samples += 1;
         }
@@ -549,26 +572,32 @@ impl Renderer {
     }
 
     /// Normalized scene-linear RGBA before exposure/tonemapping, with alpha 1.
-    pub fn read_linear_pixels(&self) -> Result<Vec<[f32; 4]>> {
+    pub async fn read_linear_pixels_async(&self) -> Result<Vec<[f32; 4]>> {
         let film = self
             .film
             .as_ref()
             .filter(|_| self.frame.is_some())
             .context("Render an image before reading pixels")?;
         Ok(self
-            .read_float_buffer(&film.accumulation)?
+            .read_float_buffer(&film.accumulation)
+            .await?
             .iter()
             .map(|value| crate::denoise::normalized(*value, value[3]))
             .collect())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_denoise_guides(&self) -> Result<crate::denoise::GuidePixels> {
+        pollster::block_on(self.read_denoise_guides_async())
+    }
+
+    pub async fn read_denoise_guides_async(&self) -> Result<crate::denoise::GuidePixels> {
         let film = self
             .film
             .as_ref()
             .filter(|f| f.has_guides && self.frame.is_some())
             .context("Render a path-traced image before reading denoising guides")?;
-        let values = self.read_float_buffer(&film.guides)?;
+        let values = self.read_float_buffer(&film.guides).await?;
         let (albedo, normal) = values
             .as_chunks::<2>()
             .0
@@ -578,8 +607,8 @@ impl Renderer {
         Ok((albedo, normal))
     }
 
-    fn read_float_buffer(&self, source: &wgpu::Buffer) -> Result<Vec<[f32; 4]>> {
-        checked_gpu(&self.device, "Read scene-linear film", || {
+    async fn read_float_buffer(&self, source: &wgpu::Buffer) -> Result<Vec<[f32; 4]>> {
+        let readback = checked_gpu(&self.device, "Read scene-linear film", || {
             let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Meshmallow scene-linear readback"),
                 size: source.size(),
@@ -591,16 +620,17 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             encoder.copy_buffer_to_buffer(source, 0, &readback, 0, readback.size());
             self.queue.submit([encoder.finish()]);
-            let bytes = read_buffer(&self.device, &readback)?;
-            // Read POD values without assuming Vec<u8> has float alignment. Sums
-            // stay unnormalized: only the caller knows which weight applies.
-            Ok(bytes
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|bytes| bytemuck::pod_read_unaligned::<[f32; 4]>(bytes))
-                .collect())
-        })
+            Ok(readback)
+        })?;
+        let bytes = read_buffer_async(&self.device, &readback).await?;
+        // Read POD values without assuming Vec<u8> has float alignment. Sums
+        // stay unnormalized: only the caller knows which weight applies.
+        Ok(bytes
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|bytes| bytemuck::pod_read_unaligned::<[f32; 4]>(bytes))
+            .collect())
     }
 }
 
@@ -619,6 +649,7 @@ impl Film {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = rgba.create_view(&wgpu::TextureViewDescriptor::default());
         let accumulation = device.create_buffer(&wgpu::BufferDescriptor {
@@ -694,46 +725,103 @@ fn check_storage_size(device: &wgpu::Device, size: u64, label: &str) -> Result<(
     Ok(())
 }
 
-fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>> {
-    let (sender, receiver) = mpsc::sync_channel(1);
+/// Completion state shared between a `map_async` callback and its future.
+#[derive(Default)]
+struct MapState {
+    result: Option<std::result::Result<(), wgpu::BufferAsyncError>>,
+    waker: Option<Waker>,
+}
+
+struct MapFuture(Arc<Mutex<MapState>>);
+
+impl Future for MapFuture {
+    type Output = std::result::Result<(), wgpu::BufferAsyncError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match state.result.take() {
+            Some(result) => Poll::Ready(result),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+/// Map a `MAP_READ` buffer and copy its bytes. Natively this blocks in
+/// `Device::poll` until the GPU finishes, so the future is already complete
+/// when awaited. In the browser the event loop resolves it later.
+pub(crate) async fn read_buffer_async(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+) -> Result<Vec<u8>> {
+    let state = Arc::new(Mutex::new(MapState::default()));
+    let callback_state = state.clone();
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
+            let mut state = callback_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.result = Some(result);
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
         });
+    #[cfg(not(target_family = "wasm"))]
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .context("GPU command completion failed")?;
-    receiver
-        .recv()
-        .context("GPU readback callback was lost")?
+    #[cfg(target_family = "wasm")]
+    let _ = device;
+    MapFuture(state)
+        .await
         .context("Could not map GPU readback")?;
-    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| anyhow!("{error}"))?
+        .to_vec();
     buffer.unmap();
     Ok(bytes)
 }
 
 /// wgpu reports validation/allocation failures asynchronously. Capture every
 /// scope even on early returns so malformed resources produce usable errors.
+/// The browser cannot block on the scopes; WebGPU reports uncaptured errors to
+/// the console there, and the action's own result is returned.
 pub(super) fn checked_gpu<T>(
     device: &wgpu::Device,
     label: &str,
     action: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    device.push_error_scope(wgpu::ErrorFilter::Internal);
-    device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let result = action();
-    let mut errors = Vec::new();
-    for _ in 0..3 {
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
-            errors.push(error.to_string());
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = action();
+        // Scopes pop innermost first; each pop takes effect immediately.
+        let pending = [validation.pop(), internal.pop(), out_of_memory.pop()];
+        let errors: Vec<String> = pending
+            .into_iter()
+            .filter_map(pollster::block_on)
+            .map(|error| error.to_string())
+            .collect();
+        if !errors.is_empty() {
+            return Err(anyhow!("{label}: {}", errors.join("; ")));
         }
+        result.with_context(|| label.to_string())
     }
-    if !errors.is_empty() {
-        return Err(anyhow!("{label}: {}", errors.join("; ")));
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = device;
+        action().with_context(|| label.to_string())
     }
-    result.with_context(|| label.to_string())
 }
 
 pub(super) fn pipeline(

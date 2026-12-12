@@ -96,6 +96,7 @@ fn validate_and_translate(source: &str, expected_entries: &[&str]) {
         let mut hlsl_source = String::new();
         let hlsl_pipeline = hlsl::PipelineOptions {
             entry_point: Some((ShaderStage::Compute, entry.name.clone())),
+            multisampled: false,
         };
         let hlsl_info = hlsl::Writer::new(&mut hlsl_source, &hlsl_options, &hlsl_pipeline)
             .write(&module, &info, None)

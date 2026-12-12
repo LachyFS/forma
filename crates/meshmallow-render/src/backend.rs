@@ -3,11 +3,13 @@ use std::{fmt, path::Path, str::FromStr, sync::Arc};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::{Scene, ShaderLanguage};
 
-use crate::{DenoiseInput, DenoiseQuality, Denoiser, RenderMode, RenderSettings};
+use crate::{DenoiseInput, RenderMode, RenderSettings};
+#[cfg(not(target_family = "wasm"))]
+use crate::{DenoiseQuality, Denoiser};
 
 /// Renderer selection. `Auto` preserves native Metal on macOS and selects wgpu
-/// DirectX 12 on Windows or wgpu Vulkan on Linux. Explicit choices never fall
-/// back to a different graphics API.
+/// DirectX 12 on Windows, wgpu Vulkan on Linux or WebGPU in the browser.
+/// Explicit choices never fall back to a different graphics API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
     #[default]
@@ -17,6 +19,8 @@ pub enum Backend {
     Metal,
     Dx12,
     Vulkan,
+    /// The browser's WebGPU implementation (wasm32 builds only).
+    WebGpu,
 }
 
 impl Backend {
@@ -38,14 +42,20 @@ impl Backend {
     }
 
     /// Compile both surface entry points on the selected graphics API.
+    #[cfg(not(target_family = "wasm"))]
     pub fn validate_custom_shaders(self, scene: &Scene) -> Result<()> {
+        pollster::block_on(self.validate_custom_shaders_async(scene))
+    }
+
+    /// `validate_custom_shaders` for callers that cannot block.
+    pub async fn validate_custom_shaders_async(self, scene: &Scene) -> Result<()> {
         scene.validate()?;
         crate::material::validate_language(scene, self.shader_language())?;
         #[cfg(target_os = "macos")]
         if self.shader_language() == ShaderLanguage::Metal {
             return crate::native::validate_custom_shaders(scene);
         }
-        let renderer = Renderer::with_backend(self)?;
+        let renderer = Renderer::with_backend_async(self).await?;
         match &renderer.implementation {
             Implementation::Portable(renderer) => renderer.validate_custom_shaders(scene),
             #[cfg(target_os = "macos")]
@@ -54,15 +64,38 @@ impl Backend {
     }
 
     fn platform_wgpu() -> Result<Self> {
-        if cfg!(target_os = "macos") {
+        if cfg!(target_family = "wasm") {
+            Ok(Self::WebGpu)
+        } else if cfg!(target_os = "macos") {
             Ok(Self::Metal)
         } else if cfg!(target_os = "windows") {
             Ok(Self::Dx12)
         } else if cfg!(target_os = "linux") {
             Ok(Self::Vulkan)
         } else {
-            bail!("Meshmallow supports macOS, Windows, and Linux")
+            bail!("Meshmallow supports macOS, Windows, Linux and WebGPU browsers")
         }
+    }
+
+    /// The wgpu instance backends for an explicit wgpu selection, or an error
+    /// when this platform cannot provide that API.
+    fn wgpu_backends(self) -> Result<wgpu::Backends> {
+        Ok(match self {
+            Self::Metal if cfg!(target_os = "macos") => wgpu::Backends::METAL,
+            Self::Dx12 if cfg!(target_os = "windows") => wgpu::Backends::DX12,
+            Self::Vulkan if cfg!(any(target_os = "linux", target_os = "windows")) => {
+                wgpu::Backends::VULKAN
+            }
+            Self::WebGpu if cfg!(target_family = "wasm") => wgpu::Backends::BROWSER_WEBGPU,
+            _ => bail!(
+                "Renderer {self} is unavailable on {}",
+                if cfg!(target_family = "wasm") {
+                    "the web"
+                } else {
+                    std::env::consts::OS
+                }
+            ),
+        })
     }
 }
 
@@ -77,8 +110,9 @@ impl FromStr for Backend {
             "metal" => Ok(Self::Metal),
             "dx12" | "directx12" | "d3d12" => Ok(Self::Dx12),
             "vulkan" => Ok(Self::Vulkan),
+            "webgpu" => Ok(Self::WebGpu),
             _ => bail!(
-                "Unknown renderer {value:?}; choose auto, wgpu, native-metal, metal, dx12, or vulkan"
+                "Unknown renderer {value:?}; choose auto, wgpu, native-metal, metal, dx12, vulkan, or webgpu"
             ),
         }
     }
@@ -93,6 +127,7 @@ impl fmt::Display for Backend {
             Self::Metal => "metal",
             Self::Dx12 => "dx12",
             Self::Vulkan => "vulkan",
+            Self::WebGpu => "webgpu",
         })
     }
 }
@@ -204,11 +239,24 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    #[cfg(not(target_family = "wasm"))]
     pub fn new() -> Result<Self> {
         Self::with_backend(Backend::from_env()?)
     }
 
+    /// `new` for callers that cannot block, including the browser.
+    pub async fn new_async() -> Result<Self> {
+        Self::with_backend_async(Backend::from_env()?).await
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn with_backend(backend: Backend) -> Result<Self> {
+        pollster::block_on(Self::with_backend_async(backend))
+    }
+
+    /// Device creation is asynchronous in WebGPU. Natively the future
+    /// completes without waiting on anything but the driver.
+    pub async fn with_backend_async(backend: Backend) -> Result<Self> {
         let selected = match backend {
             Backend::Auto if cfg!(target_os = "macos") => Backend::NativeMetal,
             Backend::Auto | Backend::Wgpu => Backend::platform_wgpu()?,
@@ -219,21 +267,9 @@ impl Renderer {
             Backend::NativeMetal => {
                 Implementation::Native(Box::new(crate::native::Renderer::new()?))
             }
-            Backend::Metal if cfg!(target_os = "macos") => Implementation::Portable(Box::new(
-                crate::portable::Renderer::new(wgpu::Backends::METAL)?,
+            _ => Implementation::Portable(Box::new(
+                crate::portable::Renderer::new_async(selected.wgpu_backends()?).await?,
             )),
-            Backend::Dx12 if cfg!(target_os = "windows") => Implementation::Portable(Box::new(
-                crate::portable::Renderer::new(wgpu::Backends::DX12)?,
-            )),
-            Backend::Vulkan if cfg!(any(target_os = "linux", target_os = "windows")) => {
-                Implementation::Portable(Box::new(crate::portable::Renderer::new(
-                    wgpu::Backends::VULKAN,
-                )?))
-            }
-            _ => bail!(
-                "Renderer {selected} is unavailable on {}",
-                std::env::consts::OS
-            ),
         };
         Ok(Self {
             implementation,
@@ -260,7 +296,21 @@ impl Renderer {
         }
     }
 
+    /// Render one sample (Rendered) or one complete frame (other modes),
+    /// blocking until the GPU finishes. Call from a render worker.
+    #[cfg(not(target_family = "wasm"))]
     pub fn render(
+        &mut self,
+        scene: &Scene,
+        settings: &RenderSettings,
+        revision: u64,
+    ) -> Result<Frame> {
+        pollster::block_on(self.render_async(scene, settings, revision))
+    }
+
+    /// `render` without blocking: the browser resolves the readback from its
+    /// event loop. Native Metal completes synchronously inside the future.
+    pub async fn render_async(
         &mut self,
         scene: &Scene,
         settings: &RenderSettings,
@@ -272,7 +322,7 @@ impl Renderer {
                 FrameStorage::Native(renderer.render(scene, settings, revision)?)
             }
             Implementation::Portable(renderer) => {
-                FrameStorage::Rgba(renderer.render(scene, settings, revision)?)
+                FrameStorage::Rgba(renderer.render_async(scene, settings, revision).await?)
             }
         };
         let (samples, elapsed_ms, shader_error) = match &storage {
@@ -308,6 +358,7 @@ impl Renderer {
     }
 
     /// Snapshot all three linear passes without changing accumulation or display.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_denoise_input(&self) -> Result<DenoiseInput> {
         anyhow::ensure!(
             self.last_mode == RenderMode::Rendered,
@@ -357,6 +408,7 @@ impl Renderer {
 
     /// Final-quality HDR denoising with accurate guide prefiltering. Failure is
     /// explicit: a requested denoised export is never silently saved as raw.
+    #[cfg(not(target_family = "wasm"))]
     pub fn export_denoised_png(&self, path: &Path, denoiser: &mut Denoiser) -> Result<()> {
         let input = self.read_denoise_input()?;
         let frame = denoiser.denoise_frame(&input, DenoiseQuality::High, true, self.exposure)?;
@@ -372,16 +424,23 @@ impl Renderer {
     }
 
     /// Explicit numerical readback of the untonemapped, normalized linear film.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read_linear_pixels(&self) -> Result<Vec<[f32; 4]>> {
+        pollster::block_on(self.read_linear_pixels_async())
+    }
+
+    /// `read_linear_pixels` without blocking, for the browser.
+    pub async fn read_linear_pixels_async(&self) -> Result<Vec<[f32; 4]>> {
         match &self.implementation {
             #[cfg(target_os = "macos")]
             Implementation::Native(renderer) => renderer.read_linear_pixels(),
-            Implementation::Portable(renderer) => renderer.read_linear_pixels(),
+            Implementation::Portable(renderer) => renderer.read_linear_pixels_async().await,
         }
     }
 }
 
 /// Validate using the same default backend as `Renderer::new`.
+#[cfg(not(target_family = "wasm"))]
 pub fn validate_custom_shaders(scene: &Scene) -> Result<()> {
     Backend::from_env()?.validate_custom_shaders(scene)
 }
@@ -399,6 +458,7 @@ mod tests {
             Backend::Metal,
             Backend::Dx12,
             Backend::Vulkan,
+            Backend::WebGpu,
         ] {
             assert_eq!(backend.to_string().parse::<Backend>().unwrap(), backend);
         }

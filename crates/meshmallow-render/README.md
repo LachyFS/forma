@@ -112,6 +112,21 @@ See [the denoising design, setup and tests](../../docs/DENOISING.md).
 select an explicit implementation. `backend()` and `device_name()` report the
 actual selection. Unavailable APIs return an actionable error.
 
+The crate uses wgpu 31 and also compiles for `wasm32-unknown-unknown`, where
+wgpu's `webgpu` feature selects the browser's WebGPU (`Backend::WebGpu`). The
+browser cannot block, so it has only the asynchronous entry points:
+`Renderer::new_async`, `Renderer::with_backend_async`, `Renderer::render_async`,
+`Renderer::read_linear_pixels_async` and `Backend::validate_custom_shaders_async`.
+Native builds keep the blocking versions, which drive the same futures with
+`pollster` after `Device::poll` completes the GPU work. Native Metal, the Open
+Image Denoise loader (`libloading`), PNG export to the file system and the
+`render-smoke`/`navigation-bench`/`denoise-smoke` tools are native-only; in the
+browser `Denoiser::new` returns an error and the raw film is shown. Error
+scopes cannot be awaited synchronously in the browser, so WebGPU validation
+errors appear in the console instead of the returned `Result`. Check the build
+with `cargo build -p meshmallow-render --target wasm32-unknown-unknown`; the
+pinned 1.92 toolchain is sufficient (wgpu 31 requires Rust 1.87).
+
 Shader source is embedded in the executable. WGSL implements the existing Metal
 transport equations and editor modes. Uniform layout, geometry fingerprints,
 BVH construction, procedural lights and bounded HDR decoding are shared Rust.

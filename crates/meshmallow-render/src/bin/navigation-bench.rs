@@ -1,11 +1,17 @@
 //! Repeatable full-resolution orbit benchmark. Run with --release; timings are
 //! observations, not pass/fail thresholds tied to a particular GPU.
+#![cfg_attr(target_family = "wasm", allow(unused))]
 use anyhow::Result;
+use glam::Vec2;
 use meshmallow_core::Scene;
 use meshmallow_render::{RenderMode, RenderSettings, Renderer};
-use glam::Vec2;
 use std::path::PathBuf;
 
+/// Native tool: blocking GPU readback and file output are unavailable in the browser.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     let output = std::env::args()
         .nth(1)

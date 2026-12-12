@@ -1,11 +1,17 @@
 //! Quantitative and visual end-to-end AI denoising verification.
 //! python3 scripts/setup-denoiser.py
 //! cargo run -p meshmallow-render --bin denoise-smoke -- artifacts/denoise 8
+#![cfg_attr(target_family = "wasm", allow(unused))]
 use anyhow::{Result, ensure};
 use meshmallow_core::Scene;
 use meshmallow_render::{DenoiseQuality, Denoiser, RenderMode, RenderSettings, Renderer};
 use std::{path::PathBuf, time::Instant};
 
+/// Native tool: blocking GPU readback and file output are unavailable in the browser.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<()> {
     let mut denoiser = Denoiser::new()?;
     if std::env::args().nth(1).as_deref() == Some("--probe") {

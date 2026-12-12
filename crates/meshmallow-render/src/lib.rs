@@ -1,7 +1,12 @@
-//! GPU viewport and progressive path tracer for macOS, Windows, and Linux.
+//! GPU viewport and progressive path tracer for macOS, Windows, Linux and the
+//! web.
 //!
 //! Native Metal retains the zero-copy macOS display path. The portable wgpu
-//! implementation uses Metal, DirectX 12, or Vulkan behind the same render API.
+//! implementation uses Metal, DirectX 12, Vulkan or browser WebGPU behind the
+//! same render API. Browser builds expose only the asynchronous entry points
+//! (`Renderer::new_async`, `render_async`, `read_linear_pixels_async`).
+// Denoising guides and composition helpers serve the native OIDN path only.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 mod bvh;
 mod denoise;
@@ -19,8 +24,17 @@ mod preview;
 mod render_data;
 
 mod backend;
-pub use backend::{Backend, Frame, Renderer, validate_custom_shaders};
+#[cfg(not(target_family = "wasm"))]
+pub use backend::validate_custom_shaders;
+pub use backend::{Backend, Frame, Renderer};
+
 pub use environment::validate_hdri;
+/// `std::time::Instant` panics in the browser; `web-time` reads
+/// `performance.now()` there instead.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use std::time::Instant;
+#[cfg(target_family = "wasm")]
+pub(crate) use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]

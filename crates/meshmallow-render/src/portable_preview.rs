@@ -57,8 +57,8 @@ impl PreviewResources {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Meshmallow IBL preparation layout"),
-            bind_group_layouts: &[&empty, &empty, &bake_bindings],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&empty), Some(&empty), Some(&bake_bindings)],
+            immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Meshmallow IBL preparation"),
@@ -102,7 +102,14 @@ impl PreviewResources {
         let pixels = load_environment(key)?;
         let (environment, new_brdf) =
             checked_gpu(device, "Prepare Material Preview environment", || {
-                let radiance = texture(device, "Meshmallow HDR radiance", ENV_WIDTH, ENV_HEIGHT, 10, 1);
+                let radiance = texture(
+                    device,
+                    "Meshmallow HDR radiance",
+                    ENV_WIDTH,
+                    ENV_HEIGHT,
+                    10,
+                    1,
+                );
                 upload_mips(queue, &radiance, pixels, ENV_WIDTH, ENV_HEIGHT);
                 let radiance_view = radiance.create_view(&wgpu::TextureViewDescriptor::default());
                 let diffuse = texture(device, "Meshmallow diffuse irradiance", 64, 32, 1, 1);
@@ -251,6 +258,7 @@ fn texture(
             | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
