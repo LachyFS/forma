@@ -82,7 +82,9 @@ impl Studio {
                 overlay.knife = tool.points.clone();
                 overlay.knife_next = tool.next_point;
             }
-            overlay.pill = self.pill_text().map(|(text, warn)| (tool.pointer, text, warn));
+            overlay.pill = self
+                .pill_text()
+                .map(|(text, warn)| (tool.pointer, text, warn));
         } else if let Some(drag) = self.model.modifiers.width_drag.as_ref() {
             any = true;
             overlay.pill = Some((
@@ -139,7 +141,10 @@ impl Studio {
                 let (Some(last), Some(next)) = (tool.points.last(), tool.next_point) else {
                     return None;
                 };
-                (crate::sketch::overlay::format_length(last.distance(next)), false)
+                (
+                    crate::sketch::overlay::format_length(last.distance(next)),
+                    false,
+                )
             }
             (ToolKind::Bevel, _) => (
                 format!(
@@ -153,7 +158,10 @@ impl Studio {
             (ToolKind::ExtrudeIndividual, _) => {
                 (crate::sketch::overlay::format_length(p.distance), false)
             }
-            (ToolKind::Spin, _) => (format!("{}° · {} steps", p.spin_angle.round(), p.spin_steps), false),
+            (ToolKind::Spin, _) => (
+                format!("{}° · {} steps", p.spin_angle.round(), p.spin_steps),
+                false,
+            ),
             (ToolKind::Screw, _) => (format!("{} turns", p.screw_turns), false),
             (ToolKind::Bridge, _) => return None,
         })
@@ -194,8 +202,18 @@ pub(crate) fn paint_under(
                 .flat_map(|run| projector.polyline(run))
                 .collect();
             // Dark halo, then the wire: legible on light and dark surfaces.
-            stroke_runs(window, &runs, 2.5, ink(0x000000, if t.dark { 0.35 } else { 0.12 }));
-            stroke_runs(window, &runs, 1., ink(t.text, if t.dark { 0.8 } else { 0.7 }));
+            stroke_runs(
+                window,
+                &runs,
+                2.5,
+                ink(0x000000, if t.dark { 0.35 } else { 0.12 }),
+            );
+            stroke_runs(
+                window,
+                &runs,
+                1.,
+                ink(t.text, if t.dark { 0.8 } else { 0.7 }),
+            );
             for p in cage.vertices.iter().filter_map(|p| projector.point(*p)) {
                 window.paint_quad(gpui::fill(
                     Bounds::new(p - point(px(2.5), px(2.5)), gpui::size(px(5.), px(5.))),
@@ -281,7 +299,7 @@ pub(crate) fn paint_over(
             && let Some(c) = projector.point(*center)
         {
             let ring = circle(c, *radius);
-            stroke_runs(window, &[ring.clone()], 3., ink(0x000000, 0.25));
+            stroke_runs(window, std::slice::from_ref(&ring), 3., ink(0x000000, 0.25));
             stroke_dashed(window, &ring, 1.5, ink(t.text, 0.85), [6., 4.]);
             label(
                 window,

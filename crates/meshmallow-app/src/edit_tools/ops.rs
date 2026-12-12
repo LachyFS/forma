@@ -5,8 +5,8 @@ use super::{Domain, MergeKind, Projection};
 use crate::app::{EditMode, Studio};
 use gpui::Context;
 use meshmallow_core::{
-    CubeProjectOptions, DissolveEdgesOptions, DissolveFacesOptions, DissolveVerticesOptions, Mesh,
-    MeshElement, MeshSelection, MergeMode, PackOptions, SmartProjectOptions, UnwrapMethod,
+    CubeProjectOptions, DissolveEdgesOptions, DissolveFacesOptions, DissolveVerticesOptions,
+    MergeMode, Mesh, MeshElement, MeshSelection, PackOptions, SmartProjectOptions, UnwrapMethod,
     UnwrapOptions, WrapProjectOptions,
 };
 use std::collections::BTreeSet;
@@ -27,8 +27,11 @@ pub(crate) fn domain_elements(
     match domain {
         Domain::Vertices => vertices.into_iter().map(MeshElement::Vertex).collect(),
         Domain::Edges => {
-            let mut edges: BTreeSet<MeshElement> =
-                selection.edges.iter().map(|&e| MeshElement::Edge(e)).collect();
+            let mut edges: BTreeSet<MeshElement> = selection
+                .edges
+                .iter()
+                .map(|&e| MeshElement::Edge(e))
+                .collect();
             edges.extend(
                 mesh.edges()
                     .into_iter()
@@ -38,8 +41,11 @@ pub(crate) fn domain_elements(
             edges
         }
         Domain::Faces => {
-            let mut faces: BTreeSet<MeshElement> =
-                selection.faces.iter().map(|&f| MeshElement::Face(f)).collect();
+            let mut faces: BTreeSet<MeshElement> = selection
+                .faces
+                .iter()
+                .map(|&f| MeshElement::Face(f))
+                .collect();
             faces.extend(
                 mesh.faces
                     .iter()

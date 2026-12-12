@@ -19,8 +19,8 @@ use gpui::{
 };
 use meshmallow_core::modifiers::{
     ArrayModifier, BevelLimitMethod, BevelModifier, BooleanModifier, DecimateMode,
-    DecimateModifier, DisplaceDirection, DisplaceModifier, LaplacianSmoothModifier,
-    MirrorModifier, QuadMethod, RemeshModifier, ScrewModifier, SmoothModifier, SolidifyModifier,
+    DecimateModifier, DisplaceDirection, DisplaceModifier, LaplacianSmoothModifier, MirrorModifier,
+    QuadMethod, RemeshModifier, ScrewModifier, SmoothModifier, SolidifyModifier,
     SubdivisionModifier, SubdivisionType, TriangulateModifier, WeldMode, WeldModifier,
     WireframeModifier,
 };
@@ -232,11 +232,26 @@ impl ModifierType {
         match self {
             Self::Subdivision => &[P::SubdivLevels, P::SubdivRender],
             Self::Mirror => &[P::MirrorMerge],
-            Self::Array => &[P::ArrayCount, P::ArrayOffsetX, P::ArrayOffsetY, P::ArrayOffsetZ],
-            Self::Bevel => &[P::BevelWidth, P::BevelSegments, P::BevelProfile, P::BevelAngle],
+            Self::Array => &[
+                P::ArrayCount,
+                P::ArrayOffsetX,
+                P::ArrayOffsetY,
+                P::ArrayOffsetZ,
+            ],
+            Self::Bevel => &[
+                P::BevelWidth,
+                P::BevelSegments,
+                P::BevelProfile,
+                P::BevelAngle,
+            ],
             Self::Solidify => &[P::SolidifyThickness, P::SolidifyOffset],
             Self::Boolean => &[],
-            Self::Screw => &[P::ScrewAngle, P::ScrewRise, P::ScrewIterations, P::ScrewSteps],
+            Self::Screw => &[
+                P::ScrewAngle,
+                P::ScrewRise,
+                P::ScrewIterations,
+                P::ScrewSteps,
+            ],
             Self::Wireframe => &[P::WireThickness, P::WireOffset],
             Self::Weld => &[P::WeldDistance],
             Self::Triangulate => &[P::TriangulateMin],
@@ -614,6 +629,9 @@ pub(crate) struct WidthDrag {
     pub before: Box<Scene>,
 }
 
+/// Each row's index and bounds from the last layout.
+pub(crate) type RowBounds = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
 /// Panel state for the stack: expanded rows, the reorder drag, the recently
 /// added types and the ⌘B width drag.
 #[derive(Default)]
@@ -625,7 +643,7 @@ pub(crate) struct ModifierUi {
     pub folded: bool,
     pub drag: Option<RowDrag>,
     /// Row bounds from the last layout, for the drop position.
-    pub rows: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    pub rows: RowBounds,
     pub width_drag: Option<WidthDrag>,
 }
 
@@ -788,7 +806,11 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
 fn trim(value: f32) -> String {
     let text = format!("{value:.2}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".into() } else { text.to_owned() }
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Read one numeric setting.
@@ -956,9 +978,7 @@ fn flip_toggle(modifier: &mut Modifier, toggle: ModToggle) -> bool {
             m.axes[i] = !m.axes[i];
         }
         (K::LaplacianSmooth(m), T::LaplacianVolume) => m.preserve_volume = !m.preserve_volume,
-        (K::LaplacianSmooth(m), T::LaplacianBoundary) => {
-            m.preserve_boundary = !m.preserve_boundary
-        }
+        (K::LaplacianSmooth(m), T::LaplacianBoundary) => m.preserve_boundary = !m.preserve_boundary,
         _ => return false,
     }
     true
@@ -971,7 +991,9 @@ fn choice_active(kind: &ModifierKind, choice: ModChoice) -> bool {
         (K::Subdivision(m), ModChoice::SubdivSimple(simple)) => {
             (m.subdivision_type == SubdivisionType::Simple) == simple
         }
-        (K::Boolean(m), ModChoice::BooleanOp(i)) => BOOLEAN_OPS[(i as usize).min(2)].0 == m.operation,
+        (K::Boolean(m), ModChoice::BooleanOp(i)) => {
+            BOOLEAN_OPS[(i as usize).min(2)].0 == m.operation
+        }
         (K::Screw(m), ModChoice::ScrewAxis(i)) => m.axis == i as usize,
         (K::Weld(m), ModChoice::WeldConnected(connected)) => {
             (m.mode == WeldMode::Connected) == connected
@@ -1000,7 +1022,9 @@ fn apply_choice(kind: &mut ModifierKind, choice: ModChoice, objects: &[u64]) -> 
                 SubdivisionType::CatmullClark
             }
         }
-        (K::Boolean(m), ModChoice::BooleanOp(i)) => m.operation = BOOLEAN_OPS[(i as usize).min(2)].0,
+        (K::Boolean(m), ModChoice::BooleanOp(i)) => {
+            m.operation = BOOLEAN_OPS[(i as usize).min(2)].0
+        }
         (K::Boolean(m), ModChoice::BooleanTarget) => {
             if objects.is_empty() {
                 return false;
@@ -1042,21 +1066,27 @@ fn choice_rows(kind: ModifierType) -> Vec<(&'static str, Vec<ModChoice>)> {
     match kind {
         ModifierType::Subdivision => vec![(
             "Method",
-            vec![ModChoice::SubdivSimple(false), ModChoice::SubdivSimple(true)],
+            vec![
+                ModChoice::SubdivSimple(false),
+                ModChoice::SubdivSimple(true),
+            ],
         )],
-        ModifierType::Boolean => vec![(
-            "Operation",
-            (0..3).map(ModChoice::BooleanOp).collect(),
-        )],
+        ModifierType::Boolean => vec![("Operation", (0..3).map(ModChoice::BooleanOp).collect())],
         ModifierType::Screw => vec![("Axis", (0..3).map(ModChoice::ScrewAxis).collect())],
         ModifierType::Weld => vec![(
             "Mode",
-            vec![ModChoice::WeldConnected(false), ModChoice::WeldConnected(true)],
+            vec![
+                ModChoice::WeldConnected(false),
+                ModChoice::WeldConnected(true),
+            ],
         )],
         ModifierType::Triangulate => vec![("Quads", (0..4).map(ModChoice::QuadMethod).collect())],
         ModifierType::Decimate => vec![(
             "Mode",
-            vec![ModChoice::DecimatePlanar(false), ModChoice::DecimatePlanar(true)],
+            vec![
+                ModChoice::DecimatePlanar(false),
+                ModChoice::DecimatePlanar(true),
+            ],
         )],
         ModifierType::Displace => vec![(
             "Direction",
@@ -1083,10 +1113,8 @@ fn rollback(stack: &[Modifier]) -> Option<usize> {
         .iter()
         .take_while(|m| m.enabled && m.show_in_viewport)
         .count();
-    (shown > 0
-        && shown < stack.len()
-        && stack[shown..].iter().all(|m| !m.show_in_viewport))
-    .then_some(shown)
+    (shown > 0 && shown < stack.len() && stack[shown..].iter().all(|m| !m.show_in_viewport))
+        .then_some(shown)
 }
 
 impl Studio {
@@ -1134,7 +1162,11 @@ impl Studio {
     }
 
     /// Add `kind` to the end of the stack, expanded. Returns its index.
-    pub(crate) fn add_modifier(&mut self, kind: ModifierType, cx: &mut Context<Self>) -> Option<usize> {
+    pub(crate) fn add_modifier(
+        &mut self,
+        kind: ModifierType,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let Some(id) = self.modifier_target() else {
             self.status = "Select a mesh object to add a modifier".into();
             cx.notify();
@@ -1144,10 +1176,13 @@ impl Studio {
         if let ModifierKind::Boolean(boolean) = &mut modifier.kind {
             // Another selected mesh is the natural operand, as in Blender's
             // Ctrl minus; otherwise the panel asks for one.
-            boolean.object = self
-                .selected_ids()
-                .into_iter()
-                .find(|other| *other != id && self.scene.object(*other).is_some_and(|o| o.data.is_editable_mesh()));
+            boolean.object = self.selected_ids().into_iter().find(|other| {
+                *other != id
+                    && self
+                        .scene
+                        .object(*other)
+                        .is_some_and(|o| o.data.is_editable_mesh())
+            });
         }
         let mut added = None;
         let ok = self.edit_stack(
@@ -1167,7 +1202,9 @@ impl Studio {
                     .scene
                     .object_modifiers(id)
                     .and_then(|stack| stack.get(index))
-                    .is_some_and(|m| matches!(&m.kind, ModifierKind::Boolean(b) if b.object.is_none()))
+                    .is_some_and(
+                        |m| matches!(&m.kind, ModifierKind::Boolean(b) if b.object.is_none()),
+                    )
             {
                 self.status = "Added Boolean · choose the object to combine with".into();
             }
@@ -1177,14 +1214,23 @@ impl Studio {
 
     /// Scroll the inspector so modifier `index` shows with the start of its
     /// settings, once layout has placed it. A row already in view stays put.
-    pub(crate) fn reveal_modifier(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_modifier(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         const ABOVE: f32 = 44.;
         const BELOW: f32 = 160.;
         let rows = self.model.modifiers.rows.clone();
         let studio = cx.weak_entity();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                let row = rows.borrow().iter().find(|(i, _)| *i == index).map(|(_, b)| *b);
+                let row = rows
+                    .borrow()
+                    .iter()
+                    .find(|(i, _)| *i == index)
+                    .map(|(_, b)| *b);
                 let (Some(row), Some(studio)) = (row, studio.upgrade()) else {
                     return;
                 };
@@ -1254,7 +1300,8 @@ impl Studio {
         let world = self.scene.world_transform(id).unwrap_or_default();
         let center = world.transform_point3(glam::Vec3::ZERO);
         let matrix = self.view_projection();
-        let screen = crate::viewport::project(center, matrix, bounds).map(crate::viewport::mouse_point);
+        let screen =
+            crate::viewport::project(center, matrix, bounds).map(crate::viewport::mouse_point);
         let depth = if camera.orthographic {
             camera.distance
         } else {
@@ -1310,7 +1357,10 @@ impl Studio {
         };
         if cancel {
             self.scene = *drag.before;
-            self.model.modifiers.expanded.remove(&(drag.object, drag.index));
+            self.model
+                .modifiers
+                .expanded
+                .remove(&(drag.object, drag.index));
             self.status = "Bevel modifier cancelled".into();
         } else {
             self.history.checkpoint(&drag.before);
@@ -1323,7 +1373,12 @@ impl Studio {
         self.invalidate(true, cx);
     }
 
-    pub(crate) fn toggle_modifier(&mut self, index: usize, toggle: ModToggle, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_modifier(
+        &mut self,
+        index: usize,
+        toggle: ModToggle,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.modifier_target() else {
             return;
         };
@@ -1373,10 +1428,17 @@ impl Studio {
             ),
             _ => edited.name.clone(),
         };
-        self.edit_stack(status, cx, |scene, id| scene.set_modifier(id, index, edited));
+        self.edit_stack(status, cx, |scene, id| {
+            scene.set_modifier(id, index, edited)
+        });
     }
 
-    pub(crate) fn choose_modifier(&mut self, index: usize, choice: ModChoice, cx: &mut Context<Self>) {
+    pub(crate) fn choose_modifier(
+        &mut self,
+        index: usize,
+        choice: ModChoice,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.modifier_target() else {
             return;
         };
@@ -1397,7 +1459,9 @@ impl Studio {
             return;
         }
         let status = format!("{} · {}", modifier.name, summary(&modifier, &self.scene));
-        self.edit_stack(status, cx, |scene, id| scene.set_modifier(id, index, modifier));
+        self.edit_stack(status, cx, |scene, id| {
+            scene.set_modifier(id, index, modifier)
+        });
     }
 
     /// Show or hide a row's settings. Returns whether it is now expanded.
@@ -1417,7 +1481,12 @@ impl Studio {
     pub(crate) fn apply_modifier(&mut self, index: usize, cx: &mut Context<Self>) {
         let name = self
             .modifier_target()
-            .and_then(|id| self.scene.object_modifiers(id)?.get(index).map(|m| m.name.clone()))
+            .and_then(|id| {
+                self.scene
+                    .object_modifiers(id)?
+                    .get(index)
+                    .map(|m| m.name.clone())
+            })
             .unwrap_or_default();
         if self.edit_stack(
             format!("Applied {name} to the mesh · ⌘Z to undo"),
@@ -1429,9 +1498,11 @@ impl Studio {
     }
 
     pub(crate) fn apply_all_modifiers(&mut self, cx: &mut Context<Self>) {
-        if self.edit_stack("Applied the stack to the mesh · ⌘Z to undo", cx, |scene, id| {
-            scene.apply_modifiers(id)
-        }) {
+        if self.edit_stack(
+            "Applied the stack to the mesh · ⌘Z to undo",
+            cx,
+            |scene, id| scene.apply_modifiers(id),
+        ) {
             self.forget_rows_from(0);
         }
     }
@@ -1439,11 +1510,18 @@ impl Studio {
     pub(crate) fn remove_modifier(&mut self, index: usize, cx: &mut Context<Self>) {
         let name = self
             .modifier_target()
-            .and_then(|id| self.scene.object_modifiers(id)?.get(index).map(|m| m.name.clone()))
+            .and_then(|id| {
+                self.scene
+                    .object_modifiers(id)?
+                    .get(index)
+                    .map(|m| m.name.clone())
+            })
             .unwrap_or_default();
-        if self.edit_stack(format!("Removed {name} · ⌘Z to undo"), cx, |scene, id| {
-            scene.remove_modifier(id, index).map(|_| ())
-        }) {
+        if self.edit_stack(
+            format!("Removed {name} · ⌘Z to undo"),
+            cx,
+            |scene, id| scene.remove_modifier(id, index).map(|_| ()),
+        ) {
             self.forget_rows_from(index);
         }
     }
@@ -1490,7 +1568,10 @@ impl Studio {
             let mut order: Vec<usize> = (0..len).collect();
             let moved = order.remove(from);
             order.insert(to, moved);
-            self.model.modifiers.expanded.retain(|(object, _)| *object != id);
+            self.model
+                .modifiers
+                .expanded
+                .retain(|(object, _)| *object != id);
             for (new, old) in order.into_iter().enumerate() {
                 if expanded.contains(&old) {
                     self.model.modifiers.expanded.insert((id, new));
@@ -1573,7 +1654,9 @@ impl Studio {
             return;
         }
         let status = format!("{} · {}", modifier.name, summary(&modifier, &self.scene));
-        self.edit_stack(status, cx, |scene, id| scene.set_modifier(id, index, modifier));
+        self.edit_stack(status, cx, |scene, id| {
+            scene.set_modifier(id, index, modifier)
+        });
     }
 
     /// End a grip drag, moving the row to where it was dropped.
@@ -1620,29 +1703,31 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
             )
         })
         .child(spacer())
-        .child(
-            on_menu(
-                button(t, "modifiers-add", "Add", Some(Icon::Plus), Tone::Secondary)
-                    .h(px(H_SM))
-                    .px(px(SP_2))
-                    .tooltip(tip_detail(
-                        t,
-                        "Add modifier",
-                        "Search Subdivision, Mirror, Bevel and more",
-                        None,
-                    )),
-                EditMenu::AddModifier,
-                cx,
-            ),
-        )
         .child(on_menu(
-            icon_button(t, "modifiers-more", Icon::More, false, H_SM)
-                .tooltip(tip(t, "Stack actions", None)),
+            button(t, "modifiers-add", "Add", Some(Icon::Plus), Tone::Secondary)
+                .h(px(H_SM))
+                .px(px(SP_2))
+                .tooltip(tip_detail(
+                    t,
+                    "Add modifier",
+                    "Search Subdivision, Mirror, Bevel and more",
+                    None,
+                )),
+            EditMenu::AddModifier,
+            cx,
+        ))
+        .child(on_menu(
+            icon_button(t, "modifiers-more", Icon::More, false, H_SM).tooltip(tip(
+                t,
+                "Stack actions",
+                None,
+            )),
             EditMenu::Stack,
             cx,
         ))
         .child(
-            svg_chevron(t, open).group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
+            svg_chevron(t, open)
+                .group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
         )
         .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
         .on_click(cx.listener(|s, _, _, cx| {
@@ -1728,7 +1813,11 @@ fn on_menu<E: InteractiveElement + StatefulInteractiveElement>(
 }
 
 fn insertion_line(t: Colors) -> Div {
-    div().mx(px(SP_1)).h(px(2.)).rounded_full().bg(rgb(t.accent))
+    div()
+        .mx(px(SP_1))
+        .h(px(2.))
+        .rounded_full()
+        .bg(rgb(t.accent))
 }
 
 fn rollback_marker(t: Colors, name: &str) -> Div {
@@ -1844,12 +1933,19 @@ fn modifier_row(
             } else {
                 ModToggle::Viewport
             };
-            s.execute(Command::Model(ModelCommand::ModifierToggle(i, toggle)), w, cx);
+            s.execute(
+                Command::Model(ModelCommand::ModifierToggle(i, toggle)),
+                w,
+                cx,
+            );
         }),
     );
     let more = on_menu(
-        icon_button(t, ("modifier-more", index), Icon::More, false, H_SM)
-            .tooltip(tip(t, "Apply, duplicate, move or remove", None)),
+        icon_button(t, ("modifier-more", index), Icon::More, false, H_SM).tooltip(tip(
+            t,
+            "Apply, duplicate, move or remove",
+            None,
+        )),
         EditMenu::ModifierRow(i),
         cx,
     );
@@ -1916,7 +2012,9 @@ fn modifier_row(
         .when(expanded && !lifted, |d| d.bg(rgb(t.raised)))
         .child(header);
     if expanded && let Some(kind) = kind {
-        card = card.child(modifier_body(t, s, object, index, kind, modifier, issue, cx));
+        card = card.child(modifier_body(
+            t, s, object, index, kind, modifier, issue, cx,
+        ));
     }
     card
 }
@@ -1972,7 +2070,10 @@ fn modifier_body(
     }
     if kind == ModifierType::Boolean {
         let name = match &modifier.kind {
-            ModifierKind::Boolean(b) => b.object.and_then(|id| s.scene.object(id)).map(|o| o.name.clone()),
+            ModifierKind::Boolean(b) => b
+                .object
+                .and_then(|id| s.scene.object(id))
+                .map(|o| o.name.clone()),
             _ => None,
         };
         let missing = name.is_none();
@@ -2017,7 +2118,12 @@ fn modifier_body(
                     .child(
                         row()
                             .gap(px(SP_1))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(t.axis[axis as usize])))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(t.axis[axis as usize])),
+                            )
                             .child(toggle.label()),
                     ),
                 Command::Model(ModelCommand::ModifierToggle(i, toggle)),
@@ -2026,10 +2132,15 @@ fn modifier_body(
         }
         body = body.child(property_row(t, "Axes", seg));
     }
-    let planar = matches!(&modifier.kind, ModifierKind::Decimate(m) if m.mode == DecimateMode::Planar);
+    let planar =
+        matches!(&modifier.kind, ModifierKind::Decimate(m) if m.mode == DecimateMode::Planar);
     let angle_limited = matches!(&modifier.kind, ModifierKind::Bevel(m) if m.limit_method == BevelLimitMethod::Angle && m.affect == BevelAffect::Edges);
     let params = kind.params();
-    let offsets = [ModParam::ArrayOffsetX, ModParam::ArrayOffsetY, ModParam::ArrayOffsetZ];
+    let offsets = [
+        ModParam::ArrayOffsetX,
+        ModParam::ArrayOffsetY,
+        ModParam::ArrayOffsetZ,
+    ];
     for param in params {
         match param {
             ModParam::DecimateRatio if planar => continue,
@@ -2044,7 +2155,11 @@ fn modifier_body(
                     "×",
                     "mod-array-offset",
                     move |axis| Field::Model(ModelField::Modifier(i, offsets[axis])),
-                    ["Offset X, in object widths", "Offset Y, in object widths", "Offset Z, in object widths"],
+                    [
+                        "Offset X, in object widths",
+                        "Offset Y, in object widths",
+                        "Offset Z, in object widths",
+                    ],
                     false,
                     cx,
                 ));
@@ -2108,8 +2223,17 @@ fn modifier_body(
                 cx,
             ))
             .child(
-                on_command(button(t, "mod-apply", "Apply", Some(Icon::Check), Tone::Secondary), Command::Model(ModelCommand::ApplyModifier(i)), cx)
-                .tooltip(tip_detail(t, "Apply", "Bake this modifier into the mesh", None)),
+                on_command(
+                    button(t, "mod-apply", "Apply", Some(Icon::Check), Tone::Secondary),
+                    Command::Model(ModelCommand::ApplyModifier(i)),
+                    cx,
+                )
+                .tooltip(tip_detail(
+                    t,
+                    "Apply",
+                    "Bake this modifier into the mesh",
+                    None,
+                )),
             ),
     )
 }
@@ -2185,10 +2309,14 @@ mod tests {
         assert_eq!(drop_index(0, 3), 2);
         assert_eq!(drop_index(2, 0), 0);
         assert_eq!(drop_index(1, 1), 1);
-        let mut stack: Vec<Modifier> = [ModifierType::Subdivision, ModifierType::Mirror, ModifierType::Bevel]
-            .into_iter()
-            .map(|kind| Modifier::new(kind.default_kind()))
-            .collect();
+        let mut stack: Vec<Modifier> = [
+            ModifierType::Subdivision,
+            ModifierType::Mirror,
+            ModifierType::Bevel,
+        ]
+        .into_iter()
+        .map(|kind| Modifier::new(kind.default_kind()))
+        .collect();
         assert_eq!(rollback(&stack), None);
         stack[2].show_in_viewport = false;
         assert_eq!(rollback(&stack), Some(2));

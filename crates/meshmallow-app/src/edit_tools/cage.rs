@@ -103,7 +103,10 @@ pub(crate) fn cage_wire(
     let Some(cage) = scene.cage_instance(object) else {
         return wire;
     };
-    let world = |i: u32| cage.world_transform.transform_point3(cage.mesh.positions[i as usize]);
+    let world = |i: u32| {
+        cage.world_transform
+            .transform_point3(cage.mesh.positions[i as usize])
+    };
     let edges = cage.mesh.edges();
     let clip = edges.len() <= CLIP_LIMIT;
     for [a, b] in edges {
@@ -187,8 +190,8 @@ impl Studio {
                 continue;
             };
             let (pa, pb) = (mouse_point(pa), mouse_point(pb));
-            let t = ((pointer - pa).dot(pb - pa) / (pb - pa).length_squared().max(1e-10))
-                .clamp(0., 1.);
+            let t =
+                ((pointer - pa).dot(pb - pa) / (pb - pa).length_squared().max(1e-10)).clamp(0., 1.);
             let distance = pointer.distance(pa.lerp(pb, t));
             if distance > PICK_PIXELS || best.is_some_and(|(_, _, d)| d <= distance) {
                 continue;
@@ -231,8 +234,14 @@ impl Studio {
     pub(crate) fn pick_cage_face(&self, pointer: Vec2) -> Option<(usize, Vec3)> {
         let id = self.selected?;
         let ray = self.pointer_ray(pointer)?;
-        let hit = self.scene.pick_cage(ray).filter(|hit| hit.object_id == id)?;
-        Some((hit.face, ray.origin + ray.direction.normalize() * hit.distance))
+        let hit = self
+            .scene
+            .pick_cage(ray)
+            .filter(|hit| hit.object_id == id)?;
+        Some((
+            hit.face,
+            ray.origin + ray.direction.normalize() * hit.distance,
+        ))
     }
 
     /// The element of the current select mode under `pointer`.
@@ -257,7 +266,8 @@ pub(crate) fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshmallow_core::{Modifier, ModifierKind, Primitive, SubdivisionModifier};
+    use meshmallow_core::modifiers::SubdivisionModifier;
+    use meshmallow_core::{Modifier, ModifierKind, Primitive};
 
     #[test]
     fn cage_draws_only_for_active_viewport_modifiers() {
@@ -293,7 +303,10 @@ mod tests {
         let wire = cage_wire(&scene, &query, id, EditMode::Vertex);
         let pieces = wire.runs.len() + wire.hidden.len();
         // Twelve cube edges, each split at most a few times by occlusion.
-        assert!((12..=12 * EDGE_SAMPLES).contains(&pieces), "{pieces} pieces");
+        assert!(
+            (12..=12 * EDGE_SAMPLES).contains(&pieces),
+            "{pieces} pieces"
+        );
         assert!(evaluated > 12 * 4);
         assert!(!wire.vertices.is_empty() && wire.vertices.len() <= 8);
     }

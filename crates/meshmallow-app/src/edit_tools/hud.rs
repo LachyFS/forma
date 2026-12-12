@@ -4,7 +4,7 @@
 //! editor), the inspector's Edit actions and the floating edit menus.
 use super::menus::{self, EditMenu, MenuItem};
 use super::tool::{Phase, ToolKind};
-use super::{ModelCommand, ModelField, command_icon, command_info};
+use super::{ModelCommand, ModelField, ToolToggle, command_icon, command_info};
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
 use crate::ui::assets::{Icon, icon};
@@ -12,8 +12,7 @@ use crate::ui::components::*;
 use crate::ui::modifiers::ModParam;
 use crate::ui::tokens::*;
 use gpui::{
-    AnyElement, Context, Div, MouseButton, SharedString, anchored, div, point, prelude::*, px,
-    rgb,
+    AnyElement, Context, Div, MouseButton, SharedString, anchored, div, point, prelude::*, px, rgb,
 };
 
 /// A labelled HUD field: the label in muted text, then a compact numeric
@@ -39,17 +38,19 @@ fn hud_field(
         .child(numeric_field(t, s, id, field, FieldMark::None, label, cx).w(px(width)))
 }
 
-/// A tool option as a toggle segment showing its keycap.
+/// A tool option as a toggle segment showing its keycap unless `compact`.
 fn hud_toggle(
     t: Colors,
-    id: SharedString,
-    label: &'static str,
-    key: Option<&'static str>,
+    toggle: ToolToggle,
     on: bool,
-    command: Command,
-    detail: Option<&'static str>,
+    compact: bool,
     cx: &mut Context<Studio>,
 ) -> gpui::Stateful<Div> {
+    let info = command_info(ModelCommand::Toggle(toggle));
+    let (label, detail) = (info.label, info.detail);
+    let key = if compact { None } else { info.shortcut };
+    let command = Command::Model(ModelCommand::Toggle(toggle));
+    let id = SharedString::from(format!("model-toggle-{toggle:?}"));
     let segment = segment(t, id, on, H_MD)
         .px(px(SP_2))
         .gap(px(SP_1_5))
@@ -92,10 +93,11 @@ fn done_cancel(t: Colors, compact: bool, cx: &mut Context<Studio>) -> Div {
             )
             .when(!compact, |d| d.child(keycaps(t, "Return"))),
         )
-        .child(
-            command_icon_button(t, "model-tool-cancel", cx)
-                .tooltip(tip(t, "Cancel", Some("Esc"))),
-        )
+        .child(command_icon_button(t, "model-tool-cancel", cx).tooltip(tip(
+            t,
+            "Cancel",
+            Some("Esc"),
+        )))
 }
 
 fn command_icon_button(
@@ -135,7 +137,11 @@ impl Studio {
                 param.id(),
                 param.label(),
                 field,
-                if param.unit() == super::Unit::Count { 44. } else { 72. },
+                if param.unit() == super::Unit::Count {
+                    44.
+                } else {
+                    72.
+                },
                 cx,
             ));
         }
@@ -158,25 +164,18 @@ impl Studio {
             bar = bar.child(vrule(t, 18.));
             let mut group = row().gap(px(2.));
             for toggle in toggles {
-                let info = command_info(ModelCommand::Toggle(*toggle));
-                group = group.child(hud_toggle(
-                    t,
-                    SharedString::from(format!("model-toggle-{toggle:?}")),
-                    info.label,
-                    if compact { None } else { info.shortcut },
-                    tool.params.toggle(*toggle),
-                    Command::Model(ModelCommand::Toggle(*toggle)),
-                    info.detail,
-                    cx,
-                ));
+                let on = tool.params.toggle(*toggle);
+                group = group.child(hud_toggle(t, *toggle, on, compact, cx));
             }
             bar = bar.child(group);
         }
         bar = bar.child(vrule(t, 18.)).child(done_cancel(t, compact, cx));
-        let note = tool
-            .error
-            .clone()
-            .or_else(|| tool.preview.as_ref().and_then(|p| p.note).map(str::to_owned));
+        let note = tool.error.clone().or_else(|| {
+            tool.preview
+                .as_ref()
+                .and_then(|p| p.note)
+                .map(str::to_owned)
+        });
         Some(
             col()
                 .items_center()
@@ -225,11 +224,7 @@ impl Studio {
                 44.,
                 cx,
             ))
-            .child(
-                div()
-                    .px(px(SP_1))
-                    .child(hint(t, "Wheel", "Segments")),
-            )
+            .child(div().px(px(SP_1)).child(hint(t, "Wheel", "Segments")))
             .child(vrule(t, 18.))
             .child(done_cancel(t, false, cx))
             .into_any_element()
@@ -309,7 +304,12 @@ impl Studio {
     /// Edit sub-toolbar chips beside the select-mode control: proportional
     /// editing with its falloff, and the UV editor. `compact` drops the labels
     /// when the viewport is narrow.
-    pub(crate) fn edit_chips(&self, t: Colors, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn edit_chips(
+        &self,
+        t: Colors,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if !self.mesh_editing() {
             return None;
         }
@@ -318,7 +318,11 @@ impl Studio {
             button_base(
                 t,
                 "chip-proportional",
-                if p.enabled { Tone::Selected } else { Tone::Ghost },
+                if p.enabled {
+                    Tone::Selected
+                } else {
+                    Tone::Ghost
+                },
                 H_MD,
             )
             .px(px(SP_2))
@@ -360,11 +364,7 @@ impl Studio {
             .tooltip(tip(t, "Falloff", None))
             .on_click(cx.listener(|s, _, w, cx| {
                 cx.stop_propagation();
-                s.execute(
-                    Command::Model(ModelCommand::Menu(EditMenu::Falloff)),
-                    w,
-                    cx,
-                );
+                s.execute(Command::Model(ModelCommand::Menu(EditMenu::Falloff)), w, cx);
             }));
         let uv_open = self.model.uv.open;
         let uv = on_command(
@@ -405,24 +405,46 @@ impl Studio {
         let tool = |kind: ToolKind, cx: &mut Context<Self>| -> AnyElement {
             let command = Command::Model(ModelCommand::Tool(kind));
             let info = kind.info();
-            on_command(button(t, SharedString::from(format!("edit-tool-{kind:?}")), info.label, Some(kind.icon()), Tone::Secondary), command, cx)
+            on_command(
+                button(
+                    t,
+                    SharedString::from(format!("edit-tool-{kind:?}")),
+                    info.label,
+                    Some(kind.icon()),
+                    Tone::Secondary,
+                ),
+                command,
+                cx,
+            )
             .min_w(px(0.))
             .justify_start()
             .px(px(SP_2))
             .tooltip(command_tip(t, command))
-            .when_some(info.shortcut, |d, key| d.child(spacer()).child(keycaps(t, key)))
+            .when_some(info.shortcut, |d, key| {
+                d.child(spacer()).child(keycaps(t, key))
+            })
             .into_any_element()
         };
-        let menu = |id: &'static str, label: &'static str, glyph: Icon, menu: EditMenu, key: &'static str, cx: &mut Context<Self>| -> AnyElement {
+        let menu = |id: &'static str,
+                    label: &'static str,
+                    glyph: Icon,
+                    menu: EditMenu,
+                    key: &'static str,
+                    cx: &mut Context<Self>|
+         -> AnyElement {
             let command = Command::Model(ModelCommand::Menu(menu));
-            on_command(button(t, id, label, Some(glyph), Tone::Secondary), command, cx)
-                .min_w(px(0.))
-                .justify_start()
-                .px(px(SP_2))
-                .tooltip(command_tip(t, command))
-                .child(spacer())
-                .child(keycaps(t, key))
-                .into_any_element()
+            on_command(
+                button(t, id, label, Some(glyph), Tone::Secondary),
+                command,
+                cx,
+            )
+            .min_w(px(0.))
+            .justify_start()
+            .px(px(SP_2))
+            .tooltip(command_tip(t, command))
+            .child(spacer())
+            .child(keycaps(t, key))
+            .into_any_element()
         };
         let mark = |id: &'static str,
                     label: &'static str,
@@ -438,7 +460,10 @@ impl Studio {
                 .tooltip(command_tip(t, command))
                 .into_any_element()
         };
-        let select = |id: &'static str, label: &'static str, command: ModelCommand, cx: &mut Context<Self>| {
+        let select = |id: &'static str,
+                      label: &'static str,
+                      command: ModelCommand,
+                      cx: &mut Context<Self>| {
             let command = Command::Model(command);
             on_command(button(t, id, label, None, Tone::Secondary), command, cx)
                 .flex_1()
@@ -457,14 +482,33 @@ impl Studio {
                     .child(tool(ToolKind::Knife, cx))
                     .child(tool(ToolKind::Bevel, cx))
                     .child(tool(ToolKind::Bridge, cx))
-                    .child(menu("edit-merge", "Merge", Icon::Join, EditMenu::Merge, "M", cx))
-                    .child(menu("edit-delete", "Delete", Icon::Delete, EditMenu::Delete, "X", cx))
+                    .child(menu(
+                        "edit-merge",
+                        "Merge",
+                        Icon::Join,
+                        EditMenu::Merge,
+                        "M",
+                        cx,
+                    ))
+                    .child(menu(
+                        "edit-delete",
+                        "Delete",
+                        Icon::Delete,
+                        EditMenu::Delete,
+                        "X",
+                        cx,
+                    ))
                     .child(tool(ToolKind::ExtrudeIndividual, cx))
                     .child(tool(ToolKind::Spin, cx))
                     .child(tool(ToolKind::Screw, cx))
                     .child(menu("edit-uv", "UV", Icon::Grid, EditMenu::Uv, "U", cx))
                     .child(mark("edit-seam", "Mark seam", ModelCommand::Seam(true), cx))
-                    .child(mark("edit-sharp", "Mark sharp", ModelCommand::Sharp(true), cx)),
+                    .child(mark(
+                        "edit-sharp",
+                        "Mark sharp",
+                        ModelCommand::Sharp(true),
+                        cx,
+                    )),
             )
             .child(property_row(
                 t,
@@ -543,11 +587,10 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                 .items_center()
                 .py(px(SP_4))
                 .gap(px(2.))
-                .child(
-                    div()
-                        .text_color(rgb(t.text))
-                        .child(format!("No modifier matches \u{201c}{}\u{201d}", menu.query)),
-                )
+                .child(div().text_color(rgb(t.text)).child(format!(
+                    "No modifier matches \u{201c}{}\u{201d}",
+                    menu.query
+                )))
                 .child(caption(t, "Backspace to edit, Esc to close")),
         );
     }
@@ -611,20 +654,22 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                                     .bg(rgb(t.accent)),
                             )
                         })
-                        .children(show_glyphs.then(|| match command_icon(command) {
-                            Some(glyph) => icon(
-                                glyph,
-                                ICON_MD,
-                                if danger {
-                                    t.danger
-                                } else if active {
-                                    t.text
-                                } else {
-                                    t.text_muted
-                                },
-                            )
-                            .into_any_element(),
-                            None => div().w(px(ICON_MD)).flex_shrink_0().into_any_element(),
+                        .children(show_glyphs.then(|| {
+                            match command_icon(command) {
+                                Some(glyph) => icon(
+                                    glyph,
+                                    ICON_MD,
+                                    if danger {
+                                        t.danger
+                                    } else if active {
+                                        t.text
+                                    } else {
+                                        t.text_muted
+                                    },
+                                )
+                                .into_any_element(),
+                                None => div().w(px(ICON_MD)).flex_shrink_0().into_any_element(),
+                            }
                         }))
                         .child(
                             col()
@@ -646,7 +691,9 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                                     )
                                 }),
                         )
-                        .when(checked, |d| d.child(icon(Icon::Check, ICON_SM, t.accent_text)))
+                        .when(checked, |d| {
+                            d.child(icon(Icon::Check, ICON_SM, t.accent_text))
+                        })
                         .when_some(shortcut, |d, key| d.child(keycaps(t, key)))
                         .when_some(digit.filter(|_| shortcut.is_none()), |d, digit| {
                             d.child(

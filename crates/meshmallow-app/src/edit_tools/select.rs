@@ -91,7 +91,11 @@ impl Studio {
                 self.set_components(result);
                 self.status = format!(
                     "{} · {} selected",
-                    if grow { "Selected more" } else { "Selected less" },
+                    if grow {
+                        "Selected more"
+                    } else {
+                        "Selected less"
+                    },
                     plural(count, self.edit_mode)
                 );
                 self.invalidate(false, cx);
@@ -243,8 +247,7 @@ mod tests {
         assert_eq!(ring.len(), 4, "{ring:?}");
         let faces = loop_elements(&mesh, [5, 6], false, EditMode::Face).unwrap();
         assert_eq!(faces.len(), 3, "{faces:?}");
-        let path =
-            path_elements(&mesh, MeshElement::Vertex(0), MeshElement::Vertex(3)).unwrap();
+        let path = path_elements(&mesh, MeshElement::Vertex(0), MeshElement::Vertex(3)).unwrap();
         assert_eq!(path.len(), 4);
     }
 
@@ -254,7 +257,12 @@ mod tests {
         let one: BTreeSet<_> = [MeshElement::Face(4)].into();
         let more = grow_elements(&mesh, &one, SelectMode::Face, true).unwrap();
         assert_eq!(more.len(), 9);
+        // As in Blender, the mesh border is not a selection border: less
+        // shrinks from unselected neighbours, so start from a corner.
+        let corner: BTreeSet<_> = [MeshElement::Face(0)].into();
+        let more = grow_elements(&mesh, &corner, SelectMode::Face, true).unwrap();
+        assert_eq!(more.len(), 4, "{more:?}");
         let less = grow_elements(&mesh, &more, SelectMode::Face, false).unwrap();
-        assert!(less.len() < more.len());
+        assert_eq!(less, corner);
     }
 }

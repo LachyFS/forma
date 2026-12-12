@@ -24,12 +24,15 @@
 //! - `ModelField` through `Field::Model` (value, commit, scrub, Tab order).
 pub(crate) mod cage;
 #[cfg(not(target_family = "wasm"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod hud;
 pub(crate) mod menus;
 mod ops;
 pub(crate) mod overlay;
 pub(crate) mod select;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod smoke;
 pub(crate) mod tool;
 
 pub(crate) use hud::floating;
@@ -314,7 +317,10 @@ impl ModelField {
 /// Whether a scrub of `field` keeps its own undo step (tool values amend the
 /// running tool or the last operation, never the document history).
 pub(crate) fn owns_undo(field: Field) -> bool {
-    matches!(field, Field::Model(ModelField::Tool(_) | ModelField::Radius))
+    matches!(
+        field,
+        Field::Model(ModelField::Tool(_) | ModelField::Radius)
+    )
 }
 
 impl Studio {
@@ -613,7 +619,11 @@ impl Studio {
     /// Wheel input for the running tool, or the proportional radius during a
     /// transform. Returns whether it used the event.
     pub(crate) fn model_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        let wants = self.model.tool.as_ref().is_some_and(|tool| tool.wheel_param().is_some())
+        let wants = self
+            .model
+            .tool
+            .as_ref()
+            .is_some_and(|tool| tool.wheel_param().is_some())
             || self.model.modifiers.width_drag.is_some()
             || (self.transform_drag.is_some()
                 && self.edit_mode.is_component()
@@ -744,11 +754,7 @@ impl Studio {
     /// Status bar hints for the running tool or menu.
     pub(crate) fn model_hints(&self) -> Option<Vec<(&'static str, &'static str)>> {
         if self.model.menu.is_some() {
-            return Some(vec![
-                ("↑ ↓", "Choose"),
-                ("Return", "Run"),
-                ("Esc", "Close"),
-            ]);
+            return Some(vec![("↑ ↓", "Choose"), ("Return", "Run"), ("Esc", "Close")]);
         }
         if self.model.modifiers.width_drag.is_some() {
             return Some(vec![
@@ -782,7 +788,12 @@ impl Studio {
     }
 
     /// Apply typed or scrubbed text to a model field.
-    pub(crate) fn commit_model_field(&mut self, field: ModelField, text: &str, cx: &mut Context<Self>) {
+    pub(crate) fn commit_model_field(
+        &mut self,
+        field: ModelField,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         let unit = match field {
             ModelField::Tool(param) => param.unit(),
             ModelField::Modifier(_, param) => param.unit(),
@@ -944,77 +955,129 @@ impl ModelInfo {
 }
 
 pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
-    use ModelCommand as M;
     use crate::platform_shortcut as keys;
+    use ModelCommand as M;
     match command {
         M::Tool(kind) => kind.info(),
         M::ToolDone => model_info("Done").key("Return"),
         M::ToolCancel => model_info("Cancel").key("Esc"),
-        M::Toggle(ToolToggle::Even) => model_info("Even").key("E").detail("Keep the cut parallel to one side"),
-        M::Toggle(ToolToggle::Flip) => model_info("Flip").key("F").detail("Measure the slide from the other side"),
-        M::Toggle(ToolToggle::Clamp) => model_info("Clamp overlap").key("C").detail("Shrink the width where bevels would overlap"),
-        M::Toggle(ToolToggle::Vertices) => model_info("Vertices").key("V").detail("Bevel the selected vertices instead of edges"),
-        M::Toggle(ToolToggle::CutThrough) => model_info("Cut through").key("X").detail("Cut hidden faces behind the line too"),
-        M::Toggle(ToolToggle::AngleSnap) => model_info("Angle snap").key("C").detail("Snap segments to 45° steps on screen"),
-        M::Toggle(ToolToggle::Snap) => model_info("Snap").key("S").detail("Snap points to vertices"),
-        M::Toggle(ToolToggle::Individual) => model_info("Individual").key("I").detail("Inset each face on its own"),
-        M::Toggle(ToolToggle::Outset) => model_info("Outset").key("O").detail("Grow outward instead of inward"),
-        M::Toggle(ToolToggle::Merge) => model_info("Merge").key("M").detail("Merge the loops instead of bridging"),
+        M::Toggle(ToolToggle::Even) => model_info("Even")
+            .key("E")
+            .detail("Keep the cut parallel to one side"),
+        M::Toggle(ToolToggle::Flip) => model_info("Flip")
+            .key("F")
+            .detail("Measure the slide from the other side"),
+        M::Toggle(ToolToggle::Clamp) => model_info("Clamp overlap")
+            .key("C")
+            .detail("Shrink the width where bevels would overlap"),
+        M::Toggle(ToolToggle::Vertices) => model_info("Vertices")
+            .key("V")
+            .detail("Bevel the selected vertices instead of edges"),
+        M::Toggle(ToolToggle::CutThrough) => model_info("Cut through")
+            .key("X")
+            .detail("Cut hidden faces behind the line too"),
+        M::Toggle(ToolToggle::AngleSnap) => model_info("Angle snap")
+            .key("C")
+            .detail("Snap segments to 45° steps on screen"),
+        M::Toggle(ToolToggle::Snap) => model_info("Snap")
+            .key("S")
+            .detail("Snap points to vertices"),
+        M::Toggle(ToolToggle::Individual) => model_info("Individual")
+            .key("I")
+            .detail("Inset each face on its own"),
+        M::Toggle(ToolToggle::Outset) => model_info("Outset")
+            .key("O")
+            .detail("Grow outward instead of inward"),
+        M::Toggle(ToolToggle::Merge) => model_info("Merge")
+            .key("M")
+            .detail("Merge the loops instead of bridging"),
         M::Menu(menus::EditMenu::Merge) => model_info("Merge…").key("M").palette("Merge vertices…"),
         M::Menu(menus::EditMenu::Delete) => model_info("Delete or dissolve…").key("X"),
         M::Menu(menus::EditMenu::Uv) => model_info("UV…").key("U").palette("UV mapping…"),
         M::Menu(menus::EditMenu::Falloff) => model_info("Proportional falloff…"),
-        M::Menu(menus::EditMenu::AddModifier) => model_info("Add modifier…").palette("Add modifier…"),
+        M::Menu(menus::EditMenu::AddModifier) => {
+            model_info("Add modifier…").palette("Add modifier…")
+        }
         M::Menu(menus::EditMenu::Stack) => model_info("Stack actions"),
         M::Menu(menus::EditMenu::ModifierRow(_)) => model_info("Modifier actions"),
         M::Merge(MergeKind::Center) => model_info("At center").palette("Merge at center"),
-        M::Merge(MergeKind::Collapse) => model_info("Collapse").palette("Merge collapse").detail("Each connected group becomes one vertex"),
+        M::Merge(MergeKind::Collapse) => model_info("Collapse")
+            .palette("Merge collapse")
+            .detail("Each connected group becomes one vertex"),
         M::Merge(MergeKind::First) => model_info("At first").palette("Merge at first selected"),
         M::Merge(MergeKind::Last) => model_info("At last").palette("Merge at last selected"),
-        M::Merge(MergeKind::Distance) => model_info("By distance").palette("Merge by distance").detail("Weld selected vertices closer than 1 mm"),
+        M::Merge(MergeKind::Distance) => model_info("By distance")
+            .palette("Merge by distance")
+            .detail("Weld selected vertices closer than 1 mm"),
         M::Delete(Domain::Vertices) => model_info("Vertices").palette("Delete vertices"),
         M::Delete(Domain::Edges) => model_info("Edges").palette("Delete edges"),
         M::Delete(Domain::Faces) => model_info("Faces").palette("Delete faces"),
-        M::Dissolve(Domain::Vertices) => model_info("Dissolve vertices").detail("Remove vertices, keeping the surface"),
-        M::Dissolve(Domain::Edges) => model_info("Dissolve edges").detail("Join the faces on both sides"),
+        M::Dissolve(Domain::Vertices) => {
+            model_info("Dissolve vertices").detail("Remove vertices, keeping the surface")
+        }
+        M::Dissolve(Domain::Edges) => {
+            model_info("Dissolve edges").detail("Join the faces on both sides")
+        }
         M::Dissolve(Domain::Faces) => model_info("Dissolve faces").detail("Join faces into one"),
-        M::DissolveInMode => model_info("Dissolve").key("⇧ Delete").palette("Dissolve selection"),
+        M::DissolveInMode => model_info("Dissolve")
+            .key("⇧ Delete")
+            .palette("Dissolve selection"),
         M::SelectMore => model_info("Select more").key(keys("⌘ +", "Ctrl++")),
         M::SelectLess => model_info("Select less").key(keys("⌘ -", "Ctrl+-")),
         M::SelectLoop => model_info("Select edge loop").key(keys("⌥ click", "Alt+click")),
         M::SelectRing => model_info("Select edge ring").key(keys("⌥ ⌘ click", "Ctrl+Alt+click")),
-        M::SelectShortestPath => model_info("Select shortest path").key(keys("⌘ click", "Ctrl+click")),
+        M::SelectShortestPath => {
+            model_info("Select shortest path").key(keys("⌘ click", "Ctrl+click"))
+        }
         M::Seam(true) => model_info("Mark seam").key(keys("⌘ E", "Ctrl+E")),
         M::Seam(false) => model_info("Clear seam").key(keys("⇧ ⌘ E", "Ctrl+Shift+E")),
         M::Sharp(true) => model_info("Mark sharp"),
         M::Sharp(false) => model_info("Clear sharp"),
-        M::ToggleProportional => model_info("Proportional editing").key("O").detail("Transforms pull nearby vertices along"),
+        M::ToggleProportional => model_info("Proportional editing")
+            .key("O")
+            .detail("Transforms pull nearby vertices along"),
         M::ToggleConnected => model_info("Proportional connected only").key(keys("⌥ O", "Alt+O")),
         M::SetFalloff(falloff) => model_info(falloff.label()),
-        M::Unwrap(false) => model_info("Unwrap").key("U").palette("Unwrap (angle based)").detail("Flatten along seams with low stretch"),
+        M::Unwrap(false) => model_info("Unwrap")
+            .key("U")
+            .palette("Unwrap (angle based)")
+            .detail("Flatten along seams with low stretch"),
         M::Unwrap(true) => model_info("Unwrap conformal").palette("Unwrap (conformal, LSCM)"),
-        M::Project(Projection::Smart) => model_info("Smart UV project").detail("Group faces by direction, then pack"),
+        M::Project(Projection::Smart) => {
+            model_info("Smart UV project").detail("Group faces by direction, then pack")
+        }
         M::Project(Projection::Cube) => model_info("Cube projection"),
         M::Project(Projection::Cylinder) => model_info("Cylinder projection"),
         M::Project(Projection::Sphere) => model_info("Sphere projection"),
-        M::PackIslands => model_info("Pack islands").detail("Fit every island into the unit square"),
+        M::PackIslands => {
+            model_info("Pack islands").detail("Fit every island into the unit square")
+        }
         M::SeamsFromIslands => model_info("Seams from islands"),
-        M::ToggleUvEditor => model_info("UV editor").key(keys("⌥ U", "Alt+U")).palette("Show UV editor"),
+        M::ToggleUvEditor => model_info("UV editor")
+            .key(keys("⌥ U", "Alt+U"))
+            .palette("Show UV editor"),
         M::ToggleUvChecker => model_info("Checker backdrop"),
-        M::ToggleUvSync => model_info("Sync selection").detail("Select in the UV editor and the viewport together"),
+        M::ToggleUvSync => {
+            model_info("Sync selection").detail("Select in the UV editor and the viewport together")
+        }
         M::AddModifier(kind) => ModelInfo {
             label: kind.label(),
             palette: Some(kind.palette_label()),
             shortcut: None,
             detail: Some(kind.description()),
         },
-        M::AddBevelModifier => model_info("Bevel modifier").key(keys("⌘ B", "Ctrl+B")).palette("Add bevel modifier").detail("Round every sharp edge without changing the mesh"),
+        M::AddBevelModifier => model_info("Bevel modifier")
+            .key(keys("⌘ B", "Ctrl+B"))
+            .palette("Add bevel modifier")
+            .detail("Round every sharp edge without changing the mesh"),
         M::ModifierToggle(_, toggle) => model_info(toggle.label()),
         M::ModifierChoice(_, choice) => model_info(choice.label()),
         M::ExpandModifier(_) => model_info("Show settings"),
         M::CollapseModifiers => model_info("Collapse all"),
         M::ApplyModifier(_) => model_info("Apply").detail("Bake this modifier into the mesh"),
-        M::ApplyAllModifiers => model_info("Apply all").palette("Apply all modifiers").detail("Bake the whole stack into the mesh"),
+        M::ApplyAllModifiers => model_info("Apply all")
+            .palette("Apply all modifiers")
+            .detail("Bake the whole stack into the mesh"),
         M::RemoveModifier(_) => model_info("Remove"),
         M::DuplicateModifier(_) => model_info("Duplicate"),
         M::MoveModifier(_, _) => model_info("Move"),
@@ -1047,9 +1110,11 @@ pub(crate) fn command_icon(command: ModelCommand) -> Option<Icon> {
         M::Seam(_) => Icon::DrawConstruction,
         M::Sharp(_) => Icon::DrawLine,
         M::ToggleProportional | M::ToggleConnected | M::SetFalloff(_) => Icon::Settings,
-        M::Unwrap(_) | M::Project(_) | M::PackIslands | M::SeamsFromIslands | M::Menu(menus::EditMenu::Uv) => {
-            Icon::Grid
-        }
+        M::Unwrap(_)
+        | M::Project(_)
+        | M::PackIslands
+        | M::SeamsFromIslands
+        | M::Menu(menus::EditMenu::Uv) => Icon::Grid,
         M::ToggleUvEditor => Icon::Image,
         M::AddModifier(kind) => kind.icon(),
         M::AddBevelModifier => Icon::Bevel,
@@ -1088,7 +1153,9 @@ pub(crate) fn command_keywords(command: ModelCommand) -> &'static str {
             "uv texture coordinates unwrap"
         }
         M::ToggleProportional | M::ToggleConnected => "soft selection falloff",
-        M::AddModifier(_) | M::Menu(menus::EditMenu::AddModifier) => "modifier stack generate deform",
+        M::AddModifier(_) | M::Menu(menus::EditMenu::AddModifier) => {
+            "modifier stack generate deform"
+        }
         M::AddBevelModifier => "modifier chamfer round",
         _ => "",
     }
@@ -1177,14 +1244,28 @@ mod proportional_tests {
         let mesh = before.object_mesh(id).unwrap();
         let operation = glam::Mat4::from_translation(glam::Vec3::Y);
         let off = Proportional::default();
-        assert!(!proportional_transform(&off, &before, &mut scene, id, &[0], operation));
+        assert!(!proportional_transform(
+            &off,
+            &before,
+            &mut scene,
+            id,
+            &[0],
+            operation
+        ));
         let on = Proportional {
             enabled: true,
             radius: 1.0,
             falloff: Falloff::Linear,
             connected: false,
         };
-        assert!(proportional_transform(&on, &before, &mut scene, id, &[0], operation));
+        assert!(proportional_transform(
+            &on,
+            &before,
+            &mut scene,
+            id,
+            &[0],
+            operation
+        ));
         let moved = scene.object_mesh(id).unwrap();
         assert!((moved.positions[0].y - mesh.positions[0].y - 1.).abs() < 1.0e-4);
         let partly = (1..moved.positions.len())

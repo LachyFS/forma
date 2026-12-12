@@ -402,7 +402,12 @@ pub(crate) enum Phase {
     /// Knife: placing points.
     Points,
     /// A value follows the pointer's distance from the selection.
-    Drag { start: Vec2, center: Vec2, value: f32, pixel: f32 },
+    Drag {
+        start: Vec2,
+        center: Vec2,
+        value: f32,
+        pixel: f32,
+    },
     /// Values change only through the HUD.
     Adjust,
 }
@@ -558,8 +563,14 @@ pub(crate) fn run(
     };
     let selection_out = match kind {
         ToolKind::LoopCut => {
-            let edge = inputs.edge.ok_or_else(|| anyhow::anyhow!("Point at an edge ring"))?;
-            let slide = if params.flip { -params.slide } else { params.slide };
+            let edge = inputs
+                .edge
+                .ok_or_else(|| anyhow::anyhow!("Point at an edge ring"))?;
+            let slide = if params.flip {
+                -params.slide
+            } else {
+                params.slide
+            };
             let cut = result.loop_cut(
                 sorted(edge),
                 &LoopCutOptions {
@@ -595,7 +606,9 @@ pub(crate) fn run(
                 for &face in &selection.faces {
                     if let Some(face) = mesh.faces.get(face) {
                         for k in 0..face.len() {
-                            target.edges.insert(sorted([face[k], face[(k + 1) % face.len()]]));
+                            target
+                                .edges
+                                .insert(sorted([face[k], face[(k + 1) % face.len()]]));
                         }
                     }
                 }
@@ -783,7 +796,11 @@ pub(crate) fn loop_preview(
         )
         .ok()?;
     let at = |i: u32| world.transform_point3(cut.positions[i as usize]);
-    let lines = selection.edges.iter().map(|&[a, b]| vec![at(a), at(b)]).collect();
+    let lines = selection
+        .edges
+        .iter()
+        .map(|&[a, b]| vec![at(a), at(b)])
+        .collect();
     // Where the ring ends at something other than a quad, say so.
     let mut stops = Vec::new();
     let mut note = None;
@@ -903,11 +920,7 @@ impl Studio {
             }
             _ => {
                 self.rerun_tool(cx);
-                let failed = self
-                    .model
-                    .tool
-                    .as_ref()
-                    .and_then(|tool| tool.error.clone());
+                let failed = self.model.tool.as_ref().and_then(|tool| tool.error.clone());
                 if kind == ToolKind::Bridge
                     && let Some(error) = failed
                 {
@@ -1157,8 +1170,16 @@ impl Studio {
             mode: tool.mode_before,
             params: tool.params,
             edge: tool.edge,
-            knife: tool.points.iter().map(|p| inverse.transform_point3(*p)).collect(),
-            view: if tool.kind == ToolKind::Knife { -view } else { view },
+            knife: tool
+                .points
+                .iter()
+                .map(|p| inverse.transform_point3(*p))
+                .collect(),
+            view: if tool.kind == ToolKind::Knife {
+                -view
+            } else {
+                view
+            },
             revision: self.scene_revision,
             error: None,
         });
@@ -1289,7 +1310,9 @@ impl Studio {
                 // Typing a number edits the tool's main value.
                 if let Some(chars) = event.keystroke.key_char.as_deref()
                     && !hovering
-                    && chars.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+                    && chars
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
                     && let Some(param) = kind.primary()
                 {
                     let field = Field::Model(super::ModelField::Tool(param));
@@ -1350,7 +1373,8 @@ impl Studio {
                     slide: 0.,
                 };
                 self.rerun_tool(cx);
-                self.status = "Slide · Move along the ring · E even · F flip · Click applies".into();
+                self.status =
+                    "Slide · Move along the ring · E even · F flip · Click applies".into();
             }
             (ToolKind::Knife, _) => {
                 if clicks >= 2 && tool.points.len() >= 2 {
@@ -1359,7 +1383,11 @@ impl Studio {
                 }
                 if let Some(point) = tool.next_point.or_else(|| self.knife_point(position)) {
                     let tool = self.model.tool.as_mut().unwrap();
-                    if tool.points.last().is_none_or(|last| last.distance(point) > 1e-5) {
+                    if tool
+                        .points
+                        .last()
+                        .is_none_or(|last| last.distance(point) > 1e-5)
+                    {
                         tool.points.push(point);
                     }
                     let count = tool.points.len();
@@ -1444,8 +1472,8 @@ impl Studio {
             }
             (ToolKind::LoopCut, Phase::Slide { start, along, .. }) => {
                 let length = along.length().max(1.);
-                let mut slide = ((position - start).dot(along / length) / (length * 0.5))
-                    .clamp(-1., 1.);
+                let mut slide =
+                    ((position - start).dot(along / length) / (length * 0.5)).clamp(-1., 1.);
                 if !slide.is_finite() {
                     slide = 0.;
                 }
@@ -1566,12 +1594,22 @@ mod tests {
         let mesh = cube();
         let edges: BTreeSet<_> = [MeshElement::Edge(mesh.edges()[0])].into();
         let params = Params::default();
-        let (beveled, _) =
-            run(ToolKind::Bevel, &params, &mesh, &inputs(edges, EditMode::Edge)).unwrap();
+        let (beveled, _) = run(
+            ToolKind::Bevel,
+            &params,
+            &mesh,
+            &inputs(edges, EditMode::Edge),
+        )
+        .unwrap();
         assert!(beveled.faces.len() > mesh.faces.len());
         let face: BTreeSet<_> = [MeshElement::Face(0)].into();
-        let (inset, selection) =
-            run(ToolKind::Inset, &params, &mesh, &inputs(face.clone(), EditMode::Face)).unwrap();
+        let (inset, selection) = run(
+            ToolKind::Inset,
+            &params,
+            &mesh,
+            &inputs(face.clone(), EditMode::Face),
+        )
+        .unwrap();
         assert_eq!(inset.faces.len(), mesh.faces.len() + 4);
         assert_eq!(selection.faces.len(), 1);
         let (extruded, _) = run(
@@ -1587,7 +1625,15 @@ mod tests {
             ..Default::default()
         };
         let edges: BTreeSet<_> = [MeshElement::Edge(mesh.edges()[0])].into();
-        assert!(run(ToolKind::Bevel, &zero, &mesh, &inputs(edges, EditMode::Edge)).is_err());
+        assert!(
+            run(
+                ToolKind::Bevel,
+                &zero,
+                &mesh,
+                &inputs(edges, EditMode::Edge)
+            )
+            .is_err()
+        );
     }
 
     #[test]

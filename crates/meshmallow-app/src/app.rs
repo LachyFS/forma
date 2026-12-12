@@ -728,7 +728,9 @@ impl Studio {
     pub fn selected_object(&self) -> Option<MeshInstance<'_>> {
         // Edit mode works on the cage (the base mesh before modifiers).
         let id = self.selected?;
-        if self.edit_mode.is_component() && crate::edit_tools::cage::has_viewport_modifiers(&self.scene, id) {
+        if self.edit_mode.is_component()
+            && crate::edit_tools::cage::has_viewport_modifiers(&self.scene, id)
+        {
             return self.scene.cage_instance(id);
         }
         self.scene.mesh_instance(id)

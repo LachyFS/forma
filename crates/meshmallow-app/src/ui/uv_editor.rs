@@ -100,10 +100,7 @@ fn to_screen(uv: Vec2, origin: Vec2, scale: f32) -> Point<Pixels> {
 }
 
 fn to_uv(screen: Vec2, origin: Vec2, scale: f32) -> Vec2 {
-    Vec2::new(
-        (screen.x - origin.x) / scale,
-        (origin.y - screen.y) / scale,
-    )
+    Vec2::new((screen.x - origin.x) / scale, (origin.y - screen.y) / scale)
 }
 
 /// Twice the signed area of a polygon.
@@ -159,7 +156,11 @@ pub(crate) struct UvPicture {
 }
 
 /// The UV layout of `faces` (every face when empty) of `mesh`.
-pub(crate) fn picture(mesh: &Mesh, shown: &BTreeSet<usize>, selected: &BTreeSet<usize>) -> UvPicture {
+pub(crate) fn picture(
+    mesh: &Mesh,
+    shown: &BTreeSet<usize>,
+    selected: &BTreeSet<usize>,
+) -> UvPicture {
     let Some(map) = mesh.active_uv_map() else {
         return UvPicture::default();
     };
@@ -243,14 +244,22 @@ impl Studio {
 
     fn uv_face_at(&self, pointer: Vec2) -> Option<usize> {
         let mesh = self.selected_cage()?.mesh;
-        let (origin, scale) = frame(self.model.uv.bounds.get(), self.model.uv.zoom, self.model.uv.pan);
+        let (origin, scale) = frame(
+            self.model.uv.bounds.get(),
+            self.model.uv.zoom,
+            self.model.uv.pan,
+        );
         let uv = to_uv(pointer, origin, scale);
         let shown = self.uv_shown_faces();
         let map = mesh.active_uv_map()?;
         (0..mesh.faces.len())
             .rev()
             .filter(|face| shown.is_empty() || shown.contains(face))
-            .find(|face| map.uvs.get(*face).is_some_and(|uvs| point_in_polygon(uv, uvs)))
+            .find(|face| {
+                map.uvs
+                    .get(*face)
+                    .is_some_and(|uvs| point_in_polygon(uv, uvs))
+            })
     }
 
     fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -323,7 +332,10 @@ impl Studio {
             return;
         };
         let elements = if self.edit_mode == EditMode::Face {
-            faces.iter().map(|f| meshmallow_core::MeshElement::Face(*f)).collect()
+            faces
+                .iter()
+                .map(|f| meshmallow_core::MeshElement::Face(*f))
+                .collect()
         } else {
             let vertices: BTreeSet<u32> = faces
                 .iter()
@@ -338,7 +350,11 @@ impl Studio {
     }
 
     fn uv_drag_moved(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
-        let (origin, scale) = frame(self.model.uv.bounds.get(), self.model.uv.zoom, self.model.uv.pan);
+        let (origin, scale) = frame(
+            self.model.uv.bounds.get(),
+            self.model.uv.zoom,
+            self.model.uv.pan,
+        );
         let Some(drag) = self.model.uv.drag.as_mut() else {
             return;
         };
@@ -346,7 +362,10 @@ impl Studio {
             return;
         }
         drag.moved = true;
-        let pivot_screen = Vec2::new(origin.x + drag.pivot.x * scale, origin.y - drag.pivot.y * scale);
+        let pivot_screen = Vec2::new(
+            origin.x + drag.pivot.x * scale,
+            origin.y - drag.pivot.y * scale,
+        );
         let transform: Box<dyn Fn(Vec2) -> Vec2> = match drag.gesture {
             UvGesture::Move => {
                 let delta = (pointer - drag.start) / scale * Vec2::new(1., -1.);
@@ -361,8 +380,9 @@ impl Studio {
                 Box::new(move |uv| pivot + rotation.rotate(uv - pivot))
             }
             UvGesture::Scale => {
-                let factor = (pointer.distance(pivot_screen) / drag.start.distance(pivot_screen).max(4.))
-                    .clamp(0.001, 1000.);
+                let factor = (pointer.distance(pivot_screen)
+                    / drag.start.distance(pivot_screen).max(4.))
+                .clamp(0.001, 1000.);
                 let pivot = drag.pivot;
                 Box::new(move |uv| pivot + (uv - pivot) * factor)
             }
@@ -377,7 +397,12 @@ impl Studio {
         let faces = drag.faces.clone();
         let moved: Vec<(usize, Vec<Vec2>)> = faces
             .iter()
-            .filter_map(|f| before_map.uvs.get(*f).map(|uvs| (*f, uvs.iter().map(|uv| transform(*uv)).collect())))
+            .filter_map(|f| {
+                before_map
+                    .uvs
+                    .get(*f)
+                    .map(|uvs| (*f, uvs.iter().map(|uv| transform(*uv)).collect()))
+            })
             .collect();
         let object = drag.object;
         let gesture = drag.gesture;
@@ -449,7 +474,12 @@ impl Studio {
 }
 
 /// The UV pane, or `None` when it is closed or nothing is being edited.
-pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Studio>) -> Option<Div> {
+pub(crate) fn uv_editor(
+    t: Colors,
+    s: &Studio,
+    width: f32,
+    cx: &mut Context<Studio>,
+) -> Option<Div> {
     if !s.uv_editor_visible() {
         return None;
     }
@@ -458,7 +488,12 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
     let shown = s.uv_shown_faces();
     let picture = Rc::new(picture(cage.mesh, &shown, &selected));
     let uv = &s.model.uv;
-    let toggle = |id: &'static str, label: &'static str, on: bool, command: ModelCommand, detail: &'static str, cx: &mut Context<Studio>| {
+    let toggle = |id: &'static str,
+                  label: &'static str,
+                  on: bool,
+                  command: ModelCommand,
+                  detail: &'static str,
+                  cx: &mut Context<Studio>| {
         on_command(
             segment(t, id, on, H_SM)
                 .px(px(SP_2))
@@ -485,12 +520,20 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                 .child("UV"),
         )
         .child(
-            on_command(button(t, "uv-unwrap", "Unwrap", None, Tone::Ghost), Command::Model(ModelCommand::Unwrap(false)), cx)
+            on_command(
+                button(t, "uv-unwrap", "Unwrap", None, Tone::Ghost),
+                Command::Model(ModelCommand::Unwrap(false)),
+                cx,
+            )
             .child(keycaps(t, "U"))
             .tooltip(command_tip(t, Command::Model(ModelCommand::Unwrap(false)))),
         )
         .child(
-            on_command(button(t, "uv-pack", "Pack", None, Tone::Ghost), Command::Model(ModelCommand::PackIslands), cx)
+            on_command(
+                button(t, "uv-pack", "Pack", None, Tone::Ghost),
+                Command::Model(ModelCommand::PackIslands),
+                cx,
+            )
             .tooltip(command_tip(t, Command::Model(ModelCommand::PackIslands))),
         )
         .child(vrule(t, 16.))
@@ -514,17 +557,15 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                 )),
         )
         .child(spacer())
-        .child(
-            command_icon(
-                t,
-                "uv-close",
-                Icon::Close,
-                Command::Model(ModelCommand::ToggleUvEditor),
-                false,
-                H_SM,
-                cx,
-            ),
-        );
+        .child(command_icon(
+            t,
+            "uv-close",
+            Icon::Close,
+            Command::Model(ModelCommand::ToggleUvEditor),
+            false,
+            H_SM,
+            cx,
+        ));
     let bounds_cell = uv.bounds.clone();
     let (zoom, pan, checker) = (uv.zoom, uv.pan, uv.checker);
     let painted = picture.clone();
@@ -657,7 +698,11 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                         .w(px(7.))
                         .cursor(CursorStyle::ResizeLeftRight)
                         .hover(move |d| d.bg(ink(t.accent_border, 0.6)))
-                        .tooltip(tip(t, "Drag to resize the UV editor", Some("double-click resets")))
+                        .tooltip(tip(
+                            t,
+                            "Drag to resize the UV editor",
+                            Some("double-click resets"),
+                        ))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |s, event: &MouseDownEvent, _, cx| {
@@ -720,8 +765,14 @@ fn paint_canvas(
         for i in 1..10 {
             let f = i as f32 / 10.;
             let lines = [
-                vec![to_screen(Vec2::new(f, 0.), origin, scale), to_screen(Vec2::new(f, 1.), origin, scale)],
-                vec![to_screen(Vec2::new(0., f), origin, scale), to_screen(Vec2::new(1., f), origin, scale)],
+                vec![
+                    to_screen(Vec2::new(f, 0.), origin, scale),
+                    to_screen(Vec2::new(f, 1.), origin, scale),
+                ],
+                vec![
+                    to_screen(Vec2::new(0., f), origin, scale),
+                    to_screen(Vec2::new(1., f), origin, scale),
+                ],
             ];
             if i == 5 {
                 strong.extend(lines);
@@ -744,7 +795,9 @@ fn paint_canvas(
             let fills: Vec<Vec<Point<Pixels>>> = picture
                 .faces
                 .iter()
-                .filter(|(_, island, selected, _)| island % ISLAND_COLORS.len() == index && !selected)
+                .filter(|(_, island, selected, _)| {
+                    island % ISLAND_COLORS.len() == index && !selected
+                })
                 .map(|(_, _, _, uvs)| polygon(uvs))
                 .collect();
             crate::sketch::overlay::fill_polygons(window, &fills, ink(*color, 0.16));
@@ -828,7 +881,9 @@ pub(crate) fn split_width(s: &Studio, available: f32) -> f32 {
         return 0.;
     }
     s.model.uv.total.set(available);
-    (available * s.model.uv.split).round().clamp(240., (available - 360.).max(240.))
+    (available * s.model.uv.split)
+        .round()
+        .clamp(240., (available - 360.).max(240.))
 }
 
 #[allow(dead_code)]
@@ -848,7 +903,8 @@ mod tests {
         for edge in edges.iter().take(7) {
             mesh.attributes.seams.insert(*edge);
         }
-        mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default()).unwrap();
+        mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default())
+            .unwrap();
         let picture = picture(&mesh, &BTreeSet::new(), &[0usize].into_iter().collect());
         assert!(picture.has_uvs);
         assert!(picture.islands >= 1);

@@ -178,7 +178,11 @@ pub(crate) fn add_modifier_items(query: &str, recent: &[ModifierType]) -> Vec<Me
         .collect();
     if query.trim().is_empty() && !recent.is_empty() {
         items.push(MenuItem::Heading("Recent"));
-        items.extend(recent.iter().map(|kind| action(ModelCommand::AddModifier(*kind))));
+        items.extend(
+            recent
+                .iter()
+                .map(|kind| action(ModelCommand::AddModifier(*kind))),
+        );
     }
     for section in ModifierSection::ALL {
         let kinds: Vec<ModifierType> = ModifierType::ALL
@@ -190,7 +194,11 @@ pub(crate) fn add_modifier_items(query: &str, recent: &[ModifierType]) -> Vec<Me
             continue;
         }
         items.push(MenuItem::Heading(section.label()));
-        items.extend(kinds.into_iter().map(|kind| action(ModelCommand::AddModifier(kind))));
+        items.extend(
+            kinds
+                .into_iter()
+                .map(|kind| action(ModelCommand::AddModifier(kind))),
+        );
     }
     items
 }
@@ -285,7 +293,10 @@ pub(crate) fn step(items: &[MenuItem], from: usize, step: isize) -> usize {
 }
 
 pub(crate) fn first(items: &[MenuItem]) -> usize {
-    items.iter().position(|i| i.command().is_some()).unwrap_or(0)
+    items
+        .iter()
+        .position(|i| i.command().is_some())
+        .unwrap_or(0)
 }
 
 impl Studio {

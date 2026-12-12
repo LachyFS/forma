@@ -8,7 +8,9 @@ use crate::app::{Command, EditMode, Studio};
 use crate::capture::{Scenario, select_hero};
 use glam::{Vec2, Vec3};
 use gpui::{Context, Window};
-use meshmallow_core::modifiers::{BevelLimitMethod, BevelModifier, MirrorModifier, SubdivisionModifier};
+use meshmallow_core::modifiers::{
+    BevelLimitMethod, BevelModifier, MirrorModifier, SubdivisionModifier,
+};
 use meshmallow_core::{Camera, Modifier, ModifierKind, Primitive, Scene, UnwrapOptions};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -88,7 +90,10 @@ fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
 /// X across the top front of the cube: hovering it previews vertical loops.
 fn top_front_edge_point(s: &Studio) -> Option<Vec2> {
     let cage = s.selected_cage()?;
-    let world = |i: u32| cage.world_transform.transform_point3(cage.mesh.positions[i as usize]);
+    let world = |i: u32| {
+        cage.world_transform
+            .transform_point3(cage.mesh.positions[i as usize])
+    };
     let [a, b] = cage
         .mesh
         .edges()
@@ -269,7 +274,8 @@ mod tests {
         let seams = cross_seams(&mesh);
         assert_eq!(seams.len(), 7);
         mesh.attributes.seams = seams;
-        mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default()).unwrap();
+        mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default())
+            .unwrap();
         assert_eq!(mesh.uv_islands(&BTreeSet::new(), 0).len(), 1);
     }
 }

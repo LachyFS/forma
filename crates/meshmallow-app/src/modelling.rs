@@ -450,7 +450,10 @@ impl Studio {
                 &drag.vertices,
                 operation,
             );
-            let original_mesh = drag.before.object_mesh(original.id).filter(|_| !proportional);
+            let original_mesh = drag
+                .before
+                .object_mesh(original.id)
+                .filter(|_| !proportional);
             if let Some(mesh) = original_mesh.filter(|_| !drag.vertices.is_empty()) {
                 let face = &drag.vertices;
                 let matrix = drag.before.world_transform(original.id).unwrap();
