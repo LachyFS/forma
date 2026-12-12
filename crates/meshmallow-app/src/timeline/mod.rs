@@ -98,6 +98,8 @@ pub(crate) struct TimelineState {
     selection: Option<Selection>,
     pub(crate) menu: Option<ContextMenu>,
     pub(crate) marker: Option<MarkerDrag>,
+    /// The viewport strip folded to its History label.
+    pub(crate) collapsed: bool,
     /// Horizontal scroll of the chip strip.
     pub(crate) scroll: ScrollHandle,
     /// Scroll the selected chip into view on the next frame.
