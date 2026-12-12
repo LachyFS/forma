@@ -1444,7 +1444,7 @@ fn barycentric(triangle: [DVec3; 3], p: DVec3) -> Option<[f64; 3]> {
     let d20 = v2.dot(v0);
     let d21 = v2.dot(v1);
     let denominator = d00 * d11 - d01 * d01;
-    if !(denominator > 1.0e-24 * d00 * d11) {
+    if denominator.partial_cmp(&(1.0e-24 * d00 * d11)) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     let v = (d11 * d20 - d01 * d21) / denominator;
