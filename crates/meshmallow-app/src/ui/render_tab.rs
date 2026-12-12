@@ -557,13 +557,13 @@ fn world(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         "World",
         Some(source.label().into()),
         |cx| {
-            let swatch = div()
-                .h(px(H_SM))
-                .flex_1()
-                .rounded(px(R_SM))
-                .bg(rgb(super::inspector::swatch_color(world.color)))
-                .border_1()
-                .border_color(rgb(t.border));
+            let swatch = super::color_picker::color_row(
+                t,
+                s,
+                "Color",
+                super::color_picker::ColorTarget::World,
+                cx,
+            );
             let hdri_name = world.hdri.as_ref().and_then(|path| {
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -582,9 +582,7 @@ fn world(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         cx,
                     ),
                 ))
-                .when(source == WorldSource::Color, |d| {
-                    d.child(row_of(t, "Color", swatch))
-                })
+                .when(source == WorldSource::Color, |d| d.children(swatch))
                 .when(source == WorldSource::Hdri, |d| {
                     d.child(row_of(
                         t,

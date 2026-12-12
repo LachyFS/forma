@@ -94,7 +94,7 @@ impl Field {
         matches!(
             self,
             Field::Name | Field::Feature(crate::timeline::FeatureField::Name)
-        )
+        ) || matches!(self, Field::Prop(prop) if prop.is_text())
     }
 }
 
@@ -150,7 +150,6 @@ pub enum Command {
     ToggleViewportDenoise,
     ToggleRenderDenoise,
     SetDenoiseQuality(DenoiseQuality),
-    MaterialPreset(usize),
     SetShader(ShaderKind),
     SetTextureMapping(TextureMapping),
     LoadTexture(TextureSlot),
@@ -1565,22 +1564,6 @@ impl Studio {
                 self.shader_compiling = false;
                 self.shader_message = None;
             }
-            Command::MaterialPreset(preset) => {
-                let (color, metallic, roughness, emission) = match preset {
-                    1 => (Vec3::new(0.73, 0.76, 0.73), 0., 0.28, Vec3::ZERO),
-                    2 => (Vec3::new(0.76, 0.32, 0.13), 1., 0.23, Vec3::ZERO),
-                    3 => (Vec3::splat(0.055), 0.72, 0.3, Vec3::ZERO),
-                    4 => (Vec3::new(0.9, 0.83, 0.66), 0., 0.5, Vec3::new(8., 7.4, 6.)),
-                    _ => (Vec3::new(0.045, 0.42, 0.32), 0.45, 0.24, Vec3::ZERO),
-                };
-                self.edit_material(cx, |m| {
-                    m.shader = ShaderKind::Pbr;
-                    m.base_color = color;
-                    m.base_metalness = metallic;
-                    m.specular_roughness = roughness;
-                    m.set_emission(emission);
-                });
-            }
             Command::TogglePalette => {
                 self.palette_open = !self.palette_open;
                 self.palette_exports_only = false;
@@ -2187,6 +2170,11 @@ impl Studio {
                 .feature_field_text(crate::timeline::FeatureField::Name)
                 .unwrap_or_default();
         }
+        if let Field::Prop(prop) = field
+            && let Some(text) = prop.text(self)
+        {
+            return text;
+        }
         self.field_numeric_value(field)
             .map(|value| match field {
                 Field::Translation(_)
@@ -2264,6 +2252,11 @@ impl Studio {
     pub(crate) fn field_edit_text(&self, field: Field) -> String {
         if let Field::Feature(field) = field {
             return self.feature_field_text(field).unwrap_or_default();
+        }
+        if let Field::Prop(prop) = field
+            && let Some(text) = prop.text(self)
+        {
+            return text;
         }
         if field == Field::Name {
             self.selected

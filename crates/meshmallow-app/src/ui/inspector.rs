@@ -9,31 +9,10 @@ use super::{InspectorTab, PanelSection};
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
-use meshmallow_core::{DenoiseQuality, ShaderKind, TextureMapping, TextureSlot};
+use meshmallow_core::{DenoiseQuality, TextureMapping, TextureSlot};
 
 /// Below this sidebar width, vector rows put their label above the fields.
 const STACK_BELOW: f32 = 284.;
-
-/// Surface presets: swatch color, name, and the linear base color they apply.
-const PRESETS: [(u32, &str, [f32; 3]); 4] = [
-    (0x83b7a6, "Jade", [0.045, 0.42, 0.32]),
-    (0xe4e4dc, "Porcelain", [0.73, 0.76, 0.73]),
-    (0xc38967, "Copper", [0.76, 0.32, 0.13]),
-    (0x525860, "Graphite", [0.055, 0.055, 0.055]),
-];
-
-pub(crate) fn swatch_color(v: glam::Vec3) -> u32 {
-    fn channel(v: f32) -> u32 {
-        let v = v.clamp(0., 1.);
-        let v = if v <= 0.0031308 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1. / 2.4) - 0.055
-        };
-        (v * 255.).round() as u32
-    }
-    channel(v.x) << 16 | channel(v.y) << 8 | channel(v.z)
-}
 
 fn header(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let object = s.selected.and_then(|id| s.scene.object(id));
@@ -689,187 +668,6 @@ fn transform(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> 
         ))
 }
 
-fn surface(
-    t: Colors,
-    s: &Studio,
-    material: &meshmallow_core::Material,
-    cx: &mut Context<Studio>,
-) -> Div {
-    let base = material.base_color;
-    let presets = row()
-        .gap(px(SP_1_5))
-        .children(
-            PRESETS
-                .into_iter()
-                .enumerate()
-                .map(|(index, (swatch, name, color))| {
-                    let applied = (0..3).all(|axis| (base[axis] - color[axis]).abs() < 0.002);
-                    on_command(
-                        col()
-                            .id(SharedString::from(format!("preset-{index}")))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .items_center()
-                            .gap(px(SP_1))
-                            .cursor_pointer()
-                            .group("preset")
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(22.))
-                                    .rounded(px(R_SM))
-                                    .bg(rgb(swatch))
-                                    .border_1()
-                                    .border_color(gpui::rgba(if t.dark {
-                                        0xffffff1f
-                                    } else {
-                                        0x0000001f
-                                    }))
-                                    .when(applied, |d| d.border_2().border_color(rgb(t.focus))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(rgb(if applied {
-                                        t.accent_text
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .child(name),
-                            )
-                            .tooltip(tip(t, format!("{name} preset"), None)),
-                        Command::MaterialPreset(index),
-                        cx,
-                    )
-                }),
-        );
-    let shader = segmented(t).flex_1().children(
-        [ShaderKind::Pbr, ShaderKind::Glass, ShaderKind::Custom]
-            .into_iter()
-            .map(|kind| {
-                let active = material.shader == kind;
-                let command = if kind == ShaderKind::Custom {
-                    Command::EditShader
-                } else {
-                    Command::SetShader(kind)
-                };
-                on_command(
-                    segment(
-                        t,
-                        SharedString::from(format!("shader-{kind:?}")),
-                        active,
-                        20.,
-                    )
-                    .flex_1()
-                    .child(kind.label())
-                    .tooltip(command_tip(t, command)),
-                    command,
-                    cx,
-                )
-            }),
-    );
-    col()
-        .gap(px(SP_1))
-        .child(div().pb(px(SP_1)).child(presets))
-        .child(property_row(t, "Shader", shader))
-        .when(material.shader == ShaderKind::Custom, |d| {
-            d.child(property_row(
-                t,
-                "",
-                command_button(
-                    t,
-                    "edit-custom-shader",
-                    "Edit shader code…",
-                    Some(Icon::Code),
-                    Command::EditShader,
-                    Tone::Secondary,
-                    cx,
-                )
-                .flex_1(),
-            ))
-        })
-        .child(
-            row()
-                .min_h(px(ROW_H))
-                .gap(px(SP_2))
-                .child(
-                    row()
-                        .w(px(LABEL_W))
-                        .flex_shrink_0()
-                        .gap(px(SP_1_5))
-                        .text_color(rgb(t.text_muted))
-                        .child("Color")
-                        .child(
-                            div()
-                                .size(px(14.))
-                                .rounded(px(R_XS))
-                                .bg(rgb(swatch_color(base)))
-                                .border_1()
-                                .border_color(gpui::rgba(if t.dark {
-                                    0xffffff26
-                                } else {
-                                    0x00000026
-                                })),
-                        ),
-                )
-                .child({
-                    // One precision for the three channels.
-                    let texts: Vec<String> = (0..3)
-                        .map(|axis| s.field_value(Field::Color(axis)))
-                        .collect();
-                    let mut shown = row_numbers(&texts, 5).into_iter();
-                    row()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(SP_1))
-                        .children((0..3).map(|axis| {
-                            numeric_field_showing(
-                                t,
-                                s,
-                                SharedString::from(format!("base-color-{axis}")),
-                                Field::Color(axis),
-                                FieldMark::Text(["R", "G", "B"][axis]),
-                                ["Red · sRGB", "Green · sRGB", "Blue · sRGB"][axis],
-                                shown.next(),
-                                cx,
-                            )
-                            .flex_1()
-                            .flex_basis(px(0.))
-                        }))
-                }),
-        )
-        .child(numeric_row(
-            t,
-            s,
-            "roughness",
-            "Roughness",
-            "",
-            Field::Roughness,
-            cx,
-        ))
-        .when(material.shader != ShaderKind::Glass, |d| {
-            d.child(numeric_row(
-                t,
-                s,
-                "metallic",
-                "Metallic",
-                "",
-                Field::Metallic,
-                cx,
-            ))
-        })
-        .child(numeric_row(t, s, "ior", "IOR", "", Field::Ior, cx))
-        .child(numeric_row(
-            t,
-            s,
-            "emission",
-            "Emission",
-            "",
-            Field::Emission,
-            cx,
-        ))
-}
-
 fn textures(
     t: Colors,
     s: &Studio,
@@ -1191,7 +989,8 @@ fn object_page(
     col().children(part).child(rest)
 }
 
-/// The Material page: the selection's OpenPBR material.
+/// The Material page: the selection's OpenPBR material, its image textures
+/// and its shader.
 fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let Some(object) = s.selected_object() else {
         return col().child(empty_state(
@@ -1207,15 +1006,6 @@ fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .child(section(
             t,
             s,
-            PanelSection::Surface,
-            "Surface",
-            Some(material.shader.label().into()),
-            surface(t, s, material, cx),
-            cx,
-        ))
-        .child(section(
-            t,
-            s,
             PanelSection::Textures,
             "Image textures",
             {
@@ -1225,6 +1015,7 @@ fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             textures(t, s, material, cx),
             cx,
         ))
+        .children(super::material_tab::shader_section(t, s, cx))
 }
 
 pub(crate) fn preview_light_name(s: &Studio) -> String {

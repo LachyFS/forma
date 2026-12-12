@@ -443,7 +443,7 @@ impl DenoiseQueue {
     }
 }
 
-fn presentation_image(width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+pub(crate) fn presentation_image(width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
     let expected = u64::from(width) * u64::from(height) * 4;
     anyhow::ensure!(
         width > 0 && height > 0 && expected == rgba.len() as u64,

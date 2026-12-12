@@ -10,6 +10,8 @@ use gpui::{
 };
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{PreviewSettings, RenderMode, StudioLight};
+use crate::props::Prop;
+use crate::ui::material_tab::MaterialProp;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -2544,13 +2546,13 @@ async fn check_numeric_entry_workflow(
         let id = s.selected.unwrap();
         s.scene.object_material_mut(id).unwrap().specular_roughness = 1.;
         s.invalidate(true, cx);
-        s.begin_field(Field::Roughness, w, cx);
+        s.begin_field(material_field(MaterialProp::Roughness), w, cx);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("2".into()));
     })?;
     keys(window, &["cmd-v", "tab"], cx).await?;
     window.update(cx, |s, _, _| -> Result<()> {
         ensure!(
-            s.field_is_active(Field::Metallic)
+            s.field_is_active(material_field(MaterialProp::Anisotropy))
                 && !s.history.can_undo()
                 && s.selected_object().unwrap().material.specular_roughness == 1.,
             "A clamped no-op edit created an undo step or prevented Tab navigation"
@@ -2645,18 +2647,19 @@ async fn check_numeric_entry_workflow(
             s.panels.inspector_scroll_offset() == visible_offset,
             "Tab unnecessarily scrolled an already-visible inspector field"
         );
-        s.begin_field(Field::Color(2), w, cx);
+        s.begin_field(material_field(MaterialProp::Metalness), w, cx);
         Ok(())
     })??;
     keys(window, &["tab"], cx).await?;
     wait_for(window, cx, |s| {
-        s.field_is_active(Field::Roughness) && s.panels.active_field_is_visible(Field::Roughness)
+        let roughness = material_field(MaterialProp::Roughness);
+        s.field_is_active(roughness) && s.panels.active_field_is_visible(roughness)
     })
     .await?;
     window.update(cx, |s, w, cx| -> Result<()> {
         ensure!(
-            s.panels.inspector_scroll_offset().y < visible_offset.y,
-            "Tab did not scroll down to a previously hidden surface field"
+            s.panels.tab == crate::ui::InspectorTab::Material,
+            "Editing a material value did not show the Material page"
         );
         s.begin_field(Field::Name, w, cx);
         Ok(())
@@ -4210,4 +4213,8 @@ async fn check_cad_workflow(
         started.elapsed().as_secs_f32()
     );
     Ok(())
+}
+
+fn material_field(prop: MaterialProp) -> Field {
+    Field::Prop(Prop::Material(prop))
 }
