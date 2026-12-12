@@ -19,6 +19,10 @@ schema = ["dep:schemars"]
 [dev-dependencies]
 tempfile = "3"
 
+[[bench]]
+name = "animation"
+harness = false
+
 
 # The portable tests also run in the browser target under Node.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
