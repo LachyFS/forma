@@ -27,6 +27,25 @@ pub(crate) fn kind_icon(kind: &str) -> Icon {
     }
 }
 
+/// The glyph for a light of `kind`, shared by the outliner, the inspector
+/// header and the Add menu so each light type reads the same everywhere.
+pub(crate) fn light_icon(kind: meshmallow_core::LightKind) -> Icon {
+    match kind {
+        meshmallow_core::LightKind::Spot => Icon::LightSpot,
+        meshmallow_core::LightKind::Sun => Icon::LightSun,
+        meshmallow_core::LightKind::Area => Icon::LightArea,
+        _ => Icon::LightPoint,
+    }
+}
+
+/// The glyph for an object: its type, and for a light its light type.
+pub(crate) fn object_icon(scene: &Scene, object: &Object) -> Icon {
+    match super::light_inspector::object_light(object) {
+        Some(light) => light_icon(light.kind),
+        None => kind_icon(object_kind(scene, object)),
+    }
+}
+
 /// Emission at or above this (white diffuse is 1) makes a mesh read as a
 /// light: an emissive plane is how scenes carry area lights.
 const LIGHT_EMISSION: f32 = 1.0;
@@ -143,6 +162,7 @@ fn object_row(
     let selected = tree.selected.contains(&id);
     let active = tree.active == Some(id);
     let visible = object.visible;
+    let selectable = object.selectable;
     let kind = object_kind(tree.scene, object);
     let renaming = active && s.panels.rename_in_outliner && s.field_is_active(Field::Name);
     let ink = if visible { t.text } else { t.text_faint };
@@ -193,7 +213,7 @@ fn object_row(
                     .bg(rgb(t.accent)),
             )
         })
-        .child(icon(kind_icon(kind), ICON_SM, glyph_ink))
+        .child(icon(object_icon(tree.scene, object), ICON_SM, glyph_ink))
         .child(if renaming {
             numeric_field(
                 t,
@@ -224,6 +244,38 @@ fn object_row(
             (!renaming)
                 .then(|| super::light_inspector::outliner_summary(t, object, visible))
                 .flatten(),
+        )
+        // Row toggles: lock (selectable) and visibility. Each shows on
+        // hover, and stays shown while it is off, so a locked or hidden
+        // object says so without hovering.
+        .child(
+            div()
+                .flex()
+                .when(selectable, |d| {
+                    d.opacity(0.).group_hover(group.clone(), |d| d.opacity(1.))
+                })
+                .child(
+                    icon_button(
+                        t,
+                        SharedString::from(format!("selectable-{id}")),
+                        Icon::Lock,
+                        false,
+                        H_XS,
+                    )
+                    .tooltip(tip(
+                        t,
+                        if selectable {
+                            "Lock · clicks in the viewport pass through it"
+                        } else {
+                            "Unlock · make it selectable in the viewport"
+                        },
+                        None,
+                    ))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.toggle_selectable(id, cx);
+                    })),
+                ),
         )
         .child(
             div()
@@ -431,6 +483,30 @@ pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     )
                 }),
         )
+}
+
+impl Studio {
+    /// Lock or unlock an object: a locked object stays visible but clicks in
+    /// the viewport pass through it. One undo step.
+    pub(crate) fn toggle_selectable(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.history.checkpoint(&self.scene);
+        let Some(object) = self.scene.object_mut(id) else {
+            return;
+        };
+        object.selectable = !object.selectable;
+        self.status = format!(
+            "{} {}",
+            if object.selectable {
+                "Unlocked"
+            } else {
+                "Locked"
+            },
+            object.name
+        )
+        .into();
+        self.dirty = true;
+        self.invalidate(false, cx);
+    }
 }
 
 #[cfg(test)]
