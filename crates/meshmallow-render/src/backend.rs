@@ -7,14 +7,18 @@ use crate::{DenoiseInput, RenderMode, RenderSettings};
 #[cfg(not(target_family = "wasm"))]
 use crate::{DenoiseQuality, Denoiser};
 
-/// Renderer selection. `Auto` preserves native Metal on macOS and selects wgpu
-/// DirectX 12 on Windows, wgpu Vulkan on Linux or WebGPU in the browser.
-/// Explicit choices never fall back to a different graphics API.
+/// Renderer selection. `Auto` is wgpu on every platform: Metal on macOS,
+/// DirectX 12 on Windows, Vulkan on Linux and WebGPU in the browser. WGSL is
+/// the single renderer source that receives new features. Explicit choices
+/// never fall back to a different graphics API.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
     #[default]
     Auto,
     Wgpu,
+    /// Legacy native Metal renderer (macOS). It keeps its existing transport
+    /// and Material Preview but receives no new rendering features; select it
+    /// explicitly with `--renderer native-metal`.
     NativeMetal,
     Metal,
     Dx12,
@@ -34,7 +38,7 @@ impl Backend {
     }
 
     pub fn shader_language(self) -> ShaderLanguage {
-        if self == Self::NativeMetal || (self == Self::Auto && cfg!(target_os = "macos")) {
+        if self == Self::NativeMetal {
             ShaderLanguage::Metal
         } else {
             ShaderLanguage::Wgsl
@@ -258,7 +262,6 @@ impl Renderer {
     /// completes without waiting on anything but the driver.
     pub async fn with_backend_async(backend: Backend) -> Result<Self> {
         let selected = match backend {
-            Backend::Auto if cfg!(target_os = "macos") => Backend::NativeMetal,
             Backend::Auto | Backend::Wgpu => Backend::platform_wgpu()?,
             explicit => explicit,
         };

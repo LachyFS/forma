@@ -71,7 +71,7 @@ actions!(
     ]
 );
 
-const USAGE: &str = "Meshmallow — 3D modelling and GPU rendering\n\nUsage: meshmallow [--open PROJECT] [--renderer BACKEND] [--smoke-test [DIRECTORY]]\n             [--ui-capture DIRECTORY [SCENARIO...]]\n\nBackends: auto, wgpu, native-metal, metal, dx12, vulkan\n  auto          Native Metal on macOS; wgpu DX12 on Windows; wgpu Vulkan on Linux\n  wgpu          wgpu using the platform's default GPU backend\n  native-metal  Existing native Metal renderer (macOS)\n  metal         wgpu Metal (macOS)\n  dx12          wgpu DirectX 12 (Windows)\n  vulkan        wgpu Vulkan (Windows/Linux)\n\nMESHMALLOW_RENDERER sets the default backend; --renderer overrides it.\n";
+const USAGE: &str = "Meshmallow — 3D modelling and GPU rendering\n\nUsage: meshmallow [--open PROJECT] [--renderer BACKEND] [--smoke-test [DIRECTORY]]\n             [--ui-capture DIRECTORY [SCENARIO...]]\n\nBackends: auto, wgpu, native-metal, metal, dx12, vulkan\n  auto          wgpu: Metal on macOS, DX12 on Windows, Vulkan on Linux\n  wgpu          wgpu using the platform's default GPU backend\n  native-metal  Legacy native Metal renderer (macOS; no new features)\n  metal         wgpu Metal (macOS)\n  dx12          wgpu DirectX 12 (Windows)\n  vulkan        wgpu Vulkan (Windows/Linux)\n\nMESHMALLOW_RENDERER sets the default backend; --renderer overrides it.\n";
 
 #[derive(Debug)]
 struct LaunchOptions {

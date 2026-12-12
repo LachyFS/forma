@@ -1,8 +1,10 @@
 # Meshmallow renderer
 
-Native Metal and portable wgpu compute renderers behind one `Renderer` API.
-macOS defaults to the existing native Metal implementation; Windows uses wgpu
-DirectX 12 and Linux uses wgpu Vulkan. wgpu Metal is also available on macOS.
+Portable wgpu compute renderers, plus the legacy native Metal renderer, behind
+one `Renderer` API. wgpu is the default everywhere: Metal on macOS, DirectX 12
+on Windows, Vulkan on Linux and WebGPU in the browser. New rendering features
+are written in WGSL only (`shader.wgsl`, `preview.wgsl`); `shader.metal` is
+frozen. Native Metal stays selectable with `--renderer native-metal`.
 Every backend implements all four modes, HDR lighting, and PNG export.
 
 ## Modes
@@ -133,6 +135,42 @@ BVH construction, procedural lights and bounded HDR decoding are shared Rust.
 Float32 environment sampling uses explicit interpolation, avoiding optional
 float32 texture-filtering requirements on adapters. Preview lighting preparation
 uses GPU compute and a bounded four-environment cache.
+
+## Native Metal and wgpu Metal frame times
+
+Measured on an Apple M4 Pro with the ignored `native_and_wgpu_frame_time_breakdown`
+test (dev profile, which builds this crate and its dependencies at opt-level 2).
+It renders the default scene with the first object selected, orbiting the camera
+every frame, so each Rendered frame is one fresh path-traced sample. The three
+renderers alternate per frame; medians of 40 frames after 8 warm-up frames. Other
+GPU work was running on the machine, so treat differences under about 1 ms as
+noise.
+
+| Mode, 2020 x 1390 | native Metal (hardware RT) | native Metal (software BVH) | wgpu Metal |
+| --- | --- | --- | --- |
+| Solid | 11.4 ms | 20.7 ms | 20.8 ms |
+| Material Preview | 11.5 ms | 21.6 ms | 23.3 ms |
+| Rendered (per sample) | 18.0 ms | 17.6 ms | 23.0 ms |
+| Solid, empty scene | 11.2 ms | 19.2 ms | 18.8 ms |
+
+At 1010 x 694 the same rows were 3.2 / 6.1 / 6.2, 3.2 / 6.3 / 6.8, 5.1 / 5.1 / 5.9
+and 3.1 / 5.5 / 5.5 ms, so every cost scales with pixel count.
+
+wgpu Metal is about twice as slow as the default native Metal kernels in Solid
+and Material Preview. It matches native Metal when native Metal uses the same
+software BVH, so the gap is native Metal's hardware ray-tracing kernel, not
+wgpu. The empty scene shows the gap is not triangle traversal: those modes spend
+most of their time on the four antialiasing rays, outline probes, the eight
+selected-object silhouette rays and the grid, and the software kernels pay for
+them even with no geometry. A likely cause is the software traversal's
+64-entry per-thread stack reducing GPU occupancy; this was not profiled. wgpu
+exposes no portable ray-query API on Metal, so closing the gap means a smaller
+traversal stack or fewer overlay rays in WGSL.
+
+Rendered uses the software BVH on both implementations, and wgpu is about 5 ms
+slower at 2020 x 1390 (0.8 ms at a quarter of the pixels). That matches the
+per-frame RGBA readback and CPU copy (11.2 MB at full size) that native Metal
+avoids with its IOSurface display.
 
 ## Display and lifetime
 

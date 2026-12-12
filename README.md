@@ -99,7 +99,7 @@ cargo run --locked -p meshmallow
 
 | Platform | Default viewport renderer | Build requirements |
 | --- | --- | --- |
-| macOS | Native Metal, retaining direct CoreVideo display and accelerated preview | Apple Command Line Tools (`xcode-select --install`) and a Metal GPU |
+| macOS | wgpu Metal (legacy native Metal with `--renderer native-metal`) | Apple Command Line Tools (`xcode-select --install`) and a Metal GPU |
 | Windows | wgpu DirectX 12 | Rust MSVC toolchain, Visual Studio C++ Build Tools and Windows SDK, DirectX 12 GPU/driver |
 | Linux | wgpu Vulkan | C/C++ toolchain, Clang, pkg-config, desktop development libraries, Vulkan GPU/driver; X11 or Wayland session |
 
@@ -119,7 +119,7 @@ Backend selection is optional and does not change project files or tools:
 
 ```sh
 cargo run --locked -p meshmallow -- --renderer wgpu        # platform-native wgpu API
-cargo run --locked -p meshmallow -- --renderer native-metal # macOS existing renderer
+cargo run --locked -p meshmallow -- --renderer native-metal # macOS legacy renderer
 cargo run --locked -p meshmallow -- --renderer metal       # macOS through wgpu
 cargo run --locked -p meshmallow -- --renderer dx12        # Windows
 cargo run --locked -p meshmallow -- --renderer vulkan      # Linux or Windows

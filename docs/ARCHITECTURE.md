@@ -504,8 +504,9 @@ bar. Native smoke tests use a preference file inside their output directory.
 
 ## GPU pipeline and surface ownership
 
-A public `Renderer` selects native Metal on macOS by default, or wgpu using
-Metal, DirectX 12 or Vulkan. The application passes its selected backend to both
+A public `Renderer` selects wgpu by default on every platform (Metal, DirectX
+12, Vulkan, or WebGPU in the browser). The legacy native Metal renderer is still
+selectable on macOS but receives no new features. The application passes its selected backend to both
 the viewport worker and independent export workers. `RenderSettings`, geometry
 fingerprints, uniforms, BVH construction, bounded HDR decoding and built-in HDR
 rigs are shared across implementations. WGSL ports preserve the Metal shader

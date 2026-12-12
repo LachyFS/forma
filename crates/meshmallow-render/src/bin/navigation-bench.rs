@@ -36,7 +36,8 @@ fn main() -> Result<()> {
         .unwrap_or(1390);
     let mut renderer = Renderer::new()?;
     println!(
-        "device={} resolution={width}x{height} objects={} frames=40 warmup=8",
+        "backend={} device={} resolution={width}x{height} objects={} frames=40 warmup=8",
+        renderer.backend(),
         renderer.device_name(),
         scene.objects.len()
     );
@@ -65,6 +66,16 @@ fn main() -> Result<()> {
         ),
         ("solid", RenderMode::Solid, true, true, true),
         ("solid-no-selection", RenderMode::Solid, true, false, true),
+        // Each orbit step resets the film, so every frame is one full path
+        // traced sample plus the selection overlay at this resolution.
+        ("rendered", RenderMode::Rendered, true, true, true),
+        (
+            "rendered-no-selection",
+            RenderMode::Rendered,
+            true,
+            false,
+            true,
+        ),
     ] {
         let mut scene = scene.clone();
         let mut settings = RenderSettings {
