@@ -117,7 +117,8 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         let _ = material.sync_graph();
     }
     s.invalidate(true, cx);
-    s.panels.dock.height = 500.;
+    // The default 40/60 split between preview and graph.
+    s.panels.dock.sized = false;
     s.execute(Command::Dock(DockCommand::Show("nodes")), w, cx);
     let ramp = s.authoring_graph().and_then(|graph| {
         graph
@@ -137,7 +138,20 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     );
     view.selected = ramp.into_iter().collect();
     view.ramp_stop.extend(ramp.map(|id| (id, 1)));
-    view.needs_frame = true;
+    // The ramp's preview folded away from its header switch, so the noise
+    // preview carries the look; then laid out by Arrange, not by hand.
+    if let Some(material) = s.scene.object_material_mut(sphere)
+        && let Some(node) = material
+            .graph
+            .as_mut()
+            .and_then(|graph| ramp.and_then(|id| graph.node_mut(id)))
+    {
+        node.preview = false;
+    }
+    s.arrange_graph(false, cx);
+    s.material_editor.nodes.needs_frame = true;
+    s.status.clear();
+    s.dirty = false;
     s.scene.camera.distance = 3.9;
 }
 
@@ -158,6 +172,7 @@ fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     }
     s.invalidate(true, cx);
     s.panels.dock.height = 450.;
+    s.panels.dock.sized = true;
     s.execute(Command::Dock(DockCommand::Show("code")), w, cx);
     // Pair the code with the agent's log when that tab exists.
     s.panels.dock.split = tabs()
@@ -193,6 +208,7 @@ fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     }
     s.panels.dock.split = None;
     s.panels.dock.height = crate::ui::dock::DEFAULT_HEIGHT;
+    s.panels.dock.sized = false;
     if s.panels.dock.open {
         s.execute(Command::Dock(DockCommand::Toggle), w, cx);
     }

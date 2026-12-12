@@ -29,13 +29,18 @@ const HEADER: f32 = 28.;
 const ROW: f32 = 22.;
 const PAD: f32 = 6.;
 const INSET: f32 = 8.;
-const PREVIEW: f32 = 92.;
+const PREVIEW: f32 = 64.;
 const SURFACE_PREVIEW: f32 = 100.;
 const RAMP: f32 = 36.;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 2.;
 /// Search shows at most this many results.
 const RESULTS: usize = 7;
+/// Arrange: space between columns and between nodes in a column.
+const COLUMN_GAP: f32 = 56.;
+const NODE_GAP: f32 = 28.;
+const MINIMAP_W: f32 = 184.;
+const MINIMAP_H: f32 = 116.;
 
 pub(crate) fn category_color(category: Category) -> u32 {
     match category {
@@ -63,7 +68,7 @@ fn node_width(kind: &NodeKind) -> f32 {
         NodeKind::OpenPbrSurface => 224.,
         NodeKind::ColorRamp { .. } => 212.,
         NodeKind::MaterialOutput => 140.,
-        kind if kind.compact() => 150.,
+        kind if kind.compact() => 166.,
         kind if kind.previews() => 184.,
         _ => 170.,
     }
@@ -98,6 +103,8 @@ pub(crate) enum Hit {
     Output(u32, &'static str),
     Input(u32, &'static str),
     Collapse(u32),
+    /// The preview switch at the right of a previewing node's header.
+    Preview(u32),
     Header(u32),
     Value(ValueTarget),
     Color(ColorTarget),
@@ -199,6 +206,12 @@ pub(crate) struct NodeView {
     /// The last pointer position over the canvas, canvas-local.
     pub(crate) pointer: [f32; 2],
     pub(crate) hover: Hit,
+    pub(crate) minimap: bool,
+    /// The minimap's bounds and its mapping: graph origin, scale, offset.
+    pub(crate) minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) minimap_map: Rc<Cell<[f32; 5]>>,
+    /// Where the material menu opened, while it is open.
+    pub(crate) materials: Option<Point<Pixels>>,
 }
 
 impl NodeView {
@@ -222,6 +235,10 @@ impl NodeView {
             preview_request: 0,
             pointer: [0.; 2],
             hover: Hit::Empty,
+            minimap: true,
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            minimap_map: Rc::new(Cell::new([0., 0., 1., 0., 0.])),
+            materials: None,
         }
     }
 
@@ -434,6 +451,8 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
         if y < HEADER {
             return if x < 24. {
                 Hit::Collapse(node.id)
+            } else if x > layout.width - 26. && node.kind.previews() && !node.collapsed {
+                Hit::Preview(node.id)
             } else {
                 Hit::Header(node.id)
             };
@@ -807,6 +826,135 @@ impl Studio {
         });
     }
 
+    fn toggle_preview(&mut self, node: u32, cx: &mut Context<Self>) {
+        self.edit_graph(true, cx, |graph, _| {
+            if let Some(node) = graph.node_mut(node) {
+                node.preview = !node.preview;
+            }
+        });
+    }
+
+    /// Lay the graph out left to right (see [`arrange`]) and frame it.
+    pub(crate) fn arrange_graph(&mut self, record: bool, cx: &mut Context<Self>) {
+        let Some(graph) = self.authoring_graph() else {
+            return;
+        };
+        let view = &self.material_editor.nodes;
+        let positions = arrange(
+            graph,
+            |node| {
+                let l = layout(view, graph, node);
+                (l.width, l.height)
+            },
+            |node, input| {
+                socket_at(view, graph, node, input, false).map(|p| p[1] - node.position[1])
+            },
+        );
+        self.edit_graph(record, cx, |graph, _| {
+            for (id, position) in positions {
+                if let Some(node) = graph.node_mut(id) {
+                    node.position = position;
+                }
+            }
+        });
+        self.material_editor.nodes.needs_frame = true;
+        self.status = "Arranged the graph left to right".into();
+        cx.notify();
+    }
+
+    /// Point the selected object's first material slot at `material`.
+    fn assign_slot_material(&mut self, material: u64, cx: &mut Context<Self>) {
+        self.material_editor.nodes.materials = None;
+        let Some(object) = self.selected else {
+            return;
+        };
+        if self.authoring_material() == Some(material) {
+            cx.notify();
+            return;
+        }
+        self.history.checkpoint(&self.scene);
+        match self.scene.assign_material(object, 0, material) {
+            Ok(()) => {
+                let name = self
+                    .scene
+                    .material(material)
+                    .map(|data| data.name.clone())
+                    .unwrap_or_default();
+                self.status = format!("Material slot uses {name}");
+                self.dirty = true;
+            }
+            Err(error) => self.status = format!("{error:#}"),
+        }
+        self.invalidate(true, cx);
+    }
+
+    /// A new material, or a copy of the current one, in the first slot.
+    fn new_slot_material(&mut self, duplicate: bool, cx: &mut Context<Self>) {
+        self.material_editor.nodes.materials = None;
+        let Some(object) = self.selected else {
+            return;
+        };
+        let source = self
+            .authoring_material()
+            .and_then(|id| self.scene.material(id))
+            .filter(|_| duplicate)
+            .map(|data| (data.name.clone(), data.material.clone()));
+        let (name, material) = source.unwrap_or_else(|| {
+            let mut material = Material {
+                graph: Some(ShaderGraph::new_default()),
+                ..Material::default()
+            };
+            let _ = material.sync_graph();
+            ("Material".to_owned(), material)
+        });
+        self.history.checkpoint(&self.scene);
+        let created = self
+            .scene
+            .create_material_data(name, material)
+            .and_then(|id| self.scene.assign_material(object, 0, id).map(|_| id));
+        match created {
+            Ok(id) => {
+                let name = self
+                    .scene
+                    .material(id)
+                    .map(|data| data.name.clone())
+                    .unwrap_or_default();
+                self.status = if duplicate {
+                    format!("Duplicated the material as {name}")
+                } else {
+                    format!("New material {name}")
+                };
+                self.dirty = true;
+            }
+            Err(error) => self.status = format!("{error:#}"),
+        }
+        self.invalidate(true, cx);
+    }
+
+    /// Center the canvas on the graph point under `position` in the minimap.
+    fn minimap_jump(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let view = &mut self.material_editor.nodes;
+        let bounds = view.minimap_bounds.get();
+        let [lo_x, lo_y, scale, ox, oy] = view.minimap_map.get();
+        if scale <= 0. {
+            return;
+        }
+        let local = [
+            f32::from(position.x - bounds.left()),
+            f32::from(position.y - bounds.top()),
+        ];
+        let g = [
+            lo_x + (local[0] - ox) / scale,
+            lo_y + (local[1] - oy) / scale,
+        ];
+        let size = view.bounds.get().size;
+        view.pan = [
+            f32::from(size.width) / 2. - g[0] * view.zoom,
+            f32::from(size.height) / 2. - g[1] * view.zoom,
+        ];
+        cx.notify();
+    }
+
     fn set_node_option(&mut self, node: u32, option: usize, choice: usize, cx: &mut Context<Self>) {
         self.edit_graph(true, cx, |graph, _| {
             if let Some(n) = graph.node_mut(node) {
@@ -994,6 +1142,7 @@ impl Studio {
                 });
             }
             Hit::Collapse(node) => self.toggle_collapse(vec![node], cx),
+            Hit::Preview(node) => self.toggle_preview(node, cx),
             Hit::Group(node, group) => {
                 let toggled = &mut self.material_editor.nodes.toggled_groups;
                 if !toggled.remove(&(node, group)) {
@@ -1620,17 +1769,104 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
     let Some(material) = s.authoring() else {
         return div().into_any_element();
     };
-    let name = s
-        .authoring_material()
-        .and_then(|id| s.scene.material(id))
-        .map(|data| data.name.clone())
-        .unwrap_or_default();
-    let mut bar = row().gap(px(SP_2)).child(
-        div()
-            .text_size(px(TEXT_SM))
-            .text_color(rgb(t.text_faint))
-            .child(name),
-    );
+    let current = s.authoring_material();
+    let data = current.and_then(|id| s.scene.material(id));
+    let name = data.map(|data| data.name.clone()).unwrap_or_default();
+    let users = current.map_or(0, |id| s.scene.material_users(id));
+    let open = s.material_editor.nodes.materials.is_some();
+    // The material slot: what this object wears, a menu of the scene's
+    // materials, and new and duplicate beside it.
+    let slot = row()
+        .id("nodes-material-slot")
+        .h(px(H_SM))
+        .pl(px(SP_1_5))
+        .pr(px(SP_1))
+        .gap(px(SP_1_5))
+        .rounded(px(R_SM))
+        .bg(rgb(t.field))
+        .border_1()
+        .border_color(if open {
+            rgb(t.focus).into()
+        } else {
+            field_edge(t)
+        })
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(t.field_hover)))
+        .text_size(px(TEXT_MD))
+        .child(
+            div()
+                .size(px(12.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(tint(0x000000, 0.35))
+                .bg(rgb(swatch(material.base_color.to_array()))),
+        )
+        .child(
+            div()
+                .max_w(px(150.))
+                .truncate()
+                .text_color(rgb(t.text))
+                .child(name),
+        )
+        .when(users > 1, |d| {
+            d.child(
+                div()
+                    .text_size(px(TEXT_SM))
+                    .text_color(rgb(t.text_faint))
+                    .tabular()
+                    .child(format!("{users} users")),
+            )
+        })
+        .child(icon(Icon::ChevronDown, ICON_SM, t.text_faint))
+        .tooltip(tip_detail(
+            t,
+            "Material",
+            "The selected object's material · click to switch",
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let view = &mut s.material_editor.nodes;
+                view.materials = if view.materials.is_some() {
+                    None
+                } else {
+                    Some(event.position)
+                };
+                cx.notify();
+            }),
+        );
+    let mut bar = row()
+        .gap(px(SP_1_5))
+        .child(slot)
+        .child(
+            icon_button(t, "nodes-material-new", Icon::NewPart, false, H_SM)
+                .tooltip(tip_detail(
+                    t,
+                    "New material",
+                    "A fresh OpenPBR graph in this slot",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.new_slot_material(false, cx);
+                })),
+        )
+        .child(
+            icon_button(t, "nodes-material-duplicate", Icon::Duplicate, false, H_SM)
+                .tooltip(tip_detail(
+                    t,
+                    "Duplicate material",
+                    "Edit a copy without changing other objects",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.new_slot_material(true, cx);
+                })),
+        );
     if let Some(graph) = material.graph.as_ref() {
         let issues = graph.issues();
         let editor = &s.material_editor;
@@ -1666,6 +1902,7 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
             .or_else(|| issues.first().map(|i| i.message.clone()))
             .unwrap_or_else(|| format!("{} nodes · {} links", graph.nodes.len(), graph.links.len()))
             .into();
+        let minimap = s.material_editor.nodes.minimap;
         bar = bar
             .child(
                 div()
@@ -1673,16 +1910,86 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                     .child(dock::status_pill(ink, text))
                     .tooltip(tip(t, detail, None)),
             )
+            .child(vrule(t, 16.))
             .child(
-                div()
-                    .w(px(38.))
-                    .text_size(px(TEXT_SM))
-                    .text_color(rgb(t.text_muted))
-                    .tabular()
-                    .child(format!("{:.0}%", s.material_editor.nodes.zoom * 100.)),
+                row()
+                    .id("nodes-zoom")
+                    .h(px(H_SM))
+                    .px(px(SP_1_5))
+                    .gap(px(SP_1))
+                    .rounded(px(R_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(t.control_hover)))
+                    .text_size(px(TEXT_MD))
+                    .child(div().text_color(rgb(t.text_faint)).child("Zoom"))
+                    .child(
+                        div()
+                            .min_w(px(34.))
+                            .text_color(rgb(t.text))
+                            .tabular()
+                            .child(format!("{:.0}%", s.material_editor.nodes.zoom * 100.)),
+                    )
+                    .tooltip(tip_detail(
+                        t,
+                        "Zoom",
+                        "Click for 100% · pinch or ⌘ scroll zooms",
+                        None,
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = s.material_editor.nodes.bounds.get().size;
+                        let center = [f32::from(size.width) / 2., f32::from(size.height) / 2.];
+                        s.zoom_nodes_at(center, 1., cx);
+                    })),
             )
             .child(
-                button(t, "nodes-add", "Add", Some(Icon::Plus), Tone::Ghost)
+                button(t, "nodes-frame", "Fit", Some(Icon::FrameAll), Tone::Ghost)
+                    .tooltip(tip(t, "Frame all nodes", Some("Home")))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.frame_graph(cx);
+                    })),
+            )
+            .child(
+                button(t, "nodes-arrange", "Arrange", None, Tone::Ghost)
+                    .tooltip(tip_detail(
+                        t,
+                        "Arrange",
+                        "Lay the graph out left to right so wires do not cross",
+                        None,
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.arrange_graph(true, cx);
+                    })),
+            )
+            .child(
+                button(
+                    t,
+                    "nodes-minimap",
+                    "Minimap",
+                    Some(Icon::Minimap),
+                    if minimap { Tone::Selected } else { Tone::Ghost },
+                )
+                .tooltip(tip(
+                    t,
+                    if minimap {
+                        "Hide the minimap"
+                    } else {
+                        "Show the minimap"
+                    },
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    let view = &mut s.material_editor.nodes;
+                    view.minimap = !view.minimap;
+                    cx.notify();
+                })),
+            )
+            .child(vrule(t, 16.))
+            .child(
+                button(t, "nodes-add", "Add node", Some(Icon::Plus), Tone::Ghost)
                     .tooltip(tip(t, "Add a node", Some("Shift A")))
                     .on_click(cx.listener(|s, _, window, cx| {
                         cx.stop_propagation();
@@ -1691,20 +1998,232 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                         window.focus(&s.material_editor.nodes.focus, cx);
                         s.open_node_search(center, String::new(), None, cx);
                     })),
-            )
-            .child(
-                icon_button(t, "nodes-frame", Icon::FrameAll, false, H_SM)
-                    .tooltip(tip(t, "Frame all nodes", Some("Home")))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.frame_graph(cx);
-                    })),
             );
     }
     bar.into_any_element()
 }
 
-fn content(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyElement {
+/// The scene's materials, with new and duplicate, for the slot menu.
+fn material_menu(
+    t: Colors,
+    s: &Studio,
+    at: Point<Pixels>,
+    window: &Window,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    let current = s.authoring_material();
+    let mut card = popover(t)
+        .id("nodes-material-menu")
+        .w(px(260.))
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    for (index, data) in s.scene.materials.iter().enumerate() {
+        let id = data.id;
+        let on = current == Some(id);
+        let users = s.scene.material_users(id);
+        card = card.child(
+            row()
+                .id(("nodes-material", index))
+                .h(px(H_MD))
+                .px(px(SP_2))
+                .gap(px(SP_2))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(t.control_hover)))
+                .text_size(px(TEXT_MD))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(tint(0x000000, 0.35))
+                        .bg(rgb(swatch(data.material.base_color.to_array()))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(rgb(t.text))
+                        .child(data.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_faint))
+                        .tabular()
+                        .child(match users {
+                            0 => "unused".to_owned(),
+                            1 => "1 user".to_owned(),
+                            n => format!("{n} users"),
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(ICON_SM))
+                        .when(on, |d| d.child(icon(Icon::Check, ICON_SM, t.accent_text))),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.assign_slot_material(id, cx);
+                })),
+        );
+    }
+    let action = |id: &'static str,
+                  glyph: Icon,
+                  label: &'static str,
+                  duplicate: bool,
+                  cx: &mut Context<Studio>| {
+        row()
+            .id(id)
+            .h(px(H_MD))
+            .px(px(SP_2))
+            .gap(px(SP_2))
+            .rounded(px(R_SM))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(t.control_hover)))
+            .text_size(px(TEXT_MD))
+            .text_color(rgb(t.text))
+            .child(icon(glyph, ICON_SM, t.text_muted))
+            .child(label)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.new_slot_material(duplicate, cx);
+            }))
+    };
+    card = card
+        .child(div().my(px(SP_1)).h(px(1.)).bg(rgb(t.hairline)))
+        .child(action(
+            "nodes-material-menu-new",
+            Icon::NewPart,
+            "New material",
+            false,
+            cx,
+        ))
+        .child(action(
+            "nodes-material-menu-duplicate",
+            Icon::Duplicate,
+            "Duplicate material",
+            true,
+            cx,
+        ));
+    let size = window.viewport_size();
+    deferred(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.material_editor.nodes.materials = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(at + point(px(0.), px(14.)))
+                        .snap_to_window_with_margin(px(SP_2))
+                        .child(card),
+                ),
+        ),
+    )
+    .with_priority(2)
+}
+
+/// Positions that lay a graph out left to right. Each node sits one column
+/// left of the furthest node it feeds, so the output is rightmost and every
+/// wire runs forward. Columns are top aligned; within a column, nodes go in
+/// the order of the heights of the inputs they feed, so wires into one
+/// column do not cross. `size` gives a node's width and height, `input_y` an
+/// input socket's height within its node.
+fn arrange(
+    graph: &ShaderGraph,
+    size: impl Fn(&Node) -> (f32, f32),
+    input_y: impl Fn(&Node, &str) -> Option<f32>,
+) -> Vec<(u32, [f32; 2])> {
+    let mut rank: HashMap<u32, usize> = graph.nodes.iter().map(|node| (node.id, 0)).collect();
+    for _ in 0..graph.nodes.len() {
+        let mut changed = false;
+        for link in &graph.links {
+            let next = rank.get(&link.to).copied().unwrap_or(0) + 1;
+            if let Some(rank) = rank.get_mut(&link.from)
+                && *rank < next
+            {
+                *rank = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Loose nodes that feed nothing stand beside the output, not on it.
+    for node in &graph.nodes {
+        let feeds = graph.links.iter().any(|link| link.from == node.id);
+        if !feeds
+            && !matches!(node.kind, NodeKind::MaterialOutput)
+            && let Some(rank) = rank.get_mut(&node.id)
+        {
+            *rank = (*rank).max(1);
+        }
+    }
+    let columns = rank.values().copied().max().unwrap_or(0) + 1;
+    let mut placed: HashMap<u32, [f32; 2]> = HashMap::new();
+    let mut left_of_next = 0f32;
+    for column in 0..columns {
+        let mut members: Vec<(f32, usize, &Node)> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| rank.get(&node.id) == Some(&column))
+            .map(|(order, node)| {
+                let targets: Vec<f32> = graph
+                    .links
+                    .iter()
+                    .filter(|link| link.from == node.id)
+                    .filter_map(|link| {
+                        let to = graph.node(link.to)?;
+                        Some(placed.get(&link.to)?[1] + input_y(to, &link.input)?)
+                    })
+                    .collect();
+                let key = if targets.is_empty() {
+                    f32::MAX
+                } else {
+                    targets.iter().sum::<f32>() / targets.len() as f32
+                };
+                (key, order, node)
+            })
+            .collect();
+        members.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let width = members
+            .iter()
+            .map(|(_, _, node)| size(node).0)
+            .fold(0f32, f32::max);
+        let x = if column == 0 {
+            0.
+        } else {
+            left_of_next - COLUMN_GAP - width
+        };
+        let mut y = 0.;
+        for (_, _, node) in members {
+            placed.insert(node.id, [x, y]);
+            y += size(node).1 + NODE_GAP;
+        }
+        left_of_next = x;
+    }
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| Some((node.id, *placed.get(&node.id)?)))
+        .collect()
+}
+
+fn content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> AnyElement {
     let Some(material) = s.authoring() else {
         return dock::empty(
             t,
@@ -1743,7 +2262,7 @@ fn content(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
         )
         .into_any_element();
     };
-    canvas_view(t, s, material, graph, cx).into_any_element()
+    canvas_view(t, s, material, graph, window, cx).into_any_element()
 }
 
 struct Wire {
@@ -1753,11 +2272,124 @@ struct Wire {
     strong: bool,
 }
 
+/// The whole graph in a corner, with the canvas's view as a frame; click or
+/// drag in it to move the view.
+fn minimap(
+    t: Colors,
+    view: &NodeView,
+    graph: &ShaderGraph,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    let rects: Vec<([f32; 4], u32, bool)> = graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let l = layout(view, graph, node);
+            (
+                [node.position[0], node.position[1], l.width, l.height],
+                category_color(node.kind.category()),
+                view.selected.contains(&node.id),
+            )
+        })
+        .collect();
+    let canvas_size = view.bounds.get().size;
+    let a = view.to_graph([0., 0.]);
+    let b = view.to_graph([f32::from(canvas_size.width), f32::from(canvas_size.height)]);
+    let visible = [a[0], a[1], b[0] - a[0], b[1] - a[1]];
+    let mut lo = [visible[0], visible[1]];
+    let mut hi = [visible[0] + visible[2], visible[1] + visible[3]];
+    for (r, _, _) in &rects {
+        lo = [lo[0].min(r[0]), lo[1].min(r[1])];
+        hi = [hi[0].max(r[0] + r[2]), hi[1].max(r[1] + r[3])];
+    }
+    let margin = 8.;
+    let (bw, bh) = ((hi[0] - lo[0]).max(1.), (hi[1] - lo[1]).max(1.));
+    let scale = ((MINIMAP_W - 2. * margin) / bw).min((MINIMAP_H - 2. * margin) / bh);
+    let offset = [(MINIMAP_W - bw * scale) / 2., (MINIMAP_H - bh * scale) / 2.];
+    view.minimap_map
+        .set([lo[0], lo[1], scale, offset[0], offset[1]]);
+    let bounds_cell = view.minimap_bounds.clone();
+    let (body, frame) = (tint(t.text, 0.16), t.accent);
+    let ring = tint(t.accent, 0.9);
+    div()
+        .id("nodes-minimap")
+        .absolute()
+        .right(px(SP_3))
+        .bottom(px(SP_3))
+        .w(px(MINIMAP_W))
+        .h(px(MINIMAP_H))
+        .rounded(px(R_MD))
+        .overflow_hidden()
+        .bg(rgba(t.hud))
+        .border_1()
+        .border_color(rgba(t.hud_border))
+        .shadow(elevation(t, 1))
+        .cursor(CursorStyle::PointingHand)
+        .child(
+            canvas(
+                move |bounds, _, _| bounds_cell.set(bounds),
+                move |bounds, _, window, _| {
+                    let o = bounds.origin;
+                    let at = |x: f32, y: f32| {
+                        point(
+                            o.x + px(offset[0] + (x - lo[0]) * scale),
+                            o.y + px(offset[1] + (y - lo[1]) * scale),
+                        )
+                    };
+                    for (r, color, selected) in &rects {
+                        let w = (r[2] * scale).max(2.);
+                        let h = (r[3] * scale).max(2.);
+                        let mut quad = fill(Bounds::new(at(r[0], r[1]), size(px(w), px(h))), body)
+                            .corner_radii(px(2.));
+                        if *selected {
+                            quad = quad.border_widths(px(1.)).border_color(ring);
+                        }
+                        window.paint_quad(quad);
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(at(r[0], r[1]), size(px(w), px(2.))),
+                                rgb(*color),
+                            )
+                            .corner_radii(px(1.)),
+                        );
+                    }
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                at(visible[0], visible[1]),
+                                size(px(visible[2] * scale), px(visible[3] * scale)),
+                            ),
+                            tint(frame, 0.06),
+                        )
+                        .border_widths(px(1.))
+                        .border_color(tint(frame, 0.85))
+                        .corner_radii(px(2.)),
+                    );
+                },
+            )
+            .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                s.minimap_jump(event.position, cx);
+            }),
+        )
+        .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                cx.stop_propagation();
+                s.minimap_jump(event.position, cx);
+            }
+        }))
+}
+
 fn canvas_view(
     t: Colors,
     s: &Studio,
     material: &Material,
     graph: &ShaderGraph,
+    window: &Window,
     cx: &mut Context<Studio>,
 ) -> impl IntoElement {
     let view = &s.material_editor.nodes;
@@ -1932,10 +2564,16 @@ fn canvas_view(
                 .child("Shift A or right click adds a node · Drag from a socket to connect"),
         );
     }
+    if view.minimap && !graph.nodes.is_empty() {
+        surface = surface.child(minimap(t, view, graph, cx));
+    }
     surface = surface
         .children(search_popover(t, s, cx))
         .children(option_menu(t, s, graph, cx))
         .children(color_popover(t, s, cx));
+    if let Some(at) = view.materials {
+        surface = surface.child(material_menu(t, s, at, window, cx));
+    }
     if view.drag.is_some() {
         surface = surface.child(pointer_capture(cx, drag_moved, drag_released));
     }
@@ -1975,8 +2613,8 @@ fn node_element(
             t.border
         }))
         .shadow(elevation(t, if selected { 2 } else { 1 }))
-        .text_size(text(TEXT_SM))
-        .text_color(rgb(t.text_muted));
+        .text_size(text(TEXT_LG))
+        .text_color(rgb(t.text));
     // Header with the category stripe.
     element = element.child(
         div()
@@ -2023,13 +2661,32 @@ fn node_element(
                             .min_w(px(0.))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(text(TEXT_MD))
+                            .text_size(text(14.))
                             .font_weight(WEIGHT_SEMIBOLD)
                             .text_color(rgb(t.text))
                             .child(node.kind.label()),
                     )
                     .when(warn, |d| {
                         d.child(icon(Icon::Warning, (12. * z).max(4.), t.warning))
+                    })
+                    // The preview folds away from its own switch.
+                    .when(node.kind.previews() && !node.collapsed, |d| {
+                        let hot = view.hover == Hit::Preview(node.id);
+                        d.child(icon(
+                            if node.preview {
+                                Icon::Image
+                            } else {
+                                Icon::EyeOff
+                            },
+                            (13. * z).max(4.),
+                            if hot {
+                                t.text
+                            } else if node.preview {
+                                t.text_muted
+                            } else {
+                                t.text_faint
+                            },
+                        ))
                     }),
             ),
     );
@@ -2113,15 +2770,28 @@ fn number_field(
         .border_1()
         .border_color(rgb(if typing.is_some() { t.focus } else { t.border }))
         .overflow_hidden()
-        .when(typing.is_none() && share > 0., |d| {
+        .when(typing.is_none() && !hot, |d| {
             d.child(
                 div()
                     .absolute()
-                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px((2. * z).max(1.)))
+                    .bg(tint(t.text, 0.08)),
+            )
+        })
+        .when(typing.is_none() && share > 0., |d| {
+            // Under the pointer the fill shows the whole share; at rest a
+            // thin meter along the bottom says where the value sits.
+            d.child(
+                div()
+                    .absolute()
                     .bottom_0()
                     .left_0()
                     .w(relative(share))
-                    .bg(rgb(t.accent_soft)),
+                    .when(hot, |d| d.top_0().bg(rgb(t.accent_soft)))
+                    .when(!hot, |d| d.h(px((2. * z).max(1.))).bg(tint(t.accent, 0.6))),
             )
         })
         .child(
@@ -2749,7 +3419,45 @@ fn option_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeKind, RampInterpolation, RampStop, ramp_color, search_results};
+    use super::{
+        NodeKind, RampInterpolation, RampStop, ShaderGraph, arrange, ramp_color, search_results,
+    };
+
+    #[test]
+    fn arrange_runs_left_to_right_and_orders_columns_by_their_targets() {
+        let mut graph = ShaderGraph::new_default();
+        let surface = graph.surface_node().unwrap();
+        let output = graph.output_node().unwrap();
+        let noise = graph.add_node(NodeKind::Noise, [500., 500.]);
+        let bump = graph.add_node(NodeKind::Bump { invert: false }, [0., 0.]);
+        let ramp = graph.add_node(
+            NodeKind::ColorRamp {
+                interpolation: RampInterpolation::Linear,
+                stops: Vec::new(),
+            },
+            [900., 900.],
+        );
+        for (from, out, to, input) in [
+            (noise, "fac", ramp, "fac"),
+            (noise, "fac", bump, "height"),
+            (ramp, "color", surface, "base_color"),
+            (bump, "normal", surface, "normal"),
+        ] {
+            graph.connect(from, out, to, input).unwrap();
+        }
+        // Base color sits high on the surface node, the normal low.
+        let positions = arrange(
+            &graph,
+            |_| (100., 120.),
+            |_, input| Some(if input == "normal" { 110. } else { 40. }),
+        );
+        let at = |id: u32| positions.iter().find(|(n, _)| *n == id).unwrap().1;
+        assert!(at(output)[0] > at(surface)[0]);
+        assert!(at(surface)[0] > at(ramp)[0]);
+        assert_eq!(at(ramp)[0], at(bump)[0]);
+        assert!(at(ramp)[1] < at(bump)[1], "the ramp feeds the higher input");
+        assert!(at(noise)[0] < at(ramp)[0]);
+    }
 
     #[test]
     fn search_ranks_label_prefixes_first() {
