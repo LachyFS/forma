@@ -13,6 +13,7 @@ mod mesh_tools;
 mod obj;
 mod object_ops;
 mod part;
+mod proportional;
 mod scene;
 mod selection;
 mod sketch;
@@ -33,6 +34,7 @@ pub use part::{
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
 };
+pub use proportional::ProportionalFalloff;
 pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
