@@ -37,6 +37,8 @@ mod remesh;
 mod scene;
 mod scene_modifiers;
 mod select_ops;
+pub mod shader_code;
+pub mod shader_graph;
 mod selection;
 mod sketch;
 mod smooth;

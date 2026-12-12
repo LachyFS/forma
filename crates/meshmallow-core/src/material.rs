@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const MAX_SHADER_BYTES: usize = 64 * 1024;
@@ -243,6 +244,14 @@ pub struct Material {
     /// Function body retained when switching away from Custom.
     pub custom_code: String,
     pub custom_language: ShaderLanguage,
+    /// Values of the custom code's `// @ui` parameters, by name. Missing
+    /// names use the annotation's default; see `shader_code::parse_params`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_params: BTreeMap<String, Vec<f32>>,
+    /// Optional node graph. When present, `sync_graph` writes its generated
+    /// WGSL into `custom_code`; see `shader_graph`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<crate::shader_graph::ShaderGraph>,
 }
 
 impl Serialize for Material {
@@ -269,6 +278,11 @@ impl<'de> Deserialize<'de> for Material {
         if let Some(emission) = legacy_emission {
             let radiance: Vec3 = serde_json::from_value(emission).map_err(D::Error::custom)?;
             material.set_emission(radiance);
+        }
+        // Graph-owned code follows the current generator; an invalid graph
+        // keeps its stored code and is reported by `validate`.
+        if material.code_from_graph() {
+            let _ = material.sync_graph();
         }
         Ok(material)
     }
@@ -323,6 +337,8 @@ impl Default for Material {
             textures: Default::default(),
             custom_code: DEFAULT_SHADER_CODE.into(),
             custom_language: ShaderLanguage::Metal,
+            custom_params: BTreeMap::new(),
+            graph: None,
         }
     }
 }
@@ -396,6 +412,8 @@ impl Material {
             textures: std::mem::take(&mut self.textures),
             custom_code: std::mem::take(&mut self.custom_code),
             custom_language: self.custom_language,
+            custom_params: std::mem::take(&mut self.custom_params),
+            graph: self.graph.take(),
             ..preset
         };
     }
@@ -507,6 +525,19 @@ impl Material {
         }
         for image in self.textures.iter().flatten() {
             image.validate()?;
+        }
+        ensure!(
+            self.custom_params.len() <= crate::shader_code::MAX_PARAM_VALUES
+                && self.custom_params.iter().all(|(name, values)| {
+                    !name.is_empty()
+                        && name.len() <= 64
+                        && (1..=4).contains(&values.len())
+                        && values.iter().all(|v| v.is_finite())
+                }),
+            "Invalid custom shader parameters"
+        );
+        if let Some(graph) = &self.graph {
+            graph.validate()?;
         }
         Ok(())
     }
