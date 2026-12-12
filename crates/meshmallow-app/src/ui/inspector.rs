@@ -1,6 +1,6 @@
-//! Inspector: a fixed header with the selection's name, then two pages —
-//! the selection's properties and the viewport/render settings — built from
-//! collapsible sections and label/value property rows.
+//! Inspector: page tabs above a fixed header with the selection's name, then
+//! three pages (the selection's properties, its material, and the scene's
+//! render settings) built from collapsible sections and label/value rows.
 use super::assets::{Icon, icon};
 use super::components::*;
 use super::outliner::{kind_icon, kind_label, object_kind};
@@ -10,18 +10,16 @@ use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
 use meshmallow_core::{DenoiseQuality, ShaderKind, TextureMapping, TextureSlot};
-use meshmallow_render::RenderMode;
 
 /// Below this sidebar width, vector rows put their label above the fields.
 const STACK_BELOW: f32 = 284.;
 
 /// Surface presets: swatch color, name, and the linear base color they apply.
-const PRESETS: [(u32, &str, [f32; 3]); 5] = [
+const PRESETS: [(u32, &str, [f32; 3]); 4] = [
     (0x83b7a6, "Jade", [0.045, 0.42, 0.32]),
     (0xe4e4dc, "Porcelain", [0.73, 0.76, 0.73]),
     (0xc38967, "Copper", [0.76, 0.32, 0.13]),
     (0x525860, "Graphite", [0.055, 0.055, 0.055]),
-    (0xf3e9c9, "Light", [0.9, 0.83, 0.66]),
 ];
 
 pub(crate) fn swatch_color(v: glam::Vec3) -> u32 {
@@ -114,19 +112,57 @@ fn header(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             ),
     };
     let tab = s.panels.tab;
+    // The Render page is the scene's, whatever is selected.
+    let body = if tab == InspectorTab::Render {
+        scene_title(t, s)
+    } else {
+        body
+    };
     col()
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(t.hairline))
-        .child(body.h(px(48.)).px(px(SP_3)))
         .child(
             row()
-                .h(px(30.))
+                .h(px(32.))
                 .px(px(SP_2))
                 .gap(px(SP_2))
+                .border_b_1()
+                .border_color(rgb(t.hairline))
                 .child(tab_button(t, InspectorTab::Object, "Object", tab, cx))
+                .child(tab_button(t, InspectorTab::Material, "Material", tab, cx))
                 .child(tab_button(t, InspectorTab::Render, "Render", tab, cx)),
         )
+        .child(body.h(px(48.)).px(px(SP_3)))
+}
+
+fn scene_title(t: Colors, s: &Studio) -> Div {
+    row()
+        .gap(px(SP_2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(H_MD))
+                .flex_shrink_0()
+                .rounded(px(R_MD))
+                .bg(rgb(t.control))
+                .child(icon(Icon::Scene, ICON_MD, t.text_muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .px(px(SP_2))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(TEXT_LG))
+                .font_weight(WEIGHT_MEDIUM)
+                .child(s.project_name.clone()),
+        )
+        .child(badge(t, "Scene", BadgeTone::Neutral))
 }
 
 // ---------------------------------------------------------------------------
@@ -1084,6 +1120,20 @@ fn object_page(
     if let Some(page) = s.sketch_inspector(t, cx) {
         return page;
     }
+    if let Some(light) = super::light_inspector::section(t, s, cx) {
+        return col()
+            .when(dimmed, |d| d.opacity(0.4))
+            .child(section(
+                t,
+                s,
+                PanelSection::Transform,
+                "Transform",
+                None,
+                transform(t, s, stacked, cx),
+                cx,
+            ))
+            .child(light);
+    }
     let Some(object) = s.selected_object() else {
         let message = if s.scene.objects.is_empty() {
             (
@@ -1098,7 +1148,6 @@ fn object_page(
         };
         return col().child(empty_state(t, Icon::Select, message.0, message.1));
     };
-    let material = object.material;
     // Parts lead with their history: the selected feature's values belong
     // at the top, where selecting it in the timeline can be seen.
     let part = s.scene.object_part(object.id).map(|part| {
@@ -1117,27 +1166,6 @@ fn object_page(
             "Transform",
             None,
             transform(t, s, stacked, cx),
-            cx,
-        ))
-        .child(section(
-            t,
-            s,
-            PanelSection::Surface,
-            "Surface",
-            Some(material.shader.label().into()),
-            surface(t, s, material, cx),
-            cx,
-        ))
-        .child(section(
-            t,
-            s,
-            PanelSection::Textures,
-            "Image textures",
-            {
-                let count = material.textures.iter().filter(|t| t.is_some()).count();
-                (count > 0).then(|| format!("{count}").into())
-            },
-            textures(t, s, material, cx),
             cx,
         ))
         // Parts show their feature history instead of polygon tools, and in
@@ -1161,6 +1189,42 @@ fn object_page(
             ))
         });
     col().children(part).child(rest)
+}
+
+/// The Material page: the selection's OpenPBR material.
+fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    let Some(object) = s.selected_object() else {
+        return col().child(empty_state(
+            t,
+            Icon::Material,
+            "No material",
+            "Select a mesh or a part to edit its material. Lights set their colour on the Object page.",
+        ));
+    };
+    let material = object.material;
+    col()
+        .children(super::material_tab::page(t, s, cx))
+        .child(section(
+            t,
+            s,
+            PanelSection::Surface,
+            "Surface",
+            Some(material.shader.label().into()),
+            surface(t, s, material, cx),
+            cx,
+        ))
+        .child(section(
+            t,
+            s,
+            PanelSection::Textures,
+            "Image textures",
+            {
+                let count = material.textures.iter().filter(|t| t.is_some()).count();
+                (count > 0).then(|| format!("{count}").into())
+            },
+            textures(t, s, material, cx),
+            cx,
+        ))
 }
 
 pub(crate) fn preview_light_name(s: &Studio) -> String {
@@ -1229,7 +1293,7 @@ fn denoise_state(
     }
 }
 
-fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let settings = s.settings.denoise;
     let shown = s
         .frame
@@ -1358,292 +1422,6 @@ fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
 /// Rendered mode that is a full path-traced render at the sample target;
 /// other modes save what the viewport shows. Shading itself is chosen in the
 /// viewport toolbar, so the page does not repeat it.
-fn render_action(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
-    let mode = s.settings.mode;
-    let (label, detail) = if mode == RenderMode::Rendered {
-        (
-            "Render image…",
-            format!(
-                "Path-traced PNG at {} samples · keeps rendering while you edit",
-                s.settings.max_samples
-            ),
-        )
-    } else {
-        (
-            "Export image…",
-            format!(
-                "PNG of the {} viewport · switch to Rendered for a path-traced image",
-                mode.label().to_lowercase()
-            ),
-        )
-    };
-    col()
-        .px(px(SP_3))
-        .pt(px(SP_3))
-        .pb(px(SP_3))
-        .border_b_1()
-        .border_color(rgb(t.hairline))
-        .child(on_command(
-            button(
-                t,
-                "render-image",
-                label,
-                Some(Icon::ExportImage),
-                Tone::Primary,
-            )
-            .h(px(H_MD))
-            .w_full()
-            .tooltip(tip_detail(t, label, detail, None)),
-            Command::ExportImage,
-            cx,
-        ))
-}
-
-fn render_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
-    let mode = s.settings.mode;
-    let mut page = col().child(render_action(t, s, cx));
-    match mode {
-        RenderMode::Rendered => {
-            let progress = (s.samples as f32 / s.settings.max_samples.max(1) as f32).clamp(0., 1.);
-            let sampling = col()
-                .child(numeric_row(
-                    t,
-                    s,
-                    "samples",
-                    "Samples",
-                    "max",
-                    Field::Samples,
-                    cx,
-                ))
-                .child(numeric_row(
-                    t,
-                    s,
-                    "bounces",
-                    "Bounces",
-                    "",
-                    Field::Bounces,
-                    cx,
-                ))
-                .child(numeric_row(
-                    t,
-                    s,
-                    "exposure",
-                    "Exposure",
-                    "EV",
-                    Field::Exposure,
-                    cx,
-                ))
-                .child(numeric_row(
-                    t,
-                    s,
-                    "world-strength",
-                    "World",
-                    "×",
-                    Field::WorldStrength,
-                    cx,
-                ))
-                .child(
-                    col()
-                        .pt(px(SP_2))
-                        .gap(px(SP_1_5))
-                        .child(
-                            row().child(caption(t, "Progress")).child(spacer()).child(
-                                caption(t, format!("{} / {}", s.samples, s.settings.max_samples))
-                                    .tabular(),
-                            ),
-                        )
-                        .child(
-                            div().h(px(4.)).rounded_full().bg(rgb(t.field)).child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .w(relative(progress))
-                                    .bg(rgb(t.accent)),
-                            ),
-                        ),
-                );
-            page = page
-                .child(section(
-                    t,
-                    s,
-                    PanelSection::Render,
-                    "Path tracing",
-                    Some("Progressive".into()),
-                    sampling,
-                    cx,
-                ))
-                .child(section(
-                    t,
-                    s,
-                    PanelSection::Denoise,
-                    "AI denoising",
-                    Some("Open Image Denoise".into()),
-                    denoise(t, s, cx),
-                    cx,
-                ));
-        }
-        RenderMode::MaterialPreview => {
-            let lighting = col()
-                .child(property_row(
-                    t,
-                    "Environment",
-                    on_command(
-                        row()
-                            .id("inspector-preview-settings")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h(px(H_SM))
-                            .px(px(SP_2))
-                            .gap(px(SP_1_5))
-                            .rounded(px(R_SM))
-                            .bg(rgb(if s.preview_open {
-                                t.accent_soft
-                            } else {
-                                t.field
-                            }))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(rgb(t.field_hover)))
-                            .child(icon(Icon::Lighting, ICON_SM, t.text_muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .child(preview_light_name(s)),
-                            )
-                            .child(icon(Icon::ChevronRight, ICON_SM, t.text_faint))
-                            .tooltip(command_tip(t, Command::TogglePreviewSettings)),
-                        Command::TogglePreviewSettings,
-                        cx,
-                    ),
-                ))
-                .child(numeric_row(
-                    t,
-                    s,
-                    "exposure",
-                    "Exposure",
-                    "EV",
-                    Field::Exposure,
-                    cx,
-                ))
-                .when(s.settings.preview.use_scene_world, |d| {
-                    d.child(numeric_row(
-                        t,
-                        s,
-                        "world-strength",
-                        "World",
-                        "×",
-                        Field::WorldStrength,
-                        cx,
-                    ))
-                });
-            page = page.child(section(
-                t,
-                s,
-                PanelSection::Lighting,
-                "Preview lighting",
-                Some("Viewport only".into()),
-                lighting,
-                cx,
-            ));
-        }
-        RenderMode::Solid | RenderMode::Wireframe => {
-            page = page.child(
-                col()
-                    .child(empty_state(
-                        t,
-                        Icon::ShadingRendered,
-                        "No render settings",
-                        "Solid and wireframe shading are fixed. Switch to Material preview or Rendered to adjust lighting and sampling.",
-                    ))
-                    .child(
-                        row()
-                            .justify_center()
-                            .gap(px(SP_1))
-                            .pb(px(SP_4))
-                            .child(command_button(
-                                t,
-                                "render-tab-preview",
-                                "Material preview",
-                                Some(Icon::ShadingMaterial),
-                                Command::SetMode(RenderMode::MaterialPreview),
-                                Tone::Secondary,
-                                cx,
-                            ))
-                            .child(command_button(
-                                t,
-                                "render-tab-rendered",
-                                "Rendered",
-                                Some(Icon::ShadingRendered),
-                                Command::SetMode(RenderMode::Rendered),
-                                Tone::Secondary,
-                                cx,
-                            )),
-                    ),
-            );
-        }
-    }
-    page.child(section(
-        t,
-        s,
-        PanelSection::Display,
-        "Viewport display",
-        None,
-        col()
-            // The path tracer draws no grid, so in Rendered mode the switch
-            // says so instead of claiming a grid that is not there.
-            .child(if mode == RenderMode::Rendered {
-                row()
-                    .id("display-grid")
-                    .min_h(px(ROW_H))
-                    .py(px(SP_1))
-                    .gap(px(SP_3))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(1.))
-                            .child(div().text_color(rgb(t.text_muted)).child("Ground grid"))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(rgb(t.text_muted))
-                                    .child("Not drawn in Rendered mode"),
-                            ),
-                    )
-                    .child(disabled(switch(t, s.settings.show_grid)))
-                    .tooltip(tip_detail(
-                        t,
-                        "Ground grid",
-                        "The path tracer renders the scene without it. The switch applies in the other shading modes.",
-                        None,
-                    ))
-                    .into_any_element()
-            } else {
-                switch_row(
-                    t,
-                    "display-grid",
-                    "Ground grid",
-                    None,
-                    s.settings.show_grid,
-                    Command::ToggleGrid,
-                    cx,
-                )
-                .into_any_element()
-            })
-            .child(switch_row(
-                t,
-                "display-measurements",
-                "Measurements",
-                Some("World dimensions and selected edge lengths"),
-                s.show_measurements,
-                Command::ToggleMeasurements,
-                cx,
-            )),
-        cx,
-    ))
-}
-
 pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Studio>) -> Div {
     s.settle_transform_peek();
     if let Some(panel) = super::sketch_inspector::panel(t, s, cx) {
@@ -1669,7 +1447,8 @@ pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
         // With nothing selected, the running tool is all there is to show.
         InspectorTab::Object if dimmed && s.selected.is_none() => col(),
         InspectorTab::Object => object_page(t, s, stacked, dimmed, cx),
-        InspectorTab::Render => render_page(t, s, cx),
+        InspectorTab::Material => material_page(t, s, cx),
+        InspectorTab::Render => super::render_tab::page(t, s, cx),
     };
     col()
         .flex_1()

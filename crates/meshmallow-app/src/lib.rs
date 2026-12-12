@@ -17,6 +17,7 @@ mod code_editor;
 mod exchange;
 mod mesh_commands;
 mod modelling;
+mod props;
 mod render_worker;
 mod shading_pie;
 mod sketch;

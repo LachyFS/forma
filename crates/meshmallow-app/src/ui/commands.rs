@@ -185,6 +185,7 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::Cad(command) => cad_info(command),
         Command::CadTool(command) => tool_info(command),
         Command::Timeline(command) => timeline_info(command),
+        Command::Prop(command) => command.info(),
     }
 }
 
@@ -497,6 +498,7 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         }
         Command::CadTool(ToolCommand::Flip | ToolCommand::AdjustFlip) => Icon::FlipDirection,
         Command::Timeline(command) => return timeline_icon(command),
+        Command::Prop(command) => return command.icon(),
         _ => return None,
     })
 }
@@ -574,6 +576,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         Command::Draw(_) => "Draw",
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
+        Command::Prop(command) => command.group(),
         Command::Duplicate
         | Command::Delete
         | Command::ApplyScale
@@ -633,6 +636,7 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::ExportImage => "render screenshot",
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
+        Command::Prop(command) => command.keywords(),
         _ => "",
     }
 }

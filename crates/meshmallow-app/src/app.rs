@@ -84,6 +84,8 @@ pub enum Field {
     CadAdjust(crate::cad_tools::AdjustParam),
     /// A value of the feature selected in the part timeline.
     Feature(crate::timeline::FeatureField),
+    /// A material, light or render property (see `crate::props`).
+    Prop(crate::props::Prop),
 }
 
 impl Field {
@@ -176,6 +178,8 @@ pub enum Command {
     Cad(crate::cad::CadCommand),
     CadTool(crate::cad_tools::ToolCommand),
     Timeline(crate::timeline::TimelineCommand),
+    /// A material, light or render action (see `crate::props`).
+    Prop(crate::props::PropCommand),
 }
 
 pub(crate) struct TransformDrag {
@@ -514,6 +518,7 @@ impl Studio {
         };
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
+        studio.restore_render_preferences();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STARTUP_HOLD).await;
             let _ = this.update(cx, |s, cx| {
@@ -1623,7 +1628,10 @@ impl Studio {
             Command::ResetPreview => {
                 self.preview_load_id += 1;
                 self.preview_loading = false;
-                self.settings.preview = PreviewSettings::default();
+                self.settings.preview = PreviewSettings {
+                    scene_lights: true,
+                    ..Default::default()
+                };
                 self.status = "Preview lighting reset".into();
                 self.invalidate(false, cx);
             }
@@ -1632,6 +1640,7 @@ impl Studio {
             Command::Cad(command) => self.execute_cad(command, cx),
             Command::CadTool(_) => {}
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
+            Command::Prop(command) => self.execute_prop(command, window, cx),
         }
         cx.notify();
     }
@@ -2191,6 +2200,7 @@ impl Studio {
                 | Field::PreviewOpacity
                 | Field::PreviewBlur => crate::transform::format_precision_value(value),
                 Field::Samples | Field::Bounces | Field::DenoiseStart => value.to_string(),
+                Field::Prop(prop) => prop.format(value),
                 _ => format!("{value:.2}"),
             })
             .unwrap_or_else(|| "—".into())
@@ -2239,6 +2249,7 @@ impl Studio {
             Field::DenoiseStart => Some(self.settings.denoise.start_sample as f32),
             Field::CadAdjust(param) => self.adjust_value(param),
             Field::Feature(field) => self.feature_field_value(field),
+            Field::Prop(prop) => prop.value(self),
         }
     }
 
@@ -2294,6 +2305,7 @@ impl Studio {
             Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
             Field::Name => "Object name · Enter apply · Esc cancel",
             Field::Feature(field) => field.entry_hint(),
+            Field::Prop(prop) => prop.hint(),
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }.into();
         cx.notify();
@@ -2378,6 +2390,7 @@ impl Studio {
                 self.settings.mode.progressive() && self.settings.denoise.viewport
             }
             Field::Feature(field) => self.feature_field_available(field),
+            Field::Prop(prop) => prop.available(self),
             Field::WorldStrength => {
                 self.settings.mode.progressive()
                     || (self.settings.mode == RenderMode::MaterialPreview
@@ -2410,6 +2423,10 @@ impl Studio {
         }
         if let Field::Feature(field) = field {
             self.commit_feature_field(field, &text, cx);
+            return;
+        }
+        if let Field::Prop(prop) = field {
+            self.commit_prop(prop, &text, cx);
             return;
         }
         if field == Field::Name {
@@ -2612,14 +2629,12 @@ impl Studio {
         self.invalidate(geometry, cx);
     }
 
-    fn restore_render_preferences(&mut self) {
+    pub(crate) fn restore_render_preferences(&mut self) {
         self.settings.exposure = self.scene.render.exposure;
         self.settings.max_samples = self.scene.render.max_samples;
         self.settings.max_bounces = self.scene.render.max_bounces;
         self.settings.denoise = self.scene.render.denoise;
-        self.settings.view_transform = self.scene.render.view_transform;
-        self.settings.path_tracing.indirect_clamp = self.scene.render.indirect_clamp;
-        self.settings.path_tracing.noise_threshold = self.scene.render.noise_threshold;
+        crate::ui::render_tab::sync_settings(&self.scene, &mut self.settings);
     }
 
     pub(crate) fn open_shading_pie(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
