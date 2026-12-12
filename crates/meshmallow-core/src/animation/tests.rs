@@ -523,12 +523,18 @@ fn dashed_names_read_as_their_snake_case_forms() {
         ("ease-in-out", EasePreset::EaseInOut),
         ("ease_in_out", EasePreset::EaseInOut),
     ] {
-        assert_eq!(serde_json::from_value::<EasePreset>(json!(dashed)).unwrap(), preset);
+        assert_eq!(
+            serde_json::from_value::<EasePreset>(json!(dashed)).unwrap(),
+            preset
+        );
     }
     assert_eq!(json!(EasePreset::EaseInOut), json!("ease_in_out"));
     assert_eq!(
         serde_json::from_value::<HandleType>(json!("auto-clamped")).unwrap(),
         HandleType::AutoClamped
     );
-    assert_eq!(serde_json::from_value::<Easing>(json!("in-out")).unwrap(), Easing::InOut);
+    assert_eq!(
+        serde_json::from_value::<Easing>(json!("in-out")).unwrap(),
+        Easing::InOut
+    );
 }

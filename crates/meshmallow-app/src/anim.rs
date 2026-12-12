@@ -175,7 +175,11 @@ pub(crate) fn field_group(field: Field) -> Option<&'static str> {
 pub(crate) fn field_channel(field: Field) -> Option<String> {
     let group = field_group(field)?;
     let axis = |index: usize, color: bool| {
-        let names = if color { ["r", "g", "b"] } else { ["x", "y", "z"] };
+        let names = if color {
+            ["r", "g", "b"]
+        } else {
+            ["x", "y", "z"]
+        };
         format!("{group}.{}", names[index.min(2)])
     };
     Some(match field {
@@ -468,8 +472,15 @@ impl Studio {
                     }
                 }
             }
-            if animation::insert_key(&mut self.scene, id, path, frame, value, KeyOptions::default())
-                .is_ok()
+            if animation::insert_key(
+                &mut self.scene,
+                id,
+                path,
+                frame,
+                value,
+                KeyOptions::default(),
+            )
+            .is_ok()
             {
                 keyed += 1;
             }
@@ -543,7 +554,9 @@ impl Studio {
         let hovered = frame.and(self.anim.hovered_field).and_then(field_group);
         let ids = self.selected_ids();
         let before = self.scene.clone();
-        let keys: Vec<String> = hovered.map(|group| vec![group.to_owned()]).unwrap_or_default();
+        let keys: Vec<String> = hovered
+            .map(|group| vec![group.to_owned()])
+            .unwrap_or_default();
         let removed: usize = ids
             .iter()
             .map(|id| animation::delete_keys(&mut self.scene, *id, &keys, frame))
@@ -639,7 +652,10 @@ impl Studio {
             let animation = &self.scene.animation;
             if changed.iter().any(|(id, group)| {
                 animation.action(*id).is_some_and(|action| {
-                    action.curves.iter().any(|curve| curve.path.starts_with(group))
+                    action
+                        .curves
+                        .iter()
+                        .any(|curve| curve.path.starts_with(group))
                 })
             }) {
                 self.status = "Change not keyed · I to key, or it resets on frame change".into();
@@ -782,8 +798,14 @@ pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
                         (format!("transform.translation.{axis}"), location),
                         (format!("transform.rotation.{axis}"), f32::to_radians(angle)),
                     ] {
-                        let _ =
-                            animation::insert_key(scene, id, &path, frame, value, KeyOptions::default());
+                        let _ = animation::insert_key(
+                            scene,
+                            id,
+                            &path,
+                            frame,
+                            value,
+                            KeyOptions::default(),
+                        );
                     }
                 }
             }

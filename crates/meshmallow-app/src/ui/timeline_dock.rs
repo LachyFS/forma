@@ -173,9 +173,12 @@ impl TimelineDockState {
 
     /// Select every key of `object` at `frame`.
     pub(crate) fn select_frame(&mut self, scene: &Scene, object: u64, frame: f32) {
-        self.selection = row_keys_at(&row_curves(scene, &RowKind::Object(object)), frame_id(frame))
-            .into_iter()
-            .collect();
+        self.selection = row_keys_at(
+            &row_curves(scene, &RowKind::Object(object)),
+            frame_id(frame),
+        )
+        .into_iter()
+        .collect();
     }
 }
 
@@ -465,15 +468,7 @@ fn polyline(window: &mut Window, points: &[(f32, f32)], color: Hsla, width: f32)
 
 /// A key: `size` across, filled `ink`, edged `edge` so keys stay distinct
 /// from what they overlap.
-fn paint_key(
-    window: &mut Window,
-    x: f32,
-    y: f32,
-    size: f32,
-    shape: Shape,
-    ink: Hsla,
-    edge: Hsla,
-) {
+fn paint_key(window: &mut Window, x: f32, y: f32, size: f32, shape: Shape, ink: Hsla, edge: Hsla) {
     let r = size * 0.5;
     match shape {
         Shape::Diamond => {
@@ -483,11 +478,18 @@ fn paint_key(
                 &[(x, y - o), (x + o, y), (x, y + o), (x - o, y)],
                 edge,
             );
-            polygon(window, &[(x, y - r), (x + r, y), (x, y + r), (x - r, y)], ink);
+            polygon(
+                window,
+                &[(x, y - r), (x + r, y), (x, y + r), (x - r, y)],
+                ink,
+            );
         }
         Shape::Square | Shape::Notched => {
             let s = r * 0.82;
-            window.paint_quad(fill(rect(x - s - 1., y - s - 1., s * 2. + 2., s * 2. + 2.), edge));
+            window.paint_quad(fill(
+                rect(x - s - 1., y - s - 1., s * 2. + 2., s * 2. + 2.),
+                edge,
+            ));
             window.paint_quad(fill(rect(x - s, y - s, s * 2., s * 2.), ink));
             if shape == Shape::Notched {
                 // A step cut out of the upper right corner.
@@ -528,10 +530,12 @@ fn paint_text(
         underline: None,
         strikethrough: None,
     };
-    let line =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_owned()), px(size), &[run], None);
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_owned()),
+        px(size),
+        &[run],
+        None,
+    );
     let width = f32::from(line.width);
     let x = match align {
         Align::Left => x,
@@ -582,7 +586,11 @@ fn glyph(kind: Glyph, color: u32, side: f32) -> impl IntoElement {
             let y = f32::from(bounds.top());
             let s = side;
             let tri = |window: &mut Window, x0: f32, right: bool| {
-                let (a, b) = if right { (x0, x0 + s * 0.42) } else { (x0 + s * 0.42, x0) };
+                let (a, b) = if right {
+                    (x0, x0 + s * 0.42)
+                } else {
+                    (x0 + s * 0.42, x0)
+                };
                 polygon(
                     window,
                     &[(a, y + s * 0.2), (b, y + s * 0.5), (a, y + s * 0.8)],
@@ -757,7 +765,9 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(!recording, |d| d.border_1().border_color(rgb(t.border_strong)))
+                .when(!recording, |d| {
+                    d.border_1().border_color(rgb(t.border_strong))
+                })
                 .child(glyph(
                     Glyph::Record,
                     if recording { 0xffffff } else { t.danger },
@@ -1303,7 +1313,10 @@ fn paint_track(
     let mut frame = first;
     while frame <= map.hi {
         let x = map.x(frame).round();
-        window.paint_quad(fill(rect(x, rows_top, 1., bottom - rows_top), tint(t.hairline, 0.55)));
+        window.paint_quad(fill(
+            rect(x, rows_top, 1., bottom - rows_top),
+            tint(t.hairline, 0.55),
+        ));
         frame += step;
     }
     // Curves and keys.
@@ -1320,7 +1333,9 @@ fn paint_track(
                 .collect();
             let (lo, hi) = samples
                 .iter()
-                .fold((f32::MAX, f32::MIN), |(lo, hi), (_, v)| (lo.min(*v), hi.max(*v)));
+                .fold((f32::MAX, f32::MIN), |(lo, hi), (_, v)| {
+                    (lo.min(*v), hi.max(*v))
+                });
             if hi - lo > 1.0e-6 {
                 let color = row.axis.map_or(t.text_faint, |axis| t.axis[axis.min(2)]);
                 let points: Vec<(f32, f32)> = samples
@@ -1370,7 +1385,10 @@ fn paint_track(
             shade,
         ));
     }
-    window.paint_quad(fill(rect(left, top + RULER_H - 1., width, 1.), hex(t.hairline)));
+    window.paint_quad(fill(
+        rect(left, top + RULER_H - 1., width, 1.),
+        hex(t.hairline),
+    ));
     let minor = (step / 5.).max(1.);
     let mut frame = (map.lo / minor).ceil() * minor;
     while frame <= map.hi {
@@ -1398,8 +1416,11 @@ fn paint_track(
     // The playback range: a bar along the ruler's foot with grips.
     let bar_y = top + RULER_H - 4.;
     window.paint_quad(
-        fill(rect(range_left, bar_y, range_right - range_left, 3.), hex(t.border_strong))
-            .corner_radii(px(1.5)),
+        fill(
+            rect(range_left, bar_y, range_right - range_left, 3.),
+            hex(t.border_strong),
+        )
+        .corner_radii(px(1.5)),
     );
     for x in [map.x(start), map.x(end)] {
         window.paint_quad(
@@ -1479,7 +1500,11 @@ fn curve_view(s: &Studio, t: Colors) -> impl IntoElement {
             .iter()
             .map(|key| dock.selection.contains(&KeyRef::new(*id, path, key.frame)))
             .collect();
-        let object = s.scene.object(*id).map(|o| o.name.clone()).unwrap_or_default();
+        let object = s
+            .scene
+            .object(*id)
+            .map(|o| o.name.clone())
+            .unwrap_or_default();
         Some((curve, selected, object, path.clone()))
     });
     let title: SharedString = data
@@ -1594,11 +1619,24 @@ fn paint_curve(
     let shade = tint(t.surface, if t.dark { 0.45 } else { 0.6 });
     let (a, b) = (map.x(timing.start), map.x(timing.end));
     if a > left {
-        window.paint_quad(fill(rect(left, f32::from(bounds.top()), a - left, f32::from(bounds.size.height)), shade));
+        window.paint_quad(fill(
+            rect(
+                left,
+                f32::from(bounds.top()),
+                a - left,
+                f32::from(bounds.size.height),
+            ),
+            shade,
+        ));
     }
     if b < left + width {
         window.paint_quad(fill(
-            rect(b, f32::from(bounds.top()), left + width - b, f32::from(bounds.size.height)),
+            rect(
+                b,
+                f32::from(bounds.top()),
+                left + width - b,
+                f32::from(bounds.size.height),
+            ),
             shade,
         ));
     }
@@ -1650,7 +1688,12 @@ fn paint_curve(
     let ink = if recording { t.danger } else { t.text };
     let x = map.x(timing.frame).round();
     window.paint_quad(fill(
-        rect(x, f32::from(bounds.top()), 1., f32::from(bounds.size.height)),
+        rect(
+            x,
+            f32::from(bounds.top()),
+            1.,
+            f32::from(bounds.size.height),
+        ),
         tint(ink, 0.7),
     ));
     let v = y(curve.evaluate(timing.frame));
@@ -1658,21 +1701,15 @@ fn paint_curve(
 }
 
 fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
-    let current = s
-        .anim
-        .dock
-        .selection
-        .iter()
-        .next()
-        .and_then(|key| {
-            s.scene
-                .animation
-                .curve(key.object, &key.path)?
-                .keys
-                .iter()
-                .find(|k| frame_id(k.frame) == key.frame)
-                .copied()
-        });
+    let current = s.anim.dock.selection.iter().next().and_then(|key| {
+        s.scene
+            .animation
+            .curve(key.object, &key.path)?
+            .keys
+            .iter()
+            .find(|k| frame_id(k.frame) == key.frame)
+            .copied()
+    });
     let preset = current.as_ref().and_then(EasePreset::of);
     let handles = current.map(|key| key.left.kind);
     let tile = |p: EasePreset, cx: &mut Context<Studio>| {
@@ -1687,12 +1724,12 @@ fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElemen
             .cursor_pointer()
             .when(on, |d| d.bg(rgb(t.accent_soft)))
             .when(!on, |d| d.hover(|d| d.bg(rgb(t.control_hover))))
-            .child(
-                div()
-                    .rounded(px(R_XS))
-                    .bg(rgb(t.sunken))
-                    .child(ease_thumb(p, if on { t.accent_text } else { t.text }, 40., 24.)),
-            )
+            .child(div().rounded(px(R_XS)).bg(rgb(t.sunken)).child(ease_thumb(
+                p,
+                if on { t.accent_text } else { t.text },
+                40.,
+                24.,
+            )))
             .child(
                 div()
                     .text_size(px(TEXT_SM))
@@ -1705,7 +1742,11 @@ fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElemen
                 s.execute(Command::Anim(AnimCommand::Ease(p)), window, cx);
             }))
     };
-    let mut grid = div().flex().flex_wrap().w(px(3. * 84. + 2. * SP_1)).gap(px(SP_1));
+    let mut grid = div()
+        .flex()
+        .flex_wrap()
+        .w(px(3. * 84. + 2. * SP_1))
+        .gap(px(SP_1));
     for p in EasePreset::ALL {
         grid = grid.child(tile(p, cx));
     }
@@ -1745,18 +1786,17 @@ fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElemen
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            row()
-                .child(
-                    div()
-                        .text_size(px(TEXT_SM))
-                        .font_weight(WEIGHT_MEDIUM)
-                        .text_color(rgb(t.text_muted))
-                        .child(if count == 0 {
-                            "Easing of the selection's keys".to_owned()
-                        } else {
-                            format!("Easing of {count} key{}", if count == 1 { "" } else { "s" })
-                        }),
-                ),
+            row().child(
+                div()
+                    .text_size(px(TEXT_SM))
+                    .font_weight(WEIGHT_MEDIUM)
+                    .text_color(rgb(t.text_muted))
+                    .child(if count == 0 {
+                        "Easing of the selection's keys".to_owned()
+                    } else {
+                        format!("Easing of {count} key{}", if count == 1 { "" } else { "s" })
+                    }),
+            ),
         )
         .child(grid)
         .child(
@@ -1979,7 +2019,12 @@ impl Studio {
         (y >= top).then(|| self.anim.dock.scroll + ((y - top) / ROW) as usize)
     }
 
-    fn dock_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn dock_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
         self.anim.dock.menu = false;
@@ -2003,18 +2048,25 @@ impl Studio {
             return;
         }
         let rows = dock_rows(&self.scene, &self.anim.dock);
-        let hit = self.dock_row_at(y).and_then(|index| rows.get(index)).and_then(|kind| {
-            let curves = row_curves(&self.scene, kind);
-            let marks = row_marks(&curves, &self.anim.dock.selection);
-            let mark = marks
-                .iter()
-                .map(|mark| (mark, (map.x(mark.frame) - x).abs()))
-                .filter(|(_, distance)| *distance <= KEY_HIT)
-                .min_by(|a, b| a.1.total_cmp(&b.1))?
-                .0
-                .clone();
-            Some((kind.clone(), row_keys_at(&curves, frame_id(mark.frame)), mark))
-        });
+        let hit = self
+            .dock_row_at(y)
+            .and_then(|index| rows.get(index))
+            .and_then(|kind| {
+                let curves = row_curves(&self.scene, kind);
+                let marks = row_marks(&curves, &self.anim.dock.selection);
+                let mark = marks
+                    .iter()
+                    .map(|mark| (mark, (map.x(mark.frame) - x).abs()))
+                    .filter(|(_, distance)| *distance <= KEY_HIT)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))?
+                    .0
+                    .clone();
+                Some((
+                    kind.clone(),
+                    row_keys_at(&curves, frame_id(mark.frame)),
+                    mark,
+                ))
+            });
         if let Some((kind, keys, mark)) = hit {
             let dock = &mut self.anim.dock;
             if event.modifiers.shift {
@@ -2135,7 +2187,11 @@ impl Studio {
                     self.status = format!(
                         "Moved {} key{} by {delta} frame{}",
                         self.anim.dock.selection.len(),
-                        if self.anim.dock.selection.len() == 1 { "" } else { "s" },
+                        if self.anim.dock.selection.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
                         if delta.abs() == 1 { "" } else { "s" }
                     );
                 }
@@ -2146,8 +2202,14 @@ impl Studio {
                 additive,
             } => {
                 let (map, _) = self.track_map();
-                let (x0, x1) = (f32::from(start.x.min(current.x)), f32::from(start.x.max(current.x)));
-                let (y0, y1) = (f32::from(start.y.min(current.y)), f32::from(start.y.max(current.y)));
+                let (x0, x1) = (
+                    f32::from(start.x.min(current.x)),
+                    f32::from(start.x.max(current.x)),
+                );
+                let (y0, y1) = (
+                    f32::from(start.y.min(current.y)),
+                    f32::from(start.y.max(current.y)),
+                );
                 if !additive {
                     self.anim.dock.selection.clear();
                 }
@@ -2239,7 +2301,11 @@ impl Studio {
         self.status = format!(
             "Copied {} key{} · {} pastes at the playhead",
             self.anim.dock.clipboard.len(),
-            if self.anim.dock.clipboard.len() == 1 { "" } else { "s" },
+            if self.anim.dock.clipboard.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
             crate::platform_shortcut("⌘V", "Ctrl+V")
         );
         cx.notify();
@@ -2342,11 +2408,10 @@ impl Studio {
 fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32) {
     for action in &mut animation.actions {
         for curve in &mut action.curves {
-            let (moved, rest): (Vec<Keyframe>, Vec<Keyframe>) = curve
-                .keys
-                .iter()
-                .copied()
-                .partition(|key| selection.contains(&KeyRef::new(action.object, &curve.path, key.frame)));
+            let (moved, rest): (Vec<Keyframe>, Vec<Keyframe>) =
+                curve.keys.iter().copied().partition(|key| {
+                    selection.contains(&KeyRef::new(action.object, &curve.path, key.frame))
+                });
             if moved.is_empty() {
                 continue;
             }
@@ -2412,7 +2477,10 @@ mod tests {
     fn rows_expand_into_groups_and_components() {
         let (scene, id) = keyed();
         let mut dock = TimelineDockState::default();
-        assert_eq!(dock_rows(&scene, &dock), [RowKind::Summary, RowKind::Object(id)]);
+        assert_eq!(
+            dock_rows(&scene, &dock),
+            [RowKind::Summary, RowKind::Object(id)]
+        );
         dock.reveal(&scene, id);
         assert_eq!(
             dock_rows(&scene, &dock),
@@ -2429,7 +2497,10 @@ mod tests {
     #[test]
     fn marks_merge_frames_and_show_holds() {
         let (scene, id) = keyed();
-        let curves = row_curves(&scene, &RowKind::Channel(id, "transform.translation.x".into()));
+        let curves = row_curves(
+            &scene,
+            &RowKind::Channel(id, "transform.translation.x".into()),
+        );
         let marks = row_marks(&curves, &BTreeSet::new());
         assert_eq!(marks.len(), 3);
         assert!(!marks[0].holds && marks[1].holds);
@@ -2445,10 +2516,14 @@ mod tests {
     #[test]
     fn moving_keys_replaces_what_they_land_on() {
         let (mut scene, id) = keyed();
-        let selection: BTreeSet<KeyRef> =
-            [KeyRef::new(id, "transform.translation.x", 1.)].into_iter().collect();
+        let selection: BTreeSet<KeyRef> = [KeyRef::new(id, "transform.translation.x", 1.)]
+            .into_iter()
+            .collect();
         move_keys(&mut scene.animation, &selection, 23.);
-        let curve = scene.animation.curve(id, "transform.translation.x").unwrap();
+        let curve = scene
+            .animation
+            .curve(id, "transform.translation.x")
+            .unwrap();
         let frames: Vec<f32> = curve.keys.iter().map(|k| k.frame).collect();
         assert_eq!(frames, [24., 48.]);
         assert_eq!(curve.keys[0].value, 0.);
