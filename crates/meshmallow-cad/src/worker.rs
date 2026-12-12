@@ -4,13 +4,17 @@
 //! A reader thread owns stdin: end of input means the application is gone,
 //! so the worker exits at once, even while a kernel call is stuck.
 use crate::features::{RegenCache, regenerate};
-use crate::protocol::{DebugAction, Request, Response, read_frame, write_frame};
+use crate::protocol::{DebugAction, Request, Response};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use crate::protocol::{read_frame, write_frame};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::sync::mpsc;
 
 /// Environment variable enabling [`Request::Debug`] failure injection.
 pub const TEST_HOOKS_ENV: &str = "MESHMALLOW_CAD_WORKER_TEST_HOOKS";
 
 /// Serve requests on stdin/stdout until end of input or `Shutdown`.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub fn serve_stdio() -> ! {
     let hooks = std::env::var(TEST_HOOKS_ENV).is_ok_and(|value| value == "1");
     // Kernel panics are caught and reported per request; keep stderr quiet.

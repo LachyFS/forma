@@ -7,9 +7,15 @@
 //! them through [`host::CadHost`], which drives an isolated worker process
 //! (`meshmallow --cad-worker`) with timeouts and automatic restarts.
 //!
+//! The crate also builds for the browser (`wasm32-unknown-unknown`), which
+//! has no processes or threads. There the same protocol runs in process;
+//! [`backend::CadBackend`] is the API both share and
+//! [`backend::default_backend`] picks one per target.
+//!
 //! [truck]: https://github.com/ricosjp/truck
 #![forbid(unsafe_code)]
 
+pub mod backend;
 mod body;
 mod boolean;
 mod convert;
@@ -25,7 +31,10 @@ pub mod worker;
 
 pub use convert::{check_closed_manifold, face_ref_from_pick, part_from_mesh};
 pub use features::{RegenCache, regenerate};
-pub use host::{CadHost, HostConfig, HostEvent, Job, WorkerMode};
+pub use backend::{CadBackend, InProcessHost, default_backend};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+pub use host::CadHost;
+pub use host::{HostConfig, HostEvent, Job, WorkerMode};
 pub use protocol::{FaceInfo, RegenRequest, RegenResult, RegenStats, StepPart, SurfaceKind};
 pub use step::{export_step, import_step, part_to_mesh};
 

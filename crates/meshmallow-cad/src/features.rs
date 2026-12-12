@@ -21,8 +21,12 @@ use meshmallow_core::{
 };
 use glam::DVec3;
 use std::collections::{HashMap, VecDeque};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::Instant;
 use truck_modeling::{Solid, Wire, builder};
+// std's clock panics in the browser; web-time reads `performance.now()`.
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+use web_time::Instant;
 
 /// Most parts whose evaluated histories one worker keeps.
 const CACHED_PARTS: usize = 24;

@@ -25,3 +25,14 @@ truck-stepio = "=0.3.0"
 # loop as `meshmallow --cad-worker`.
 name = "meshmallow-cad-worker"
 path = "src/bin/meshmallow-cad-worker.rs"
+
+# The browser: a clock that works there, and a zero-delay timer for the
+# in-process host's scheduler. Both are already in the graph through truck.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+web-time = "1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+wasm-bindgen-futures = "0.4"

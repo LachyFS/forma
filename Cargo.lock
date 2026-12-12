@@ -3425,6 +3425,7 @@ version = "0.2.3"
 dependencies = [
  "anyhow",
  "glam",
+ "js-sys",
  "meshmallow-core",
  "serde",
  "serde_json",
@@ -3434,6 +3435,10 @@ dependencies = [
  "truck-shapeops",
  "truck-stepio",
  "truck-topology",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-time",
 ]
 
 [[package]]

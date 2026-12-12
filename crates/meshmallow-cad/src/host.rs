@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -129,14 +130,19 @@ pub enum HostEvent {
     },
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 type Sink = Box<dyn Fn(HostEvent) + Send>;
 
+// Only the process host (not built for the browser) reads these fields.
+#[cfg_attr(all(target_family = "wasm", target_os = "unknown"), allow(dead_code))]
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
     stop: bool,
 }
 
+// Only the process host (not built for the browser) reads these fields.
+#[cfg_attr(all(target_family = "wasm", target_os = "unknown"), allow(dead_code))]
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
@@ -152,11 +158,16 @@ impl Shared {
 }
 
 /// A handle to the CAD host thread. Dropping it shuts the worker down.
+///
+/// Not available in the browser, which has neither threads nor processes;
+/// use [`crate::backend::default_backend`] there.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub struct CadHost {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 impl CadHost {
     pub fn new(config: HostConfig, sink: impl Fn(HostEvent) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
@@ -236,6 +247,7 @@ impl CadHost {
     }
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 impl Drop for CadHost {
     fn drop(&mut self) {
         self.shutdown();
@@ -269,7 +281,7 @@ struct Worker {
     responses: Receiver<Incoming>,
 }
 
-struct Runner {
+pub(crate) struct Runner {
     config: HostConfig,
     shared: Arc<Shared>,
     worker: Option<Worker>,
@@ -436,7 +448,7 @@ impl Runner {
         self.next_id
     }
 
-    fn regenerate(&mut self, mut request: RegenRequest, sink: &Sink) {
+    fn regenerate(&mut self, mut request: RegenRequest, sink: &dyn Fn(HostEvent)) {
         sink(HostEvent::Started {
             part_id: request.part_id,
             stamp: request.part.stamp,
@@ -557,7 +569,7 @@ impl Runner {
         });
     }
 
-    fn simple(&mut self, request: Request, ticket: u64, sink: &Sink) {
+    fn simple(&mut self, request: Request, ticket: u64, sink: &dyn Fn(HostEvent)) {
         // Which event a failure is reported as (debug probes only restart).
         let debug = matches!(request, Request::Debug { .. });
         let fail: fn(u64, String) -> HostEvent = match &request {
@@ -605,15 +617,61 @@ impl Runner {
     }
 }
 
+impl Runner {
+    fn new(config: HostConfig, shared: Arc<Shared>) -> Self {
+        Self {
+            config,
+            shared,
+            worker: None,
+            cache: RegenCache::default(),
+            next_id: 0,
+            skips: Default::default(),
+        }
+    }
+
+    /// A runner that answers every job on the calling thread, for
+    /// [`crate::backend::InProcessHost`].
+    pub(crate) fn in_process() -> Self {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue::default()),
+            wake: Condvar::new(),
+            child: Mutex::new(None),
+        });
+        Self::new(HostConfig::new(WorkerMode::InProcess), shared)
+    }
+
+    /// Run one job to completion, reporting through `sink`.
+    pub(crate) fn dispatch(&mut self, job: Job, sink: &dyn Fn(HostEvent)) {
+        match job {
+            Job::Regenerate(request) => self.regenerate(request, sink),
+            Job::PartToMesh { ticket, part } => {
+                let id = self.id();
+                let skip = self.known_skips(&part);
+                self.simple(Request::PartToMesh { id, part, skip }, ticket, sink)
+            }
+            Job::ExportStep { ticket, parts } => {
+                let id = self.id();
+                let skips = parts
+                    .iter()
+                    .map(|placed| self.known_skips(&placed.part))
+                    .collect();
+                self.simple(Request::ExportStep { id, parts, skips }, ticket, sink)
+            }
+            Job::ImportStep { ticket, name, text } => {
+                let id = self.id();
+                self.simple(Request::ImportStep { id, name, text }, ticket, sink)
+            }
+            Job::Debug { ticket, action } => {
+                let id = self.id();
+                self.simple(Request::Debug { id, action }, ticket, sink)
+            }
+        }
+    }
+}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn run(config: HostConfig, shared: Arc<Shared>, sink: Sink) {
-    let mut runner = Runner {
-        config,
-        shared: shared.clone(),
-        worker: None,
-        cache: RegenCache::default(),
-        next_id: 0,
-        skips: Default::default(),
-    };
+    let mut runner = Runner::new(config, shared.clone());
     loop {
         let job = {
             let mut queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -625,30 +683,7 @@ fn run(config: HostConfig, shared: Arc<Shared>, sink: Sink) {
             }
             queue.jobs.pop_front().unwrap()
         };
-        match job {
-            Job::Regenerate(request) => runner.regenerate(request, &sink),
-            Job::PartToMesh { ticket, part } => {
-                let id = runner.id();
-                let skip = runner.known_skips(&part);
-                runner.simple(Request::PartToMesh { id, part, skip }, ticket, &sink)
-            }
-            Job::ExportStep { ticket, parts } => {
-                let id = runner.id();
-                let skips = parts
-                    .iter()
-                    .map(|placed| runner.known_skips(&placed.part))
-                    .collect();
-                runner.simple(Request::ExportStep { id, parts, skips }, ticket, &sink)
-            }
-            Job::ImportStep { ticket, name, text } => {
-                let id = runner.id();
-                runner.simple(Request::ImportStep { id, name, text }, ticket, &sink)
-            }
-            Job::Debug { ticket, action } => {
-                let id = runner.id();
-                runner.simple(Request::Debug { id, action }, ticket, &sink)
-            }
-        }
+        runner.dispatch(job, &sink);
     }
     // Ask politely, then make sure the process is gone.
     if let Some(worker) = runner.worker.as_mut() {
