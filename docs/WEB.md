@@ -63,13 +63,13 @@ rendered-object-tab`, 1512x884 logical).
 
 ## Toolchain
 
-GPUI 0.3 is built here with Rust 1.100.0 (`cargo +1.100.0`), while
-`rust-toolchain.toml` pins an older toolchain for the workspace. The web
-scripts pass `+1.100.0` explicitly (override with
+The workspace pins Rust 1.100.0 in `rust-toolchain.toml`, and the web
+scripts also pass `+1.100.0` explicitly (override with
 `MESHMALLOW_WEB_TOOLCHAIN`). Every GPUI and browser dependency of
 `meshmallow-web` is declared for the wasm target only, so `cargo test` and
-`cargo clippy` on the pinned toolchain still build the crate natively and
-test its tool table.
+`cargo clippy` build the crate natively and test its tool table. Check the
+browser build with
+`cargo clippy --target wasm32-unknown-unknown -p meshmallow-web`.
 
 The wasm-bindgen CLI and the `wasm-bindgen` crate must be the same version
 exactly; the scripts read it from `Cargo.lock` rather than trusting a global
