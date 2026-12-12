@@ -610,6 +610,9 @@ fn transform(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> 
             Command::ApplyRotationScale,
         ),
     ];
+    // Scale, dimensions and origin describe mesh geometry; a light sizes
+    // itself in its own section.
+    let mesh = s.selected_object().is_some();
     col()
         .child(vector_row(
             t,
@@ -633,60 +636,68 @@ fn transform(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> 
             stacked,
             cx,
         ))
-        .child(vector_row(
-            t,
-            s,
-            "Scale",
-            "",
-            "transform-2",
-            Field::Scale,
-            ["Scale X", "Scale Y", "Scale Z"],
-            stacked,
-            cx,
-        ))
-        .child(vector_row(
-            t,
-            s,
-            "Dimensions",
-            "m",
-            "transform-3",
-            Field::Dimensions,
-            [
-                "Local dimension X · excludes rotation and parents",
-                "Local dimension Y · excludes rotation and parents",
-                "Local dimension Z · excludes rotation and parents",
-            ],
-            stacked,
-            cx,
-        ))
-        .child(property_row(
-            t,
-            "Apply",
-            row()
-                .flex_1()
-                .gap(px(SP_1))
-                .children(actions.into_iter().map(|(id, label, command)| {
-                    command_button(t, id, label, None, command, Tone::Secondary, cx)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .px(px(SP_1_5))
-                })),
-        ))
-        .child(property_row(
-            t,
-            "Origin",
-            command_button(
+        .when(mesh, |d| {
+            d.child(vector_row(
                 t,
-                "center-origin",
-                "To geometry center",
-                Some(Icon::Origin),
-                Command::CenterOrigin,
-                Tone::Secondary,
+                s,
+                "Scale",
+                "",
+                "transform-2",
+                Field::Scale,
+                ["Scale X", "Scale Y", "Scale Z"],
+                stacked,
                 cx,
-            )
-            .flex_1()
-            .min_w(px(0.)),
-        ))
+            ))
+        })
+        .when(mesh, |d| {
+            d.child(vector_row(
+                t,
+                s,
+                "Dimensions",
+                "m",
+                "transform-3",
+                Field::Dimensions,
+                [
+                    "Local dimension X · excludes rotation and parents",
+                    "Local dimension Y · excludes rotation and parents",
+                    "Local dimension Z · excludes rotation and parents",
+                ],
+                stacked,
+                cx,
+            ))
+        })
+        .when(mesh, |d| {
+            d.child(property_row(
+                t,
+                "Apply",
+                row()
+                    .flex_1()
+                    .gap(px(SP_1))
+                    .children(actions.into_iter().map(|(id, label, command)| {
+                        command_button(t, id, label, None, command, Tone::Secondary, cx)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px(px(SP_1_5))
+                    })),
+            ))
+        })
+        .when(mesh, |d| {
+            d.child(property_row(
+                t,
+                "Origin",
+                command_button(
+                    t,
+                    "center-origin",
+                    "To geometry center",
+                    Some(Icon::Origin),
+                    Command::CenterOrigin,
+                    Tone::Secondary,
+                    cx,
+                )
+                .flex_1()
+                .min_w(px(0.)),
+            ))
+        })
 }
 
 fn surface(

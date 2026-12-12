@@ -700,7 +700,6 @@ impl Studio {
     }
 
     pub(crate) fn selection_center(&self) -> Option<Vec3> {
-        let object = self.selected_object()?;
         if !self.edit_mode.is_component() {
             let centers: Vec<_> = self
                 .selected_ids()
@@ -711,6 +710,7 @@ impl Studio {
             return (!centers.is_empty())
                 .then(|| centers.iter().sum::<Vec3>() / centers.len() as f32);
         }
+        let object = self.selected_object()?;
         let vertices = self.component_vertices();
         if vertices.is_empty() {
             return None;
@@ -2213,8 +2213,15 @@ impl Studio {
         match field {
             Field::Name => None,
             Field::Color(axis) => object.map(|o| linear_to_srgb(o.material.base_color[axis])),
-            Field::Translation(axis) => object.map(|o| o.transform.translation[axis]),
-            Field::Rotation(axis) => object.map(|o| o.transform.rotation[axis].to_degrees()),
+            // Location and rotation apply to every object kind, lights too.
+            Field::Translation(axis) => self
+                .selected
+                .and_then(|id| self.scene.object(id))
+                .map(|o| o.transform.translation[axis]),
+            Field::Rotation(axis) => self
+                .selected
+                .and_then(|id| self.scene.object(id))
+                .map(|o| o.transform.rotation[axis].to_degrees()),
             Field::Scale(axis) => object.map(|o| o.transform.scale[axis]),
             Field::Dimensions(axis) => object.and_then(|object| {
                 let mut cached = self.local_dimension_cache.borrow_mut();
@@ -2540,7 +2547,11 @@ impl Studio {
                 | Field::Bounces
                 | Field::DenoiseStart
         );
-        if geometry && self.selected_object().is_none() {
+        let placed = matches!(field, Field::Translation(_) | Field::Rotation(_))
+            && self
+                .selected
+                .is_some_and(|id| self.scene.object(id).is_some());
+        if geometry && !placed && self.selected_object().is_none() {
             self.status = "Select a mesh object first".into();
             cx.notify();
             return;
@@ -3183,6 +3194,31 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Add cylinder mesh", "", Command::Add(Primitive::Cylinder)),
         ("Add torus mesh", "", Command::Add(Primitive::Torus)),
         ("Add plane mesh", "", Command::Add(Primitive::Plane)),
+        (
+            "Add point light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Point),
+        ),
+        (
+            "Add spot light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Spot),
+        ),
+        (
+            "Add sun light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Sun),
+        ),
+        (
+            "Add area light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Area),
+        ),
+        (
+            "Add three-point light rig",
+            "",
+            crate::ui::light_inspector::rig_command(),
+        ),
         // Draw
         (
             "New sketch",

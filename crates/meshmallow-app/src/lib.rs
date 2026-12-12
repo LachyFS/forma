@@ -33,6 +33,7 @@ mod transform;
 mod ui;
 mod updater;
 mod viewport;
+mod viewport_lights;
 
 pub use meshmallow_render::Backend;
 pub use ui::assets::Assets;

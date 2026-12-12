@@ -217,10 +217,9 @@ impl Studio {
         modal: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(original) = self
-            .selected_object()
-            .map(|instance| instance.object.clone())
-        else {
+        // Any object moves in Object mode (lights too); components need a mesh,
+        // which the component check below ensures.
+        let Some(original) = self.selected.and_then(|id| self.scene.object(id)).cloned() else {
             self.status = "Select an object first".into();
             cx.notify();
             return;

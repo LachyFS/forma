@@ -15,8 +15,9 @@ use crate::app::{Command, Studio};
 use crate::cad::{CadCommand, PartShape};
 use crate::sketch::DrawCommand;
 use crate::theme::Colors;
+use crate::ui::light_inspector::LightCommand;
 use gpui::{prelude::*, *};
-use meshmallow_core::Primitive;
+use meshmallow_core::{LightKind, Primitive};
 use std::ops::Range;
 
 const ADD_WIDTH: f32 = 280.;
@@ -52,6 +53,10 @@ impl MenuItem {
             _ => None,
         }
     }
+}
+
+fn light(command: LightCommand) -> Command {
+    Command::Prop(crate::props::PropCommand::Light(command))
 }
 
 fn action(command: Command, label: &'static str) -> MenuItem {
@@ -92,6 +97,15 @@ pub(crate) fn items(kind: MenuKind, camera: meshmallow_core::Camera) -> Vec<Menu
                 Command::Cad(CadCommand::AddPart(PartShape::Sphere)),
                 "Sphere",
             ),
+            MenuItem::Heading(
+                "Light",
+                Some("Lights the scene in Material Preview and Rendered"),
+            ),
+            action(light(LightCommand::Add(LightKind::Point)), "Point"),
+            action(light(LightCommand::Add(LightKind::Spot)), "Spot"),
+            action(light(LightCommand::Add(LightKind::Sun)), "Sun"),
+            action(light(LightCommand::Add(LightKind::Area)), "Area"),
+            action(light(LightCommand::AddRig), "Three-point rig"),
             MenuItem::Heading("Sketch", Some(SKETCH_DETAIL)),
             action(Command::Draw(DrawCommand::NewSketch), "New sketch"),
             MenuItem::Heading("Import", Some("Meshes or parts from a file")),

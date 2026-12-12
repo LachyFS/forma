@@ -146,10 +146,13 @@ fn object_row(
     let kind = object_kind(tree.scene, object);
     let renaming = active && s.panels.rename_in_outliner && s.field_is_active(Field::Name);
     let ink = if visible { t.text } else { t.text_faint };
+    let light = super::light_inspector::object_light(object);
     let glyph_ink = if !visible {
         t.text_faint
     } else if selected {
         t.accent_text
+    } else if let Some(light) = light {
+        super::light_inspector::glyph_ink(t, light)
     } else {
         kind_ink(t, kind)
     };
@@ -217,6 +220,11 @@ fn object_row(
                 .child(object.name.clone())
                 .into_any_element()
         })
+        .children(
+            (!renaming)
+                .then(|| super::light_inspector::outliner_summary(t, object, visible))
+                .flatten(),
+        )
         .child(
             div()
                 .flex()

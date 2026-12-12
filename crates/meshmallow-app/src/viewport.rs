@@ -1150,8 +1150,8 @@ impl Studio {
     }
 
     pub(crate) fn selection_frame(&self) -> Option<(Vec3, f32)> {
-        let object = self.selected_object().filter(|object| object.visible)?;
         if self.edit_mode.is_component() {
+            let object = self.selected_object().filter(|object| object.visible)?;
             let face = self.component_vertices();
             if face.is_empty() {
                 return None;
@@ -1170,7 +1170,11 @@ impl Studio {
             let bounds: Vec<_> = self
                 .selected_ids()
                 .iter()
-                .filter_map(|id| self.scene.bounds(*id))
+                .filter_map(|id| {
+                    self.scene
+                        .bounds(*id)
+                        .or_else(|| crate::viewport_lights::frame(&self.scene, *id))
+                })
                 .collect();
             if bounds.is_empty() {
                 return None;
@@ -1281,6 +1285,7 @@ impl Studio {
         let transforming = self.transform_drag.is_some();
         let sketch_overlay = self.sketch_overlay();
         let tool_overlay = self.cad_tool_overlay();
+        let light_glyphs = crate::viewport_lights::glyphs(&self.scene, &self.selected_ids());
         let canvas = canvas(
             move |bounds, _, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
@@ -1395,6 +1400,15 @@ impl Studio {
                 if let Some(overlay) = tool_overlay.as_ref() {
                     crate::cad_tools::overlay::paint(overlay, matrix, bounds, window, cx);
                 }
+                crate::viewport_lights::paint(
+                    &light_glyphs,
+                    &camera,
+                    view,
+                    matrix,
+                    bounds,
+                    t,
+                    window,
+                );
                 if let Some(center) = &geometry
                     && tool != Tool::Select
                 {
@@ -1746,6 +1760,12 @@ impl Studio {
                     },
                 )
             })
+        } else if let Some(light) = (self.edit_mode == EditMode::Object)
+            .then(|| crate::viewport_lights::pick(&self.scene, matrix, bounds, self.last_mouse))
+            .flatten()
+        {
+            // Light icons sit in front of surfaces, as overlays.
+            Some((light, meshmallow_core::MeshElement::Face(0)))
         } else {
             self.scene
                 .pick_surface(self.scene.camera.ray(uv, aspect))
