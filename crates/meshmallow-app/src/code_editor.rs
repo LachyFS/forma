@@ -402,12 +402,7 @@ struct CodePaint {
     lines: Vec<(usize, ShapedLine)>,
     numbers: Vec<ShapedLine>,
 }
-impl IntoElement for CodeElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
+// GPUI 0.3 implements `IntoElement` for every `Element`.
 impl Element for CodeElement {
     type RequestLayoutState = ();
     type PrepaintState = CodePaint;
@@ -532,7 +527,7 @@ impl Element for CodeElement {
                             rgb(colors.accent_soft),
                         ));
                     }
-                    let _ = line.paint(origin, px(ROW), window, cx);
+                    let _ = line.paint(origin, px(ROW), TextAlign::Left, None, window, cx);
                     if focus.is_focused(window) && cursor >= *start && cursor <= end {
                         window.paint_quad(fill(
                             Bounds::new(
@@ -549,6 +544,8 @@ impl Element for CodeElement {
             let _ = line.paint(
                 point(bounds.left() + px(4.), bounds.top() + px(row as f32 * ROW)),
                 px(ROW),
+                TextAlign::Left,
+                None,
                 window,
                 cx,
             );
@@ -580,7 +577,7 @@ impl Render for CodeEditor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                    w.focus(&s.focus);
+                    w.focus(&s.focus, cx);
                     let index = s.mouse_index(e.position);
                     s.move_to(index, e.modifiers.shift, cx);
                     s.selecting = true;
@@ -601,7 +598,7 @@ impl Render for CodeEditor {
                 MouseButton::Left,
                 cx.listener(|s, _, _, _| s.selecting = false),
             )
-            .on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                 let delta: f32 = e.delta.pixel_delta(px(ROW)).y.into();
                 let max = s.text.lines().count().saturating_sub(1);
                 s.scroll =

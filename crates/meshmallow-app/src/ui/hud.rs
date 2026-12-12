@@ -13,9 +13,9 @@ use crate::cad::{CadCommand, PartShape};
 use crate::platform_shortcut;
 use crate::sketch::{DrawCommand, DrawTarget};
 use crate::theme::Colors;
+use gpui::{prelude::*, *};
 use meshmallow_core::{Primitive, SketchPlane};
 use meshmallow_render::RenderMode;
-use gpui::{prelude::*, *};
 
 /// Distance between floating clusters and the viewport edge.
 pub(crate) const HUD_INSET: f32 = 12.;
@@ -664,7 +664,7 @@ fn draw_on_plane(
     window: &mut Window,
     cx: &mut Context<Studio>,
 ) {
-    window.focus(&s.focus);
+    window.focus(&s.focus, cx);
     s.enter_draw(DrawTarget::Plane(plane, name.to_owned()), cx);
     cx.notify();
 }
@@ -959,8 +959,10 @@ fn update_notice(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Anim
             t.accent_text,
             "Update ready",
             Some(
-                format!("Meshmallow {version} installs when you restart. Your work is saved first.")
-                    .into(),
+                format!(
+                    "Meshmallow {version} installs when you restart. Your work is saved first."
+                )
+                .into(),
             ),
         )
         .child(

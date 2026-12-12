@@ -184,7 +184,9 @@ pub(crate) fn icon(icon: Icon, size: f32, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
-pub(crate) struct Assets;
+/// The editor's embedded icons. Pass it to `gpui::Application::with_assets`
+/// before calling [`crate::run_studio`].
+pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {

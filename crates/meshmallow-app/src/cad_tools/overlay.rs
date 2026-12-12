@@ -12,8 +12,8 @@ use crate::sketch::overlay::{
     to_point,
 };
 use crate::theme::Colors;
-use meshmallow_core::{Mat4, Vec2, Vec3};
 use gpui::{App, Bounds, FillOptions, FillRule, PathBuilder, PathStyle, Pixels, Point, Window};
+use meshmallow_core::{Mat4, Vec2, Vec3};
 use std::rc::Rc;
 
 /// A highlighted region or face: polygons (outer loops and holes) in world space.
@@ -1017,9 +1017,9 @@ fn label_style(numeric: &str, invalid: bool, snapped: bool) -> LabelStyle {
 /// Fills polygons as one non-zero path: front faces of a closed ghost share
 /// one orientation on screen, so overlaps tint once, never twice.
 pub(crate) fn fill_union(window: &mut Window, polygons: &[Vec<Point<Pixels>>], color: gpui::Rgba) {
-    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(
-        FillOptions::default().with_fill_rule(FillRule::NonZero),
-    ));
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
     let mut any = false;
     for polygon in polygons.iter().filter(|p| p.len() > 2) {
         path.move_to(polygon[0]);

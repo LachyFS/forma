@@ -11,8 +11,8 @@
 use super::geometry::{self, Prism};
 use super::{AxisDrag, DRAG_PIXELS, PICK_PIXELS, PendingGhost, Tool};
 use crate::app::Studio;
-use meshmallow_core::{FaceRef, FeatureKind, PushPullFeature, Vec2, Vec3};
 use gpui::{Context, KeyDownEvent, MouseDownEvent};
+use meshmallow_core::{FaceRef, FeatureKind, PushPullFeature, Vec2, Vec3};
 use std::{collections::BTreeSet, rc::Rc};
 
 /// Smallest move applied (world units).

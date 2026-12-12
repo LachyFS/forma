@@ -15,8 +15,8 @@ use crate::app::{Command, Studio};
 use crate::cad::{CadCommand, PartShape};
 use crate::sketch::DrawCommand;
 use crate::theme::Colors;
-use meshmallow_core::Primitive;
 use gpui::{prelude::*, *};
+use meshmallow_core::Primitive;
 use std::ops::Range;
 
 const ADD_WIDTH: f32 = 280.;
@@ -423,11 +423,11 @@ pub(super) fn overlay(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> AnyEle
     let (position, corner) = match menu.from {
         Anchor::ToolRail => (
             point(anchor.right() + px(RAIL_EDGE + MENU_GAP), anchor.top()),
-            Corner::TopLeft,
+            gpui::Anchor::TopLeft,
         ),
         Anchor::Outliner | Anchor::ViewHud => (
             point(anchor.right(), anchor.bottom() + px(MENU_GAP)),
-            Corner::TopRight,
+            gpui::Anchor::TopRight,
         ),
     };
     let mut list = col().p(px(SP_1));

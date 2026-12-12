@@ -111,8 +111,9 @@ sudo apt-get install build-essential clang libclang-dev cmake pkg-config \
   libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan-dev
 ```
 
-The first build downloads and compiles dependencies. On macOS GPUI's
-`runtime_shaders` feature compiles Metal source using the Command Line Tools.
+The first build downloads and compiles dependencies. On macOS the
+`runtime_shaders` feature of `gpui_platform` compiles GPUI's Metal source at
+launch, so the Command Line Tools are enough.
 On Windows GPUI's build also uses the Windows SDK shader compiler (`fxc`).
 
 Backend selection is optional and does not change project files or tools:

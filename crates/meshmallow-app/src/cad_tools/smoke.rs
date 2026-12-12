@@ -7,12 +7,12 @@ use super::{AdjustParam, Operation, Tool, ToolCommand, geometry::mesh_volume};
 use crate::app::{Command, EditMode, Field, Studio};
 use crate::smoke::{keys, settle, wait_for};
 use anyhow::{Context as _, Result, ensure};
+use gpui::{
+    AsyncApp, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, WindowHandle,
+    point, px,
+};
 use meshmallow_core::{FeatureKind, FeatureOperation, Primitive, Scene, Vec2, Vec3};
 use meshmallow_render::RenderMode;
-use gpui::{
-    AsyncApp, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Timer,
-    WindowHandle, point, px,
-};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -64,7 +64,9 @@ async fn pointer(
             s.navigation = None;
         }
     })?;
-    Timer::after(Duration::from_millis(16)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(16))
+        .await;
     Ok(())
 }
 
@@ -118,7 +120,9 @@ async fn type_text(window: WindowHandle<Studio>, text: &str, cx: &mut AsyncApp) 
 
 async fn settle_camera(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |s, _, cx| s.complete_camera_animation(cx))?;
-    Timer::after(Duration::from_millis(40)).await;
+    cx.background_executor()
+        .timer(Duration::from_millis(40))
+        .await;
     Ok(())
 }
 
@@ -194,7 +198,8 @@ pub(crate) async fn check_cad_tools_workflow(
         let id = s.selected.context("the finished sketch is not selected")?;
         let sketch = s.scene.object_sketch(id).context("no sketch object")?;
         ensure!(
-            sketch.entities.len() == 5 && sketch.profiles(meshmallow_core::SKETCH_TOLERANCE).len() == 2,
+            sketch.entities.len() == 5
+                && sketch.profiles(meshmallow_core::SKETCH_TOLERANCE).len() == 2,
             "the sketch has {} curves",
             sketch.entities.len()
         );

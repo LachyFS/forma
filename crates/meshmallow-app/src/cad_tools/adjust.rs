@@ -10,8 +10,8 @@ use super::geometry::Prism;
 use super::push_pull::{ActiveFaces, FacePick};
 use super::sketch_tool::{Applied, Operation, SketchTool, SketchToolKind};
 use crate::app::{EditMode, Studio};
-use meshmallow_core::{FeatureKind, Mesh, Scene, Transform, Vec3};
 use gpui::Context;
+use meshmallow_core::{FeatureKind, Mesh, Scene, Transform, Vec3};
 use std::rc::Rc;
 
 /// Parameters the panel edits through numeric fields.

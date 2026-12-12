@@ -1,11 +1,10 @@
 use crate::app::{Command, EditMode, Studio, Tool};
-use meshmallow_render::RenderMode;
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{
     AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, ScrollWheelEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    Point, ScrollEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
+use meshmallow_render::RenderMode;
 use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,7 +97,9 @@ fn measure_selection(
             let edges: BTreeSet<_> = components
                 .iter()
                 .filter_map(|element| match *element {
-                    meshmallow_core::MeshElement::Edge([a, b]) if a != b => Some([a.min(b), a.max(b)]),
+                    meshmallow_core::MeshElement::Edge([a, b]) if a != b => {
+                        Some([a.min(b), a.max(b)])
+                    }
                     _ => None,
                 })
                 .collect();
@@ -205,7 +206,7 @@ pub(crate) struct TrackpadGesture {
 }
 
 impl TrackpadGesture {
-    fn event(&mut self, event: &ScrollWheelEvent) -> ScrollWheelEvent {
+    fn event(&mut self, event: &ScrollEvent) -> ScrollEvent {
         let mut event = event.clone();
         if event.delta.precise() {
             match event.touch_phase {
@@ -316,6 +317,8 @@ fn measurement_label(
     let _ = text.paint(
         label_bounds.origin + point(px(5.), px(2.)),
         px(16.),
+        gpui::TextAlign::Left,
+        None,
         window,
         cx,
     );
@@ -447,7 +450,11 @@ fn rotation_ring(
 /// Test the surface depth at a projected point, including orthographic cameras.
 #[cfg(test)]
 fn visible_point(scene: &meshmallow_core::Scene, point: Vec3) -> bool {
-    visible_in_query(scene.camera, &meshmallow_core::SurfaceQuery::new(scene), point)
+    visible_in_query(
+        scene.camera,
+        &meshmallow_core::SurfaceQuery::new(scene),
+        point,
+    )
 }
 
 /// Selected mesh components (or the outlines of other selected objects),
@@ -1024,7 +1031,7 @@ impl Studio {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |studio, _, window, cx| {
                     cx.stop_propagation();
                     studio.execute(command, window, cx);
@@ -1250,7 +1257,7 @@ impl Studio {
             .frame
             .as_ref()
             .and_then(|frame| frame.native_surface())
-            .cloned();
+            .map(gpui_surface);
         let frame_image = self.frame_image.clone();
         let view = self.scene.camera.view_matrix();
         let camera = self.scene.camera;
@@ -1291,7 +1298,7 @@ impl Studio {
                 }
                 if let Some(image) = frame_image
                     && let Err(error) =
-                        window.paint_image(bounds, Default::default(), image, 0, false)
+                        window.paint_image(bounds, bounds, Default::default(), image, 0, false)
                 {
                     let error = format!("Viewport presentation failed: {error:#}");
                     cx.defer(move |cx| {
@@ -1506,7 +1513,7 @@ impl Studio {
                 MouseButton::Right,
                 cx.listener(|s, _, _, _| s.navigation = None),
             )
-            .on_scroll_wheel(cx.listener(|s, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|s, event: &ScrollEvent, _, cx| {
                 s.scroll_wheel(event, cx);
             }))
             .child(canvas)
@@ -1548,7 +1555,7 @@ impl Studio {
         viewport.into_any_element()
     }
 
-    pub(crate) fn scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if self.navigation_blocked() {
             self.trackpad_gesture = TrackpadGesture::default();
             return;
@@ -1636,7 +1643,7 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.active_field = None;
         self.last_mouse = mouse_point(event.position);
         if self.draw_mouse_down(event, window, cx) {
@@ -1849,7 +1856,7 @@ impl Studio {
 }
 
 /// Preserve subpixel trackpad motion; wheel notches keep their existing zoom speed.
-fn navigate_scroll(camera: &mut meshmallow_core::Camera, event: &ScrollWheelEvent, height: f32) -> bool {
+fn navigate_scroll(camera: &mut meshmallow_core::Camera, event: &ScrollEvent, height: f32) -> bool {
     let delta = mouse_point(event.delta.pixel_delta(px(18.)));
     if !delta.is_finite() || delta == Vec2::ZERO {
         return false;
@@ -1865,6 +1872,22 @@ fn navigate_scroll(camera: &mut meshmallow_core::Camera, event: &ScrollWheelEven
         camera.zoom(delta.y * 0.24);
     }
     *camera != before
+}
+
+/// GPUI 0.3 takes CoreVideo surfaces as objc2 handles; the renderer publishes
+/// `core-video` crate handles to the same `CVPixelBuffer` objects.
+#[cfg(target_os = "macos")]
+fn gpui_surface(
+    surface: &core_video::pixel_buffer::CVPixelBuffer,
+) -> objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {
+    use core_foundation::base::TCFType;
+    let raw = std::ptr::NonNull::new(
+        surface.as_concrete_TypeRef() as *mut objc2_core_video::CVPixelBuffer
+    )
+    .expect("a published native frame owns a pixel buffer");
+    // SAFETY: `raw` is a live CVPixelBuffer kept alive by `surface`. Retaining
+    // it gives GPUI its own reference, released when the handle drops.
+    unsafe { objc2_core_foundation::CFRetained::retain(raw) }
 }
 
 fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -2193,8 +2216,8 @@ mod tests {
         assert!(touching, "no outline reaches the sphere's silhouette");
     }
 
-    fn scroll(delta: gpui::ScrollDelta, modifiers: gpui::Modifiers) -> ScrollWheelEvent {
-        ScrollWheelEvent {
+    fn scroll(delta: gpui::ScrollDelta, modifiers: gpui::Modifiers) -> ScrollEvent {
+        ScrollEvent {
             delta,
             modifiers,
             ..Default::default()

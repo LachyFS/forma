@@ -5,10 +5,10 @@ use super::tools::{self, Step};
 use super::{DragTarget, DrawCommand, DrawTarget, DrawTool, Hover};
 use crate::app::{Command, EditMode, Studio};
 use crate::viewport::mouse_point;
-use meshmallow_core::{SKETCH_TOLERANCE, Sketch, SketchCurve, SketchEntity, Vec2};
 use gpui::{
     Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window,
 };
+use meshmallow_core::{SKETCH_TOLERANCE, Sketch, SketchCurve, SketchEntity, Vec2};
 use std::{collections::BTreeSet, rc::Rc};
 
 /// Pixels within which the pointer picks a curve.
@@ -112,7 +112,10 @@ impl Studio {
         match command {
             DrawCommand::NewSketch => self.enter_draw(DrawTarget::AtPointer, cx),
             DrawCommand::NewGroundSketch => self.enter_draw(
-                DrawTarget::Plane(meshmallow_core::SketchPlane::ground(), "Ground plane".into()),
+                DrawTarget::Plane(
+                    meshmallow_core::SketchPlane::ground(),
+                    "Ground plane".into(),
+                ),
                 cx,
             ),
             DrawCommand::EditSketch => {

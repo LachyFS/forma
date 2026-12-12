@@ -7,12 +7,12 @@ use crate::app::{Command, Field, Studio};
 use crate::smoke::{keys, settle, wait_for};
 use crate::timeline::{FeatureField, TimelineCommand};
 use anyhow::{Context as _, Result, ensure};
-use meshmallow_core::{FeatureKind, Scene, Sketch, SketchCurve, SketchPlane, Vec2};
-use meshmallow_render::RenderMode;
 use gpui::{
     AsyncApp, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     WindowHandle, point, px,
 };
+use meshmallow_core::{FeatureKind, Scene, Sketch, SketchCurve, SketchPlane, Vec2};
+use meshmallow_render::RenderMode;
 use std::time::Instant;
 
 /// What a click on chip `index` does: select it, or edit it on a double-click.

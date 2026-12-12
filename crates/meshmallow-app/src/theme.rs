@@ -577,7 +577,8 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_replace_and_recover_from_unknown_ids() {
-        let root = std::env::temp_dir().join(format!("meshmallow-theme-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("meshmallow-theme-test-{}", std::process::id()));
         let path = root.join("settings/color-theme");
         assert_eq!(Theme::load(&path).unwrap(), Theme::Meshmallow);
         for theme in Theme::ALL {

@@ -16,8 +16,8 @@ use crate::cad::{CadCommand, PartShape};
 use crate::cad_tools::ToolCommand;
 use crate::sketch::DrawCommand;
 use crate::theme::Colors;
-use meshmallow_core::{FeatureOperation, ObjectData, Primitive};
 use gpui::{prelude::*, *};
+use meshmallow_core::{FeatureOperation, ObjectData, Primitive};
 use std::{cell::RefCell, ops::Range};
 
 const WIDTH: f32 = 600.;
@@ -420,7 +420,7 @@ fn label_text(t: Colors, entry: &PaletteEntry, enabled: bool) -> impl IntoElemen
     };
     div()
         .min_w(px(0.))
-        .flex_shrink()
+        .flex_shrink(1.)
         .truncate()
         .text_size(px(TEXT_LG))
         .text_color(rgb(ink))
@@ -723,7 +723,7 @@ pub(super) fn overlay(
 
     // While rows continue past an edge, a short shadow line under it says
     // so without dimming the row beside it.
-    let max_scroll = scroll.max_offset().height;
+    let max_scroll = scroll.max_offset().y;
     let offset = scroll.offset().y;
     let clipped_above = offset < px(-0.5);
     let clipped_below = max_scroll > px(0.5) && offset > -max_scroll + px(0.5);

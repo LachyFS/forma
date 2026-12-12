@@ -9,11 +9,11 @@
 use super::geometry::{self, Lathe, Prism};
 use super::{AxisDrag, DRAG_PIXELS, PICK_PIXELS, PendingGhost, Preview, PreviewOutcome, Tool};
 use crate::app::{EditMode, Studio};
+use gpui::{Context, KeyDownEvent, MouseDownEvent, Window};
 use meshmallow_core::{
     ExtrudeExtent, ExtrudeFeature, FeatureKind, FeatureOperation, Mat4, PartData, Profile, Ray,
     RevolveFeature, SKETCH_TOLERANCE, Scene, Sketch, SketchCurve, SketchPlane, Vec2, Vec3,
 };
-use gpui::{Context, KeyDownEvent, MouseDownEvent, Window};
 use std::{collections::BTreeSet, rc::Rc};
 
 /// Smallest extrusion the tool commits (world units).

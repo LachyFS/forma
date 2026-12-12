@@ -31,7 +31,7 @@ impl Studio {
         }
         if self.updates.open {
             self.navigation = None;
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
         cx.notify();
     }

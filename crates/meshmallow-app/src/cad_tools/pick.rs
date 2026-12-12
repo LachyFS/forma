@@ -4,8 +4,8 @@
 //! click but not for hover on every pointer move over a million-triangle
 //! part. The tools build this index once per scene revision (for one object
 //! when only that object matters) and query it per move.
-use meshmallow_core::{Ray, Scene, Vec3};
 use glam::DVec3;
+use meshmallow_core::{Ray, Scene, Vec3};
 use std::ops::Range;
 
 /// A pick result: the object, its polygon index and the world hit.

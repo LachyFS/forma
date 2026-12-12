@@ -4,9 +4,9 @@ use crate::capture::{Scenario, leave_parts, parts, resize, restore_size};
 use crate::theme::Theme;
 use crate::timeline::TimelineCommand;
 use crate::ui::PanelSection;
+use gpui::{Context, Window};
 use meshmallow_core::{FaceRef, FeatureKind, Vec2, Vec3};
 use meshmallow_render::RenderMode;
-use gpui::{Context, Window};
 
 fn object_named(s: &Studio, name: &str) -> Option<u64> {
     s.scene

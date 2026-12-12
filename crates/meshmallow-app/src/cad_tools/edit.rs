@@ -8,8 +8,8 @@ use super::geometry::{self, BrepEdge};
 use super::{AxisDrag, PICK_PIXELS, PendingGhost, Tool};
 use crate::app::{Command, EditMode, Studio};
 use crate::sketch::DrawTarget;
-use meshmallow_core::{ChamferFeature, EdgeRef, FaceRef, FeatureKind, Mat4, Vec2, Vec3};
 use gpui::{Context, KeyDownEvent, MouseDownEvent, Window};
+use meshmallow_core::{ChamferFeature, EdgeRef, FaceRef, FeatureKind, Mat4, Vec2, Vec3};
 use std::rc::Rc;
 
 /// A selected edge by its end points (and a middle point to tell curved

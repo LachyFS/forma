@@ -1,8 +1,8 @@
 //! Choosing the plane a new sketch is drawn on, and the camera that looks
 //! straight at it.
+use glam::DVec3;
 use meshmallow_cad::{FaceInfo, SurfaceKind};
 use meshmallow_core::{Camera, Ray, Scene, SketchCurve, SketchPlane, Vec3};
-use glam::DVec3;
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};

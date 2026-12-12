@@ -29,7 +29,7 @@ use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 use tokens::*;
 
-pub(crate) use assets::{Assets, register_fonts};
+pub(crate) use assets::register_fonts;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PanelSection {
@@ -450,7 +450,7 @@ fn reveal_field_offset(
     viewport: Bounds<Pixels>,
     field: Bounds<Pixels>,
     current: Point<Pixels>,
-    maximum: Size<Pixels>,
+    maximum: Point<Pixels>,
 ) -> Point<Pixels> {
     if viewport.size.height <= px(0.) {
         return current;
@@ -463,10 +463,7 @@ fn reveal_field_offset(
     } else {
         px(0.)
     };
-    point(
-        current.x,
-        (current.y + delta).clamp(-maximum.height, px(0.)),
-    )
+    point(current.x, (current.y + delta).clamp(-maximum.y, px(0.)))
 }
 
 /// Display units per pointer pixel when scrubbing a numeric field, and the
@@ -499,7 +496,7 @@ mod field_scroll_tests {
     fn tab_does_not_scroll_fields_already_in_view() {
         let viewport = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(100.)));
         let current = point(px(-9.), px(-100.));
-        let maximum = size(px(20.), px(500.));
+        let maximum = point(px(20.), px(500.));
         for top in [104., 130., 175.] {
             let field = Bounds::new(point(px(110.), px(top)), size(px(150.), px(21.)));
             assert_eq!(
@@ -513,7 +510,7 @@ mod field_scroll_tests {
     fn tab_reveals_only_the_clipped_edge_and_preserves_horizontal_position() {
         let viewport = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(100.)));
         let current = point(px(-9.), px(-100.));
-        let maximum = size(px(20.), px(500.));
+        let maximum = point(px(20.), px(500.));
         let above = Bounds::new(point(px(110.), px(90.)), size(px(150.), px(21.)));
         let below = Bounds::new(point(px(110.), px(190.)), size(px(150.), px(21.)));
         assert_eq!(
@@ -531,13 +528,13 @@ mod field_scroll_tests {
         let viewport = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(100.)));
         let field = Bounds::new(point(px(110.), px(400.)), size(px(150.), px(21.)));
         assert_eq!(
-            reveal_field_offset(viewport, field, Point::default(), size(px(0.), px(50.))),
+            reveal_field_offset(viewport, field, Point::default(), point(px(0.), px(50.))),
             point(px(0.), px(-50.))
         );
         let empty = Bounds::new(viewport.origin, size(px(200.), px(0.)));
         let current = point(px(0.), px(-10.));
         assert_eq!(
-            reveal_field_offset(empty, field, current, size(px(0.), px(50.))),
+            reveal_field_offset(empty, field, current, point(px(0.), px(50.))),
             current
         );
     }
@@ -702,7 +699,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.active_field.is_some() {
             self.commit_field(cx);
             if self.active_field.is_some() {

@@ -1,18 +1,19 @@
 use crate::code_editor::{CodeEditor, EditorEvent};
 mod update_flow;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
 use crate::{command_modifier, platform_shortcut};
+use glam::{Vec2, Vec3};
+use gpui::{prelude::*, *};
 use meshmallow_core::{
     DenoiseQuality, History, Material, MeshInstance, Object, Primitive, Scene, ShaderKind,
     TextureMapping, TextureSlot,
 };
 use meshmallow_render::{Backend, Frame, PreviewSettings, RenderMode, RenderSettings, StudioLight};
-use glam::{Vec2, Vec3};
-use gpui::{prelude::*, *};
 use std::collections::BTreeSet;
 use std::{
     cell::{Cell, OnceCell},
@@ -309,7 +310,7 @@ impl Studio {
             ),
         };
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let scene = crate::startup::studio_scene();
         let selected = crate::startup::hero(&scene);
         let (worker, notifications) = RenderWorker::new(backend);
@@ -509,7 +510,7 @@ impl Studio {
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
         cx.spawn(async move |this, cx| {
-            Timer::after(STARTUP_HOLD).await;
+            cx.background_executor().timer(STARTUP_HOLD).await;
             let _ = this.update(cx, |s, cx| {
                 if s.startup_hold.take().is_some() {
                     s.invalidate(false, cx);
@@ -597,7 +598,9 @@ impl Studio {
         }
     }
 
-    pub(crate) fn component_elements(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+    pub(crate) fn component_elements(
+        &self,
+    ) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
         if !self.edit_mode.is_component() {
             return Default::default();
         }
@@ -621,7 +624,9 @@ impl Studio {
         self.components = elements;
     }
 
-    pub(crate) fn all_components(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+    pub(crate) fn all_components(
+        &self,
+    ) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
         use meshmallow_core::MeshElement;
         let Some(object) = self.selected_object() else {
             return Default::default();
@@ -950,7 +955,7 @@ impl Studio {
                 return;
             }
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.stl_dialog = None;
         self.shading_pie = None;
         self.panels.close_menu();
@@ -1325,7 +1330,10 @@ impl Studio {
                 let mut stored = self.components.clone();
                 stored.extend(self.selected_face.map(meshmallow_core::MeshElement::Face));
                 stored.extend(self.selected_edge.map(meshmallow_core::MeshElement::Edge));
-                stored.extend(self.selected_vertex.map(meshmallow_core::MeshElement::Vertex));
+                stored.extend(
+                    self.selected_vertex
+                        .map(meshmallow_core::MeshElement::Vertex),
+                );
                 let vertices: std::collections::BTreeSet<_> = self
                     .selected_object()
                     .map(|o| {
@@ -1528,7 +1536,8 @@ impl Studio {
             Command::ApplyShader => {
                 self.apply_shader(cx);
                 if let Some(editor) = &self.shader_editor {
-                    window.focus(&editor.read(cx).focus);
+                    let focus = editor.read(cx).focus.clone();
+                    window.focus(&focus, cx);
                 }
             }
             Command::ToggleTheme => {
@@ -2253,7 +2262,7 @@ impl Studio {
     }
 
     pub fn begin_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self
             .active_field
             .as_ref()
@@ -3512,7 +3521,8 @@ impl Studio {
             );
         })
         .detach();
-        window.focus(&editor.read(cx).focus);
+        let focus = editor.read(cx).focus.clone();
+        window.focus(&focus, cx);
         self.shader_editor = Some(editor);
         self.shader_target = Some(id);
         self.shader_message = self

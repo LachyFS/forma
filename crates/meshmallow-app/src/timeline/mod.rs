@@ -13,19 +13,21 @@
 //!
 //! The dock and inspector UI live in `ui::timeline` and
 //! `ui::feature_inspector`; this module owns behaviour.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod links;
 pub(crate) mod params;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
 
 use crate::app::{Command, Field, Studio};
 use crate::sketch::DrawTarget;
-use meshmallow_core::{
-    Feature, FeatureIssue, FeatureKind, FeatureOperation, PartData, SKETCH_TOLERANCE, Sketch,
-};
 use gpui::{
     Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollHandle, Window,
+};
+use meshmallow_core::{
+    Feature, FeatureIssue, FeatureKind, FeatureOperation, PartData, SKETCH_TOLERANCE, Sketch,
 };
 pub(crate) use params::{ExtentMode, FeatureField};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -795,7 +797,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.stop_propagation();
         let Some(object) = self.timeline_object() else {
             return;

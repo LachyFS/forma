@@ -16,10 +16,10 @@ use super::tokens::*;
 use crate::app::{Command, Studio};
 use crate::theme::Colors;
 use crate::timeline::{self, TimelineCommand};
+use gpui::{prelude::*, *};
 use meshmallow_core::{
     BaseBody, ExtrudeExtent, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape,
 };
-use gpui::{prelude::*, *};
 
 /// Widest a chip's name may grow before it truncates.
 const NAME_MAX: f32 = 132.;
@@ -563,7 +563,7 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
     }
     // Fade the strip's clipped ends, so overflow reads as "more this way".
     let offset = f32::from(state.scroll.offset().x);
-    let overflow = f32::from(state.scroll.max_offset().width);
+    let overflow = f32::from(state.scroll.max_offset().x);
     let clipped_left = offset < -0.5;
     let clipped_right = overflow > 0.5 && offset > -overflow + 0.5;
     let veil = gpui::rgba(t.hud);
@@ -584,7 +584,7 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
     let mut strip = row()
         .id("timeline-strip")
         .min_w(px(0.))
-        .flex_shrink()
+        .flex_shrink(1.)
         .items_center()
         .overflow_x_scroll()
         .track_scroll(&state.scroll);
@@ -654,7 +654,7 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
                     .relative()
                     .flex()
                     .min_w(px(0.))
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .child(strip)
                     .when(clipped_left, |d| d.child(fade(90.).left_0()))
                     .when(clipped_right, |d| d.child(fade(270.).right_0())),
@@ -776,7 +776,7 @@ pub(super) fn context_menu(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> O
             anchored()
                 .position(position)
                 // Open upward: the timeline sits at the bottom of the viewport.
-                .anchor(Corner::BottomLeft)
+                .anchor(gpui::Anchor::BottomLeft)
                 .snap_to_window_with_margin(px(SP_2))
                 .child(pop_in(contain(list.id("timeline-menu")), "timeline-menu")),
         )
