@@ -5,6 +5,7 @@ pub mod attributes;
 mod builder;
 mod camera;
 mod edit;
+mod extrude_ops;
 mod history;
 mod material;
 mod mesh;
@@ -21,6 +22,7 @@ mod topology;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
