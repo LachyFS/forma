@@ -1,0 +1,50 @@
+{
+  "about": "Render shots for Meshmallow against Blender Cycles. Scenes are built by scripts/shots/build-shots.sh and rendered by scripts/shots/render-shots.sh. .mallow files have no saved environment setting, so each shot's world and clamp live here and go to both renderers.",
+  "width": 1280,
+  "height": 720,
+  "camera": "Shot camera",
+  "samples": 1024,
+  "ref_samples": 4096,
+  "shots": [
+    {
+      "id": "S01",
+      "title": "Material lineup: the 14 OpenPBR presets on a studio sweep",
+      "world": "constant",
+      "indirect_clamp": 10
+    },
+    {
+      "id": "S02",
+      "title": "Cornell-style interior",
+      "world": "constant",
+      "indirect_clamp": 10
+    },
+    {
+      "id": "S03",
+      "title": "Product hero: V8 engine, three-light rig, studio environment, 85 mm",
+      "world": "studio",
+      "world_strength": 0.6,
+      "indirect_clamp": 10
+    },
+    {
+      "id": "S04",
+      "title": "Volume: spot light through homogeneous fog",
+      "world": "constant",
+      "indirect_clamp": 10
+    },
+    {
+      "id": "S05",
+      "title": "Caustics and dispersion under a small sun",
+      "world": "constant",
+      "indirect_clamp": 0
+    },
+    {
+      "id": "S06",
+      "title": "Custom WGSL surfaces next to plain presets (score on quality)",
+      "world": "courtyard",
+      "world_strength": 0.6,
+      "indirect_clamp": 10,
+      "post": "S06-post.py",
+      "score_on_quality": true
+    }
+  ]
+}

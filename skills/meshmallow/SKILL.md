@@ -33,7 +33,7 @@ mallow --help
 ```sh
 mallow new scene.mallow --template studio        # plinth, key light panel, world
 mallow add scene.mallow sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
-mallow set scene.mallow Ball material.roughness=0.15
+mallow set scene.mallow Ball material.specular_roughness=0.15
 mallow add scene.mallow light --light area --name Key --at -3,5,3 --look-at 0,0.5,0 light.energy=1500
 mallow view scene.mallow --frame
 mallow render scene.mallow -o out.png --samples 256
@@ -79,13 +79,28 @@ prints the fields this build supports, generated from the code. `set`
 accepts exactly those paths.
 
 **Materials.** `mallow material file Obj --preset glass` or
-`mallow material file Obj roughness=0.3 base_color=#c0a060`. Presets:
-`mallow presets`. Values and real-world ranges:
+`mallow material file Obj specular_roughness=0.3 base_color=#c0a060`.
+Materials are OpenPBR Surface 1.1 (`base_*`, `specular_*`,
+`transmission_*`, `subsurface_*`, `coat_*`, `fuzz_*`, `thin_film_*`,
+`emission_*`, `geometry_*`). The classic `metallic`, `roughness`, `ior` and
+`emission` are accepted as input aliases and saved under OpenPBR names.
+Presets: `mallow presets` (the 14 OpenPBR presets such as `gold`,
+`car-paint`, `jade`, `velvet`, `soap-bubble`, then simple ones such as
+`concrete` and `steel`). Values and real-world ranges:
 [references/materials.md](references/materials.md).
 
 **Lights.** `add ... light --light point|spot|area|sun`, then aim with
-`--look-at x,y,z`. Energy is watts (sun: W/m²). Emissive meshes (a plane
-with the `emitter` preset or `material.emission`) also light the scene.
+`--look-at x,y,z`. Energy is watts (sun: W/m²), as in Blender. `--size`
+sets a point or spot radius (half the size) or an area light's width (x)
+and height (z); suns take `light.sun_angle`. Area lights also take
+`light.shape=disk` and spots `light.spot_blend`. Emissive meshes (a plane
+with the `emitter` preset or `material.emission_luminance`) also light the
+scene.
+
+**World.** `mallow render --world studio|courtyard|sunset|hdri:sky.hdr`
+lights Rendered mode from an environment the camera also sees
+(`--world-rotation`, `--world-strength`); the default `constant` is the
+scene's `world.color` × `world.strength`.
 
 **Camera.** `mallow view` moves the view camera that `render` uses by
 default (`--from/--to`, `--yaw/--pitch`, `--fov`, `--frame`). Or add a
@@ -106,9 +121,12 @@ a feature history. `mallow` regenerates them in-process after each edit, so
 `info`, `render` and `export` always see current geometry. STEP export
 includes parts and closed meshes.
 
-**Cycles reference.** `mallow blender file -o scene.py`, then
+**Cycles reference.** `mallow blender file -o scene.py` (same `--camera`,
+`--world` and `--indirect-clamp` as `render`), then
 `blender -b -P scene.py -- --out ref.png --samples 128`. The
-`scripts/compare-blender.sh` helper renders both and builds a side-by-side.
+`scripts/compare-blender.sh` helper renders both and builds a side-by-side;
+the repository's `scripts/shots/render-shots.sh` does it for the six render
+shots.
 
 ## Conventions
 
@@ -129,14 +147,16 @@ includes parts and closed meshes.
   do, and `duplicate --linked` does on purpose). Editing it changes every
   user; `mallow` adds a note saying so. Pass `--single-user` to `material`
   to give the object its own copy first.
-- **Light objects in `mallow render`.** Meshmallow's renderer lights scenes
-  from emissive meshes and the world only. `mallow render` stands in an
-  emissive sphere (point), disk (area) or distant disk (sun) with matching
-  radiance, and these stand-ins are visible to the camera. Spot lights are
-  skipped with a note. Use `--no-light-proxies` to ignore light objects.
+- **Lights are invisible to the camera**, as in Blender. They show in
+  reflections. To see a lamp, model it (an emissive mesh).
 - **`--mode preview` is one frame** of image-based lighting from the
-  Studio (or `--environment`) rig. The world, light objects and emitters do
+  `--world` environment (Studio by default). Light objects and emitters do
   not light it, and `--samples` does not apply.
+- **Volumes need a closed mesh.** Fog or tinted glass is a closed,
+  transmissive (`transmission_weight=1`), not thin-walled mesh with
+  `transmission_depth` and `transmission_color` or `transmission_scatter`.
+  Rendered mode does not yet sample lights from inside a medium, so
+  scattering fog is very noisy.
 - **Noise.** Rendered mode is a path tracer: 64 samples is a draft, 256 to
   1024 is clean for most scenes. `--denoise` needs the OIDN runtime.
 - **STL has no units.** `export` and `import` use millimetres unless you pass

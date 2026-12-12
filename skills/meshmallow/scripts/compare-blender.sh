@@ -5,8 +5,8 @@
 #   compare-blender.sh scene.mallow out-dir [samples] [width] [height] [extra mallow flags...]
 #
 # Needs `mallow` (or $MALLOW), Blender 5 (or $BLENDER) and ffmpeg. Extra
-# flags such as `--camera Cam` go to both `mallow render` and
-# `mallow blender`. Prints the paths of the three PNGs.
+# flags such as `--camera Cam`, `--world studio` or `--indirect-clamp 0`
+# go to both `mallow render` and `mallow blender`. Prints the three PNGs.
 set -eu
 
 if [ "$#" -lt 2 ]; then
@@ -34,8 +34,8 @@ mkdir -p "$out"
     --width "$width" --height "$height" "$@"
 "$mallow" blender "$scene" -o "$out/scene.py" --samples "$samples" \
     --width "$width" --height "$height" "$@" > /dev/null
-"$BLENDER" -b -P "$out/scene.py" -- --out "$out/cycles.png" --samples "$samples" \
-    --show-lights 2>&1 | grep '^MALLOW_RESULT' || {
+"$BLENDER" -b --factory-startup -P "$out/scene.py" -- --out "$out/cycles.png" \
+    --samples "$samples" 2>&1 | grep '^MALLOW_RESULT' || {
     echo "Blender failed; run it by hand to see why:" >&2
     echo "  $BLENDER -b -P $out/scene.py -- --out $out/cycles.png" >&2
     exit 1

@@ -31,11 +31,11 @@ op vocabulary and the Blender bridge.
 | `view <file> [--from --to --yaw --pitch --fov --ortho --frame]` | Move the view camera |
 | `import <file> <obj\|stl\|step>` | Add geometry from a file |
 | `export <file> <out.obj\|.stl\|.step> [--selected a,b]` | Write visible geometry |
-| `render <file> -o out.png [--width --height --samples --mode --camera --backend --denoise]` | Render a PNG and report timing |
+| `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --backend --denoise]` | Render a PNG and report timing |
 | `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
 | `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |
 | `exec <file> <script.json\|-> [--dry-run]` | Apply a JSON batch as one transaction |
-| `blender <file> -o scene.py [--render-out --samples --width --height --camera --world]` | Write a Blender 5 script for a Cycles reference |
+| `blender <file> -o scene.py [--render-out --samples --width --height --camera --world --indirect-clamp --post]` | Write a Blender 5 script for a Cycles reference |
 | `schema [topic]` | JSON schemas of ops and settable fields |
 
 Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
@@ -71,24 +71,34 @@ Parts are regenerated in-process through `meshmallow_cad::worker::handle`
 
 `mallow render` drives `meshmallow_render::Renderer` exactly as the app's
 Rendered, Material Preview, Solid and Wireframe modes do, accumulating
-samples until the target and writing a PNG (`--denoise` uses Open Image
-Denoise). It reports wall time, setup time and GPU milliseconds per sample.
+samples until the target (or `--time-limit SECONDS` of sampling) and
+writing a PNG (`--denoise` uses Open Image Denoise). It reports wall time,
+setup time and GPU milliseconds per sample.
 
-Meshmallow's renderer does not yet light scenes from light objects. So that
-lights still work headlessly, `mallow render` adds temporary emissive
-stand-ins in Rendered mode, using the same radiance as Blender's lights:
+The scene renders as saved. Rendered mode lights it from light objects
+(next-event estimation, invisible to camera rays, visible to reflections),
+emissive meshes and the world. Lights use Blender's units: point, spot and
+area `energy` is watts, sun `energy` is W/m². Point and spot lights are
+spheres of `radius`; spots add `spot_angle` (full cone) and `spot_blend`;
+area lights are `shape` rectangle or disk, `width` by `height` along local
+X and Z, scaled by the object, emitting along local -Y; suns have
+`sun_angle`, their angular diameter.
 
-| Light | Stand-in | Radiance |
-| --- | --- | --- |
-| Point, power P, radius r | sphere of radius r | L = P / (4π² r²) |
-| Area, power P, radius r | one-sided disk of radius r (black backing) | L = P / (π · πr²) |
-| Sun, irradiance E, angular diameter θ | distant disk subtending θ | L = E / (π sin²(θ/2)) |
-| Spot | none (skipped with a note) | |
+`--world` picks the light from outside the scene, for both `render` and
+`blender`:
 
-Very small lights are enlarged until the radiance fits in a 32-bit float,
-with a note. The stand-ins are visible to the camera, unlike Blender's
-lights by default. `--no-light-proxies` turns them off. When the renderer
-supports light objects natively, this code should go.
+| `--world` | Light |
+| --- | --- |
+| `constant` (default for rendered) | the scene's `world.color` × `world.strength` |
+| `studio` (default for preview), `courtyard`, `sunset` | Meshmallow's procedural environments, importance sampled and seen by the camera |
+| `hdri:PATH` or `PATH.hdr` | a Radiance HDR panorama |
+
+`--world-rotation DEG` turns an environment about +Y and `--world-strength`
+scales it. `.mallow` files have no saved environment setting yet, so
+scripts pass these flags (the render shots keep them in
+`docs/shots/shots.json`). `--indirect-clamp` (default 10, 0 to disable)
+limits each sample's light that bounced at least once, as Cycles' Clamp
+Indirect.
 
 `--camera NAME` renders through a camera object by converting it to the
 view camera: focal length and sensor width give the field of view (sensor
@@ -175,9 +185,14 @@ blender -b -P scene.py -- --out ref.png --samples 128
 Script arguments after `--`: `--out PNG`, `--samples N`, `--width`,
 `--height`, `--denoise/--no-denoise`, `--device auto|gpu|cpu`,
 `--view-transform NAME`, `--view-exposure STOPS`,
-`--show-lights/--no-show-lights`, `--blend FILE`, `--seed N`, `--keep-exr`.
-Without `--out` it only builds the scene. It prints
-`MALLOW_RESULT {...}` with the render time.
+`--show-lights/--no-show-lights`, `--blend FILE`, `--seed N`,
+`--time-limit SECONDS`, `--keep-exr`. Without `--out` it only builds the
+scene. It prints `MALLOW_RESULT {...}` with the render time.
+
+`--post FILE` embeds a Python file that runs after the scene is built and
+before rendering, with `bpy` in scope, for node setups the bridge cannot
+derive (`docs/shots/S06-post.py` rebuilds three custom WGSL surfaces as
+Cycles nodes).
 
 ### What is exported
 
@@ -188,57 +203,69 @@ Without `--out` it only builds the scene. It prints
   triangle's normal, computed in mesh space and transformed by the
   inverse-transpose. Degenerate triangles are dropped, as the renderer does.
   Mirrored transforms flip the winding.
-- **Materials**: one Principled BSDF per material, filled from the
-  material's serialized JSON (table below). Emissive materials sample both
-  sides, matching Meshmallow's two-sided emission.
-- **Lights**: native Blender lights with the same units. Point and spot:
-  watts, `shadow_soft_size` = radius, soft falloff off. Area: watts, disk
-  of diameter 2r. Sun: `strength` in W/m², `angle` = the light's angular
-  diameter. Spot `spot_size` is the full cone angle, blend 0. Lights shine
-  along their local -Y in Meshmallow and local -Z in Blender; the matrix
-  converts. Scale is dropped.
+- **Materials**: one Principled BSDF v2 per material (multiscatter GGX,
+  random-walk subsurface), mapped from the typed OpenPBR material (table
+  below), plus node setups where Principled has no input. Emissive
+  materials sample both sides, matching Meshmallow's two-sided emission.
+- **Lights**: native Blender lights with the same units, `normalize` on,
+  exposure 0. Point and spot: watts, `shadow_soft_size` = radius, soft
+  falloff off; spot `spot_size` is the full cone and `spot_blend` carries
+  over (both use Cycles' smoothstep edge). Area: watts, shape `SQUARE`,
+  `RECTANGLE`, `DISK` or `ELLIPSE`, `size` = width and `size_y` = height,
+  each times the object's scale on that axis, spread 180 degrees. Sun:
+  `strength` in W/m², `angle` = `sun_angle`. Lights shine along local -Y in
+  Meshmallow and local -Z in Blender; the matrix converts, scale is folded
+  into the area size.
 - **Camera**: the view camera (`--camera view`, vertical sensor fit, lens
   from the vertical field of view) or a camera object (focal length, sensor
   width with Auto fit, orthographic scale, clipping).
-- **World**: the scene's constant colour and strength, or with
-  `--world studio` Meshmallow's procedural Studio rig evaluated into an
-  equirectangular image (lighting only; the camera sees the dark viewport
-  backdrop, as Material Preview does by default).
-- **Cycles settings**: GGX (single scatter) everywhere, no light clamping,
-  no glossy blur, caustics on, box pixel filter 1 px wide, adaptive sampling
-  off, all bounce limits equal to the scene's `render.max_bounces`, GPU when
-  available (Metal, OptiX, CUDA, HIP or oneAPI).
+- **World** (`--world`, as `mallow render`): the constant colour and
+  strength; a procedural environment evaluated by a NumPy port on the same
+  512 × 256 texel grid Meshmallow bakes, so the two are identical; or the
+  HDRI loaded as is. Environments use linear interpolation, `--world-strength`
+  and a Mapping node turning the lookup by minus the rotation about Z, which
+  equals Meshmallow's turn about +Y. The camera sees the environment, as in
+  Rendered.
+- **Cycles settings**: bounce limits `render.max_bounces - 1` (Cycles stops
+  one scattering event later than its setting; Meshmallow counts events), 32
+  transparent bounces, Clamp Indirect = `--indirect-clamp`, no direct
+  clamp, no glossy blur, caustics on, light threshold 0, box pixel filter
+  1 px wide, adaptive sampling off, GPU when available (Metal, OptiX, CUDA,
+  HIP or oneAPI).
 
 ### Material mapping
 
-The mapping reads JSON, so OpenPBR Surface fields are used when the
-material has them and ignored when it does not.
+Classic names (`metallic`, `roughness`, `ior`, `emission`, the Glass
+shader) are converted when a scene loads, so the bridge only sees OpenPBR
+fields.
 
-| Meshmallow / OpenPBR | Principled BSDF |
+| OpenPBR | Cycles |
 | --- | --- |
 | `base_color` × `base_weight` | Base Color |
-| `metallic` / `base_metalness` | Metallic |
-| `roughness` / `specular_roughness` | Roughness (clamped to at least 0.025, as the renderer does) |
-| `ior` / `specular_ior` | IOR |
+| `base_metalness` | Metallic (Glass: 0) |
 | `base_diffuse_roughness` | Diffuse Roughness |
-| `specular_weight` | Specular IOR Level = 0.5 × weight |
-| `specular_color` | Specular Tint |
-| `specular_roughness_anisotropy` | Anisotropic |
-| `shader: glass`, `transmission_weight` | Transmission Weight (glass: 1, metallic 0) |
-| `transmission_color` (depth 0) | mixed into Base Color |
-| `transmission_color` + `transmission_depth` | Volume Absorption: density and colour from Beer-Lambert so transmittance equals the colour at that depth |
-| `subsurface_weight`, `_color`, `_radius`, `_radius_scale`, `_scatter_anisotropy` | Subsurface Weight, Base Color mix, Scale, Radius, Anisotropy |
+| `specular_roughness` | Roughness, at least 0.025 as the renderer clamps |
+| `specular_roughness_anisotropy`, `geometry_tangent_rotation` | Anisotropic and Roughness solved so Cycles' alphas equal Meshmallow's (`r² √(2 / (1 + (1-a)²))` along the tangent, `(1-a)` times that across); Anisotropic Rotation = rotation / 2π; a radial Z Tangent node, the direction Meshmallow uses by default. Ratios beyond Cycles' range (a > 0.9) keep the tangent alpha, with a note. |
+| `specular_ior`, `specular_weight` | IOR with F0 scaled by the weight, as Meshmallow folds it in; Specular IOR Level 0.5 |
+| `specular_color` | Specular Tint (F82 tint on metals, as both renderers use) |
+| `transmission_weight` | Transmission Weight |
+| `transmission_color`, depth 0 | Base Color = color², because Principled tints each crossing by √Base Color and Meshmallow by the color |
+| `transmission_color`, `transmission_depth` > 0 | Volume Absorption: Beer-Lambert density so the transmittance is the color at that depth |
+| `transmission_scatter`, `transmission_scatter_anisotropy` | Volume Scatter, density scatter / depth, Henyey-Greenstein anisotropy |
+| `transmission_dispersion_scale`, `_abbe_number` | three Glass BSDFs (multiscatter GGX), one per RGB channel at that channel's response-weighted mean IOR of Meshmallow's Cauchy fit, mixed by transmission weight |
+| `geometry_thin_walled` with transmission | Principled reflection plus a Transparent BSDF of `tint (1 - F) / (1 + F)` (a slab), with the Fresnel IOR kept on back faces |
+| `subsurface_weight`, `_color`, `_radius`, `_radius_scale`, `_scatter_anisotropy` | Subsurface Weight, Base Color mixed toward the color, Scale, Radius, Anisotropy (Random Walk). Each Radius channel is 4π s(a) times its scale, s(a) = 1.9 − a + 3.5 (a − 0.8)², because Cycles divides the radius by 4π and Meshmallow multiplies it by s(a) of the subsurface color |
 | `coat_weight`, `_color`, `_roughness`, `_ior` | Coat Weight, Tint, Roughness, IOR |
-| `fuzz_weight`, `_color`, `_roughness` | Sheen Weight, Tint, Roughness |
-| `thin_film_thickness` (µm), `thin_film_ior` | Thin Film Thickness (nm, × 1000), Thin Film IOR |
-| `emission` (radiance) | Emission Color = e / max(e), Strength = max(e) |
-| `emission_color` × `emission_luminance` | same, luminance treated as linear radiance |
+| coat over the base | Roughness roughened `(r⁴ + 2 r_c⁴)^¼` by the coat weight, Base Color darkened by `(1 - k) / (1 - k albedo)` times `coat_darkening`, IOR replaced by the base-to-coat relative IOR, as OpenPBR and Meshmallow do and Cycles' coat does not |
+| `fuzz_weight`, `_color`, `_roughness` | Sheen Weight, Tint, Roughness (at least 0.05) |
+| `thin_film_thickness` (µm), `thin_film_ior` | Thin Film Thickness (nm), Thin Film IOR |
+| `thin_film_weight` below 1 | Mix Shader between the material with and without the film |
+| `emission_luminance` × `emission_color` | Emission Color = e / max(e), Strength = max(e) |
 | `geometry_opacity` | Alpha |
 
-Not mapped, each reported as a note when present: coat anisotropy and
-darkening, thin-walled geometry, dispersion, transmission scattering,
-`thin_film_weight` below 1 (applied as 1), image textures (flat factors are
-used), custom shader code (its PBR factors are used), normal maps.
+Not mapped, each reported as a note: coat anisotropy, image textures
+(flat factors are used), custom shader code (its OpenPBR values are used;
+see `--post`), thin-walled subsurface.
 
 ### View transform
 
@@ -270,36 +297,76 @@ than the fitted curve.
 
 ### Verification
 
-Run on an Apple M4 Pro with Blender 5.0.1, 1280 × 720, Cycles at 128
-samples, comparing `mallow render` with the script's output:
+`scripts/shots/render-shots.sh` renders the six procedural shots in
+`docs/shots/` (built by `scripts/shots/build-shots.sh`) with both renderers
+and writes side-by-sides and a colour check. Round 02, on an Apple M4 Pro
+with Blender 5.0.1 at 1280 × 720, Meshmallow at 1024 samples and Cycles at
+4096:
 
-| Scene | Meshmallow | Cycles | Mean abs. difference | Notes |
+| Shot | Meshmallow | Cycles | Meshmallow in Cycles' time | Whole-frame S, V (ours minus Cycles) |
 | --- | --- | --- | --- | --- |
-| `docs/scenes/v8-engine.mallow` (world light only) | 128 spp, 0.92 s | 128 spp, 0.96 s | 0.002 overall | Framing identical. Mid-tones on the engine about 7% brighter in Cycles (see below). |
-| Material spheres (area + point light, 7 presets, glass) | 512 spp, 7.2 s | 128 spp, 2.1 s | 0.012 (noise) | Image means equal to 0.1%. Highlights, shadows, glass and metals match. |
-| Sun + camera object (35 mm, 36 mm sensor) | 512 spp, 5.2 s | 128 spp, 2.9 s | 0.005 | Framing, shadow direction and exposure match. |
+| S01 material lineup (14 presets) | 86.2 s (84 ms/spp) | 113.2 s (28 ms/spp) | 1322 spp | −0.2, −0.1 |
+| S02 Cornell box | 82.6 s (81 ms/spp) | 162.8 s (40 ms/spp) | 1888 spp | +0.2, −0.6 |
+| S03 V8, three-light rig, studio | 57.3 s (56 ms/spp) | 125.4 s (31 ms/spp) | 2318 spp | +0.2, −0.3 |
+| S04 spot light through fog | 48.3 s (47 ms/spp) | 240.5 s (59 ms/spp) | 4528 spp | +1.8, −3.0 |
+| S05 prism and glass ball, small sun | 32.7 s (32 ms/spp) | 85.0 s (21 ms/spp) | 2722 spp | +0.8, −1.0 |
+| S06 custom WGSL and presets | 39.9 s (39 ms/spp) | 93.8 s (23 ms/spp) | 2452 spp | −0.1, +0.2 |
 
-Cycles times are its render call after the first run; the first Cycles run
-on a machine also compiles Metal kernels (about 70 s here).
+S and V are HSV saturation and value in percentage points. S01, S02, S03,
+S05 and S06 match within about 2 points in every cell of the 4 × 4 grid
+except where listed below. Cycles times exclude its first-run kernel
+compile (about 70 s).
 
-Differences that are the renderers, not the bridge:
+Bright, firefly-driven regions such as caustics read darker at fewer
+samples because each pixel clips on screen: S05's caustic core is 0.23
+(display-linear) at 1024 samples against Cycles' 0.57 at 4096, but 0.51
+when Meshmallow also takes 4096. Compare caustics at equal samples.
 
-- **Partly metallic materials.** For `metallic` strictly between 0 and 1,
-  Meshmallow scales the diffuse lobe by `(1 - F)` where F uses the
-  metal-tinted F0, so the dielectric part is darker than Cycles' linear blend
-  of a dielectric and a metal BSDF. A test with spheres at metallic 0, 0.5
-  and 1 matched within 0.1% at 0 and 1 and was 5.6% darker in Meshmallow at
-  0.5. The V8 uses metallic 0.45 to 0.85, hence its darker mid-tones.
-- **Noise.** At equal samples Cycles is much cleaner in these scenes.
-  Meshmallow's next-event estimation picks emissive triangles uniformly
-  (its light pdf divides by the emitter triangle count), where Cycles uses a
-  light tree, so Meshmallow needs several times the samples for the same
-  grain.
-- **Material Preview is not path traced.** `--world studio` lights Cycles
-  with the same Studio rig, but Cycles adds shadows and interreflection that
-  Material Preview's one-frame lighting omits, so the preview reads brighter
-  and flatter.
-- **Light objects.** Blender lights are invisible to the camera by default;
-  `mallow render`'s stand-ins are visible. `--show-lights` makes Cycles show
-  them too (verified identical in size and position for a point light).
-- **Spot lights** render only in Blender.
+Differences that are the renderers, not the bridge, by visual impact:
+
+1. **Volumes are not lit by light sampling (S04, the beam and its glow).**
+   At a medium scatter event Meshmallow samples a new direction and
+   continues without next-event estimation, so in-scattered light only
+   arrives when a path happens to hit the 0.3 m spot light. The beam is a
+   cloud of fireflies even at 4528 samples; Cycles' is smooth. Top cells
+   are up to 26 points darker.
+2. **Shadow rays ignore media (S04, the floor pool).** `shadow_transmittance`
+   applies no exp(−σt d), so light inside the fog reaches the floor
+   unattenuated: about 4 times too bright at 5 m with σt = 0.27 /m. The
+   bottom-right cells are 23 points brighter and the pool's edge is hard.
+3. **Self-intersection on long thin triangles (S03, streaks on the
+   backdrop left and right of the engine).** Thin lines up to 10% darker
+   follow rows of the sweep's 5.5 × 0.25 m triangles. They stay with every
+   light off under a uniform white world, vanish when the sweep has 44
+   columns instead of 8 (1 × 0.25 m triangles) and get worse with 128 arc
+   rows (5.5 × 0.06 m). Suspected cause: Möller-Trumbore's distance loses
+   precision when the two edges are nearly parallel, and `surface_at`
+   rebuilds the hit point as origin + t × direction, so it can land below
+   the plane by more than `offset_origin`'s nudge and the next ray hits the
+   same surface. Rebuilding the point from barycentrics would avoid it.
+4. **Opaque shadows from transmissive surfaces (S01, under the soap
+   bubble).** `shadow_transmittance` only passes `geometry_opacity`, so a
+   thin-walled transmissive shell blocks light sampling and its light
+   arrives only through MIS-weighted BSDF samples: a dark, noisy shadow (175
+   against Cycles' 196 in sRGB). Cycles traces transparent shadows.
+5. **Sheen model (S01 velvet).** Meshmallow's Charlie fuzz is lighter and
+   pinker at grazing angles than Cycles' microfiber sheen: (133, 34, 56)
+   against (124, 23, 46).
+6. **Subsurface entry (S01 jade, skin).** With the radius matched, jade is
+   still slightly paler in Meshmallow ((212, 223, 216) against (205, 222,
+   212)). Cycles enters through a GGX refraction at the specular roughness
+   and uses a newer albedo fit; Meshmallow enters cosine-weighted.
+7. **Small overall offsets.** S02 is 0.2 to 0.9 points darker everywhere
+   (the ceiling most); gold and copper are about 3 levels darker in
+   Meshmallow.
+8. **Speed.** Per sample Meshmallow is 1.5 to 3 times slower than Cycles
+   on S01, S02, S03, S05 and S06 and 1.25 times faster on S04. In Cycles'
+   4096-sample time it reaches 1300 to 2700 samples (4500 on S04).
+
+S06's marble differs by design: its WGSL value noise is approximated with
+Blender's Noise Texture in `docs/shots/S06-post.py`. The checker and wood
+are exact ports, and the shot is scored on quality rather than match.
+
+Partly metallic materials: Meshmallow scales the diffuse lobe by (1 − F)
+with the metal-tinted F0, so at `base_metalness` 0.5 it is about 5% darker
+than Cycles' linear blend.

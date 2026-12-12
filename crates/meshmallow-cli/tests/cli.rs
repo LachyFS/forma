@@ -67,7 +67,9 @@ fn new_add_set_info_and_export_obj() {
         material["material"]["base_color"],
         serde_json::json!([1.0, 0.5, 0.0])
     );
-    assert_eq!(material["material"]["roughness"], 0.2);
+    // `roughness` is an input alias; the saved field is OpenPBR's.
+    assert_eq!(material["material"]["specular_roughness"], 0.2);
+    assert!(material["material"].get("roughness").is_none());
     assert_eq!(info["lights"].as_array().unwrap().len(), 1);
 
     let obj = path(dir.path(), "out.obj");
@@ -164,5 +166,29 @@ fn blender_script_embeds_the_scene() {
     assert_eq!(result["blender"]["lights"], 1);
     let text = std::fs::read_to_string(&script).unwrap();
     assert!(text.contains("import bpy"));
-    assert!(!text.contains("__SCENE_JSON__") && !text.contains("__MESH_BLOBS__"));
+    assert!(
+        !text.contains("__SCENE_JSON__")
+            && !text.contains("__MESH_BLOBS__")
+            && !text.contains("__POST_SCRIPT__")
+    );
+    assert_eq!(result["blender"]["world"], "constant");
+
+    // Worlds and a post-build hook carry into the script.
+    let post = path(dir.path(), "post.py");
+    std::fs::write(&post, "print('post hook ran')\n").unwrap();
+    let result = json(&[
+        "blender",
+        &scene,
+        "-o",
+        &script,
+        "--world",
+        "sunset",
+        "--world-rotation",
+        "-30",
+        "--post",
+        &post,
+    ]);
+    assert_eq!(result["blender"]["world"], "sunset");
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains("post hook ran") && text.contains("sunset"));
 }

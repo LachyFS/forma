@@ -12,6 +12,7 @@ mod output;
 mod render;
 mod schema;
 mod sequence;
+mod world;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
