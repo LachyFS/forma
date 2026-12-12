@@ -2,6 +2,7 @@
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
 
 pub mod attributes;
+mod bevel;
 mod builder;
 mod camera;
 mod dissolve;
@@ -35,6 +36,7 @@ mod topology;
 mod uv;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
+pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
