@@ -9,10 +9,12 @@ mod history;
 mod material;
 mod mesh;
 mod mesh_tools;
+pub mod modifiers;
 mod obj;
 mod object_ops;
 mod part;
 mod scene;
+mod scene_modifiers;
 mod selection;
 mod sketch;
 mod stl;
@@ -43,6 +45,10 @@ pub use edit::MeshElement;
 pub use glam::{Mat4, Vec2, Vec3};
 pub use history::History;
 pub use mesh::{Mesh, Primitive};
+pub use modifiers::{
+    EvalMode, Modifier, ModifierContext, ModifierIssue, ModifierKind, ObjectResolver,
+    StackEvaluation, evaluate_modifier_stack, evaluate_modifiers, evaluate_modifiers_with,
+};
 pub use object_ops::ApplyTransform;
 pub use scene::{
     CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit, Light,

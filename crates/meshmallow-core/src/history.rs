@@ -34,7 +34,9 @@ impl History {
     /// Records a snapshot taken before an edit that may fail. Take the copy
     /// first, apply the edit, and record the copy only once it succeeded, so
     /// a failed edit neither adds an undo step nor clears redo.
-    pub fn checkpoint_owned(&mut self, before: Scene) {
+    pub fn checkpoint_owned(&mut self, mut before: Scene) {
+        // Evaluated modifier results are derived data; do not retain them.
+        before.clear_modifier_caches();
         self.version += 1;
         self.redo.clear();
         self.undo.push_back(before);

@@ -1,3 +1,4 @@
+use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
 use crate::{Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, Sketch};
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -94,6 +95,11 @@ pub enum ObjectData {
         mesh: u64,
         #[serde(default)]
         materials: Vec<u64>,
+        /// Non-destructive modifier stack, evaluated in order over `mesh`
+        /// (see [`crate::modifiers`]). The mesh data block itself is the
+        /// unmodified base that edit tools change.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<Modifier>,
     },
     Empty {
         display_size: f32,
@@ -263,6 +269,9 @@ pub struct Object {
     pub selectable: bool,
     /// An object may be linked into more than one collection, as in Blender.
     pub collections: Vec<u64>,
+    /// Evaluated modifier results; never saved.
+    #[serde(skip)]
+    pub(crate) modifier_cache: ModifierCache,
 }
 
 impl Object {
@@ -296,7 +305,13 @@ pub struct Collection {
 #[derive(Clone, Copy, Debug)]
 pub struct MeshInstance<'a> {
     pub object: &'a Object,
+    /// The mesh to draw, pick and export: the base mesh with the object's
+    /// modifiers applied (identical to `base_mesh` without modifiers).
     pub mesh: &'a Mesh,
+    /// The editable mesh data block before modifiers (Blender's cage).
+    /// Edit-mode tools and element picking must use this one so vertex and
+    /// face indices match the data they change.
+    pub base_mesh: &'a Mesh,
     pub material: &'a Material,
     pub world_transform: Mat4,
 }
@@ -566,10 +581,12 @@ impl Scene {
             data: ObjectData::Mesh {
                 mesh: mesh_id,
                 materials: vec![material_id],
+                modifiers: Vec::new(),
             },
             visible: true,
             selectable: true,
             collections: vec![self.root_collection],
+            modifier_cache: ModifierCache::default(),
         });
         id
     }
@@ -656,7 +673,14 @@ impl Scene {
             "At least one valid material is required"
         );
         ensure!(self.objects.len() < 10_000, "Scene exceeds 10,000 objects");
-        self.add_object(name, ObjectData::Mesh { mesh, materials })
+        self.add_object(
+            name,
+            ObjectData::Mesh {
+                mesh,
+                materials,
+                modifiers: Vec::new(),
+            },
+        )
     }
 
     pub fn add_empty(&mut self, name: impl Into<String>) -> Result<u64> {
@@ -694,7 +718,11 @@ impl Scene {
         ensure!(self.objects.len() < 10_000, "Scene exceeds 10,000 objects");
         ensure!(valid_name(&name), "Invalid object name");
         match &data {
-            ObjectData::Mesh { mesh, materials } => {
+            ObjectData::Mesh {
+                mesh,
+                materials,
+                modifiers,
+            } => {
                 ensure!(self.mesh(*mesh).is_some(), "Mesh data does not exist");
                 ensure!(
                     !materials.is_empty()
@@ -702,6 +730,7 @@ impl Scene {
                         && materials.iter().all(|id| self.material(*id).is_some()),
                     "One to 256 valid materials are required"
                 );
+                validate_modifiers(modifiers)?;
             }
             ObjectData::Empty { display_size } => ensure!(
                 display_size.is_finite() && (0.0001..=1.0e6).contains(display_size),
@@ -746,6 +775,7 @@ impl Scene {
             visible: true,
             selectable: true,
             collections: vec![self.root_collection],
+            modifier_cache: ModifierCache::default(),
         });
         Ok(id)
     }
@@ -756,6 +786,7 @@ impl Scene {
     }
     pub fn object_mut(&mut self, id: u64) -> Option<&mut Object> {
         let index = id_index(&self.objects, id, |object| object.id)?;
+        self.prune_modifier_caches();
         self.objects.get_mut(index)
     }
 
@@ -766,6 +797,7 @@ impl Scene {
 
     pub fn mesh_mut(&mut self, id: u64) -> Option<&mut MeshData> {
         let index = id_index(&self.meshes, id, |mesh| mesh.id)?;
+        self.prune_modifier_caches();
         self.meshes.get_mut(index)
     }
 
@@ -1086,14 +1118,12 @@ impl Scene {
         Ok(new_id)
     }
 
+    /// The object's resolved mesh, material and world transform, with its
+    /// modifier stack evaluated for the viewport (see
+    /// [`Scene::mesh_instance_for`] for render evaluation and
+    /// [`Scene::cage_instance`] for edit tools).
     pub fn mesh_instance(&self, id: u64) -> Option<MeshInstance<'_>> {
-        let object = self.object(id)?;
-        Some(MeshInstance {
-            object,
-            mesh: self.object_mesh(id)?,
-            material: self.object_material(id)?,
-            world_transform: self.world_transform(id)?,
-        })
+        self.mesh_instance_for(id, crate::EvalMode::Viewport)
     }
 
     pub fn mesh_instances(&self) -> impl Iterator<Item = MeshInstance<'_>> + '_ {
@@ -1298,6 +1328,7 @@ impl Scene {
             })
             .collect();
         self.objects.retain(|o| o.id != id);
+        self.forget_modifier_references(id);
         for (child, world) in children {
             if let Some(object) = self.object_mut(child) {
                 object.parent = None;
@@ -1749,12 +1780,18 @@ impl Scene {
                 );
             }
             match &object.data {
-                ObjectData::Mesh { mesh, materials } => {
+                ObjectData::Mesh {
+                    mesh,
+                    materials,
+                    modifiers,
+                } => {
                     ensure!(
                         self.mesh(*mesh).is_some(),
                         "Object {} has a missing mesh",
                         object.name
                     );
+                    validate_modifiers(modifiers)
+                        .with_context(|| format!("Invalid modifiers in {}", object.name))?;
                     ensure!(
                         !materials.is_empty()
                             && materials.len() <= 256
@@ -1983,10 +2020,12 @@ impl Scene {
                 data: ObjectData::Mesh {
                     mesh: mesh_id,
                     materials: vec![material_id],
+                    modifiers: Vec::new(),
                 },
                 visible: object.visible,
                 selectable: true,
                 collections: vec![root],
+                modifier_cache: ModifierCache::default(),
             });
         }
         Ok(scene)
@@ -2035,6 +2074,17 @@ fn identity_matrix() -> Mat4 {
     Mat4::IDENTITY
 }
 
+fn validate_modifiers(modifiers: &[Modifier]) -> Result<()> {
+    ensure!(
+        modifiers.len() <= MAX_MODIFIERS,
+        "An object may have at most {MAX_MODIFIERS} modifiers"
+    );
+    for modifier in modifiers {
+        modifier.validate()?;
+    }
+    Ok(())
+}
+
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
 }
@@ -2081,7 +2131,7 @@ fn valid_color(value: Vec3, max: f32) -> bool {
 /// A conservative broad phase before allocating and testing every triangle.
 /// Recompute the bounds because meshes are publicly mutable, including linked
 /// instances; a persistent cache could otherwise hide edited geometry.
-fn ray_intersects_mesh_bounds(origin: Vec3, direction: Vec3, mesh: &Mesh) -> bool {
+pub(crate) fn ray_intersects_mesh_bounds(origin: Vec3, direction: Vec3, mesh: &Mesh) -> bool {
     if !origin.is_finite() || !direction.is_finite() {
         return true;
     }

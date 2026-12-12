@@ -1,0 +1,1501 @@
+use meshmallow_core::modifiers::*;
+use meshmallow_core::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+// ---------------------------------------------------------------- helpers
+
+/// Every directed edge used once and its reverse once: closed, manifold
+/// and consistently wound.
+fn assert_closed(mesh: &Mesh) {
+    mesh.validate().expect("valid mesh");
+    let mut directed: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for face in &mesh.faces {
+        for k in 0..face.len() {
+            *directed
+                .entry((face[k], face[(k + 1) % face.len()]))
+                .or_default() += 1;
+        }
+    }
+    for (&(a, b), &count) in &directed {
+        assert_eq!(count, 1, "directed edge {a}->{b} used {count} times");
+        assert_eq!(
+            directed.get(&(b, a)),
+            Some(&1),
+            "edge {a}->{b} has no opposite: open or inconsistent"
+        );
+    }
+}
+
+/// Signed volume; positive for outward-facing closed meshes.
+fn volume(mesh: &Mesh) -> f32 {
+    mesh.triangles()
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+fn assert_attributes_aligned(mesh: &Mesh) {
+    for map in &mesh.attributes.uv_maps {
+        assert_eq!(map.uvs.len(), mesh.faces.len(), "UV map {}", map.name);
+        for (face, uvs) in mesh.faces.iter().zip(&map.uvs) {
+            assert_eq!(face.len(), uvs.len());
+            assert!(uvs.iter().all(|uv| uv.is_finite()));
+        }
+    }
+    for layer in &mesh.attributes.weights {
+        assert_eq!(layer.weights.len(), mesh.positions.len());
+    }
+}
+
+fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
+    mesh.positions.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(min, max), &p| (min.min(p), max.max(p)),
+    )
+}
+
+fn modifier(kind: ModifierKind) -> Modifier {
+    Modifier::new(kind)
+}
+
+fn cube() -> Mesh {
+    Mesh::primitive(Primitive::Cube)
+}
+
+/// A cube spanning x in [0, 2] with its x = 0 side removed.
+fn half_box() -> Mesh {
+    let mut mesh = cube();
+    for p in &mut mesh.positions {
+        p.x += 1.0;
+    }
+    let removed = mesh
+        .faces
+        .iter()
+        .position(|face| face.iter().all(|&v| mesh.positions[v as usize].x == 0.0))
+        .unwrap();
+    mesh.delete_elements(&BTreeSet::from([MeshElement::Face(removed)]))
+        .unwrap();
+    mesh
+}
+
+/// A flat n x n quad grid in the XZ plane over [0, 1]^2 whose UVs equal
+/// (x, z) and with a weight layer "mask" equal to x.
+fn uv_grid(n: u32) -> Mesh {
+    let mut positions = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            positions.push(Vec3::new(i as f32 / n as f32, 0.0, j as f32 / n as f32));
+        }
+    }
+    let row = n + 1;
+    let mut faces = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * row + i;
+            faces.push(vec![a, a + row, a + row + 1, a + 1]);
+        }
+    }
+    let mut mesh = Mesh::new(positions, faces);
+    mesh.add_uv_map("UVMap").unwrap();
+    let uvs: Vec<Vec<Vec2>> = mesh
+        .faces
+        .iter()
+        .map(|face| {
+            face.iter()
+                .map(|&v| {
+                    let p = mesh.positions[v as usize];
+                    Vec2::new(p.x, p.z)
+                })
+                .collect()
+        })
+        .collect();
+    mesh.attributes.uv_maps[0].uvs = uvs;
+    mesh.add_weight_layer("mask", 0.0).unwrap();
+    let weights: Vec<f32> = mesh.positions.iter().map(|p| p.x).collect();
+    mesh.weight_layer_mut("mask").unwrap().weights = weights;
+    mesh.validate().unwrap();
+    mesh
+}
+
+/// UVs that are a linear function of position stay exact.
+fn assert_linear_uvs(mesh: &Mesh) {
+    let map = &mesh.attributes.uv_maps[0];
+    for (face, uvs) in mesh.faces.iter().zip(&map.uvs) {
+        for (&v, uv) in face.iter().zip(uvs) {
+            let p = mesh.positions[v as usize];
+            assert!(
+                (uv.x - p.x).abs() < 1.0e-4 && (uv.y - p.z).abs() < 1.0e-4,
+                "uv {uv:?} at {p:?}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- stack
+
+#[test]
+fn empty_and_inactive_stacks_return_the_base_mesh() {
+    let base = cube();
+    assert_eq!(evaluate_modifiers(&base, &[]).unwrap(), base);
+    let mut hidden = modifier(ModifierKind::Subdivision(SubdivisionModifier::default()));
+    hidden.show_in_viewport = false;
+    let mut disabled = hidden.clone();
+    disabled.show_in_viewport = true;
+    disabled.enabled = false;
+    assert_eq!(
+        evaluate_modifiers(&base, &[hidden.clone(), disabled]).unwrap(),
+        base
+    );
+    // Hidden in the viewport but shown in renders.
+    let render =
+        evaluate_modifiers_with(&base, &[hidden], &ModifierContext::new(EvalMode::Render)).unwrap();
+    assert_eq!(render.faces.len(), 6 * 16);
+}
+
+#[test]
+fn strict_evaluation_names_the_failing_modifier_and_lenient_skips_it() {
+    let base = cube();
+    let failing = Modifier {
+        name: "Needs a group".into(),
+        ..modifier(ModifierKind::Solidify(SolidifyModifier {
+            vertex_group: Some("nope".into()),
+            ..SolidifyModifier::default()
+        }))
+    };
+    let subdivide = modifier(ModifierKind::Subdivision(SubdivisionModifier::default()));
+    let error = evaluate_modifiers(&base, &[failing.clone(), subdivide.clone()]).unwrap_err();
+    assert!(format!("{error:#}").contains("Needs a group"), "{error:#}");
+    let lenient =
+        evaluate_modifier_stack(&base, &[failing, subdivide], &ModifierContext::default());
+    assert_eq!(lenient.issues.len(), 1);
+    assert_eq!(lenient.issues[0].index, 0);
+    assert!(
+        lenient.issues[0].message.contains("nope"),
+        "{:?}",
+        lenient.issues
+    );
+    assert_eq!(lenient.mesh.faces.len(), 24, "the subdivision still ran");
+}
+
+#[test]
+fn modifiers_that_need_a_scene_fail_clearly_without_one() {
+    let mirror = modifier(ModifierKind::Mirror(MirrorModifier {
+        mirror_object: Some(42),
+        ..MirrorModifier::default()
+    }));
+    let error = evaluate_modifiers(&cube(), &[mirror]).unwrap_err();
+    assert!(format!("{error:#}").contains("needs a scene"), "{error:#}");
+}
+
+#[test]
+fn invalid_settings_are_rejected() {
+    let cases = [
+        ModifierKind::Array(ArrayModifier {
+            count: 0,
+            ..ArrayModifier::default()
+        }),
+        ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 7,
+            ..SubdivisionModifier::default()
+        }),
+        ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.0,
+            ..SolidifyModifier::default()
+        }),
+        ModifierKind::Solidify(SolidifyModifier {
+            offset: f32::NAN,
+            ..SolidifyModifier::default()
+        }),
+        ModifierKind::Weld(WeldModifier {
+            merge_distance: -1.0,
+            ..WeldModifier::default()
+        }),
+        ModifierKind::Displace(DisplaceModifier {
+            texture: Some(NoiseTexture {
+                octaves: 0,
+                ..NoiseTexture::default()
+            }),
+            ..DisplaceModifier::default()
+        }),
+        ModifierKind::Triangulate(TriangulateModifier {
+            min_vertices: 3,
+            ..TriangulateModifier::default()
+        }),
+        ModifierKind::Wireframe(WireframeModifier {
+            thickness: f32::INFINITY,
+            ..WireframeModifier::default()
+        }),
+        ModifierKind::Mirror(MirrorModifier {
+            merge_distance: -0.1,
+            ..MirrorModifier::default()
+        }),
+    ];
+    for kind in cases {
+        let modifier = modifier(kind);
+        assert!(modifier.validate().is_err(), "{modifier:?}");
+        assert!(evaluate_modifiers(&cube(), &[modifier]).is_err());
+    }
+    let mut unnamed = modifier(ModifierKind::Weld(WeldModifier::default()));
+    unnamed.name = String::new();
+    assert!(unnamed.validate().is_err());
+}
+
+#[test]
+fn modifiers_round_trip_through_json_with_defaults_and_unknown_types() {
+    let stack = vec![
+        modifier(ModifierKind::Mirror(MirrorModifier {
+            axes: [true, true, false],
+            mirror_u: true,
+            ..MirrorModifier::default()
+        })),
+        modifier(ModifierKind::Array(ArrayModifier {
+            count: 5,
+            constant_offset: Vec3::new(0.0, 2.0, 0.0),
+            use_constant_offset: true,
+            ..ArrayModifier::default()
+        })),
+        modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            subdivision_type: SubdivisionType::Simple,
+            ..SubdivisionModifier::default()
+        })),
+        modifier(ModifierKind::Solidify(SolidifyModifier {
+            vertex_group: Some("mask".into()),
+            ..SolidifyModifier::default()
+        })),
+        modifier(ModifierKind::Weld(WeldModifier {
+            mode: WeldMode::Connected,
+            ..WeldModifier::default()
+        })),
+        modifier(ModifierKind::Displace(DisplaceModifier {
+            direction: DisplaceDirection::Z,
+            texture: Some(NoiseTexture {
+                kind: NoiseKind::Ridged,
+                seed: 9,
+                ..NoiseTexture::default()
+            }),
+            ..DisplaceModifier::default()
+        })),
+        modifier(ModifierKind::Triangulate(TriangulateModifier {
+            quad_method: QuadMethod::Beauty,
+            ngon_method: NgonMethod::Clip,
+            min_vertices: 5,
+        })),
+        modifier(ModifierKind::Wireframe(WireframeModifier::default())),
+    ];
+    let json = serde_json::to_string(&stack).unwrap();
+    let back: Vec<Modifier> = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, stack);
+
+    let minimal: Modifier =
+        serde_json::from_str(r#"{"name": "M", "kind": {"type": "mirror"}}"#).unwrap();
+    assert!(minimal.enabled && minimal.show_in_viewport && minimal.show_in_render);
+    assert_eq!(
+        minimal.kind,
+        ModifierKind::Mirror(MirrorModifier::default())
+    );
+
+    let future: Modifier =
+        serde_json::from_str(r#"{"name": "F", "kind": {"type": "ocean", "depth": 3}}"#).unwrap();
+    assert_eq!(future.kind, ModifierKind::Unsupported);
+    let lenient = evaluate_modifier_stack(&cube(), &[future], &ModifierContext::default());
+    assert_eq!(lenient.mesh, cube());
+    assert!(lenient.issues[0].message.contains("newer version"));
+}
+
+// ---------------------------------------------------------------- mirror
+
+#[test]
+fn mirror_merges_a_half_box_into_a_closed_box() {
+    let half = half_box();
+    let result = evaluate_modifiers(
+        &half,
+        &[modifier(ModifierKind::Mirror(MirrorModifier::default()))],
+    )
+    .unwrap();
+    assert_closed(&result);
+    assert_eq!(result.positions.len(), 12);
+    assert_eq!(result.faces.len(), 10);
+    let (min, max) = bounds(&result);
+    assert_eq!(min, Vec3::new(-2.0, -1.0, -1.0));
+    assert_eq!(max, Vec3::new(2.0, 1.0, 1.0));
+    assert!((volume(&result) - 16.0).abs() < 1.0e-4);
+    assert_attributes_aligned(&result);
+
+    // Without merging the halves stay separate along the plane.
+    let open = evaluate_modifiers(
+        &half,
+        &[modifier(ModifierKind::Mirror(MirrorModifier {
+            merge: false,
+            ..MirrorModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(open.positions.len(), 16);
+}
+
+#[test]
+fn mirror_copies_and_flips_uvs_and_keeps_weights() {
+    let grid = uv_grid(2);
+    let result = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Mirror(MirrorModifier {
+            mirror_u: true,
+            ..MirrorModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_attributes_aligned(&result);
+    let map = &result.attributes.uv_maps[0];
+    let mask = &result.weight_layer("mask").unwrap().weights;
+    for (face, uvs) in result.faces.iter().zip(&map.uvs) {
+        for (&v, uv) in face.iter().zip(uvs) {
+            let p = result.positions[v as usize];
+            // Mirrored faces sit at x <= 0; their u is flipped around 0.5.
+            let expected_u = if face.iter().any(|&w| result.positions[w as usize].x < 0.0) {
+                1.0 - (-p.x)
+            } else {
+                p.x
+            };
+            assert!((uv.x - expected_u).abs() < 1.0e-5, "{uv:?} at {p:?}");
+            assert!((uv.y - p.z).abs() < 1.0e-5);
+            assert!((mask[v as usize] - p.x.abs()).abs() < 1.0e-5);
+        }
+    }
+    // The seam along x = 0 was welded: 3 + 3 + 3 + 3 + 3 columns minus 3 shared.
+    assert_eq!(result.positions.len(), 15);
+}
+
+#[test]
+fn mirroring_two_axes_makes_four_outward_copies() {
+    let mut shifted = cube();
+    for p in &mut shifted.positions {
+        *p += Vec3::new(2.0, 0.0, 2.0);
+    }
+    let result = evaluate_modifiers(
+        &shifted,
+        &[modifier(ModifierKind::Mirror(MirrorModifier {
+            axes: [true, false, true],
+            ..MirrorModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(result.faces.len(), 24);
+    assert!((volume(&result) - 32.0).abs() < 1.0e-3);
+    for part in 0..4 {
+        assert_closed(&Mesh::new(
+            result.positions.clone(),
+            result.faces[part * 6..part * 6 + 6].to_vec(),
+        ));
+    }
+}
+
+#[test]
+fn mirror_clipping_keeps_vertices_on_and_behind_the_plane() {
+    let mirror = MirrorModifier {
+        clipping: true,
+        ..MirrorModifier::default()
+    };
+    let before = [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+    ];
+    let mut after = [
+        Vec3::new(0.3, 0.5, 0.0),
+        Vec3::new(-0.5, 0.0, 0.0),
+        Vec3::new(2.0, 1.0, 0.0),
+    ];
+    mirror.clip_positions(&before, &mut after, Mat4::IDENTITY);
+    assert_eq!(after[0], Vec3::new(0.0, 0.5, 0.0), "stays on the plane");
+    assert_eq!(after[1], Vec3::new(0.0, 0.0, 0.0), "cannot cross");
+    assert_eq!(after[2], Vec3::new(2.0, 1.0, 0.0), "free elsewhere");
+    let mut unclipped = after;
+    MirrorModifier::default().clip_positions(&before, &mut unclipped, Mat4::IDENTITY);
+    assert_eq!(unclipped, after);
+}
+
+// ---------------------------------------------------------------- array
+
+#[test]
+fn array_repeats_with_relative_and_constant_offsets() {
+    let base = cube();
+    let relative = evaluate_modifiers(
+        &base,
+        &[modifier(ModifierKind::Array(ArrayModifier {
+            count: 3,
+            ..ArrayModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(relative.positions.len(), 24);
+    assert_eq!(relative.faces.len(), 18);
+    assert_eq!(
+        bounds(&relative),
+        (Vec3::splat(-1.0), Vec3::new(5.0, 1.0, 1.0))
+    );
+    assert_attributes_aligned(&relative);
+
+    let constant = evaluate_modifiers(
+        &base,
+        &[modifier(ModifierKind::Array(ArrayModifier {
+            count: 2,
+            use_relative_offset: false,
+            use_constant_offset: true,
+            constant_offset: Vec3::new(0.0, 0.0, 3.0),
+            uv_offset: [1.0, 0.0],
+            ..ArrayModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(bounds(&constant).1, Vec3::new(1.0, 1.0, 4.0));
+    let map = &constant.attributes.uv_maps[0];
+    let source = &base.attributes.uv_maps[0];
+    for face in 0..6 {
+        for (copy, original) in map.uvs[face + 6].iter().zip(&source.uvs[face]) {
+            assert_eq!(*copy, *original + Vec2::new(1.0, 0.0));
+        }
+    }
+}
+
+#[test]
+fn array_merge_fuses_touching_copies_into_one_closed_bar() {
+    let merged = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Array(ArrayModifier {
+            count: 3,
+            merge: true,
+            ..ArrayModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&merged);
+    assert_eq!(merged.positions.len(), 16);
+    assert_eq!(merged.faces.len(), 14);
+    assert!((volume(&merged) - 24.0).abs() < 1.0e-3);
+}
+
+#[test]
+fn array_is_bounded_by_the_geometry_limit() {
+    let error = evaluate_modifiers(
+        &Mesh::primitive(Primitive::Sphere),
+        &[modifier(ModifierKind::Array(ArrayModifier {
+            count: 100_000,
+            ..ArrayModifier::default()
+        }))],
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("two million"), "{error:#}");
+}
+
+// ---------------------------------------------------------------- subdivision
+
+#[test]
+fn subdivision_levels_follow_the_evaluation_mode() {
+    let stack = [modifier(ModifierKind::Subdivision(SubdivisionModifier {
+        levels: 1,
+        render_levels: 3,
+        ..SubdivisionModifier::default()
+    }))];
+    let viewport = evaluate_modifiers(&cube(), &stack).unwrap();
+    let render =
+        evaluate_modifiers_with(&cube(), &stack, &ModifierContext::new(EvalMode::Render)).unwrap();
+    assert_eq!(viewport.faces.len(), 24);
+    assert_eq!(render.faces.len(), 6 * 64);
+    for mesh in [&viewport, &render] {
+        assert_closed(mesh);
+        assert_attributes_aligned(mesh);
+        assert!(volume(mesh) > 0.0);
+    }
+    // Level one matches the destructive Subdivide tool exactly.
+    let mut destructive = cube();
+    destructive.subdivide_checked().unwrap();
+    assert_eq!(viewport, destructive);
+    // Zero levels is a no-op.
+    let none = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 0,
+            ..SubdivisionModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(none, cube());
+}
+
+#[test]
+fn simple_subdivision_keeps_the_shape_and_linear_uvs() {
+    let grid = uv_grid(2);
+    let result = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 2,
+            subdivision_type: SubdivisionType::Simple,
+            ..SubdivisionModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(result.faces.len(), 4 * 16);
+    assert_linear_uvs(&result);
+    let mask = &result.weight_layer("mask").unwrap().weights;
+    for (p, w) in result.positions.iter().zip(mask) {
+        assert!((p.x - w).abs() < 1.0e-5);
+    }
+    let cube_simple = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 2,
+            subdivision_type: SubdivisionType::Simple,
+            ..SubdivisionModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert!(
+        cube_simple
+            .positions
+            .iter()
+            .all(|p| (p.abs().max_element() - 1.0).abs() < 1.0e-6)
+    );
+}
+
+#[test]
+fn keep_corners_pins_open_corners() {
+    let plane = Mesh::primitive(Primitive::Plane);
+    let corners: Vec<Vec3> = plane.positions.clone();
+    let smooth = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Subdivision(
+            SubdivisionModifier::default(),
+        ))],
+    )
+    .unwrap();
+    let kept = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            keep_corners: true,
+            ..SubdivisionModifier::default()
+        }))],
+    )
+    .unwrap();
+    for (index, corner) in corners.iter().enumerate() {
+        assert_eq!(kept.positions[index], *corner);
+        assert_ne!(smooth.positions[index], *corner);
+    }
+}
+
+#[test]
+fn subdivision_estimates_its_size_before_working() {
+    let error = evaluate_modifiers(
+        &Mesh::primitive(Primitive::Sphere),
+        &[modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 6,
+            ..SubdivisionModifier::default()
+        }))],
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("two million"), "{error:#}");
+}
+
+// ---------------------------------------------------------------- solidify
+
+#[test]
+fn solidify_turns_an_open_plane_into_a_closed_slab() {
+    let plane = Mesh::primitive(Primitive::Plane);
+    let result = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.2,
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&result);
+    assert_eq!(result.faces.len(), 6);
+    assert_eq!(result.positions.len(), 8);
+    let (min, max) = bounds(&result);
+    let normal = plane.face_normal(0);
+    let extent = (max - min).dot(normal.abs());
+    assert!((extent - 0.2).abs() < 1.0e-5);
+    assert!(volume(&result) > 0.0, "outward facing");
+    assert_attributes_aligned(&result);
+
+    // Offset 1 grows outwards along the normal instead.
+    let outward = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.2,
+            offset: 1.0,
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    let base_height = plane.positions[0].dot(normal);
+    let heights: Vec<f32> = outward
+        .positions
+        .iter()
+        .map(|p| p.dot(normal) - base_height)
+        .collect();
+    assert!(
+        heights
+            .iter()
+            .all(|h| h.abs() < 1.0e-5 || (h - 0.2).abs() < 1.0e-5)
+    );
+
+    // Negative thickness flips sides but stays outward facing.
+    let negative = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: -0.2,
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&negative);
+    assert!(volume(&negative) > 0.0);
+
+    // Rim only.
+    let rim = evaluate_modifiers(
+        &plane,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.2,
+            rim_only: true,
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(rim.faces.len(), 4);
+}
+
+#[test]
+fn solidify_even_thickness_offsets_cube_faces_exactly() {
+    let shell = |even| {
+        evaluate_modifiers(
+            &cube(),
+            &[modifier(ModifierKind::Solidify(SolidifyModifier {
+                thickness: 0.1,
+                even_thickness: even,
+                ..SolidifyModifier::default()
+            }))],
+        )
+        .unwrap()
+    };
+    let even = shell(true);
+    // Two closed shells, the inner one reversed.
+    assert_eq!(even.faces.len(), 12);
+    assert_closed(&even);
+    assert!((volume(&even) - (8.0 - 1.8_f32.powi(3))).abs() < 1.0e-3);
+    for p in &even.positions[8..] {
+        assert!((p.abs().max_element() - 0.9).abs() < 1.0e-5, "{p:?}");
+    }
+    let plain = shell(false);
+    for p in &plain.positions[8..] {
+        assert!(p.abs().max_element() > 0.9 + 1.0e-3, "{p:?}");
+    }
+}
+
+#[test]
+fn solidify_scales_thickness_by_vertex_group() {
+    let grid = uv_grid(2);
+    let result = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.1,
+            vertex_group: Some("mask".into()),
+            vertex_group_factor: 0.5,
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    let n = grid.positions.len();
+    for (v, p) in grid.positions.iter().enumerate() {
+        let inner = result.positions[n + v];
+        let depth = (p.y - inner.y).abs();
+        assert!(
+            (depth - 0.1 * (0.5 + 0.5 * p.x)).abs() < 1.0e-5,
+            "{depth} at {p:?}"
+        );
+    }
+    assert_closed(&result);
+    // Zero weight with zero factor collapses the slab there: the rim along
+    // x = 0 disappears and the shells weld, leaving a valid wedge.
+    let wedge = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.1,
+            vertex_group: Some("mask".into()),
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&wedge);
+    assert_eq!(wedge.positions.len(), 2 * n - 3);
+    assert!(volume(&wedge) > 0.0);
+    let missing = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Solidify(SolidifyModifier {
+            vertex_group: Some("nope".into()),
+            ..SolidifyModifier::default()
+        }))],
+    )
+    .unwrap_err();
+    assert!(format!("{missing:#}").contains("nope"));
+}
+
+// ---------------------------------------------------------------- weld
+
+#[test]
+fn weld_joins_coincident_parts_and_connected_mode_collapses_short_edges() {
+    // Two cubes touching at x = 1 without merging.
+    let touching = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Array(ArrayModifier::default()))],
+    )
+    .unwrap();
+    assert_eq!(touching.positions.len(), 16);
+    let welded = evaluate_modifiers(
+        &touching,
+        &[modifier(ModifierKind::Weld(WeldModifier::default()))],
+    )
+    .unwrap();
+    assert_closed(&welded);
+    assert_eq!(welded.positions.len(), 12);
+    assert_eq!(welded.faces.len(), 10);
+    // Connected mode only merges along edges, so separate parts stay apart.
+    let connected = evaluate_modifiers(
+        &touching,
+        &[modifier(ModifierKind::Weld(WeldModifier {
+            mode: WeldMode::Connected,
+            ..WeldModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(connected.positions.len(), 16);
+    // A short edge collapses in connected mode.
+    let mut grid = uv_grid(2);
+    grid.positions[4].x = 0.999 * grid.positions[5].x + 0.001 * grid.positions[4].x;
+    grid.positions[4].x = grid.positions[5].x - 0.0005;
+    let collapsed = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Weld(WeldModifier {
+            mode: WeldMode::Connected,
+            ..WeldModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(collapsed.positions.len(), grid.positions.len() - 1);
+    assert_attributes_aligned(&collapsed);
+}
+
+#[test]
+fn weld_vertex_group_limits_which_vertices_merge() {
+    let touching = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Array(ArrayModifier::default()))],
+    )
+    .unwrap();
+    let mut masked = touching.clone();
+    masked.add_weight_layer("none", 0.0).unwrap();
+    let result = evaluate_modifiers(
+        &masked,
+        &[modifier(ModifierKind::Weld(WeldModifier {
+            vertex_group: Some("none".into()),
+            ..WeldModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(result.positions.len(), 16);
+}
+
+// ---------------------------------------------------------------- displace
+
+#[test]
+fn displace_without_texture_shifts_uniformly() {
+    let sphere = Mesh::primitive(Primitive::Sphere);
+    let result = evaluate_modifiers(
+        &sphere,
+        &[modifier(ModifierKind::Displace(DisplaceModifier {
+            strength: 0.5,
+            texture: None,
+            ..DisplaceModifier::default()
+        }))],
+    )
+    .unwrap();
+    for p in &result.positions {
+        assert!((p.length() - 1.25).abs() < 1.0e-4, "{}", p.length());
+    }
+    let along_z = evaluate_modifiers(
+        &sphere,
+        &[modifier(ModifierKind::Displace(DisplaceModifier {
+            strength: 2.0,
+            midlevel: 0.0,
+            direction: DisplaceDirection::Z,
+            texture: None,
+            ..DisplaceModifier::default()
+        }))],
+    )
+    .unwrap();
+    for (a, b) in sphere.positions.iter().zip(&along_z.positions) {
+        assert!((*b - *a - Vec3::new(0.0, 0.0, 2.0)).length() < 1.0e-5);
+    }
+    assert_eq!(along_z.faces, sphere.faces);
+    assert_eq!(along_z.attributes, sphere.attributes);
+}
+
+#[test]
+fn displace_noise_is_deterministic_and_weighted() {
+    let grid = uv_grid(8);
+    let displace = |group: Option<&str>, seed| {
+        evaluate_modifiers(
+            &grid,
+            &[modifier(ModifierKind::Displace(DisplaceModifier {
+                strength: 0.05,
+                texture: Some(NoiseTexture {
+                    size: 0.3,
+                    seed,
+                    ..NoiseTexture::default()
+                }),
+                vertex_group: group.map(Into::into),
+                ..DisplaceModifier::default()
+            }))],
+        )
+        .unwrap()
+    };
+    let a = displace(None, 1);
+    assert_eq!(a, displace(None, 1));
+    assert_ne!(a.positions, displace(None, 2).positions);
+    let heights: Vec<f32> = a.positions.iter().map(|p| p.y).collect();
+    assert!(heights.iter().any(|h| h.abs() > 1.0e-4));
+    let weighted = displace(Some("mask"), 1);
+    for ((p, w), full) in weighted
+        .positions
+        .iter()
+        .zip(&grid.positions)
+        .zip(&a.positions)
+    {
+        let expected = full.y * w.x;
+        assert!((p.y - expected).abs() < 1.0e-5);
+    }
+    let uv = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Displace(DisplaceModifier {
+            strength: 0.05,
+            texture_coordinates: TextureCoordinates::Uv,
+            ..DisplaceModifier::default()
+        }))],
+    )
+    .unwrap();
+    // UVs equal (x, z) here, so UV coordinates sample (x, z, 0).
+    let sampler_texture = NoiseTexture::default();
+    for (p, base) in uv.positions.iter().zip(&grid.positions) {
+        let value = sampler_texture.sample(Vec3::new(base.x, base.z, 0.0));
+        assert!((p.y - (value - 0.5) * 0.05).abs() < 1.0e-5);
+    }
+}
+
+// ---------------------------------------------------------------- triangulate
+
+#[test]
+fn triangulate_splits_quads_by_method_and_keeps_corner_uvs() {
+    let base = cube();
+    let result = evaluate_modifiers(
+        &base,
+        &[modifier(ModifierKind::Triangulate(
+            TriangulateModifier::default(),
+        ))],
+    )
+    .unwrap();
+    assert_eq!(result.faces.len(), 12);
+    assert_closed(&result);
+    assert!((volume(&result) - 8.0).abs() < 1.0e-4);
+    // Each triangle corner keeps the UV of the source corner at that vertex.
+    let source = &base.attributes.uv_maps[0];
+    let map = &result.attributes.uv_maps[0];
+    for (t, (face, uvs)) in result.faces.iter().zip(&map.uvs).enumerate() {
+        let origin = t / 2;
+        for (&v, uv) in face.iter().zip(uvs) {
+            let corner = base.faces[origin].iter().position(|&w| w == v).unwrap();
+            assert_eq!(*uv, source.uvs[origin][corner]);
+        }
+    }
+    let diagonal = |method| {
+        let quad = Mesh::new(
+            vec![
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 1.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            vec![vec![0, 1, 2, 3]],
+        );
+        let result = evaluate_modifiers(
+            &quad,
+            &[modifier(ModifierKind::Triangulate(TriangulateModifier {
+                quad_method: method,
+                ..TriangulateModifier::default()
+            }))],
+        )
+        .unwrap();
+        result.faces[0].contains(&0) && result.faces[0].contains(&2) && result.faces[1].contains(&0)
+    };
+    assert!(diagonal(QuadMethod::Fixed));
+    assert!(!diagonal(QuadMethod::FixedAlternate));
+    // A non-convex quad must use its one valid diagonal whatever the method.
+    let dart = Mesh::new(
+        vec![
+            Vec3::ZERO,
+            Vec3::new(2.0, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(0.5, 1.0, 0.0),
+        ],
+        vec![vec![0, 1, 2, 3]],
+    );
+    for method in [
+        QuadMethod::Beauty,
+        QuadMethod::Fixed,
+        QuadMethod::FixedAlternate,
+        QuadMethod::ShortestDiagonal,
+        QuadMethod::LongestDiagonal,
+    ] {
+        let result = evaluate_modifiers(
+            &dart,
+            &[modifier(ModifierKind::Triangulate(TriangulateModifier {
+                quad_method: method,
+                ..TriangulateModifier::default()
+            }))],
+        )
+        .unwrap();
+        assert!(
+            result
+                .faces
+                .iter()
+                .all(|t| t.contains(&1) && t.contains(&3))
+        );
+    }
+}
+
+#[test]
+fn triangulate_handles_ngons_and_respects_min_vertices() {
+    let circle = Mesh::new(
+        (0..12)
+            .map(|i| {
+                let a = i as f32 / 12.0 * std::f32::consts::TAU;
+                Vec3::new(a.cos(), a.sin(), 0.0)
+            })
+            .collect(),
+        vec![(0..12).collect()],
+    );
+    for method in [NgonMethod::Beauty, NgonMethod::Clip] {
+        let result = evaluate_modifiers(
+            &circle,
+            &[modifier(ModifierKind::Triangulate(TriangulateModifier {
+                ngon_method: method,
+                ..TriangulateModifier::default()
+            }))],
+        )
+        .unwrap();
+        assert_eq!(result.faces.len(), 10);
+        let area: f32 = result
+            .triangles()
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| result.positions[v as usize]);
+                (b - a).cross(c - a).z * 0.5
+            })
+            .sum();
+        assert!((area - 3.0).abs() < 1.0e-4, "{area}");
+    }
+    let kept = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Triangulate(TriangulateModifier {
+            min_vertices: 5,
+            ..TriangulateModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(kept, {
+        let mut c = cube();
+        c.groups.clear();
+        c
+    });
+}
+
+// ---------------------------------------------------------------- wireframe
+
+#[test]
+fn wireframe_turns_a_cube_into_closed_beams() {
+    let result = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Wireframe(WireframeModifier {
+            thickness: 0.1,
+            ..WireframeModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&result);
+    assert_eq!(result.faces.len(), 3 * 24);
+    assert_eq!(result.positions.len(), 2 * 8 + 2 * 24);
+    assert!(volume(&result) > 0.0);
+    assert_attributes_aligned(&result);
+    // Beams sit inside the original cube with offset -1.
+    let (min, max) = bounds(&result);
+    assert!(
+        min.cmpge(Vec3::splat(-1.0 - 1.0e-5)).all() && max.cmple(Vec3::splat(1.0 + 1.0e-5)).all()
+    );
+
+    let kept = evaluate_modifiers(
+        &cube(),
+        &[modifier(ModifierKind::Wireframe(WireframeModifier {
+            replace_original: false,
+            ..WireframeModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_eq!(kept.faces.len(), 3 * 24 + 6);
+}
+
+#[test]
+fn wireframe_boundary_option_closes_open_edges() {
+    let grid = uv_grid(2);
+    let closed = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Wireframe(WireframeModifier {
+            thickness: 0.05,
+            use_boundary: true,
+            ..WireframeModifier::default()
+        }))],
+    )
+    .unwrap();
+    assert_closed(&closed);
+    // Top-shell inset corners interpolate the face's linear UVs.
+    let map = &closed.attributes.uv_maps[0];
+    let n = grid.positions.len();
+    for (face, uvs) in closed.faces.iter().zip(&map.uvs) {
+        for (&v, uv) in face.iter().zip(uvs) {
+            let p = closed.positions[v as usize];
+            if v as usize >= 2 * n || (v as usize) < n {
+                // Top shell vertices sit at y = 0 like the grid.
+                if p.y.abs() < 1.0e-6 {
+                    assert!((uv.x - p.x).abs() < 1.0e-4 && (uv.y - p.z).abs() < 1.0e-4);
+                }
+            }
+        }
+    }
+    let open = evaluate_modifiers(
+        &grid,
+        &[modifier(ModifierKind::Wireframe(
+            WireframeModifier::default(),
+        ))],
+    )
+    .unwrap();
+    assert!(open.faces.len() < closed.faces.len());
+}
+
+// ---------------------------------------------------------------- attributes through a stack
+
+#[test]
+fn a_full_stack_keeps_attributes_aligned_and_seams_flagged() {
+    let mut grid = uv_grid(2);
+    grid.set_seams([[1u32, 4]], true).unwrap();
+    let stack = vec![
+        modifier(ModifierKind::Mirror(MirrorModifier::default())),
+        modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 2,
+            ..SubdivisionModifier::default()
+        })),
+        modifier(ModifierKind::Solidify(SolidifyModifier {
+            thickness: 0.05,
+            ..SolidifyModifier::default()
+        })),
+        modifier(ModifierKind::Displace(DisplaceModifier {
+            strength: 0.01,
+            ..DisplaceModifier::default()
+        })),
+        modifier(ModifierKind::Triangulate(TriangulateModifier::default())),
+    ];
+    let result = evaluate_modifiers(&grid, &stack).unwrap();
+    assert_closed(&result);
+    assert_attributes_aligned(&result);
+    assert!(
+        !result.attributes.seams.is_empty(),
+        "seams survive the stack"
+    );
+    assert!(result.weight_layer("mask").is_some());
+    // The input mesh was not modified.
+    assert_eq!(grid.faces.len(), 4);
+}
+
+// ---------------------------------------------------------------- scene
+
+fn scene_with(mesh: Mesh) -> (Scene, u64) {
+    let mut scene = Scene::empty();
+    let mesh_id = scene.create_mesh_data("Mesh", mesh).unwrap();
+    let material = scene
+        .create_material_data("Material", Material::default())
+        .unwrap();
+    let object = scene
+        .instantiate_mesh("Object", mesh_id, vec![material])
+        .unwrap();
+    (scene, object)
+}
+
+#[test]
+fn mesh_instances_expose_the_evaluated_mesh_and_the_cage() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Subdivision(SubdivisionModifier::default())),
+        )
+        .unwrap();
+    let instance = scene.mesh_instance(object).unwrap();
+    assert_eq!(instance.mesh.faces.len(), 24);
+    assert_eq!(instance.base_mesh.faces.len(), 6);
+    assert_eq!(scene.cage_instance(object).unwrap().mesh.faces.len(), 6);
+    assert_eq!(scene.mesh_instances().next().unwrap().mesh.faces.len(), 24);
+    // Cached: the same evaluated mesh is returned until something changes.
+    let first = scene.mesh_instance(object).unwrap().mesh as *const Mesh;
+    let second = scene.mesh_instance(object).unwrap().mesh as *const Mesh;
+    assert_eq!(first, second);
+    // Render mode uses render levels.
+    let render = scene.mesh_instance_for(object, EvalMode::Render).unwrap();
+    assert_eq!(render.mesh.faces.len(), 96);
+    // Editing the base mesh re-evaluates.
+    scene
+        .object_mesh_mut(object)
+        .unwrap()
+        .subdivide_checked()
+        .unwrap();
+    assert_eq!(scene.mesh_instance(object).unwrap().mesh.faces.len(), 96);
+    // Bounds and picking see the evaluated surface.
+    let (_, radius) = scene.bounds(object).unwrap();
+    assert!(radius < 3.0_f32.sqrt());
+    let ray = Ray {
+        origin: Vec3::new(0.0, 0.0, 5.0),
+        direction: Vec3::NEG_Z,
+    };
+    let hit = scene.pick(ray).unwrap();
+    let cage = scene.pick_cage(ray).unwrap();
+    assert!(
+        hit.distance > cage.distance,
+        "the smoothed surface is inside the cage"
+    );
+    assert!(cage.face < scene.object_mesh(object).unwrap().faces.len());
+}
+
+#[test]
+fn objects_without_modifiers_share_the_base_mesh() {
+    let (scene, object) = scene_with(cube());
+    let instance = scene.mesh_instance(object).unwrap();
+    assert!(std::ptr::eq(instance.mesh, instance.base_mesh));
+    assert!(scene.modifier_issues(object, EvalMode::Viewport).is_empty());
+}
+
+#[test]
+fn failing_modifiers_are_reported_and_skipped_in_the_scene() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Solidify(SolidifyModifier {
+                vertex_group: Some("missing".into()),
+                ..SolidifyModifier::default()
+            })),
+        )
+        .unwrap();
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Triangulate(TriangulateModifier::default())),
+        )
+        .unwrap();
+    let issues = scene.modifier_issues(object, EvalMode::Viewport);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].index, 0);
+    assert_eq!(issues[0].name, "Solidify");
+    assert!(issues[0].message.contains("missing"));
+    assert_eq!(scene.mesh_instance(object).unwrap().mesh.faces.len(), 12);
+}
+
+#[test]
+fn stack_editing_keeps_names_unique_and_validates() {
+    let (mut scene, object) = scene_with(cube());
+    let mirror = modifier(ModifierKind::Mirror(MirrorModifier::default()));
+    assert_eq!(scene.add_modifier(object, mirror.clone()).unwrap(), 0);
+    assert_eq!(scene.add_modifier(object, mirror.clone()).unwrap(), 1);
+    assert_eq!(scene.add_modifier(object, mirror.clone()).unwrap(), 2);
+    let names: Vec<_> = scene
+        .object_modifiers(object)
+        .unwrap()
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, ["Mirror", "Mirror.001", "Mirror.002"]);
+    scene.move_modifier(object, 2, 0).unwrap();
+    assert_eq!(
+        scene.object_modifiers(object).unwrap()[0].name,
+        "Mirror.002"
+    );
+    let removed = scene.remove_modifier(object, 0).unwrap();
+    assert_eq!(removed.name, "Mirror.002");
+    assert!(scene.remove_modifier(object, 5).is_err());
+    assert!(scene.move_modifier(object, 0, 5).is_err());
+    let mut renamed = mirror.clone();
+    renamed.name = "Mirror.001".into();
+    scene.set_modifier(object, 0, renamed).unwrap();
+    assert_eq!(
+        scene.object_modifiers(object).unwrap()[0].name,
+        "Mirror.002"
+    );
+    let invalid = modifier(ModifierKind::Array(ArrayModifier {
+        count: 0,
+        ..ArrayModifier::default()
+    }));
+    assert!(scene.add_modifier(object, invalid).is_err());
+    let self_reference = modifier(ModifierKind::Mirror(MirrorModifier {
+        mirror_object: Some(object),
+        ..MirrorModifier::default()
+    }));
+    assert!(scene.add_modifier(object, self_reference).is_err());
+    let empty = scene.add_empty("Empty").unwrap();
+    assert!(
+        scene.add_modifier(empty, mirror).is_err(),
+        "only mesh objects"
+    );
+    for _ in 2..64 {
+        scene
+            .add_modifier(
+                object,
+                modifier(ModifierKind::Weld(WeldModifier::default())),
+            )
+            .unwrap();
+    }
+    assert!(
+        scene
+            .add_modifier(
+                object,
+                modifier(ModifierKind::Weld(WeldModifier::default()))
+            )
+            .is_err(),
+        "at most 64 modifiers"
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn mirror_and_array_follow_referenced_objects() {
+    let (mut scene, object) = scene_with(cube());
+    let pivot = scene.add_empty("Pivot").unwrap();
+    scene.object_mut(pivot).unwrap().transform.translation = Vec3::new(3.0, 0.0, 0.0);
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Mirror(MirrorModifier {
+                mirror_object: Some(pivot),
+                ..MirrorModifier::default()
+            })),
+        )
+        .unwrap();
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert_eq!(bounds(mesh), (Vec3::splat(-1.0), Vec3::new(7.0, 1.0, 1.0)));
+    // Moving the referenced object re-evaluates.
+    scene.object_mut(pivot).unwrap().transform.translation = Vec3::new(2.0, 0.0, 0.0);
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert_eq!(bounds(mesh).1.x, 5.0);
+    // Moving the modified object itself also changes the relative frame.
+    scene.object_mut(object).unwrap().transform.translation = Vec3::new(1.0, 0.0, 0.0);
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert!((bounds(mesh).1.x - 3.0).abs() < 1.0e-5);
+    // Deleting the referenced object clears the reference.
+    scene.remove(pivot);
+    let ModifierKind::Mirror(mirror) = &scene.object_modifiers(object).unwrap()[0].kind else {
+        panic!()
+    };
+    assert_eq!(mirror.mirror_object, None);
+    scene.validate().unwrap();
+
+    // A circular array around an empty rotated by a quarter turn.
+    let (mut scene, object) = scene_with(cube());
+    for p in &mut scene.object_mesh_mut(object).unwrap().positions {
+        p.x += 3.0;
+    }
+    let pivot = scene.add_empty("Pivot").unwrap();
+    scene.object_mut(pivot).unwrap().transform.rotation.y = std::f32::consts::FRAC_PI_2;
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Array(ArrayModifier {
+                count: 4,
+                use_relative_offset: false,
+                use_object_offset: true,
+                offset_object: Some(pivot),
+                ..ArrayModifier::default()
+            })),
+        )
+        .unwrap();
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert_eq!(mesh.faces.len(), 24);
+    let (min, max) = bounds(mesh);
+    assert!(
+        (min + Vec3::new(4.0, 1.0, 4.0)).length() < 1.0e-4,
+        "{min:?}"
+    );
+    assert!(
+        (max - Vec3::new(4.0, 1.0, 4.0)).length() < 1.0e-4,
+        "{max:?}"
+    );
+}
+
+#[test]
+fn applying_modifiers_bakes_them_into_the_base_mesh() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Subdivision(SubdivisionModifier::default())),
+        )
+        .unwrap();
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Triangulate(TriangulateModifier::default())),
+        )
+        .unwrap();
+    // A linked duplicate shares the mesh data.
+    let linked = scene.duplicate_linked(object).unwrap();
+    scene.apply_modifier(object, 0).unwrap();
+    assert_eq!(scene.object_mesh(object).unwrap().faces.len(), 24);
+    assert_eq!(scene.object_modifiers(object).unwrap().len(), 1);
+    assert_eq!(
+        scene.object_mesh(linked).unwrap().faces.len(),
+        6,
+        "made single-user"
+    );
+    assert_eq!(scene.mesh_instance(object).unwrap().mesh.faces.len(), 48);
+    scene.apply_modifiers(object).unwrap();
+    assert_eq!(scene.object_mesh(object).unwrap().faces.len(), 48);
+    assert!(scene.object_modifiers(object).unwrap().is_empty());
+
+    // Disabled and failing modifiers cannot be applied and change nothing.
+    let mut disabled = modifier(ModifierKind::Subdivision(SubdivisionModifier::default()));
+    disabled.enabled = false;
+    scene.object_modifiers_mut(linked).unwrap().clear();
+    let disabled = scene.add_modifier(linked, disabled).unwrap();
+    let before = scene.clone();
+    assert!(scene.apply_modifier(linked, disabled).is_err());
+    let failing = scene
+        .add_modifier(
+            linked,
+            modifier(ModifierKind::Solidify(SolidifyModifier {
+                vertex_group: Some("missing".into()),
+                ..SolidifyModifier::default()
+            })),
+        )
+        .unwrap();
+    let before_failure = scene.clone();
+    assert!(scene.apply_modifier(linked, failing).is_err());
+    assert!(scene.apply_modifiers(linked).is_err());
+    assert_eq!(scene, before_failure);
+    assert_ne!(scene, before);
+}
+
+#[test]
+fn modifier_stacks_round_trip_through_scene_files() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Mirror(MirrorModifier {
+                axes: [false, true, false],
+                ..MirrorModifier::default()
+            })),
+        )
+        .unwrap();
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Displace(DisplaceModifier::default())),
+        )
+        .unwrap();
+    let evaluated = scene.mesh_instance(object).unwrap().mesh.clone();
+    let dir = std::env::temp_dir().join(format!("mm-modifiers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("stack.mallow");
+    scene.save(&path).unwrap();
+    let loaded = Scene::load(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(loaded, scene);
+    assert_eq!(loaded.object_modifiers(object).unwrap().len(), 2);
+    assert_eq!(*loaded.mesh_instance(object).unwrap().mesh, evaluated);
+
+    // Objects without modifiers serialize exactly as before.
+    let (plain, _) = scene_with(cube());
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("modifiers"));
+    assert!(!json.contains("modifier_cache"));
+}
+
+#[test]
+fn scene_validation_rejects_invalid_modifier_settings() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .object_modifiers_mut(object)
+        .unwrap()
+        .push(modifier(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 99,
+            ..SubdivisionModifier::default()
+        })));
+    let error = scene.validate().unwrap_err();
+    assert!(format!("{error:#}").contains("modifiers"), "{error:#}");
+}
+
+#[test]
+fn caches_are_pruned_on_edits_and_stripped_from_history() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Subdivision(SubdivisionModifier::default())),
+        )
+        .unwrap();
+    for step in 0..20 {
+        scene.object_mesh_mut(object).unwrap().positions[0].x = -1.0 - step as f32 * 0.01;
+        let _ = scene.mesh_instance(object).unwrap();
+        let _ = scene.mesh_instance_for(object, EvalMode::Render).unwrap();
+    }
+    // Each mutable access prunes to the two latest results, then the
+    // viewport and render evaluations add one each.
+    let cached = format!("{:?}", scene.object(object).unwrap());
+    assert!(cached.contains("ModifierCache(4 entries)"), "{cached}");
+    scene.prune_modifier_caches();
+    assert!(format!("{:?}", scene.object(object).unwrap()).contains("ModifierCache(2 entries)"));
+    // A clone keeps the latest result; history snapshots keep none.
+    let clone = scene.clone();
+    assert!(format!("{:?}", clone.object(object).unwrap()).contains("ModifierCache(1 entries)"));
+    let mut history = History::default();
+    history.checkpoint(&scene);
+    let mut current = scene.clone();
+    assert!(history.undo(&mut current));
+    assert!(format!("{:?}", current.object(object).unwrap()).contains("ModifierCache(0 entries)"));
+    assert_eq!(current.mesh_instance(object).unwrap().mesh.faces.len(), 24);
+}
+
+#[test]
+fn exports_use_evaluated_meshes() {
+    let (mut scene, object) = scene_with(cube());
+    scene
+        .add_modifier(
+            object,
+            modifier(ModifierKind::Triangulate(TriangulateModifier::default())),
+        )
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("mm-modifiers-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.obj");
+    scene.export_obj(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let faces = text.lines().filter(|line| line.starts_with("f ")).count();
+    assert_eq!(faces, 12);
+}

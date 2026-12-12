@@ -1,4 +1,4 @@
-use crate::{MeshAttributes, MeshBuilder, MeshTopology, UvMap};
+use crate::{MeshAttributes, MeshBuilder, UvMap};
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -225,117 +225,12 @@ impl Mesh {
 
     pub fn subdivide_checked(&mut self) -> Result<()> {
         self.validate()?;
-        let output_faces: usize = self.faces.iter().map(Vec::len).sum();
-        ensure!(
-            output_faces <= 2_000_000,
-            "Subdivision would exceed the two million face limit"
-        );
-        let topology = MeshTopology::new(self);
-        let edge_count = topology.edge_count();
-        ensure!(
-            self.positions.len() + edge_count + self.faces.len() <= 2_000_000,
-            "Subdivision would exceed the two million vertex limit"
-        );
-        let face_points: Vec<Vec3> = self
-            .faces
-            .iter()
-            .map(|face| {
-                face.iter()
-                    .map(|&i| self.positions[i as usize])
-                    .sum::<Vec3>()
-                    / face.len() as f32
-            })
-            .collect();
-        let mut builder = MeshBuilder::new(self);
-        for (index, &point) in self.positions.iter().enumerate() {
-            let vertex = index as u32;
-            let edges = topology.vertex_edges(vertex);
-            let mut boundary = [0u32; 2];
-            let mut boundary_count = 0;
-            let mut manifold = true;
-            for &edge in edges {
-                match topology.edge_face_count(edge as usize) {
-                    1 => {
-                        if boundary_count < 2 {
-                            boundary[boundary_count] = topology.other_vertex(edge as usize, vertex);
-                        }
-                        boundary_count += 1;
-                    }
-                    2 => {}
-                    _ => manifold = false,
-                }
-            }
-            let position = if edges.is_empty() {
-                point
-            } else if boundary_count == 2 {
-                (point * 6.0
-                    + self.positions[boundary[0] as usize]
-                    + self.positions[boundary[1] as usize])
-                    / 8.0
-            } else if boundary_count == 0
-                && manifold
-                && topology.vertex_corners(vertex).len() == edges.len()
-            {
-                let n = edges.len() as f32;
-                let f = topology
-                    .vertex_faces(vertex)
-                    .map(|face| face_points[face])
-                    .sum::<Vec3>()
-                    / n;
-                let r = topology
-                    .vertex_neighbors(vertex)
-                    .map(|other| (point + self.positions[other as usize]) * 0.5)
-                    .sum::<Vec3>()
-                    / n;
-                (f + 2.0 * r + (n - 3.0) * point) / n
-            } else {
-                point
-            };
-            builder.add_vertex(position, &[(vertex, 1.0)]);
-        }
-        // Number edge points in sorted edge order so output is deterministic
-        // regardless of face order.
-        let mut order: Vec<usize> = (0..edge_count).collect();
-        order.sort_unstable_by_key(|&edge| topology.edge(edge));
-        let mut edge_vertex = vec![0u32; edge_count];
-        for edge in order {
-            let [a, b] = topology.edge(edge);
-            let midpoint = self.positions[a as usize] + self.positions[b as usize];
-            let point = if topology.edge_face_count(edge) == 2 {
-                let mut faces = topology.edge_faces(edge);
-                let (first, second) = (faces.next().unwrap(), faces.next().unwrap());
-                (midpoint + face_points[first] + face_points[second]) * 0.25
-            } else {
-                midpoint * 0.5
-            };
-            edge_vertex[edge] = builder.add_vertex(point, &[(a, 0.5), (b, 0.5)]);
-        }
-        let face_offset = builder.vertex_count() as u32;
-        let mut mix = Vec::new();
-        for (index, face) in self.faces.iter().enumerate() {
-            mix.clear();
-            if builder.tracking() {
-                let weight = 1.0 / face.len() as f32;
-                mix.extend(face.iter().map(|&v| (v, weight)));
-            }
-            builder.add_vertex(face_points[index], &mix);
-        }
-        for (index, face) in self.faces.iter().enumerate() {
-            let edges = topology.face_edges(index);
-            let n = face.len();
-            for corner in 0..n {
-                builder.add_face(
-                    vec![
-                        face[corner],
-                        edge_vertex[edges[corner] as usize],
-                        face_offset + index as u32,
-                        edge_vertex[edges[(corner + n - 1) % n] as usize],
-                    ],
-                    Some(index),
-                );
-            }
-        }
-        let output = builder.finish()?;
+        let output = crate::modifiers::subdivide_once(
+            self,
+            crate::modifiers::SubdivisionType::CatmullClark,
+            false,
+        )?;
+        output.validate()?;
         *self = output;
         Ok(())
     }
