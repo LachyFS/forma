@@ -7,6 +7,7 @@ mod camera;
 mod edit;
 mod history;
 mod material;
+mod merge_ops;
 mod mesh;
 mod mesh_tools;
 mod obj;
@@ -37,6 +38,8 @@ pub use sketch::{
 pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use weld::WeldMap;
+
+pub use merge_ops::MergeMode;
 
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;
