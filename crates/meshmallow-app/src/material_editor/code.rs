@@ -336,9 +336,7 @@ impl Studio {
         self.shader_request_id += 1;
         let request = self.shader_request_id;
         let epoch = self.project_epoch;
-        let compile = cx
-            .background_executor()
-            .spawn(async move { backend.validate_custom_shaders(&scene) });
+        let compile = crate::platform::validate_custom_shaders(cx, backend, scene);
         cx.spawn(async move |this, cx| {
             let result = compile.await;
             let _ = this.update(cx, |s, cx| {

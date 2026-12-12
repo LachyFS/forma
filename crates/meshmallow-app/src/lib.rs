@@ -7,6 +7,8 @@
 //! Pieces that only make sense in a native process are compiled out on
 //! `target_family = "wasm"`: the application menus, the updater worker, the
 //! CAD worker process and the smoke and UI-capture harnesses.
+// Helpers that only the native harnesses call are dead in the browser build.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 mod app;
 mod cad;
@@ -19,6 +21,10 @@ mod exchange;
 mod material_editor;
 mod mesh_commands;
 mod modelling;
+mod platform;
+// The browser has no threads to block: its worker is a task on the page's
+// event loop with the same API.
+#[cfg_attr(target_family = "wasm", path = "platform/render_worker_web.rs")]
 mod render_worker;
 mod shading_pie;
 mod sketch;
@@ -38,10 +44,21 @@ mod viewport;
 pub use meshmallow_render::Backend;
 pub use ui::assets::Assets;
 
+/// Automation of the open Studio for agents (the browser's WebMCP tools),
+/// and the session's agent call log. See [`run_studio_with`].
+pub mod agent {
+    pub use crate::app::agent::{
+        AgentCall, AgentLog, InteractionMode, NamedView, SelectionInfo, StudioHandle, ViewportPng,
+        ViewportStatus,
+    };
+    pub use meshmallow_render::RenderMode;
+}
+
 use app::{Command, Studio};
+#[cfg(not(target_family = "wasm"))]
+use gpui::KeyBinding;
 use gpui::{
-    App, AppContext, Bounds, KeyBinding, QuitMode, WindowBounds, WindowHandle, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, QuitMode, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use std::path::PathBuf;
 
@@ -149,6 +166,18 @@ impl Default for StudioOptions {
 /// harness start on the next turn of the event loop. Failing to open the
 /// window panics, as the native app always has.
 pub fn run_studio(cx: &mut App, options: StudioOptions) {
+    run_studio_with(cx, options, |_, _| {});
+}
+
+/// [`run_studio`], then `on_open` with a handle to the Studio once its window
+/// is up (and, in the browser, once the autosave restore has started). The
+/// browser build registers its WebMCP tools here.
+pub fn run_studio_with(
+    cx: &mut App,
+    options: StudioOptions,
+    on_open: impl FnOnce(agent::StudioHandle, &mut App) + 'static,
+) {
+    platform::init(cx);
     ui::register_fonts(cx);
     // Closing the only window ends the session on every platform.
     cx.set_quit_mode(QuitMode::LastWindowClosed);
@@ -200,6 +229,9 @@ pub fn run_studio(cx: &mut App, options: StudioOptions) {
             if let Some(path) = project {
                 let _ = window.update(cx, |s, _, cx| s.open_from(path, false, cx));
             }
+            #[cfg(target_family = "wasm")]
+            let _ = window.update(cx, |s, _, cx| s.start_autosave(cx));
+            on_open(agent::StudioHandle::new(window), cx);
             cx.activate(true);
         });
     })
@@ -289,6 +321,8 @@ fn register_actions(window: WindowHandle<Studio>, cx: &mut App) {
             }
         });
     });
+    // A page cannot close its tab, and ⌘W / Ctrl+W belong to the browser.
+    #[cfg(not(target_family = "wasm"))]
     cx.bind_keys([
         KeyBinding::new(platform_shortcut("cmd-q", "ctrl-q"), Quit, None),
         KeyBinding::new(platform_shortcut("cmd-w", "ctrl-w"), Quit, None),
@@ -361,8 +395,9 @@ fn set_menus(cx: &mut App) {
 }
 
 /// Product shortcuts follow Command on macOS and Control on Windows/Linux.
+/// In the browser that is the visitor's OS, as GPUI reports it.
 pub(crate) fn platform_shortcut(mac: &'static str, other: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") {
+    if platform::mac_shortcuts() {
         mac
     } else {
         other
@@ -370,7 +405,7 @@ pub(crate) fn platform_shortcut(mac: &'static str, other: &'static str) -> &'sta
 }
 
 pub(crate) fn command_modifier(modifiers: gpui::Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
+    if platform::mac_shortcuts() {
         modifiers.platform
     } else {
         modifiers.control

@@ -3667,10 +3667,12 @@ dependencies = [
  "core-foundation 0.10.0",
  "core-graphics",
  "core-video",
+ "futures",
  "glam",
  "gpui",
  "gpui_platform",
  "image",
+ "js-sys",
  "meshmallow-cad",
  "meshmallow-core",
  "meshmallow-render",
@@ -3681,6 +3683,10 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "smallvec",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "x11rb",
 ]
 
@@ -3779,17 +3785,21 @@ dependencies = [
 name = "meshmallow-web"
 version = "0.2.3"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
  "futures",
- "glam",
  "gpui",
  "gpui_platform",
  "js-sys",
- "meshmallow-cad",
+ "meshmallow",
  "meshmallow-core",
+ "schemars",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

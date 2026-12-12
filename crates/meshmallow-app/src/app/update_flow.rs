@@ -140,7 +140,7 @@ impl Studio {
         original: (u64, u64),
         cx: &mut Context<Self>,
     ) {
-        if meshmallow_update::may_restart(
+        if crate::updater::may_restart(
             saved,
             self.dirty,
             self.update_busy(),
