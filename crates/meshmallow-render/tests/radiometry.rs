@@ -155,6 +155,99 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+fn preview_layers_keep_a_white_furnace_bounded() {
+    use meshmallow_core::Material;
+    use meshmallow_render::Backend;
+    // Material Preview approximates coat, fuzz, anisotropy and thin film. In
+    // a uniform white world a white material under any of them must neither
+    // glow nor go dark: the layering scales the base by what the top keeps.
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let mut scene = Scene::default();
+    scene.objects.clear();
+    let id = scene.add(Primitive::Plane);
+    scene.object_mut(id).unwrap().transform.scale = Vec3::splat(100.0);
+    scene.camera.target = Vec3::ZERO;
+    scene.camera.distance = 2.0;
+    scene.camera.pitch = 1.0;
+    scene.world.color = Vec3::ONE;
+    scene.world.strength = 1.0;
+    let settings = RenderSettings {
+        width: 16,
+        height: 16,
+        mode: RenderMode::MaterialPreview,
+        show_grid: false,
+        preview: meshmallow_render::PreviewSettings {
+            use_scene_world: true,
+            ambient_occlusion: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let white = Material {
+        base_color: Vec3::ONE,
+        specular_roughness: 0.4,
+        coat_color: Vec3::ONE,
+        coat_darkening: 0.0,
+        fuzz_color: Vec3::ONE,
+        ..Material::default()
+    };
+    let cases = [
+        ("base", white.clone()),
+        (
+            "coat",
+            Material {
+                coat_weight: 1.0,
+                coat_roughness: 0.1,
+                ..white.clone()
+            },
+        ),
+        (
+            "fuzz",
+            Material {
+                fuzz_weight: 1.0,
+                ..white.clone()
+            },
+        ),
+        (
+            "anisotropic metal",
+            Material {
+                base_metalness: 1.0,
+                specular_roughness_anisotropy: 0.8,
+                ..white.clone()
+            },
+        ),
+        (
+            "thin film",
+            Material {
+                thin_film_weight: 1.0,
+                ..white.clone()
+            },
+        ),
+    ];
+    let mut revision = 0;
+    for (name, material) in cases {
+        revision += 1;
+        *scene.object_material_mut(id).unwrap() = material;
+        renderer.render(&scene, &settings, revision).unwrap();
+        let mean = mean_linear(&renderer);
+        println!("preview furnace {name:20} {mean:.4}");
+        assert!(
+            (mean - Vec3::ONE).abs().max_element() < 0.02,
+            "{name}: {mean:?}"
+        );
+    }
+    // Coat tint absorbs and a darker coat darkens the base below it.
+    *scene.object_material_mut(id).unwrap() = Material {
+        coat_weight: 1.0,
+        coat_color: Vec3::new(1.0, 0.5, 0.2),
+        ..white
+    };
+    renderer.render(&scene, &settings, revision + 1).unwrap();
+    let tinted = mean_linear(&renderer);
+    assert!(tinted.x > tinted.y && tinted.y > tinted.z, "{tinted:?}");
+}
+
 /// Irradiance at a point below one corner of an a x b Lambertian rectangle
 /// at height h, divided by its radiance (pi times the form factor).
 fn rectangle_corner(a: f32, b: f32, h: f32) -> f32 {

@@ -250,6 +250,26 @@ fn main() -> Result<()> {
             total_ms / f64::from(samples),
             path.display()
         );
+        // The same scene in Material Preview, the realtime approximation.
+        let preview = RenderSettings {
+            mode: RenderMode::MaterialPreview,
+            show_grid: false,
+            width,
+            height,
+            ..Default::default()
+        };
+        renderer.render(&scene, &preview, revision)?;
+        let mut frame_ms = 0.0;
+        for _ in 0..8 {
+            frame_ms += renderer.render(&scene, &preview, revision)?.elapsed_ms;
+        }
+        let path = directory.join(format!("{name}-preview.png"));
+        renderer.export_png(&path)?;
+        println!(
+            "{name:10} Material Preview {width}x{height}  {:.1} ms/frame  {}",
+            frame_ms / 8.0,
+            path.display()
+        );
     }
     Ok(())
 }
