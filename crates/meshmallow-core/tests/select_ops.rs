@@ -797,3 +797,33 @@ fn selection_options_round_trip_through_serde() {
     );
     assert_eq!(SimilarKind::VertexNormal.mode(), SelectMode::Vertex);
 }
+
+#[test]
+fn edge_loop_runs_pole_to_pole_on_a_sphere() {
+    let sphere = Mesh::primitive(Primitive::Sphere);
+    // A meridian from the north pole (valence 32) to the south pole.
+    let meridian = sphere.select_edge_loop([0, 1]).unwrap();
+    assert_eq!(meridian.edges.len(), 16);
+    assert!(meridian.vertices.contains(&0));
+    assert!(
+        meridian
+            .vertices
+            .contains(&(sphere.positions.len() as u32 - 1))
+    );
+    // A latitude ring closes.
+    let ring = sphere.select_edge_loop([1, 2]).unwrap();
+    assert_eq!(ring.edges.len(), 32);
+    // Delimited select linked in vertex mode walks faces.
+    let mut mesh = grid(4, 4);
+    mesh.set_seams([[2, 7], [7, 12], [12, 17], [17, 22]], true)
+        .unwrap();
+    let half = mesh
+        .select_linked(
+            &MeshSelection::from_vertices([0]),
+            SelectMode::Vertex,
+            &SelectLinkedOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(half.faces.len(), 8);
+    assert_eq!(half.vertices.len(), 15);
+}

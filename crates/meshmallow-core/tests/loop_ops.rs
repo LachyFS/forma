@@ -845,3 +845,52 @@ fn loop_options_round_trip_through_serde() {
         BridgeOptions::default()
     );
 }
+
+#[test]
+fn loop_cut_stops_at_a_non_manifold_edge() {
+    // Three quads share edge 0-1; the ring from 2-3 ends there.
+    let mut fin = Mesh::new(
+        vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 1.0),
+        ],
+        vec![vec![0, 2, 3, 1], vec![0, 1, 5, 4], vec![0, 6, 7, 1]],
+    );
+    let loops = fin.loop_cut([2, 3], &LoopCutOptions::default()).unwrap();
+    assert_eq!(loops.edges.len(), 1);
+    assert_eq!(fin.positions.len(), 10);
+    assert_eq!(fin.faces.len(), 4);
+    // Both other faces on the shared edge gain its new vertex.
+    assert_eq!(fin.faces[1].len(), 5);
+    assert_eq!(fin.faces[2].len(), 5);
+    fin.validate().unwrap();
+    let uses = edge_uses(&fin);
+    assert!(uses.values().all(|u| u.len() <= 3));
+}
+
+#[test]
+fn bridge_merge_welds_face_region_outlines() {
+    let mut mesh = two_cubes();
+    let options = BridgeOptions {
+        merge: true,
+        ..BridgeOptions::default()
+    };
+    let merged = mesh
+        .bridge_edge_loops(&MeshSelection::from_faces([5, 10]), &options)
+        .unwrap();
+    assert_eq!(mesh.positions.len(), 12);
+    assert_eq!(mesh.faces.len(), 10);
+    assert_closed(&mesh);
+    assert!((volume(&mesh) - 24.0).abs() < 1e-4);
+    assert_eq!(merged.vertices.len(), 4);
+    for &v in &merged.vertices {
+        assert!((mesh.positions[v as usize].x - 2.0).abs() < 1e-6);
+    }
+    assert_uvs_finite(&mesh);
+}

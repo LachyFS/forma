@@ -610,3 +610,39 @@ fn fill_options_round_trip_through_serde() {
         FillHolesOptions::default()
     );
 }
+
+#[test]
+fn make_face_from_an_edge_and_a_vertex() {
+    let mut mesh = grid(1, 1);
+    mesh.positions.push(Vec3::new(0.5, 0.0, 1.0));
+    add_linear_attributes(&mut mesh);
+    let mut selection = MeshSelection::from_edges([[0, 1]]);
+    selection.vertices.insert(4);
+    let face = mesh.make_face(&selection).unwrap();
+    let f = *face.faces.first().unwrap();
+    assert_eq!(mesh.faces[f].len(), 3);
+    assert!(mesh.face_normal(f).y > 0.999);
+    assert_consistent(&mesh);
+    assert_linear_weights(&mesh);
+}
+
+#[test]
+fn fill_holes_closes_a_sphere_open_at_both_poles() {
+    let mut sphere = Mesh::primitive(Primitive::Sphere);
+    let south = sphere.positions.len() as u32 - 1;
+    sphere
+        .delete_elements(
+            &[MeshElement::Vertex(0), MeshElement::Vertex(south)]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+    let rims = boundary(&sphere);
+    assert_eq!(rims.edges.len(), 64);
+    let filled = sphere
+        .fill_holes(&rims, &FillHolesOptions::default())
+        .unwrap();
+    assert_eq!(filled.faces.len(), 2);
+    assert_closed(&sphere);
+    assert!(volume(&sphere) > 3.5);
+}
