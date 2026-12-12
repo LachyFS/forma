@@ -166,11 +166,6 @@ pub struct Report {
 }
 
 pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> {
-    let started = Instant::now();
-    ensure!(
-        (1..=8192).contains(&options.width) && (1..=8192).contains(&options.height),
-        "Width and height must be 1 to 8192 pixels"
-    );
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         ensure!(
             parent.is_dir(),
@@ -178,6 +173,77 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
             parent.display()
         );
     }
+    let Sampled {
+        mut renderer,
+        frame,
+        mut notes,
+        world,
+        setup,
+        seconds,
+        gpu_ms,
+    } = sample(scene, options)?;
+    let mode = options.mode.render_mode();
+    let writing = Instant::now();
+    if options.denoise {
+        ensure!(
+            mode == RenderMode::Rendered,
+            "Denoising applies to --mode rendered"
+        );
+        let mut denoiser = Denoiser::new().context(
+            "Open Image Denoise is unavailable · run scripts/setup-denoiser.py or render without --denoise",
+        )?;
+        renderer.export_denoised_png(output, &mut denoiser)?;
+    } else {
+        renderer.export_png(output)?;
+    }
+    if frame.width() != options.width || frame.height() != options.height {
+        notes.push(format!(
+            "The renderer rounded the image to {}x{}",
+            frame.width(),
+            frame.height()
+        ));
+    }
+    Ok(Report {
+        output: output.to_path_buf(),
+        width: frame.width(),
+        height: frame.height(),
+        mode: mode.label(),
+        samples: frame.samples,
+        seconds: round(seconds),
+        setup_seconds: round(setup + writing.elapsed().as_secs_f64()),
+        gpu_ms_per_sample: round(gpu_ms / f64::from(frame.samples.max(1))),
+        backend: renderer.backend().to_string(),
+        device: renderer.device_name(),
+        camera: options.camera.clone(),
+        world: world.label(),
+        indirect_clamp: options.indirect_clamp,
+        time_limit: options.time_limit,
+        denoised: options.denoise,
+        notes,
+    })
+}
+
+/// A finished sampling run, before the image is written.
+struct Sampled {
+    renderer: Renderer,
+    frame: meshmallow_render::Frame,
+    notes: Vec<String>,
+    world: World,
+    /// Renderer start-up and scene preparation.
+    setup: f64,
+    /// Wall time of the sampling loop.
+    seconds: f64,
+    gpu_ms: f64,
+}
+
+/// Validate the options, prepare the scene and sample it to the sample
+/// count or time limit.
+fn sample(scene: Scene, options: &Options) -> Result<Sampled> {
+    let started = Instant::now();
+    ensure!(
+        (1..=8192).contains(&options.width) && (1..=8192).contains(&options.height),
+        "Width and height must be 1 to 8192 pixels"
+    );
     let time_limit = match options.time_limit {
         Some(seconds) => {
             ensure!(
@@ -241,9 +307,7 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
     let frame = loop {
         let frame = renderer.render(&scene, &settings, 1)?;
         gpu_ms += frame.elapsed_ms;
-        if frame.samples >= target
-            || time_limit.is_some_and(|limit| sampling.elapsed() >= limit)
-        {
+        if frame.samples >= target || time_limit.is_some_and(|limit| sampling.elapsed() >= limit) {
             break frame;
         }
     };
@@ -251,43 +315,14 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
     if let Some(error) = &frame.shader_error {
         notes.push(format!("Custom shader fell back to PBR: {error}"));
     }
-    let writing = Instant::now();
-    if options.denoise {
-        ensure!(
-            mode == RenderMode::Rendered,
-            "Denoising applies to --mode rendered"
-        );
-        let mut denoiser = Denoiser::new().context(
-            "Open Image Denoise is unavailable · run scripts/setup-denoiser.py or render without --denoise",
-        )?;
-        renderer.export_denoised_png(output, &mut denoiser)?;
-    } else {
-        renderer.export_png(output)?;
-    }
-    if frame.width() != options.width || frame.height() != options.height {
-        notes.push(format!(
-            "The renderer rounded the image to {}x{}",
-            frame.width(),
-            frame.height()
-        ));
-    }
-    Ok(Report {
-        output: output.to_path_buf(),
-        width: frame.width(),
-        height: frame.height(),
-        mode: mode.label(),
-        samples: frame.samples,
-        seconds: round(seconds),
-        setup_seconds: round(setup + writing.elapsed().as_secs_f64()),
-        gpu_ms_per_sample: round(gpu_ms / f64::from(frame.samples.max(1))),
-        backend: renderer.backend().to_string(),
-        device: renderer.device_name(),
-        camera: options.camera.clone(),
-        world: world.label(),
-        indirect_clamp: options.indirect_clamp,
-        time_limit: options.time_limit,
-        denoised: options.denoise,
+    Ok(Sampled {
+        renderer,
+        frame,
         notes,
+        world,
+        setup,
+        seconds,
+        gpu_ms,
     })
 }
 
@@ -404,6 +439,101 @@ mod tests {
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(prepared.objects.len(), before, "no proxy geometry");
         assert!(prepared.meshes.is_empty());
+    }
+
+    /// One 100 W, 1 m square area light 2 m above a grey Lambertian floor:
+    /// the floor under it must have exactly the radiance the light alone
+    /// gives, rho * L * F with L = P / (pi A) and F the point-to-square form
+    /// factor. An emissive stand-in would add its own light on top.
+    #[test]
+    fn one_area_light_renders_its_native_energy() {
+        if let Err(error) = Renderer::with_backend(Backend::Auto) {
+            eprintln!("skipped: no GPU renderer ({error})");
+            return;
+        }
+        let mut scene = Scene::empty();
+        scene.world.strength = 0.0;
+        let floor = apply(
+            &mut scene,
+            &Op::Add(AddOp {
+                kind: AddKind::Cube,
+                at: Some([0.0, -0.05, 0.0]),
+                size: Some(ops::Extent::Axes([6.0, 0.1, 6.0])),
+                ..AddOp::default()
+            }),
+        )
+        .unwrap()
+        .id
+        .unwrap();
+        apply(
+            &mut scene,
+            &Op::Material(ops::MaterialOp {
+                target: format!("#{floor}"),
+                values: serde_json::json!({
+                    "base_color": [0.5, 0.5, 0.5], "specular_weight": 0.0,
+                    "base_diffuse_roughness": 0.0
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                ..ops::MaterialOp::default()
+            }),
+        )
+        .unwrap();
+        apply(
+            &mut scene,
+            &Op::Add(AddOp {
+                kind: AddKind::Light,
+                light: Some(LightType::Area),
+                at: Some([0.0, 2.0, 0.0]),
+                look_at: Some([0.0, 0.0, 0.0]),
+                values: serde_json::json!({"light.energy": 100.0, "light.width": 1.0,
+                                           "light.height": 1.0})
+                .as_object()
+                .unwrap()
+                .clone(),
+                ..AddOp::default()
+            }),
+        )
+        .unwrap();
+        apply(
+            &mut scene,
+            &Op::View(ops::ViewOp {
+                from: Some([0.0, 3.0, 3.0]),
+                to: Some([0.0, 0.0, 0.0]),
+                ..ops::ViewOp::default()
+            }),
+        )
+        .unwrap();
+        let options = Options {
+            width: 32,
+            height: 18,
+            samples: Some(256),
+            indirect_clamp: 0.0,
+            ..Options::default()
+        };
+        let sampled = sample(scene, &options).unwrap();
+        let pixels = sampled.renderer.read_linear_pixels().unwrap();
+        let width = sampled.frame.width() as usize;
+        let height = sampled.frame.height() as usize;
+        let mut sum = 0.0;
+        for row in height / 2 - 1..=height / 2 {
+            for column in width / 2 - 1..=width / 2 {
+                sum += f64::from(pixels[row * width + column][1]);
+            }
+        }
+        let measured = sum / 4.0;
+        let corner = |a: f64, b: f64| {
+            let (sa, sb) = ((1.0 + a * a).sqrt(), (1.0 + b * b).sqrt());
+            ((a / sa) * (b / sa).atan() + (b / sb) * (a / sb).atan()) / std::f64::consts::TAU
+        };
+        let form_factor = 4.0 * corner(0.25, 0.25);
+        let radiance = 100.0 / std::f64::consts::PI;
+        let expected = 0.5 * radiance * form_factor;
+        assert!(
+            (measured / expected - 1.0).abs() < 0.05,
+            "floor radiance {measured}, the light alone gives {expected}"
+        );
     }
 
     #[test]

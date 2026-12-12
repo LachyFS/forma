@@ -685,7 +685,11 @@ pub fn principled(material: &Material) -> Principled {
         set(&mut out, "Roughness", json!(r));
         set(&mut out, "Anisotropic", json!(a));
         let turns = f(m.geometry_tangent_rotation) / std::f64::consts::TAU;
-        set(&mut out, "Anisotropic Rotation", json!(turns.rem_euclid(1.0)));
+        set(
+            &mut out,
+            "Anisotropic Rotation",
+            json!(turns.rem_euclid(1.0)),
+        );
         out.tangent = true;
         if clamped {
             out.notes.push(format!(
@@ -703,7 +707,11 @@ pub fn principled(material: &Material) -> Principled {
     let eta = weighted_ior(f(m.specular_ior), f(m.specular_weight));
     let opaque_eta = if coat > 0.0 {
         let coat_eta = f(m.coat_ior).max(1.01);
-        let relative = if eta >= coat_eta { eta / coat_eta } else { coat_eta / eta };
+        let relative = if eta >= coat_eta {
+            eta / coat_eta
+        } else {
+            coat_eta / eta
+        };
         eta + (relative - eta) * coat.min(1.0)
     } else {
         eta
@@ -983,7 +991,10 @@ mod tests {
         for preset in MaterialPreset::ALL {
             let mapped = principled(&preset.material());
             let base = mapped.inputs["Base Color"].as_array().unwrap();
-            assert!(base.iter().all(|c| (0.0..=1.0).contains(&c.as_f64().unwrap())));
+            assert!(
+                base.iter()
+                    .all(|c| (0.0..=1.0).contains(&c.as_f64().unwrap()))
+            );
             match preset {
                 MaterialPreset::CarPaint | MaterialPreset::Ceramic => {
                     assert_eq!(mapped.inputs["Coat Weight"], json!(1.0))

@@ -1252,6 +1252,9 @@ fn resolve_alias(json: &Value, section: Section, path: Vec<String>) -> Vec<Strin
     path
 }
 
+/// A dotted path and the value to write there.
+type PathValue = (Vec<String>, Value);
+
 /// The classic `material.emission` (an RGB radiance, or one component of it
 /// as `emission.x`) written as OpenPBR `emission_luminance` (the largest
 /// component) and `emission_color` (normalized), whose product is exact.
@@ -1262,7 +1265,7 @@ fn split_emission(
     section: Section,
     path: &[String],
     value: &Value,
-) -> Result<Option<[(Vec<String>, Value); 2]>> {
+) -> Result<Option<[PathValue; 2]>> {
     if section != Section::Material
         || path.first().map(String::as_str) != Some("emission")
         || json.get("emission").is_some()
@@ -1757,10 +1760,7 @@ fn core_info(preset: crate::MaterialPreset) -> (&'static str, &'static str) {
             "soap-bubble",
             "Thin-walled water film with thin-film iridescence",
         ),
-        P::OilSlick => (
-            "oil-slick",
-            "Dark glossy base with an iridescent thin film",
-        ),
+        P::OilSlick => ("oil-slick", "Dark glossy base with an iridescent thin film"),
         P::Rubber => ("rubber", "Black rubber: rough Oren-Nayar diffuse"),
         P::Ceramic => (
             "ceramic",
@@ -2897,7 +2897,11 @@ mod tests {
         )
         .unwrap();
         let material = scene.object_material(id).unwrap();
-        assert!(material.emission().abs_diff_eq(Vec3::new(12.0, 6.0, 24.0), 1e-4));
+        assert!(
+            material
+                .emission()
+                .abs_diff_eq(Vec3::new(12.0, 6.0, 24.0), 1e-4)
+        );
         assert!(
             apply(
                 &mut scene,
@@ -3121,7 +3125,10 @@ mod tests {
         assert_eq!(find("base_color").unwrap()["type"], "vec3");
         assert_eq!(find("specular_roughness").unwrap()["type"], "number");
         assert_eq!(find("geometry_thin_walled").unwrap()["type"], "boolean");
-        assert!(find("roughness").is_none(), "classic names are input aliases only");
+        assert!(
+            find("roughness").is_none(),
+            "classic names are input aliases only"
+        );
         let shader = find("shader").unwrap();
         assert_eq!(shader["type"], "enum");
         assert_eq!(shader["values"], json!(["pbr", "glass", "custom"]));

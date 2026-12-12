@@ -68,13 +68,21 @@ pub fn parse_world(value: &str) -> Result<World, String> {
     let trimmed = value.trim();
     match trimmed.to_ascii_lowercase().as_str() {
         "constant" | "scene" => return Ok(World::Constant),
-        "studio" => return Ok(World::Builtin { name: Builtin::Studio }),
+        "studio" => {
+            return Ok(World::Builtin {
+                name: Builtin::Studio,
+            });
+        }
         "courtyard" => {
             return Ok(World::Builtin {
                 name: Builtin::Courtyard,
             });
         }
-        "sunset" => return Ok(World::Builtin { name: Builtin::Sunset }),
+        "sunset" => {
+            return Ok(World::Builtin {
+                name: Builtin::Sunset,
+            });
+        }
         _ => {}
     }
     let path = trimmed
