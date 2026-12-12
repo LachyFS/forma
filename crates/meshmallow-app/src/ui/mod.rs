@@ -566,7 +566,7 @@ mod panel_tests {
         panels.open[PanelSection::Textures as usize] = false;
         panels.reveal_field(Field::TextureScale(1));
         assert!(panels.is_open(PanelSection::Textures));
-        assert_eq!(panels.tab, InspectorTab::Object);
+        assert_eq!(panels.tab, InspectorTab::Material);
         panels.reveal_field(Field::Samples);
         assert_eq!(panels.tab, InspectorTab::Render);
         panels.reveal_field(Field::Translation(0));

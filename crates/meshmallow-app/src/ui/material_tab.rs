@@ -187,9 +187,7 @@ impl MaterialProp {
             P::TransmissionWeight | P::TransmissionDepth | P::Dispersion | P::AbbeNumber => {
                 Lobe::Transmission
             }
-            P::SubsurfaceWeight | P::SubsurfaceRadius | P::SubsurfaceAnisotropy => {
-                Lobe::Subsurface
-            }
+            P::SubsurfaceWeight | P::SubsurfaceRadius | P::SubsurfaceAnisotropy => Lobe::Subsurface,
             P::ThinFilmWeight | P::ThinFilmThickness | P::ThinFilmIor => Lobe::ThinFilm,
             P::EmissionLuminance => Lobe::Emission,
             P::Opacity | P::TangentRotation => Lobe::Geometry,
@@ -497,7 +495,9 @@ impl MaterialCommand {
     pub(crate) fn keywords(self) -> &'static str {
         match self {
             MaterialCommand::ApplyPreset(_) => "material preset surface openpbr",
-            MaterialCommand::ToggleLobe(_) => "coat fuzz sheen transmission subsurface film emission",
+            MaterialCommand::ToggleLobe(_) => {
+                "coat fuzz sheen transmission subsurface film emission"
+            }
             MaterialCommand::ToggleThinWalled => "thin walled sheet geometry",
         }
     }
@@ -622,7 +622,13 @@ fn preview(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().size(px(104.)).rounded_full().bg(rgb(base)).opacity(0.85))
+                .child(
+                    div()
+                        .size(px(104.))
+                        .rounded_full()
+                        .bg(rgb(base))
+                        .opacity(0.85),
+                )
                 .into_any_element(),
         });
     let applied = MaterialPreset::ALL.into_iter().find(|preset| {
@@ -662,7 +668,10 @@ fn preview(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div
                         .child(div().size(px(18.)).rounded_full().bg(rgb(swatch)))
                         .into_any_element(),
                 })
-                .tooltip(command_tip(t, command(MaterialCommand::ApplyPreset(preset)))),
+                .tooltip(command_tip(
+                    t,
+                    command(MaterialCommand::ApplyPreset(preset)),
+                )),
             command(MaterialCommand::ApplyPreset(preset)),
             cx,
         )
@@ -685,13 +694,10 @@ fn preview(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div
         .border_color(rgb(t.hairline))
         .child(stage)
         .child(
-            row()
-                .child(caption(t, "Presets"))
-                .child(spacer())
-                .child(
-                    caption(t, applied.map_or("Custom", MaterialPreset::label))
-                        .text_color(rgb(t.text_faint)),
-                ),
+            row().child(caption(t, "Presets")).child(spacer()).child(
+                caption(t, applied.map_or("Custom", MaterialPreset::label))
+                    .text_color(rgb(t.text_faint)),
+            ),
         )
         .child(col().gap(px(SP_1)).children(rows))
 }
@@ -1001,7 +1007,11 @@ mod tests {
         assert!(lobe_open(false, Some(true)));
         let plain = Material::default();
         let bubble = MaterialPreset::SoapBubble.material();
-        assert!(LOBES.iter().all(|lobe| !lobe.active(&plain) || *lobe == Lobe::Geometry));
+        assert!(
+            LOBES
+                .iter()
+                .all(|lobe| !lobe.active(&plain) || *lobe == Lobe::Geometry)
+        );
         assert!(Lobe::ThinFilm.active(&bubble));
         assert_eq!(Lobe::Coat.summary(&plain), "Off");
         let car = MaterialPreset::CarPaint.material();

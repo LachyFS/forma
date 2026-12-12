@@ -451,7 +451,10 @@ impl Studio {
         self.edit_scene(
             |scene| {
                 target.write(scene, selected, to_linear(srgb))?;
-                Ok(format!("Colour {}", ColorProp::Hex(target).format(packed as f32)))
+                Ok(format!(
+                    "Colour {}",
+                    ColorProp::Hex(target).format(packed as f32)
+                ))
             },
             cx,
         );
@@ -596,13 +599,7 @@ const SQUARE_H: f32 = 128.;
 const HUE_H: f32 = 12.;
 const HANDLE: f32 = 14.;
 
-fn picker(
-    t: Colors,
-    s: &Studio,
-    target: ColorTarget,
-    srgb: Vec3,
-    cx: &mut Context<Studio>,
-) -> Div {
+fn picker(t: Colors, s: &Studio, target: ColorTarget, srgb: Vec3, cx: &mut Context<Studio>) -> Div {
     let ui = &s.panels.props.color;
     let hsv = ui.hsv_of(srgb);
     let pure = pack(hsv_to_rgb(Vec3::new(hsv.x, 1., 1.)));
@@ -710,13 +707,7 @@ fn picker(
         .pb(px(SP_2))
         .child(square)
         .child(div().px(px(HANDLE * 0.5 - 2.)).child(hue))
-        .child(
-            row()
-                .gap(px(SP_2))
-                .child(hex)
-                .child(spacer())
-                .child(recent),
-        )
+        .child(row().gap(px(SP_2)).child(hex).child(spacer()).child(recent))
 }
 
 #[cfg(test)]
@@ -726,7 +717,9 @@ mod tests {
 
     #[test]
     fn hsv_round_trips_through_rgb() {
-        for packed in [0xff0000, 0x00ff00, 0x0000ff, 0xe8a33d, 0x3d8be8, 0x7f7f7f, 0x000000, 0xffffff] {
+        for packed in [
+            0xff0000, 0x00ff00, 0x0000ff, 0xe8a33d, 0x3d8be8, 0x7f7f7f, 0x000000, 0xffffff,
+        ] {
             let rgb = unpack(packed);
             assert_eq!(pack(hsv_to_rgb(rgb_to_hsv(rgb))), packed, "{packed:06x}");
         }
@@ -741,7 +734,10 @@ mod tests {
         assert_eq!(parse_hex("#fa0").map(pack), Some(0xffaa00));
         assert_eq!(parse_hex("#12345"), None);
         assert_eq!(parse_hex("zzzzzz"), None);
-        assert_eq!(super::ColorProp::Hex(super::ColorTarget::World).format(0xe8a33d as f32), "#E8A33D");
+        assert_eq!(
+            super::ColorProp::Hex(super::ColorTarget::World).format(0xe8a33d as f32),
+            "#E8A33D"
+        );
     }
 
     #[test]

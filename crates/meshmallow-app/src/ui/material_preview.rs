@@ -273,14 +273,9 @@ fn preview_scene() -> (Scene, u64) {
     (scene, object)
 }
 
-fn render(
-    renderer: &mut Renderer,
-    scene: &Scene,
-    size: PreviewSize,
-    revision: u64,
-) -> anyhow::Result<Arc<RenderImage>> {
+fn settings(size: PreviewSize) -> RenderSettings {
     let (width, height) = size.pixels();
-    let settings = RenderSettings {
+    RenderSettings {
         mode: RenderMode::MaterialPreview,
         width,
         height,
@@ -295,8 +290,16 @@ fn render(
         },
         view_transform: ViewTransform::Agx,
         ..RenderSettings::default()
-    };
-    let frame = renderer.render(scene, &settings, revision)?;
+    }
+}
+
+fn render(
+    renderer: &mut Renderer,
+    scene: &Scene,
+    size: PreviewSize,
+    revision: u64,
+) -> anyhow::Result<Arc<RenderImage>> {
+    let frame = renderer.render(scene, &settings(size), revision)?;
     let rgba = frame
         .rgba()
         .ok_or_else(|| anyhow::anyhow!("the preview renderer returned no pixels"))?;

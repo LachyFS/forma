@@ -2,6 +2,8 @@
 use crate::app::{Command, EditMode, Field, Studio};
 use crate::cad::CadCommand;
 use crate::platform_shortcut;
+use crate::props::Prop;
+use crate::ui::material_tab::MaterialProp;
 use anyhow::{Result, ensure};
 use glam::Vec2;
 use gpui::{
@@ -10,8 +12,6 @@ use gpui::{
 };
 use meshmallow_core::{Primitive, Scene};
 use meshmallow_render::{PreviewSettings, RenderMode, StudioLight};
-use crate::props::Prop;
-use crate::ui::material_tab::MaterialProp;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
