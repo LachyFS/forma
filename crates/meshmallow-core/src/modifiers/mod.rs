@@ -19,6 +19,7 @@
 //! sharp flags) by building their output with [`crate::MeshBuilder`].
 mod array;
 mod bevel;
+mod boolean;
 mod cache;
 mod decimate;
 mod displace;
@@ -35,6 +36,7 @@ mod wireframe;
 
 pub use array::{ArrayModifier, MAX_ARRAY_COUNT};
 pub use bevel::{BevelLimitMethod, BevelModifier};
+pub use boolean::BooleanModifier;
 pub use cache::ModifierCache;
 pub use decimate::{DecimateMode, DecimateModifier, MAX_REMESH_VOXELS, RemeshModifier};
 pub use displace::{DisplaceDirection, DisplaceModifier, TextureCoordinates};
@@ -118,6 +120,7 @@ pub enum ModifierKind {
     Bevel(BevelModifier),
     Decimate(DecimateModifier),
     Remesh(RemeshModifier),
+    Boolean(BooleanModifier),
     /// A modifier type written by a newer Meshmallow. It is kept in the
     /// stack as a pass-through and reported; its settings are not preserved
     /// when the scene is saved again.
@@ -286,6 +289,7 @@ impl ModifierKind {
             Self::Bevel(_) => "Bevel",
             Self::Decimate(_) => "Decimate",
             Self::Remesh(_) => "Remesh",
+            Self::Boolean(_) => "Boolean",
             Self::Unsupported => "Unsupported",
         }
     }
@@ -307,6 +311,7 @@ impl ModifierKind {
             Self::Bevel(modifier) => modifier.validate(),
             Self::Decimate(modifier) => modifier.validate(),
             Self::Remesh(modifier) => modifier.validate(),
+            Self::Boolean(modifier) => modifier.validate(),
             Self::Unsupported => Ok(()),
         }
     }
@@ -318,12 +323,16 @@ impl ModifierKind {
                 modifier.offset_object.into_iter().collect()
             }
             Self::Screw(modifier) => modifier.axis_object.into_iter().collect(),
+            Self::Boolean(modifier) => modifier.object.into_iter().collect(),
             _ => Vec::new(),
         }
     }
 
     fn referenced_meshes(&self) -> Vec<u64> {
-        Vec::new()
+        match self {
+            Self::Boolean(modifier) => modifier.object.into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Clear references to a removed object.
@@ -337,6 +346,9 @@ impl ModifierKind {
             }
             Self::Screw(modifier) if modifier.axis_object == Some(object) => {
                 modifier.axis_object = None;
+            }
+            Self::Boolean(modifier) if modifier.object == Some(object) => {
+                modifier.object = None;
             }
             _ => {}
         }
@@ -358,6 +370,7 @@ impl ModifierKind {
             Self::Bevel(modifier) => modifier.apply(mesh),
             Self::Decimate(modifier) => modifier.apply(mesh),
             Self::Remesh(modifier) => modifier.apply(mesh),
+            Self::Boolean(modifier) => modifier.apply(mesh, context),
             Self::Unsupported => {
                 bail!("This modifier type needs a newer version of Meshmallow")
             }

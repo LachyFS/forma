@@ -305,6 +305,11 @@ fn modifiers_round_trip_through_json_with_defaults_and_unknown_types() {
             ..DecimateModifier::default()
         })),
         modifier(ModifierKind::Remesh(RemeshModifier::default())),
+        modifier(ModifierKind::Boolean(BooleanModifier {
+            operation: BooleanOperation::Union,
+            object: Some(4),
+            hole_tolerant: true,
+        })),
     ];
     let json = serde_json::to_string(&stack).unwrap();
     let back: Vec<Modifier> = serde_json::from_str(&json).unwrap();
@@ -1968,13 +1973,13 @@ fn decimate_modifier_collapses_to_a_ratio_or_dissolves_flat_regions() {
         subdivision_type: SubdivisionType::Simple,
         ..Default::default()
     }));
-    boxy = evaluate_modifiers(&boxy, &[subdivide.clone()]).unwrap();
+    boxy = evaluate_modifiers(&boxy, std::slice::from_ref(&subdivide)).unwrap();
     assert_eq!(boxy.faces.len(), 96);
     let planar = modifier(ModifierKind::Decimate(DecimateModifier {
         mode: DecimateMode::Planar,
         ..Default::default()
     }));
-    let out = evaluate_modifiers(&boxy, &[planar.clone()]).unwrap();
+    let out = evaluate_modifiers(&boxy, std::slice::from_ref(&planar)).unwrap();
     assert_closed(&out);
     assert_eq!((out.positions.len(), out.faces.len()), (8, 6));
     // The same as one stack.
@@ -2011,4 +2016,87 @@ fn remesh_modifier_rebuilds_a_closed_quad_surface_within_its_budget() {
         ..Default::default()
     };
     assert!(invalid.validate().is_err());
+}
+
+// ---------------------------------------------------------------- boolean
+
+#[test]
+fn boolean_modifier_combines_with_another_objects_evaluated_mesh() {
+    let (mut scene, object) = scene_with(cube());
+    let cutter_mesh = scene.create_mesh_data("Cutter", cube()).unwrap();
+    let materials = scene.object(object).unwrap().data.material_ids().to_vec();
+    let cutter = scene
+        .instantiate_mesh("Cutter", cutter_mesh, materials)
+        .unwrap();
+    scene.object_mut(cutter).unwrap().transform.translation = Vec3::new(1.0, 0.0, 0.0);
+    let boolean = |operation| {
+        modifier(ModifierKind::Boolean(BooleanModifier {
+            operation,
+            object: Some(cutter),
+            ..Default::default()
+        }))
+    };
+    let index = scene
+        .add_modifier(object, boolean(BooleanOperation::Difference))
+        .unwrap();
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert_closed(mesh);
+    assert!((volume(mesh) - 4.0).abs() < 1.0e-4, "{}", volume(mesh));
+    assert_eq!(bounds(mesh), (Vec3::splat(-1.0), Vec3::new(0.0, 1.0, 1.0)));
+    assert!(scene.modifier_issues(object, EvalMode::Viewport).is_empty());
+
+    for (operation, expected) in [
+        (BooleanOperation::Union, 12.0),
+        (BooleanOperation::Intersect, 4.0),
+    ] {
+        scene
+            .set_modifier(object, index, boolean(operation))
+            .unwrap();
+        let mesh = scene.mesh_instance(object).unwrap().mesh;
+        assert_closed(mesh);
+        assert!((volume(mesh) - expected).abs() < 1.0e-4, "{operation:?}");
+    }
+
+    // The operand's own modifiers apply, and moving it re-evaluates.
+    scene
+        .set_modifier(object, index, boolean(BooleanOperation::Difference))
+        .unwrap();
+    // A bar along Y once the array runs: it crosses the whole cube.
+    scene
+        .add_modifier(
+            cutter,
+            modifier(ModifierKind::Array(ArrayModifier {
+                relative_offset: Vec3::Y,
+                merge: true,
+                ..ArrayModifier::default()
+            })),
+        )
+        .unwrap();
+    scene.object_mut(cutter).unwrap().transform.translation = Vec3::new(1.5, -2.0, 0.0);
+    let mesh = scene.mesh_instance(object).unwrap().mesh;
+    assert_closed(mesh);
+    assert!((volume(mesh) - 6.0).abs() < 1.0e-3, "{}", volume(mesh));
+
+    // A reference back to this object would be a cycle.
+    let cycle = modifier(ModifierKind::Boolean(BooleanModifier {
+        object: Some(object),
+        ..Default::default()
+    }));
+    assert!(scene.add_modifier(cutter, cycle).is_err());
+
+    // Removing the operand clears the reference and the stack passes through.
+    scene.remove(cutter);
+    let ModifierKind::Boolean(boolean) = &scene.object_modifiers(object).unwrap()[index].kind
+    else {
+        panic!()
+    };
+    assert_eq!(boolean.object, None);
+    assert_eq!(scene.mesh_instance(object).unwrap().mesh, &cube());
+
+    // The pure API cannot resolve objects.
+    let pure = modifier(ModifierKind::Boolean(BooleanModifier {
+        object: Some(5),
+        ..Default::default()
+    }));
+    assert!(evaluate_modifiers(&cube(), &[pure]).is_err());
 }
