@@ -543,7 +543,7 @@ fn context(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
     }
     s.selected_object()
         .filter(|object| object.data.is_editable_mesh())
-        .map(|_| mesh_edit_tools(t, s, cx))
+        .map(|_| mesh_edit_tools(t, s, cx).child(s.model_edit_grid(t, cx)))
 }
 
 fn tab_button(
@@ -1110,6 +1110,7 @@ fn object_page(
     let rest = col()
         .flex_shrink_0()
         .when(dimmed, |d| d.opacity(0.4))
+        .children(super::modifiers::modifier_section(t, s, cx))
         .child(section(
             t,
             s,
