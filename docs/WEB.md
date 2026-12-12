@@ -77,13 +77,13 @@ install.
 
 ## Size
 
-Release build, Rust 1.100.0, `lto = "thin"`, `codegen-units = 1`:
+Release build, Rust 1.100.0, `lto = "thin"`, `codegen-units = 1`, with the
+modelling tools (modifier stack, edit tools, UV editor) included:
 
 | Stage | Raw | gzip -9 | brotli -q 11 |
 | --- | --- | --- | --- |
-| `cargo build` output | 24.73 MiB | | |
-| after wasm-bindgen | 22.44 MiB | | |
-| after `wasm-opt -O2` (shipped) | 17.73 MiB | 6.50 MiB | 4.29 MiB |
+| `cargo build` output | 25.56 MiB | | |
+| after wasm-bindgen and `wasm-opt -O2` (shipped) | 18.43 MiB | 6.76 MiB | 4.46 MiB |
 | `meshmallow_web.js` glue | 166 KiB | 24 KiB | |
 
 The bulk is GPUI with wgpu and naga, the Studio itself, meshmallow-render
@@ -100,13 +100,13 @@ a lot between runs; both ends of what was seen are given.
 
 | Measurement | Browser | Desktop app, same scene and size |
 | --- | --- | --- |
-| Page load to Studio shown | 2.4 s (5.1 s under load) | |
-| Page load to first viewport frame | 2.9 to 3.4 s (6.1 s under load) | |
-| Reload to restored autosave drawn | 3.1 s | |
-| Solid orbit, per frame | 78 to 81 ms quiet; 210 to 315 ms under load | 40 ms median quiet; about 200 ms under load (`navigation-bench`) |
-| Material Preview orbit, per frame | 225 to 350 ms (only measured under load) | 46 to 55 ms |
-| Rendered, per sample (1208x818) | 4.7 to 17 ms quiet; 65 to 130 ms under load | 38 ms per orbit frame |
-| Rendered, to 128 samples | 0.9 to 2.4 s quiet; 8.7 s under load | |
+| Page load to Studio shown | 2.4 to 2.8 s (5.1 s under heavy load) | |
+| Page load to first viewport frame | 2.9 to 3.6 s (6.1 s under heavy load) | |
+| Reload to restored autosave drawn | 3.1 to 3.6 s | |
+| Solid orbit, per frame | 78 to 81 ms quiet; 210 to 360 ms under load | 40 ms median quiet; about 200 ms under load (`navigation-bench`) |
+| Material Preview orbit, per frame | 225 to 370 ms (only measured under load) | 46 to 55 ms |
+| Rendered, per sample (1208x818) | 4.7 to 17 ms quiet; 65 to 160 ms under load | 38 ms per orbit frame |
+| Rendered, to 128 samples | 0.9 to 2.4 s quiet; 8.7 to 10.9 s under load | |
 
 The page itself stays responsive while orbiting: page frames are 16.7 ms
 at the median, and the main thread was about 93% idle in a profile. The
@@ -206,10 +206,17 @@ point and a `CadBackend` that wraps the Worker.
 
 ## Compared with the desktop app
 
-Side by side at 1512x884 (desktop on the left), the layout, theme, title
-bar modes, tool rail, outliner, inspector, viewport overlays, gizmo, CAD
-timeline and status bar match, as do the shaded viewport images in all
-three modes. What still differs:
+The desktop half of the comparison comes from
+`cargo build -p meshmallow --features offscreen-capture` and
+`meshmallow --ui-capture DIR workspace solid-mode rendered-object-tab`,
+which renders the window offscreen (it works with the screen locked). The
+browser half is `verify-web.mjs --size 1512x884 --scale 2`; join them with
+`ffmpeg -i desktop.png -i web.png -filter_complex hstack both.png`.
+
+Side by side at 1512x884, the layout, theme, title bar modes, tool rail,
+outliner, inspector, viewport overlays, gizmo, CAD timeline and status bar
+match, as do the shaded viewport images in all three modes. What still
+differs:
 
 - No window chrome: there are no macOS traffic lights or rounded corners,
   and the project title sits at the left edge of the title bar.

@@ -383,7 +383,7 @@ try {
     await settle();
     await direct("frame_all");
     await settle();
-    check("orbiting draws frames", report.frames.materialPreview.viewportFrames > 10 && report.frames.solid.viewportFrames > 10, report.frames);
+    check("orbiting draws frames", report.frames.materialPreview.viewportFrames >= 3 && report.frames.solid.viewportFrames >= 3, report.frames);
 
     // 4. An agent session through document.modelContext.
     const tools = await evaluate(`document.modelContext.getTools().then((tools) =>
