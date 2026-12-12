@@ -22,6 +22,8 @@ mod cache;
 mod displace;
 mod mirror;
 mod noise;
+mod screw;
+mod smooth;
 mod solidify;
 mod subdivision;
 mod triangulate;
@@ -34,6 +36,8 @@ pub use cache::ModifierCache;
 pub use displace::{DisplaceDirection, DisplaceModifier, TextureCoordinates};
 pub use mirror::MirrorModifier;
 pub use noise::{MAX_NOISE_OCTAVES, NoiseKind, NoiseSampler, NoiseTexture};
+pub use screw::ScrewModifier;
+pub use smooth::{LaplacianSmoothModifier, SmoothModifier};
 pub use solidify::SolidifyModifier;
 pub(crate) use subdivision::subdivide_once;
 pub use subdivision::{MAX_SUBDIVISION_LEVELS, SubdivisionModifier, SubdivisionType};
@@ -104,6 +108,9 @@ pub enum ModifierKind {
     Displace(DisplaceModifier),
     Triangulate(TriangulateModifier),
     Wireframe(WireframeModifier),
+    Smooth(SmoothModifier),
+    LaplacianSmooth(LaplacianSmoothModifier),
+    Screw(ScrewModifier),
     /// A modifier type written by a newer Meshmallow. It is kept in the
     /// stack as a pass-through and reported; its settings are not preserved
     /// when the scene is saved again.
@@ -266,6 +273,9 @@ impl ModifierKind {
             Self::Displace(_) => "Displace",
             Self::Triangulate(_) => "Triangulate",
             Self::Wireframe(_) => "Wireframe",
+            Self::Smooth(_) => "Smooth",
+            Self::LaplacianSmooth(_) => "Laplacian Smooth",
+            Self::Screw(_) => "Screw",
             Self::Unsupported => "Unsupported",
         }
     }
@@ -281,6 +291,9 @@ impl ModifierKind {
             Self::Displace(modifier) => modifier.validate(),
             Self::Triangulate(modifier) => modifier.validate(),
             Self::Wireframe(modifier) => modifier.validate(),
+            Self::Smooth(modifier) => modifier.validate(),
+            Self::LaplacianSmooth(modifier) => modifier.validate(),
+            Self::Screw(modifier) => modifier.validate(),
             Self::Unsupported => Ok(()),
         }
     }
@@ -291,6 +304,7 @@ impl ModifierKind {
             Self::Array(modifier) if modifier.use_object_offset => {
                 modifier.offset_object.into_iter().collect()
             }
+            Self::Screw(modifier) => modifier.axis_object.into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -308,6 +322,9 @@ impl ModifierKind {
             Self::Array(modifier) if modifier.offset_object == Some(object) => {
                 modifier.offset_object = None;
             }
+            Self::Screw(modifier) if modifier.axis_object == Some(object) => {
+                modifier.axis_object = None;
+            }
             _ => {}
         }
     }
@@ -322,6 +339,9 @@ impl ModifierKind {
             Self::Displace(modifier) => modifier.apply(mesh),
             Self::Triangulate(modifier) => modifier.apply(mesh),
             Self::Wireframe(modifier) => modifier.apply(mesh),
+            Self::Smooth(modifier) => modifier.apply(mesh),
+            Self::LaplacianSmooth(modifier) => modifier.apply(mesh),
+            Self::Screw(modifier) => modifier.apply(mesh, context),
             Self::Unsupported => {
                 bail!("This modifier type needs a newer version of Meshmallow")
             }

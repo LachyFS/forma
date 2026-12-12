@@ -1597,3 +1597,135 @@ fn modifiers_never_panic_and_only_return_valid_meshes() {
     }
     assert!(successes > meshes.len() * kinds.len() / 2, "{successes}");
 }
+
+// ---------------------------------------------------------------- smooth and screw
+
+/// The uv grid with a deterministic bump field in y.
+fn bumpy_grid() -> Mesh {
+    let mut mesh = uv_grid(8);
+    for (i, p) in mesh.positions.iter_mut().enumerate() {
+        p.y = 0.1 * (i as f32 * 1.7).sin();
+    }
+    mesh
+}
+
+fn max_height(mesh: &Mesh) -> f32 {
+    mesh.positions.iter().map(|p| p.y.abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn smooth_modifier_relaxes_noise_and_respects_the_vertex_group() {
+    let base = bumpy_grid();
+    let smooth = SmoothModifier {
+        factor: 0.5,
+        iterations: 8,
+        axes: [false, true, false],
+        ..Default::default()
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Smooth(smooth.clone()))]).unwrap();
+    assert_eq!(out.faces, base.faces);
+    assert_attributes_aligned(&out);
+    assert!(max_height(&out) < 0.5 * max_height(&base));
+    // Only the y axis was enabled.
+    for (a, b) in out.positions.iter().zip(&base.positions) {
+        assert_eq!((a.x, a.z), (b.x, b.z));
+    }
+    // "mask" is x, so the x = 0 column has zero weight and stays put.
+    let grouped = SmoothModifier {
+        vertex_group: Some("mask".into()),
+        ..smooth
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Smooth(grouped))]).unwrap();
+    for (a, b) in out.positions.iter().zip(&base.positions) {
+        if b.x == 0.0 {
+            assert_eq!(a, b);
+        }
+    }
+    assert!(out != base);
+}
+
+#[test]
+fn laplacian_smooth_modifier_keeps_volume_when_asked() {
+    let mut base = cube();
+    base.subdivide_checked().unwrap();
+    base.subdivide_checked().unwrap();
+    let before = volume(&base);
+    let run = |preserve_volume| {
+        let kind = ModifierKind::LaplacianSmooth(LaplacianSmoothModifier {
+            lambda: 1.0,
+            iterations: 4,
+            preserve_volume,
+            ..Default::default()
+        });
+        evaluate_modifiers(&base, &[modifier(kind)]).unwrap()
+    };
+    let kept = run(true);
+    let shrunk = run(false);
+    assert_closed(&kept);
+    assert!(
+        volume(&shrunk) < 0.98 * before,
+        "{} vs {before}",
+        volume(&shrunk)
+    );
+    assert!(
+        (volume(&kept) - before).abs() < 0.02 * before,
+        "{} vs {before}",
+        volume(&kept)
+    );
+}
+
+/// A unit square in the XY plane at x in [2, 3]: a ring when lathed about Y.
+fn profile_square() -> Mesh {
+    Mesh::new(
+        vec![
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ],
+        vec![vec![0, 1, 2, 3]],
+    )
+}
+
+#[test]
+fn screw_modifier_lathes_a_profile_with_mode_specific_steps() {
+    let base = profile_square();
+    let screw = ScrewModifier {
+        steps: 12,
+        render_steps: 24,
+        ..Default::default()
+    };
+    let stack = [modifier(ModifierKind::Screw(screw.clone()))];
+    let viewport = evaluate_modifiers(&base, &stack).unwrap();
+    assert_closed(&viewport);
+    assert_eq!(viewport.positions.len(), 4 * 12);
+    assert!(volume(&viewport) > 0.0);
+    let render =
+        evaluate_modifiers_with(&base, &stack, &ModifierContext::new(EvalMode::Render)).unwrap();
+    assert_closed(&render);
+    assert_eq!(render.positions.len(), 4 * 24);
+    // The revolved ring has outer radius 3 around Y.
+    let (min, max) = bounds(&render);
+    assert!((max.x - 3.0).abs() < 1e-4 && (min.z + 3.0).abs() < 1e-4);
+    assert!((max.y - 1.0).abs() < 1e-6);
+
+    // Two turns of a helix rising 2 per turn, capped at both ends.
+    let helix = ScrewModifier {
+        screw_offset: 2.0,
+        iterations: 2,
+        ..screw.clone()
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Screw(helix))]).unwrap();
+    assert_closed(&out);
+    assert!((bounds(&out).1.y - 5.0).abs() < 1e-4, "{:?}", bounds(&out));
+
+    // Closed meshes have no profile; an axis object needs a scene.
+    assert!(evaluate_modifiers(&cube(), &stack).is_err());
+    let with_object = ScrewModifier {
+        axis_object: Some(7),
+        ..screw
+    };
+    let axis_modifier = modifier(ModifierKind::Screw(with_object));
+    assert_eq!(axis_modifier.referenced_objects(), vec![7]);
+    assert!(evaluate_modifiers(&base, &[axis_modifier]).is_err());
+}
