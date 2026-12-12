@@ -1,8 +1,8 @@
 # Third-party notices
 
-Forma's own code is licensed `MIT OR Apache-2.0` (see the workspace
-`Cargo.toml`). The CAD kernel layer (`crates/forma-cad`) links the following
-Apache-2.0-only crates, which therefore apply to Forma binaries under the terms
+Meshmallow's own code is licensed `MIT OR Apache-2.0` (see the workspace
+`Cargo.toml`). The CAD kernel layer (`crates/meshmallow-cad`) links the following
+Apache-2.0-only crates, which therefore apply to Meshmallow binaries under the terms
 reproduced below. Bundled fonts and icons carry their own licenses in
 `assets/fonts/LICENSE-Inter.txt` and `assets/icons/LICENSE-lucide.txt`.
 
@@ -21,7 +21,7 @@ Source: <https://github.com/ricosjp/truck>. License: Apache-2.0.
 | `truck-polymesh` | 0.6.0 | |
 | `truck-modeling` | 0.6.0 | |
 | `truck-shapeops` | 0.4.0 | |
-| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed; see `vendor/truck-meshalgo/FORMA-PATCH.md` |
+| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed; see `vendor/truck-meshalgo/MESHMALLOW-PATCH.md` |
 | `truck-stepio` | 0.3.0 | |
 
 ## Related Apache-2.0 crates used by truck
@@ -43,7 +43,7 @@ BSD-2-Clause, or MIT OR Apache-2.0) and are listed with their licenses in
 
 ## earcut — polygon triangulation (ported)
 
-`crates/forma-app/src/cad_tools/earcut.rs` is a Rust port of the algorithm in
+`crates/meshmallow-app/src/cad_tools/earcut.rs` is a Rust port of the algorithm in
 mapbox/earcut (<https://github.com/mapbox/earcut>), used for ghost previews.
 
 ```text

@@ -18,12 +18,12 @@ sign_spec.loader.exec_module(sign_updates)
 
 def assets(directory):
     for platform, extension in release.PLATFORMS.items():
-        (directory / f"Forma-v1.2.3-{platform}.{extension}").write_bytes(b"abc")
-        name = f"Forma-v1.2.3-{platform}-full.nupkg"
+        (directory / f"Meshmallow-v1.2.3-{platform}.{extension}").write_bytes(b"abc")
+        name = f"Meshmallow-v1.2.3-{platform}-full.nupkg"
         (directory / name).write_bytes(b"abc")
         payload = {"schema": 1, "repository": "lachyfs/forma", "platform": platform,
                    "channel": "stable", "version": "1.2.3", "asset": {
-                       "FileName": name, "Version": "1.2.3", "PackageId": "Forma", "Type": "Full",
+                       "FileName": name, "Version": "1.2.3", "PackageId": "Meshmallow", "Type": "Full",
                        "Size": 3, "SHA256": hashlib.sha256(b"abc").hexdigest()}}
         (directory / f"update-{platform}.payload.json").write_text(json.dumps(payload))
 

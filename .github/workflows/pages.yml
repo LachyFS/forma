@@ -1,4 +1,4 @@
-name: Deploy Forma website
+name: Deploy Meshmallow website
 
 on:
   push:

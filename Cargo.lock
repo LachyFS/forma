@@ -1957,94 +1957,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forma"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "async-channel 2.5.0",
- "block2",
- "core-graphics 0.24.0",
- "forma-cad",
- "forma-core",
- "forma-render",
- "forma-update",
- "glam",
- "gpui",
- "image",
- "naga 27.0.3",
- "objc2",
- "objc2-foundation",
- "raw-window-handle",
- "smallvec",
- "x11rb",
-]
-
-[[package]]
-name = "forma-cad"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "forma-core",
- "glam",
- "serde",
- "serde_json",
- "truck-meshalgo",
- "truck-modeling",
- "truck-polymesh",
- "truck-shapeops",
- "truck-stepio",
- "truck-topology",
-]
-
-[[package]]
-name = "forma-core"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "glam",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "forma-render"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "bytemuck",
- "core-foundation 0.10.0",
- "core-video",
- "foreign-types",
- "forma-core",
- "glam",
- "image",
- "libloading",
- "metal 0.29.0",
- "naga 27.0.3",
- "objc",
- "pollster 0.4.0",
- "wgpu",
-]
-
-[[package]]
-name = "forma-update"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "ed25519-dalek",
- "reqwest",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "velopack",
-]
-
-[[package]]
 name = "freetype-sys"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3476,6 +3388,94 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "meshmallow"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "async-channel 2.5.0",
+ "block2",
+ "core-graphics 0.24.0",
+ "glam",
+ "gpui",
+ "image",
+ "meshmallow-cad",
+ "meshmallow-core",
+ "meshmallow-render",
+ "meshmallow-update",
+ "naga 27.0.3",
+ "objc2",
+ "objc2-foundation",
+ "raw-window-handle",
+ "smallvec",
+ "x11rb",
+]
+
+[[package]]
+name = "meshmallow-cad"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "glam",
+ "meshmallow-core",
+ "serde",
+ "serde_json",
+ "truck-meshalgo",
+ "truck-modeling",
+ "truck-polymesh",
+ "truck-shapeops",
+ "truck-stepio",
+ "truck-topology",
+]
+
+[[package]]
+name = "meshmallow-core"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "glam",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "meshmallow-render"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "core-foundation 0.10.0",
+ "core-video",
+ "foreign-types",
+ "glam",
+ "image",
+ "libloading",
+ "meshmallow-core",
+ "metal 0.29.0",
+ "naga 27.0.3",
+ "objc",
+ "pollster 0.4.0",
+ "wgpu",
+]
+
+[[package]]
+name = "meshmallow-update"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "velopack",
 ]
 
 [[package]]

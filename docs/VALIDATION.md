@@ -159,7 +159,7 @@ box comparisons. Exact byte comparisons run before renderer timing as well.
 The full standard GPUI smoke workflow passes on Linux/X11 with llvmpipe,
 including cache reuse during camera movement, invalidation on hide/undo/redo,
 component selection, modelling, navigation, document I/O and concurrent image
-export. An earlier run with optional `FORMA_SMOKE_DENOISE=1` reached the first
+export. An earlier run with optional `MESHMALLOW_SMOKE_DENOISE=1` reached the first
 16-sample denoising wait and exceeded its 20-second limit; its cause is not
 established by the smoke log. The separate CPU denoiser test passes as noted
 above. Native macOS/Windows UI execution remains unverified here.
@@ -167,9 +167,9 @@ above. Native macOS/Windows UI execution remains unverified here.
 Reproduce the workloads with:
 
 ```sh
-cargo run --locked --release -p forma-core --bin picking-bench
-cargo run --locked --release -p forma-core --bin surface-query-bench
-cargo test --locked --release -p forma-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo run --locked --release -p meshmallow-core --bin picking-bench
+cargo run --locked --release -p meshmallow-core --bin surface-query-bench
+cargo test --locked --release -p meshmallow-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
 Local timing logs and medians are in `artifacts/performance-round2/final/`.
@@ -212,7 +212,7 @@ meshes, including invalid polygons.
 Reproduce the timing workloads with:
 
 ```sh
-cargo run --locked --release -p forma-core --bin mesh-bench
+cargo run --locked --release -p meshmallow-core --bin mesh-bench
 ```
 
 ## Rust 1.92.0 compatibility (2026-09-13)
@@ -239,7 +239,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   passed, as did formatting, actionlint, ShellCheck and all **8 website tests**.
   Cross-compilation does not establish native execution on macOS or Windows.
 - The full GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `FORMA_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
+  `MESHMALLOW_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
   final-sample denoising, raw/denoised switching, undo and concurrent PNG export.
   The report and images are in `artifacts/app-denoise-merged/`; the full-window
   capture was inspected with the denoising controls in the compact render card.
@@ -248,7 +248,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
 
 - `cargo test --locked --workspace -- --test-threads=1`: **93 passed**; the
   runtime-dependent OIDN test is ignored by default and was executed separately.
-- `cargo test --locked -p forma-render --test denoise_runtime -- --ignored`:
+- `cargo test --locked -p meshmallow-render --test denoise_runtime -- --ignored`:
   **passed on the automatically selected NVIDIA GPU and with
   `OIDN_DEFAULT_DEVICE=cpu`**. Covers all three quality modes, accurate guide
   prefiltering, HDR edge/noise behavior, cached buffers, resize, alpha, unchanged
@@ -265,13 +265,13 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   took **6.4 ms** on this run. These observations are scene/device-specific.
   Raw, viewport-denoised, High-quality export and reference PNGs were inspected.
 - The complete real GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `FORMA_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
+  `MESHMALLOW_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
   restoring raw samples at the cap without retracing, undo, quality changes,
   navigation during inference and a separate denoised PNG export. A full X11
   capture of this app's window verified the inspector layout at 1120 × 760.
 - `scripts/bundle-linux.sh debug`: passed with the verified OIDN runtime and
   notices included. Loading the bundled library by its relocated path passed.
-  An explicitly missing `FORMA_OIDN_LIBRARY` returned an actionable error
+  An explicitly missing `MESHMALLOW_OIDN_LIBRARY` returned an actionable error
   without loading a different runtime. macOS/Windows package scripts were
   updated but not executed on this Linux host.
 
@@ -286,7 +286,7 @@ checks; no system packages were changed. Source setup and the design are in
 Validated the CI configuration locally on Linux with the repository's pinned
 Rust 1.98.1 toolchain:
 
-- All **103 workspace tests** passed with `FORMA_RENDERER=vulkan` and the Mesa
+- All **103 workspace tests** passed with `MESHMALLOW_RENDERER=vulkan` and the Mesa
   llvmpipe driver explicitly selected, including shader translation tests.
 - `cargo build --locked --workspace --bins` built the Linux application and
   renderer tools successfully.
@@ -310,8 +310,8 @@ Executed locally with Rust 1.98.1 on Linux, Mesa 26.0.3 and an AMD Ryzen 7
   integration tests and 3 shader translation/layout tests.
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`: passed.
 - `cargo fmt --all -- --check` and `git diff --check`: passed.
-- `cargo run --locked -p forma-render --bin render-smoke -- artifacts/linux-render-smoke 32`
-  with `FORMA_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
+- `cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/linux-render-smoke 32`
+  with `MESHMALLOW_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
   nonblank PNGs. Observed sample costs were 10.4 ms Wireframe, 6.4 ms Solid,
   149.0 ms initial Material Preview (including environment baking), and 29.2 ms
   Rendered at 32 samples. These observations are not performance guarantees.
@@ -330,7 +330,7 @@ The full live GPUI smoke workflow passed on **X11 with Mesa llvmpipe Vulkan**:
 
 ```sh
 env -u WAYLAND_DISPLAY VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
-  target/debug/forma --renderer vulkan --smoke-test artifacts/linux-app-smoke
+  target/debug/meshmallow --renderer vulkan --smoke-test artifacts/linux-app-smoke
 ```
 
 It exercised all viewport modes, HDR/preview controls, invalid and stale imports,
@@ -385,7 +385,7 @@ compact workspace UI. Checks executed on Linux with Rust 1.98.1:
   local undo/redo, failed compilation with document retention, successful WGSL
   apply, scene undo, all viewport modes, preview/HDR controls, navigation,
   resizing, asynchronous project/OBJ operations and concurrent image export.
-  It reported `FORMA_NATIVE_SMOKE_PASS`.
+  It reported `MESHMALLOW_NATIVE_SMOKE_PASS`.
 
 Native Metal runtime compilation and DirectX 12 GPU execution still require
 validation on their respective operating systems. Cross-target Rust checks and
@@ -394,14 +394,14 @@ behavior. The earlier Mac validation below describes pre-existing functionality.
 
 ## Geometry and documents
 
-`cargo test -p forma-core` passed 30 tests covering primitive winding, closed topology,
+`cargo test -p meshmallow-core` passed 30 tests covering primitive winding, closed topology,
 concave-polygon triangulation, Catmull–Clark interior and boundary rules,
 extrusion, perspective/orthographic ray agreement, picking, undo/redo,
 versioned scene persistence, invalid input rejection, and OBJ transforms.
 The suite also checks exact top/bottom camera bases, persisted render
 preferences and their undo/redo behavior, and legacy-document defaults.
 
-Independent cases in `crates/forma-core/tests/regression_review.rs` verify:
+Independent cases in `crates/meshmallow-core/tests/regression_review.rs` verify:
 
 - An asymmetric crossing polygon with nonzero signed area is rejected.
 - A validated cube at a small nonsingular scale remains selectable.
@@ -413,7 +413,7 @@ Independent cases in `crates/forma-core/tests/regression_review.rs` verify:
 
 ## GPU rendering
 
-`cargo test -p forma-render` passes eight unit tests and fifteen integration
+`cargo test -p meshmallow-render` passes eight unit tests and fifteen integration
 tests. These execute Metal, including floating-point white-furnace checks
 and linear world-intensity scaling. Other checks cover BVH leaf coverage,
 host/shader layouts, original polygon edge masks, nonuniform-scale smooth
@@ -483,7 +483,7 @@ with SIGSEGV in the material renderer tests; the complete suite passed with
 `cargo test --locked --workspace` passes **71 tests**. The full workspace passes
 strict Clippy (`--all-targets -- -D warnings`) and formatting checks.
 
-`cargo run -p forma -- --smoke-test artifacts/native-smoke` opens a real GPUI
+`cargo run -p meshmallow -- --smoke-test artifacts/native-smoke` opens a real GPUI
 window and passes the following runtime checks:
 
 - Searchable command palette and four render modes through GPUI keyboard dispatch.
@@ -567,7 +567,7 @@ local and unsigned for distribution; notarization is outside this build.
 ## Release bundle
 
 `./scripts/bundle-macos.sh release` built the optimized ARM64 bundle at
-`target/release/Forma.app`. Its Info.plist validates and it contains the generated
+`target/release/Meshmallow.app`. Its Info.plist validates and it contains the generated
 multi-resolution icon. Running the bundled executable with `--smoke-test
 artifacts/release-smoke` passes the complete native workflow suite, including
 continuous input, preview/HDR workflows and concurrent PNG export. The final
@@ -625,15 +625,15 @@ passes without weakening its tolerance.
 Validation: 237 workspace tests pass (two manual benchmarks and one runtime test
 are ignored by the default command); the ignored neural denoiser runtime test was
 then run successfully. Ten additional grid/material/preview-review tests pass
-with `FORMA_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
+with `MESHMALLOW_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
 release-version validation, Python release tests and website tests pass. A native
 optimized application bundle was built with the verified OIDN 2.4.1 runtime.
 
 Reproduce the renderer measurements with:
 
 ```sh
-cargo run --locked --release -p forma-render --bin navigation-bench -- artifacts/navigation
-cargo run --locked --release -p forma-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.forma 2560 1600
+cargo run --locked --release -p meshmallow-render --bin navigation-bench -- artifacts/navigation
+cargo run --locked --release -p meshmallow-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.mallow 2560 1600
 ```
 
 The benchmark accepts `OUTPUT [PROJECT|-] [WIDTH] [HEIGHT]`; `-` selects the
@@ -650,4 +650,4 @@ navigation delivered 79 of 80 sampled pointer presentations and 80 of 80 trackpa
 presentations. The run also exposed and fixed a GPUI ellipsis-layout crash on
 narrow fields containing the multibyte caret: numeric/name/search inputs now clip
 single-line text without mutating shaped text-run lengths. The complete rerun,
-including narrow-field and Unicode entry cases, ends in `FORMA_NATIVE_SMOKE_PASS`.
+including narrow-field and Unicode entry cases, ends in `MESHMALLOW_NATIVE_SMOKE_PASS`.

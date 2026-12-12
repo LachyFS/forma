@@ -1,0 +1,746 @@
+use std::collections::{HashMap, HashSet};
+
+use bytemuck::{Pod, Zeroable};
+use meshmallow_core::{Mesh, Scene};
+use glam::Vec3;
+
+/// Explicit float4 alignment mirrors Metal; no implicit host padding.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+pub(crate) struct Triangle {
+    pub v0: [f32; 4],
+    pub v1: [f32; 4],
+    pub v2: [f32; 4],
+    pub n0: [f32; 4],
+    pub n1: [f32; 4],
+    pub n2: [f32; 4],
+    pub base_color: [f32; 4],
+    pub emission: [f32; 4],
+    pub params: [f32; 4],
+    pub generated0: [f32; 4],
+    pub generated1: [f32; 4],
+    pub generated2: [f32; 4],
+}
+
+impl Triangle {
+    fn bounds(&self) -> Bounds {
+        let a = Vec3::from_slice(&self.v0);
+        let b = Vec3::from_slice(&self.v1);
+        let c = Vec3::from_slice(&self.v2);
+        Bounds {
+            min: a.min(b).min(c),
+            max: a.max(b).max(c),
+        }
+    }
+    fn center(&self) -> Vec3 {
+        (Vec3::from_slice(&self.v0) + Vec3::from_slice(&self.v1) + Vec3::from_slice(&self.v2)) / 3.0
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+pub(crate) struct Node {
+    pub min: [f32; 4],
+    pub max: [f32; 4],
+    /// Interior: left, right, 0. Leaf: first triangle, count, 1.
+    pub data: [u32; 4],
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: Vec3,
+    max: Vec3,
+}
+impl Bounds {
+    fn empty() -> Self {
+        Self {
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
+        }
+    }
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+    fn area(self) -> f32 {
+        let d = (self.max - self.min).max(Vec3::ZERO);
+        2.0 * (d.x * d.y + d.y * d.z + d.z * d.x)
+    }
+}
+
+/// Split input for one triangle, indexing back into the unsorted triangle array.
+#[derive(Clone, Copy)]
+struct Item {
+    bounds: Bounds,
+    center: Vec3,
+    index: u32,
+}
+
+pub(crate) struct Geometry {
+    pub triangles: Vec<Triangle>,
+    pub nodes: Vec<Node>,
+    pub lights: Vec<u32>,
+}
+
+fn vec4(v: Vec3) -> [f32; 4] {
+    [v.x, v.y, v.z, 0.0]
+}
+fn edge_key(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+/// Attributes that depend only on mesh coordinates, shared by linked objects.
+struct MeshTriangle {
+    vertices: [u32; 3],
+    normals: [Vec3; 3],
+    edge_bits: u32,
+    /// Edges drawn as lines in shaded object mode: B-rep edges of parts, and
+    /// creases and open boundaries of meshes. Same corner convention as
+    /// `edge_bits`.
+    feature_bits: u32,
+}
+
+/// Dihedral angle above which a mesh edge reads as a crease, as in CAD views.
+const FEATURE_CREASE_COS: f32 = 0.82; // about 35 degrees
+
+/// Cosine above which two faces across an edge are one plane: booleans can
+/// leave a flat face split in two, and that seam carries no shape.
+const COPLANAR_COS: f32 = 0.99995;
+
+/// B-rep edges of a part, minus seams between coplanar faces and T-junctions. Tangent
+/// boundaries (fillets, cylinder seams) keep their lines, since tessellated
+/// neighbours across them still differ by the chord angle.
+fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+    // Part tessellations keep each B-rep face's vertices apart (so edges
+    // shade sharp), so count edge uses by position, not by index: a real
+    // B-rep edge is met by two faces at an angle, a seam between coplanar
+    // faces by two at the same angle, and a T-junction inside a face (a
+    // dotted crack) by only one.
+    let (min, max) = mesh.positions.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let step = ((max - min).length() * 1.0e-5).max(1.0e-9);
+    let cell = |index: u32| {
+        let p = mesh.positions[index as usize] / step;
+        (p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)
+    };
+    let at = |(a, b): (u32, u32)| {
+        let (a, b) = (cell(a), cell(b));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    // position key -> (first side's normal, uses, bent)
+    type Cell = (i64, i64, i64);
+    let mut sides: std::collections::HashMap<(Cell, Cell), (Vec3, u32, bool)> =
+        std::collections::HashMap::with_capacity(edges.len());
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let mut normal = None;
+        for (&a, &b) in face
+            .iter()
+            .zip(face.iter().cycle().skip(1))
+            .take(face.len())
+        {
+            let key = edge_key(a, b);
+            if a == b || !edges.contains(&key) {
+                continue;
+            }
+            let n = *normal.get_or_insert_with(|| mesh.face_normal(index));
+            sides
+                .entry(at(key))
+                .and_modify(|(first, uses, bent)| {
+                    *uses += 1;
+                    *bent |= first.dot(n) < COPLANAR_COS;
+                })
+                .or_insert((n, 1, false));
+        }
+    }
+    edges
+        .iter()
+        .copied()
+        .filter(|key| {
+            sides
+                .get(&at(*key))
+                .is_some_and(|(_, uses, bent)| *uses > 1 && *bent)
+        })
+        .collect()
+}
+
+/// Edges a shaded CAD view outlines. Parts (grouped meshes) outline every
+/// B-rep edge, including tangent fillet boundaries. Meshes outline creases and
+/// open boundaries, so a smooth sphere shows no wire while a cube shows its 12
+/// edges.
+fn feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+    if mesh.has_groups() {
+        return brep_feature_edges(mesh, edges);
+    }
+    let mut normals: std::collections::HashMap<(u32, u32), (Vec3, u32, bool)> =
+        std::collections::HashMap::with_capacity(edges.len());
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let normal = mesh.face_normal(index);
+        for (&a, &b) in face
+            .iter()
+            .zip(face.iter().cycle().skip(1))
+            .take(face.len())
+        {
+            if a == b {
+                continue;
+            }
+            normals
+                .entry(edge_key(a, b))
+                .and_modify(|(first, uses, crease)| {
+                    *uses += 1;
+                    *crease |= first.dot(normal) < FEATURE_CREASE_COS;
+                })
+                .or_insert((normal, 1, false));
+        }
+    }
+    normals
+        .into_iter()
+        .filter(|(_, (_, uses, crease))| *uses == 1 || *crease)
+        .map(|(key, _)| key)
+        .collect()
+}
+
+struct MeshGeometry {
+    generated: Vec<Vec3>,
+    triangles: Vec<MeshTriangle>,
+}
+
+impl MeshGeometry {
+    fn new(mesh: &Mesh) -> Self {
+        let min = mesh
+            .positions
+            .iter()
+            .copied()
+            .fold(Vec3::splat(f32::INFINITY), Vec3::min);
+        let max = mesh
+            .positions
+            .iter()
+            .copied()
+            .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+        let span = (max - min).max(Vec3::splat(1e-6));
+        let generated = mesh.positions.iter().map(|p| (*p - min) / span).collect();
+        let indices = mesh.triangles();
+        // Grouped meshes (CAD part tessellations) draw only edges between
+        // groups, never the diagonals inside a tessellated B-rep face.
+        let edges: HashSet<_> = if mesh.has_groups() {
+            mesh.display_edges()
+                .into_iter()
+                .map(|[a, b]| edge_key(a, b))
+                .collect()
+        } else {
+            mesh.faces
+                .iter()
+                .flat_map(|face| {
+                    face.iter()
+                        .zip(face.iter().cycle().skip(1))
+                        .take(face.len())
+                        .filter(|(a, b)| a != b)
+                        .map(|(&a, &b)| edge_key(a, b))
+                })
+                .collect()
+        };
+        let features = feature_edges(mesh, &edges);
+        // Corners on a feature line, so a triangle that touches a line only at
+        // a vertex still inks the join and curved lines do not bead.
+        let feature_vertices: HashSet<u32> = features.iter().flat_map(|&(a, b)| [a, b]).collect();
+        // Classify creases and angle-weight in mesh space. Nonuniform object
+        // scaling must not change smoothing groups or create sphere seams.
+        // Incident corners are contiguous, in the original triangle order, so
+        // the normal sums retain exactly the same floating-point arithmetic.
+        let mut offsets = vec![0usize; mesh.positions.len() + 1];
+        for face in &indices {
+            for &vertex in face {
+                offsets[vertex as usize + 1] += 1;
+            }
+        }
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut next = offsets[..mesh.positions.len()].to_vec();
+        let mut adjacent = vec![(Vec3::ZERO, 0.0); indices.len() * 3];
+        let face_normals: Vec<_> = indices
+            .iter()
+            .map(|face| {
+                let [a, b, c] = face.map(|index| mesh.positions[index as usize]);
+                let n = (b - a).cross(c - a).normalize_or_zero();
+                for corner in 0..3 {
+                    let p = mesh.positions[face[corner] as usize];
+                    let e0 =
+                        (mesh.positions[face[(corner + 1) % 3] as usize] - p).normalize_or_zero();
+                    let e1 =
+                        (mesh.positions[face[(corner + 2) % 3] as usize] - p).normalize_or_zero();
+                    let angle = e0.dot(e1).clamp(-1.0, 1.0).acos();
+                    let slot = &mut next[face[corner] as usize];
+                    adjacent[*slot] = (n, angle);
+                    *slot += 1;
+                }
+                n
+            })
+            .collect();
+        let mut triangles = Vec::with_capacity(indices.len());
+        for (face, geometric) in indices.into_iter().zip(face_normals) {
+            if geometric.length_squared() < 0.5 {
+                continue;
+            }
+            let normals = face.map(|index| {
+                let index = index as usize;
+                adjacent[offsets[index]..offsets[index + 1]]
+                    .iter()
+                    .filter(|(normal, _)| normal.dot(geometric) > std::f32::consts::FRAC_1_SQRT_2)
+                    .map(|(normal, angle)| *normal * *angle)
+                    .sum::<Vec3>()
+                    .normalize_or_zero()
+            });
+            let mut edge_bits = 0u32;
+            let mut feature_bits = 0u32;
+            for corner in 0..3 {
+                let key = edge_key(face[(corner + 1) % 3], face[(corner + 2) % 3]);
+                if edges.contains(&key) {
+                    edge_bits |= 1 << corner;
+                }
+                if features.contains(&key) {
+                    feature_bits |= 1 << corner;
+                }
+                if feature_vertices.contains(&face[corner]) {
+                    feature_bits |= 8 << corner;
+                }
+            }
+            triangles.push(MeshTriangle {
+                vertices: face,
+                normals,
+                edge_bits,
+                feature_bits,
+            });
+        }
+        Self {
+            generated,
+            triangles,
+        }
+    }
+}
+
+impl Geometry {
+    pub fn from_scene(scene: &Scene) -> Self {
+        let mut triangles = Vec::new();
+        let mut mesh_users = HashMap::<u64, usize>::new();
+        for object in &scene.objects {
+            if let Some(id) = object.data.mesh_id() {
+                *mesh_users.entry(id).or_default() += 1;
+            }
+        }
+        // Cache only linked meshes, and only for this build. Unique meshes can
+        // release their preparation immediately; scene edits never need explicit
+        // invalidation and transforms/materials remain per instance.
+        let mut shared = HashMap::new();
+        for (object_index, object) in scene.objects.iter().enumerate() {
+            if !scene.is_effectively_visible(object.id) {
+                continue;
+            }
+            let Some(instance) = scene.mesh_instance(object.id) else {
+                continue;
+            };
+            let Some(mesh_id) = object.data.mesh_id() else {
+                continue;
+            };
+            let local;
+            let prepared = if mesh_users[&mesh_id] > 1 {
+                shared
+                    .entry(mesh_id)
+                    .or_insert_with(|| MeshGeometry::new(instance.mesh))
+            } else {
+                local = MeshGeometry::new(instance.mesh);
+                &local
+            };
+            let transform = instance.world_transform;
+            let normal_transform = transform.inverse().transpose();
+            let positions: Vec<_> = instance
+                .mesh
+                .positions
+                .iter()
+                .map(|p| transform.transform_point3(*p))
+                .collect();
+            let material_index = scene
+                .materials
+                .iter()
+                .position(|m| Some(&m.id) == object.data.material_ids().first())
+                .unwrap_or(0);
+            for triangle in &prepared.triangles {
+                let face = triangle.vertices;
+                let normals = triangle.normals.map(|normal| {
+                    normal_transform
+                        .transform_vector3(normal)
+                        .normalize_or_zero()
+                });
+                triangles.push(Triangle {
+                    generated0: prepared.generated[face[0] as usize]
+                        .extend(material_index as f32)
+                        .to_array(),
+                    // The spare lane carries the feature edge mask.
+                    generated1: prepared.generated[face[1] as usize]
+                        .extend(triangle.feature_bits as f32)
+                        .to_array(),
+                    generated2: vec4(prepared.generated[face[2] as usize]),
+                    v0: vec4(positions[face[0] as usize]),
+                    v1: vec4(positions[face[1] as usize]),
+                    v2: vec4(positions[face[2] as usize]),
+                    n0: vec4(normals[0]),
+                    n1: vec4(normals[1]),
+                    n2: vec4(normals[2]),
+                    base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
+                    emission: instance
+                        .material
+                        .emission
+                        .max(Vec3::ZERO)
+                        .extend(f32::from(
+                            instance.material.shader == meshmallow_core::ShaderKind::Custom,
+                        ))
+                        .to_array(),
+                    params: [
+                        instance.material.metallic.clamp(0.0, 1.0),
+                        instance.material.roughness.clamp(0.02, 1.0),
+                        (object_index + 1) as f32,
+                        triangle.edge_bits as f32,
+                    ],
+                });
+            }
+        }
+        // BVH construction gathers a second triangle array; release shared
+        // mesh preparation before allocating that additional storage.
+        drop(shared);
+        Self::build(triangles)
+    }
+
+    fn build(triangles: Vec<Triangle>) -> Self {
+        // Partition compact split inputs rather than 192-byte triangles, and
+        // read each triangle's bounds and centroid once instead of at every
+        // level and axis. Leaves address a contiguous range, so gathering the
+        // triangles in the partitioned order at the end is equivalent.
+        let mut items: Vec<Item> = triangles
+            .iter()
+            .enumerate()
+            .map(|(index, triangle)| Item {
+                bounds: triangle.bounds(),
+                center: triangle.center(),
+                index: index as u32,
+            })
+            .collect();
+        let mut nodes = Vec::with_capacity(items.len().max(1));
+        if !items.is_empty() {
+            build_node(&mut items, 0, &mut nodes, 0);
+        }
+        let triangles: Vec<Triangle> = items
+            .iter()
+            .map(|item| triangles[item.index as usize])
+            .collect();
+        let lights = triangles
+            .iter()
+            .enumerate()
+            .filter(|(_, tri)| {
+                Vec3::from_slice(&tri.emission).max_element() > 0.0 || tri.emission[3] > 0.0
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        Self {
+            triangles,
+            nodes,
+            lights,
+        }
+    }
+}
+
+/// Binned SAH partitions reduce ray traversal cost without expensive full sorting.
+/// A depth cap keeps the shader's bounded traversal stack provably sufficient.
+fn build_node(items: &mut [Item], offset: usize, nodes: &mut Vec<Node>, depth: usize) -> u32 {
+    let bounds = items
+        .iter()
+        .fold(Bounds::empty(), |bounds, item| bounds.union(item.bounds));
+    let id = nodes.len() as u32;
+    nodes.push(Node {
+        min: vec4(bounds.min - Vec3::splat(1e-5)),
+        max: vec4(bounds.max + Vec3::splat(1e-5)),
+        data: [offset as u32, items.len() as u32, 1, 0],
+    });
+    if items.len() <= 4 || depth >= 48 {
+        return id;
+    }
+    let centroids = items.iter().fold(Bounds::empty(), |bounds, item| {
+        bounds.union(Bounds {
+            min: item.center,
+            max: item.center,
+        })
+    });
+    const BINS: usize = 12;
+    let mut best = (f32::INFINITY, 0, 0);
+    for axis in 0..3 {
+        let span = centroids.max[axis] - centroids.min[axis];
+        if span <= 1e-7 {
+            continue;
+        }
+        let scale = BINS as f32 / span;
+        let mut bins = [(Bounds::empty(), 0usize); BINS];
+        for item in items.iter() {
+            let bin = (((item.center[axis] - centroids.min[axis]) * scale) as usize).min(BINS - 1);
+            bins[bin].0 = bins[bin].0.union(item.bounds);
+            bins[bin].1 += 1;
+        }
+        // Accumulate each side once. Rescanning every bin per split candidate
+        // costs more than binning itself on the small nodes near the leaves,
+        // which is where most of a build's nodes are.
+        let mut suffix = [(Bounds::empty(), 0usize); BINS];
+        let mut right = (Bounds::empty(), 0usize);
+        for split in (1..BINS).rev() {
+            right.0 = right.0.union(bins[split].0);
+            right.1 += bins[split].1;
+            suffix[split] = right;
+        }
+        let mut left = (Bounds::empty(), 0usize);
+        for split in 1..BINS {
+            left.0 = left.0.union(bins[split - 1].0);
+            left.1 += bins[split - 1].1;
+            let right = suffix[split];
+            if left.1 == 0 || right.1 == 0 {
+                continue;
+            }
+            let cost = left.0.area() * left.1 as f32 + right.0.area() * right.1 as f32;
+            if cost < best.0 {
+                best = (cost, axis, split);
+            }
+        }
+    }
+    let middle = if best.0.is_finite() {
+        let (_, axis, split) = best;
+        let split_at = centroids.min[axis]
+            + (centroids.max[axis] - centroids.min[axis]) * split as f32 / BINS as f32;
+        let mut left = 0;
+        for i in 0..items.len() {
+            if items[i].center[axis] < split_at {
+                items.swap(left, i);
+                left += 1;
+            }
+        }
+        left
+    } else {
+        items.len() / 2
+    };
+    if middle == 0 || middle == items.len() {
+        return id;
+    }
+    let (left, right) = items.split_at_mut(middle);
+    let left = build_node(left, offset, nodes, depth + 1);
+    let right = build_node(right, offset + middle, nodes, depth + 1);
+    nodes[id as usize].data = [left, right, 0, 0];
+    id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meshmallow_core::Primitive;
+
+    #[test]
+    fn gpu_layout_has_no_implicit_padding() {
+        assert_eq!(std::mem::size_of::<Triangle>(), 12 * 16);
+        assert_eq!(std::mem::size_of::<Node>(), 3 * 16);
+    }
+
+    #[test]
+    fn leaves_cover_each_triangle_once_and_enclose_vertices() {
+        let mut scene = Scene::default();
+        scene.add(Primitive::Sphere);
+        let geometry = Geometry::from_scene(&scene);
+        let mut coverage = vec![0; geometry.triangles.len()];
+        for node in &geometry.nodes {
+            if node.data[2] == 0 {
+                continue;
+            }
+            for i in node.data[0]..node.data[0] + node.data[1] {
+                coverage[i as usize] += 1;
+                for p in [
+                    geometry.triangles[i as usize].v0,
+                    geometry.triangles[i as usize].v1,
+                    geometry.triangles[i as usize].v2,
+                ] {
+                    let p = Vec3::from_slice(&p);
+                    assert!(p.cmpge(Vec3::from_slice(&node.min)).all());
+                    assert!(p.cmple(Vec3::from_slice(&node.max)).all());
+                }
+            }
+        }
+        assert!(coverage.iter().all(|count| *count == 1));
+    }
+
+    #[test]
+    fn quad_triangulation_does_not_create_wire_diagonal() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        scene.add(Primitive::Plane);
+        let geometry = Geometry::from_scene(&scene);
+        assert_eq!(geometry.triangles.len(), 2);
+        assert!(
+            geometry
+                .triangles
+                .iter()
+                .all(|tri| (tri.params[3] as u32).count_ones() == 2)
+        );
+    }
+
+    #[test]
+    fn part_edges_survive_split_vertices_and_coplanar_seams_do_not() {
+        // A part-style cube: every face has its own four vertices (sharp
+        // shading) and its own group, and the top is split into two coplanar
+        // faces, as a boolean can leave it.
+        // The front and back faces carry the seam's end vertex on their top
+        // edge, as a B-rep shell shares the split edge with both sides.
+        let faces: [&[[f32; 3]]; 7] = [
+            &[
+                [-1., -1., 1.],
+                [1., -1., 1.],
+                [1., 1., 1.],
+                [0., 1., 1.],
+                [-1., 1., 1.],
+            ],
+            &[
+                [1., -1., -1.],
+                [-1., -1., -1.],
+                [-1., 1., -1.],
+                [0., 1., -1.],
+                [1., 1., -1.],
+            ],
+            &[
+                [-1., -1., -1.],
+                [-1., -1., 1.],
+                [-1., 1., 1.],
+                [-1., 1., -1.],
+            ],
+            &[[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
+            &[
+                [-1., -1., -1.],
+                [1., -1., -1.],
+                [1., -1., 1.],
+                [-1., -1., 1.],
+            ],
+            &[[-1., 1., 1.], [0., 1., 1.], [0., 1., -1.], [-1., 1., -1.]],
+            &[[0., 1., 1.], [1., 1., 1.], [1., 1., -1.], [0., 1., -1.]],
+        ];
+        let mut mesh = Mesh {
+            positions: Vec::new(),
+            faces: Vec::new(),
+            groups: Vec::new(),
+        };
+        for (group, face) in faces.iter().enumerate() {
+            let base = mesh.positions.len() as u32;
+            mesh.positions
+                .extend(face.iter().map(|p| Vec3::from_array(*p)));
+            mesh.faces.push((base..base + face.len() as u32).collect());
+            mesh.groups.push(group as u32);
+        }
+        let edges: HashSet<_> = mesh
+            .display_edges()
+            .into_iter()
+            .map(|[a, b]| edge_key(a, b))
+            .collect();
+        let features = brep_feature_edges(&mesh, &edges);
+        let seam_x = |key: &(u32, u32)| {
+            [key.0, key.1]
+                .iter()
+                .all(|&i| mesh.positions[i as usize].x == 0.0)
+        };
+        // Every cube edge draws from at least one side; the seam never does.
+        assert!(
+            features.iter().all(|key| !seam_x(key)),
+            "coplanar seam drawn"
+        );
+        let drawn: HashSet<_> = features
+            .iter()
+            .map(|&(a, b)| {
+                let (p, q) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+                let key = |v: Vec3| (v * 2.0).round().as_ivec3().to_array();
+                let (p, q) = (key(p), key(q));
+                if p <= q { (p, q) } else { (q, p) }
+            })
+            .collect();
+        // 12 cube edges; the two top edges split by the seam count twice.
+        assert_eq!(drawn.len(), 14);
+    }
+
+    #[test]
+    fn grouped_meshes_hide_edges_inside_a_group() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        let id = scene.add(Primitive::Plane);
+        // Split the quad into two triangles of one group, plus a third
+        // triangle in another group sharing an edge with them.
+        let mesh = scene.object_mesh_mut(id).unwrap();
+        mesh.positions.push(Vec3::new(3.0, 0.0, 0.0));
+        mesh.faces = vec![vec![0, 1, 2], vec![0, 2, 3], vec![3, 2, 4]];
+        mesh.groups = vec![7, 7, 9];
+        let geometry = Geometry::from_scene(&scene);
+        assert_eq!(geometry.triangles.len(), 3);
+        let point = |v: [f32; 4]| Vec3::from_slice(&v);
+        let mut wire_edges = 0;
+        for triangle in &geometry.triangles {
+            let mask = triangle.params[3] as u32;
+            let corners = [triangle.v0, triangle.v1, triangle.v2].map(point);
+            for corner in 0..3 {
+                let (a, b) = (corners[(corner + 1) % 3], corners[(corner + 2) % 3]);
+                let diagonal = [a, b].contains(&Vec3::new(-1.0, 0.0, -1.0))
+                    && [a, b].contains(&Vec3::new(1.0, 0.0, 1.0));
+                if diagonal {
+                    assert_eq!(mask & (1 << corner), 0, "diagonal inside a group was drawn");
+                }
+                if mask & (1 << corner) != 0 {
+                    wire_edges += 1;
+                }
+            }
+        }
+        // Three outer quad edges, the third triangle's two outer edges, and
+        // the edge between the groups once from each side.
+        assert_eq!(wire_edges, 3 + 2 + 2);
+        // Without groups the same triangles draw every edge.
+        scene.object_mesh_mut(id).unwrap().groups.clear();
+        let ungrouped = Geometry::from_scene(&scene);
+        assert!(
+            ungrouped
+                .triangles
+                .iter()
+                .all(|triangle| (triangle.params[3] as u32).count_ones() == 3)
+        );
+    }
+
+    #[test]
+    fn nonuniform_object_scale_preserves_smooth_vertex_normals() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        let id = scene.add(Primitive::Sphere);
+        scene.object_mut(id).unwrap().transform.scale = Vec3::new(1.0, 0.1, 1.0);
+        let geometry = Geometry::from_scene(&scene);
+        let mut normals = std::collections::HashMap::<[u32; 3], Vec3>::new();
+        for triangle in &geometry.triangles {
+            for (position, normal) in [
+                (triangle.v0, triangle.n0),
+                (triangle.v1, triangle.n1),
+                (triangle.v2, triangle.n2),
+            ] {
+                let key = [
+                    position[0].to_bits(),
+                    position[1].to_bits(),
+                    position[2].to_bits(),
+                ];
+                let normal = Vec3::from_slice(&normal);
+                if let Some(previous) = normals.insert(key, normal) {
+                    assert!(
+                        previous.dot(normal) > 0.9999,
+                        "Object scaling introduced a shading crease: {previous:?} vs {normal:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "bvh_experiments.rs"]
+mod experiments;

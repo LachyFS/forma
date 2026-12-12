@@ -1,6 +1,6 @@
-# Forma
+# Meshmallow
 
-Forma is a native 3D modeller where polygon meshes and parametric CAD parts live
+Meshmallow is a native 3D modeller where polygon meshes and parametric CAD parts live
 in the same scene. Shape freeform objects with Blender-style mesh editing, build
 precise parts from sketches with a Fusion-style feature timeline, or push and
 pull faces directly — and move geometry between the two whenever the work calls
@@ -8,9 +8,9 @@ for it. It is written in Rust with a GPUI interface, a B-rep kernel on
 [truck](https://github.com/ricosjp/truck) and a GPU path tracer (Metal or wgpu),
 and runs on macOS, Windows and Linux.
 
-![Forma: polygon meshes and a parametric bracket in one scene](docs/images/workspace.png)
+![Meshmallow: polygon meshes and a parametric bracket in one scene](docs/images/workspace.png)
 
-Forma opens on a small studio: a torus, a copper sphere and a rounded cube are
+Meshmallow opens on a small studio: a torus, a copper sphere and a rounded cube are
 polygon meshes; the machined bracket beside them is a CAD part with a real
 history — an L profile sketched and extruded, a gusset, mounting holes cut from
 sketches on two faces, and chamfered corners. The bracket starts selected, so
@@ -47,7 +47,7 @@ part, each step still lands on the timeline as a feature. See
 
 - **One scene.** Parts and meshes share the outliner, transforms, parenting,
   collections, materials, the four render modes, picking, measurements, undo
-  and `.forma` files.
+  and `.mallow` files.
 - **Convert either way.** **Convert to part** turns a closed, manifold mesh into
   a B-rep solid (flat polygons become faces; coplanar neighbours merge).
   **Convert to mesh** bakes a part into editable polygons (undo restores the
@@ -73,7 +73,7 @@ packages with the AI denoiser and SHA-256 checksums. Packaged releases check for
 authenticated updates in the background; choose **Updates → Restart to update**
 when ready. Existing portable builds need one manual installation of a release
 with the updater. See [automatic updates](docs/UPDATES.md) and
-[releasing Forma](docs/RELEASING.md).
+[releasing Meshmallow](docs/RELEASING.md).
 
 
 The standalone [download site](site/README.md) lives in `site/`. It can be served
@@ -94,7 +94,7 @@ selects the compiler and lint tools used in CI. Then run:
 
 ```sh
 python3 scripts/setup-denoiser.py  # Python 3.12+; installs the verified AI denoiser
-cargo run --locked -p forma
+cargo run --locked -p meshmallow
 ```
 
 | Platform | Default viewport renderer | Build requirements |
@@ -118,14 +118,14 @@ On Windows GPUI's build also uses the Windows SDK shader compiler (`fxc`).
 Backend selection is optional and does not change project files or tools:
 
 ```sh
-cargo run --locked -p forma -- --renderer wgpu        # platform-native wgpu API
-cargo run --locked -p forma -- --renderer native-metal # macOS existing renderer
-cargo run --locked -p forma -- --renderer metal       # macOS through wgpu
-cargo run --locked -p forma -- --renderer dx12        # Windows
-cargo run --locked -p forma -- --renderer vulkan      # Linux or Windows
+cargo run --locked -p meshmallow -- --renderer wgpu        # platform-native wgpu API
+cargo run --locked -p meshmallow -- --renderer native-metal # macOS existing renderer
+cargo run --locked -p meshmallow -- --renderer metal       # macOS through wgpu
+cargo run --locked -p meshmallow -- --renderer dx12        # Windows
+cargo run --locked -p meshmallow -- --renderer vulkan      # Linux or Windows
 ```
 
-`FORMA_RENDERER` accepts the same values plus `auto`, and also applies to renderer
+`MESHMALLOW_RENDERER` accepts the same values plus `auto`, and also applies to renderer
 benchmarks and tests. `--renderer` overrides it in the app. Explicit unsupported
 backends return an error instead of silently changing graphics APIs. The status
 bar reports the active backend and device. See [platform support](docs/PLATFORMS.md)
@@ -134,7 +134,7 @@ for presentation differences and the validation matrix.
 For an optimized executable:
 
 ```sh
-cargo run --locked --release -p forma
+cargo run --locked --release -p meshmallow
 ```
 
 ## Meshes and the workspace
@@ -163,13 +163,13 @@ cargo run --locked --release -p forma
   world strength and exposure. Enter arbitrary sRGB base colors and rename objects.
   Set the progressive sample and bounce limits, with AI denoising for the
   viewport and PNG renders. See [denoising controls and setup](docs/DENOISING.md).
-- Save `.forma` projects with a versioned object graph, reusable mesh/material
+- Save `.mallow` projects with a versioned object graph, reusable mesh/material
   data, transforms, camera, world and render preferences. Version-1 projects
   migrate on open. Save replacement is atomic; edits support undo/redo.
 - Import OBJ polygon geometry or ASCII/binary STL. Export transformed OBJ geometry, or choose
   units and a selected/visible scope for binary STL. Export the current render mode to PNG
   while continuing to edit.
-- Personalize the editor with five color themes: Forma Dark, Paper, Midnight,
+- Personalize the editor with five color themes: Meshmallow Dark, Paper, Midnight,
   Synthwave and Matcha. Open the palette button in the title bar, **View → Color theme…**,
   or search **Color theme…** in the command panel. Type to filter,
   hover or use arrows to preview, then click or press Return to save your choice.
@@ -206,7 +206,7 @@ mesh and shares vertices with identical coordinates. Export triangulates geometr
 applies world transforms and corrects winding for mirrored objects. Choose
 **Selection** or **Visible scene**; hidden objects, including those hidden through
 parents or collections, are excluded in either scope. Axes are preserved, with
-Forma's **Y up** convention; there is no automatic conversion to Z up. STL carries
+Meshmallow's **Y up** convention; there is no automatic conversion to Z up. STL carries
 geometry without materials. Invalid imports leave the scene intact, and failed
 exports preserve an existing destination file.
 
@@ -299,8 +299,8 @@ to OBJ/STL like any object.
 | **Convert to mesh** | command panel, **Part** menu | Bakes a part into an editable mesh: flat faces become single polygons, curved faces triangles. |
 | **Import / Export STEP…** | **Add → Import**, the **Export** menu, **File** menu, command panel | STEP (ISO 10303-21) in millimetres; export uses the selected parts, or all visible parts. |
 
-Regeneration runs in a separate `forma --cad-worker` process, so editing never
-waits on the kernel and a kernel crash or hang cannot take Forma down: the
+Regeneration runs in a separate `meshmallow --cad-worker` process, so editing never
+waits on the kernel and a kernel crash or hang cannot take Meshmallow down: the
 worker restarts and the feature responsible is skipped and reported. Polygon
 tools do not apply to parts; `Tab` on a part edits its B-rep faces and edges
 instead (see [part edit mode](#part-edit-mode)).
@@ -501,7 +501,7 @@ The menu stays inside the viewport near its edges. Opening, hovering, cancelling
 or choosing the current mode preserves progressive accumulation. During a
 transform, Z continues to constrain the world Z axis.
 
-![Forma shading pie](docs/images/shading-pie.png)
+![Meshmallow shading pie](docs/images/shading-pie.png)
 
 Material Preview displays a complete, deterministic frame without accumulating
 path-tracing noise. The modelling modes use the display's backing pixel density
@@ -537,7 +537,7 @@ Open Image Denoise for the viewport and PNG exports. HDR environment
 imports currently support Radiance `.hdr` files for Material Preview. Animation,
 sculpting, a modifier stack (subdivision is destructive), UV editing and mesh
 tools such as loop cut, knife, merge, bridge and per-edge bevel are not
-implemented yet. See the [renderer notes](crates/forma-render/README.md) for
+implemented yet. See the [renderer notes](crates/meshmallow-render/README.md) for
 transport details and limits.
 
 ![Rendered mode: the studio scene path traced and denoised](docs/images/rendered.png)
@@ -643,10 +643,10 @@ updates, and the status checks to require before merging.
 cargo fmt --all -- --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo run --locked -p forma -- --smoke-test artifacts/native-smoke
+cargo run --locked -p meshmallow -- --smoke-test artifacts/native-smoke
 
 # Render all four modes through the selected GPU backend, without opening a window.
-cargo run --locked -p forma-render --bin render-smoke -- artifacts/render 128
+cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/render 128
 ```
 
 The native smoke test opens its own GPUI window without taking keyboard focus.
@@ -658,29 +658,29 @@ X11 or Xwayland, it captures its own window; other platforms export viewport
 images from the smoke workflow. Native file-picker interaction and OS pointer
 routing remain manual checks.
 
-`forma --ui-capture DIR [state…]` saves full-window screenshots of the
-workspace states listed in `crates/forma-app/src/capture.rs` (panels, menus,
+`meshmallow --ui-capture DIR [state…]` saves full-window screenshots of the
+workspace states listed in `crates/meshmallow-app/src/capture.rs` (panels, menus,
 themes, Draw, timeline and tool states) for design review; the images in
 `docs/images/` come from it.
 
-Core geometry tests can run independently with `cargo test --locked -p forma-core`.
+Core geometry tests can run independently with `cargo test --locked -p meshmallow-core`.
 For CPU-only triangulation and validation timings, run
-`cargo run --locked --release -p forma-core --bin mesh-bench`. It reports median
+`cargo run --locked --release -p meshmallow-core --bin mesh-bench`. It reports median
 and p95 latency for 65,536-face triangle, quad and concave-polygon meshes without
 requiring a GPU or window system.
 Additional CPU benchmarks cover picking, visibility queries and renderer geometry
 preparation, including the bundled V8 scene and synthetic stress cases:
 
 ```sh
-cargo run --locked --release -p forma-core --bin picking-bench
-cargo run --locked --release -p forma-core --bin surface-query-bench
-cargo test --locked --release -p forma-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo run --locked --release -p meshmallow-core --bin picking-bench
+cargo run --locked --release -p meshmallow-core --bin surface-query-bench
+cargo test --locked --release -p meshmallow-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
 CAD regeneration timings (primitives, a 12-hole plate, push/pull, mesh
 conversion and STEP) are reported by
-`cargo test --locked --release -p forma-cad --test bench -- --ignored --nocapture`;
-`cargo test -p forma-cad` also runs the worker crash-isolation tests through
+`cargo test --locked --release -p meshmallow-cad --test bench -- --ignored --nocapture`;
+`cargo test -p meshmallow-cad` also runs the worker crash-isolation tests through
 the real worker process.
 These report timings without device-specific pass/fail thresholds. The geometry
 preparation benchmark compares the retained reference implementation with the
@@ -700,13 +700,13 @@ application checks from unverified scale or performance claims.
 
 # macOS:
 ./scripts/bundle-macos.sh release
-open target/release/Forma.app
+open target/release/Meshmallow.app
 
 # Faster iteration using the development profile:
 ./scripts/bundle-macos.sh debug
 ```
 
-The macOS script creates `Forma.app`; Linux and Windows scripts create portable
+The macOS script creates `Meshmallow.app`; Linux and Windows scripts create portable
 directories and archives under `target/<profile>/`. They package the host
 architecture without signing, notarizing or installing the application. These local bundles do not
 include automatic updates. The release workflow wraps them with Velopack and

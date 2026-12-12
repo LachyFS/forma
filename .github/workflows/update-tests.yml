@@ -62,7 +62,7 @@ jobs:
           brew list --versions openssl@3 || brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Test authenticated metadata and restart decisions
-        run: cargo test --locked -p forma-update
+        run: cargo test --locked -p meshmallow-update
       - name: Upgrade and restart an installed application and companion library
         run: python scripts/test-update-install.py ${{ matrix.platform }}
       - name: Upgrade between complete preview versions

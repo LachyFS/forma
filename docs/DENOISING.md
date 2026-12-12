@@ -1,10 +1,10 @@
 # AI denoising
 
-Forma uses **Open Image Denoise 2.4.1**, the open-source neural ray-tracing
+Meshmallow uses **Open Image Denoise 2.4.1**, the open-source neural ray-tracing
 filter also used by Blender. It works across the native Metal and wgpu renderers.
 The Render inspector exposes independent **Viewport** and **Render export**
 toggles, a viewport **Start sample** (8 by default), and Fast / Balanced / High
-viewport quality. Both toggles default to on. Preferences are saved in `.forma`
+viewport quality. Both toggles default to on. Preferences are saved in `.mallow`
 projects and participate in undo/redo; older documents receive the defaults.
 
 ## Why Open Image Denoise
@@ -14,7 +14,7 @@ provide viewport and render denoising with guide passes and quality settings.
 [OIDN's RT filter](https://www.openimagedenoise.org/documentation.html#rt)
 accepts scene-linear HDR color, albedo, and signed shading normals, and supports
 CPU and Apple, NVIDIA, AMD, and Intel GPUs. This makes it a better common backend
-for Forma than the NVIDIA-specific OptiX denoiser. A hand-written spatial blur
+for Meshmallow than the NVIDIA-specific OptiX denoiser. A hand-written spatial blur
 would not provide the trained reconstruction that the requested AI workflow needs.
 
 ## Runtime installation and distribution
@@ -29,7 +29,7 @@ For source development:
 
 ```sh
 python3 scripts/setup-denoiser.py
-cargo run --locked -p forma
+cargo run --locked -p meshmallow
 ```
 
 For a release build, use `--output-dir target/release/oidn`. The default respects
@@ -43,7 +43,7 @@ and its notices and documentation in `Contents/Resources/oidn`, so code signing
 can validate code separately from data. CMake and pkg-config development metadata
 is excluded from the bundle; the native libraries are signed before the app.
 
-A custom OIDN 2.4+ installation can be selected with `FORMA_OIDN_LIBRARY`, set to
+A custom OIDN 2.4+ installation can be selected with `MESHMALLOW_OIDN_LIBRARY`, set to
 the **full path to the main library**, including its filename. The override is
 strict; a broken override does not silently load another runtime. Supported
 prebuilt host packages are Linux x86-64, Windows x64, and macOS Apple Silicon
@@ -54,7 +54,7 @@ initialization fails. CPU inference uses half the available CPU threads to leave
 capacity for the editor. An unavailable runtime leaves the viewport rendering
 original samples and reports its status in the inspector. A requested denoised
 export fails explicitly instead of silently saving an undenoised image. Install
-or repair the runtime and restart Forma, or disable Render export denoising to
+or repair the runtime and restart Meshmallow, or disable Render export denoising to
 save original samples.
 
 ## Render and scheduling contract
@@ -105,8 +105,8 @@ improve quality; adaptive sampling and temporal denoising are not implemented.
 ```sh
 python3 scripts/setup-denoiser.py
 cargo test --locked --workspace -- --test-threads=1
-cargo test --locked -p forma-render --test denoise_runtime -- --ignored
-cargo run --locked -p forma-render --bin denoise-smoke -- artifacts/denoise 8
+cargo test --locked -p meshmallow-render --test denoise_runtime -- --ignored
+cargo run --locked -p meshmallow-render --bin denoise-smoke -- artifacts/denoise 8
 ```
 
 The explicit runtime test checks HDR noise reduction, guide edge placement,
@@ -116,6 +116,6 @@ surface values, film reset, sample-cap toggles, resumed sampling and mode change
 The smoke binary writes raw/denoised PNGs, a 256-sample reference and numerical
 linear-RGB MSE, and fails if denoising does not materially reduce reference error.
 
-`FORMA_SMOKE_DENOISE=1 forma --smoke-test artifacts/app-denoise` additionally
+`MESHMALLOW_SMOKE_DENOISE=1 meshmallow --smoke-test artifacts/app-denoise` additionally
 exercises the real GPUI controls, final viewport result, raw toggle at the cap,
 undo, quality changes, navigation during inference and a denoised PNG export.

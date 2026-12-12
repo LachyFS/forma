@@ -1,6 +1,6 @@
 # Architecture
 
-Forma's main crates are below. Scene data — meshes, sketches and parametric
+Meshmallow's main crates are below. Scene data — meshes, sketches and parametric
 part histories alike — is plain serializable data, independent of UI, GPU
 resources and the CAD kernel; the native app owns interaction and coordinates
 the renderer and the CAD kernel through workers. Meshes and parts meet at one
@@ -10,11 +10,11 @@ without knowing about B-reps.
 
 | Crate | Responsibility |
 | --- | --- |
-| `forma-core` | The scene graph and its data: indexed polygon meshes and their tools (primitives, subdivision, extrusion/inset, convex bevels, triangulation, normal orientation), sketches with their planar arrangement into profiles, part feature histories, materials, object transform/origin utilities, camera, picking, history and scene/OBJ/STL I/O. |
-| `forma-cad` | B-rep CAD on the [truck](https://github.com/ricosjp/truck) kernel: part regeneration from feature histories, robust booleans, tessellation into grouped Forma meshes, part ↔ mesh conversion, STEP I/O, and the crash-isolated worker process and host. |
-| `forma-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
-| `forma-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
-| `forma` (`crates/forma-app`) | GPUI workspace: commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
+| `meshmallow-core` | The scene graph and its data: indexed polygon meshes and their tools (primitives, subdivision, extrusion/inset, convex bevels, triangulation, normal orientation), sketches with their planar arrangement into profiles, part feature histories, materials, object transform/origin utilities, camera, picking, history and scene/OBJ/STL I/O. |
+| `meshmallow-cad` | B-rep CAD on the [truck](https://github.com/ricosjp/truck) kernel: part regeneration from feature histories, robust booleans, tessellation into grouped Meshmallow meshes, part ↔ mesh conversion, STEP I/O, and the crash-isolated worker process and host. |
+| `meshmallow-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
+| `meshmallow-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
+| `meshmallow` (`crates/meshmallow-app`) | GPUI workspace: commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
 
 ## Scene and geometry
 
@@ -97,7 +97,7 @@ See [material contracts and limits](MATERIALS.md).
 
 ## Sketches and Draw mode
 
-A `Sketch` (`forma-core/src/sketch.rs`) is a `SketchPlane` — an origin and two
+A `Sketch` (`meshmallow-core/src/sketch.rs`) is a `SketchPlane` — an origin and two
 orthonormal axes in its owner's space — plus `SketchEntity`s: lines, arcs and
 circles in plane coordinates, each optionally marked construction. Sketches
 hold no constraints and no kernel types; limits on coordinates and curve count
@@ -113,7 +113,7 @@ Construction curves never enter the arrangement. CAD features consume profiles
 through region picks (interior points), never through region indices, so picks
 survive edits.
 
-Draw mode (`crates/forma-app/src/sketch/`) keeps the scene as the single source
+Draw mode (`crates/meshmallow-app/src/sketch/`) keeps the scene as the single source
 of truth. A `DrawSession` holds only the edited object's id (created with the
 first curve, so leaving an unused session changes nothing), its plane, and
 transient tool, snap, numeric-entry and drag state. Every completed operation —
@@ -141,13 +141,13 @@ points, and a Join/Cut/Intersect/New body operation), `Combine` (tool bodies wit
 their own nested histories and a part-space transform), `PushPull` (a persistent
 `FaceRef`), `Chamfer` (`EdgeRef`s) and `BaseBody` (a converted mesh or an
 embedded STEP document). A feature can record the object it came from in
-`source`. No kernel types appear in `forma-core`.
+`source`. No kernel types appear in `meshmallow-core`.
 
 Kernel face and edge ids do not survive edits, so references are geometric:
 a `FaceRef` is a point on the face and its outward normal, resolved at
 regeneration to the face with a matching normal that lies nearest in its own
 plane (offsets along the normal weigh less, so a face moved by an earlier
-feature is still found). `forma_cad::face_ref_from_pick` builds one from a
+feature is still found). `meshmallow_cad::face_ref_from_pick` builds one from a
 viewport pick on the cached tessellation without the kernel. `EdgeRef`s are
 straight-edge end points.
 
@@ -171,7 +171,7 @@ cache. Validation rejects a part cache that is also an editable mesh's data or
 another part's cache. Undo restores whole scenes including caches, and the
 stamp check requests regeneration when needed.
 
-### Kernel layer (`forma-cad`)
+### Kernel layer (`meshmallow-cad`)
 
 truck is pinned to its crates.io releases (`truck-modeling`/`-topology`/
 `-polymesh` 0.6.0, `-shapeops` 0.4.0, `-meshalgo` 0.4.0 vendored without its
@@ -273,8 +273,8 @@ the geometry-preparation oracle checks both.
 ### Worker process
 
 Kernel calls can panic, abort the process (stack overflow) or loop forever, so
-the editor never runs them in-process. `CadHost` (in `forma-cad`) owns a
-`forma --cad-worker` child process — the same executable, branching before the
+the editor never runs them in-process. `CadHost` (in `meshmallow-cad`) owns a
+`meshmallow --cad-worker` child process — the same executable, branching before the
 updater or any window starts — and talks to it with length-prefixed JSON frames
 behind an 8-byte magic, so stray text a dependency prints on stdout is skipped.
 One request runs at a time on the host thread; queued regenerations of the same
@@ -294,13 +294,13 @@ mid-computation, and `Studio::shutdown_cad` kills it from the app-quit hook.
 `WorkerMode::InProcess` runs the same request handler without isolation for
 tests.
 
-In the editor (`crates/forma-app/src/cad.rs`), every geometry invalidation calls
+In the editor (`crates/meshmallow-app/src/cad.rs`), every geometry invalidation calls
 `sync_parts`, which submits each part whose cache is stale and not already
 requested. Results arrive through an async channel and are installed with
 `Scene::set_part_tessellation`, which drops stale stamps. Nothing waits on the
 UI thread; the status line reports regeneration results and issues.
 
-The startup and New project scene (`crates/forma-app/src/startup.rs`) puts
+The startup and New project scene (`crates/meshmallow-app/src/startup.rs`) puts
 polygon meshes beside a bracket part whose history is built from sketches, and
 selects the part so its timeline shows. Its part arrives without a cache, like
 a hand-made file, so launch submits it at once; the first render request waits
@@ -311,7 +311,7 @@ smoke test checks the launched scene.
 
 ### Timeline, feature editing and associativity
 
-`crates/forma-app/src/timeline/` owns the history workflow; its views are
+`crates/meshmallow-app/src/timeline/` owns the history workflow; its views are
 `ui/timeline.rs` (the dock) and `ui/feature_inspector.rs` (the Part section).
 
 - **State.** `TimelineState` lives in `PanelState`: the selected feature as a
@@ -355,7 +355,7 @@ smoke test checks the launched scene.
 
 ### Direct modelling tools
 
-`crates/forma-app/src/cad_tools/` holds Extrude, Revolve, Push/Pull, part edit
+`crates/meshmallow-app/src/cad_tools/` holds Extrude, Revolve, Push/Pull, part edit
 mode with Chamfer, and the adjust-last-operation panel. Hooks in shared code are
 single calls: `cad_tool_key`, `cad_tool_mouse_down|move|up` (viewport and window
 input, before the generic handlers), `cad_tool_before_command` (in
@@ -468,7 +468,7 @@ Export still shares the physical GPU and can reduce viewport throughput.
 
 ## Editor appearance
 
-The workspace chrome lives in `crates/forma-app/src/ui/`. `tokens` holds the
+The workspace chrome lives in `crates/meshmallow-app/src/ui/`. `tokens` holds the
 spacing, radius, control-height, type and motion scales; `assets` embeds the
 Lucide-based SVG icons and the Inter font; `components` builds every control from
 those tokens. Shell regions (`titlebar`, `hud`, `outliner`, `inspector`,
@@ -496,9 +496,9 @@ Return commits it. Theme changes notify GPUI without invalidating the renderer o
 mutating the scene, dirty state, or undo history. Axis identities and material
 swatches retain their scene meaning across themes.
 
-The selected stable theme ID is saved atomically to `forma/color-theme` beneath
+The selected stable theme ID is saved atomically to `meshmallow/color-theme` beneath
 macOS's `~/Library/Application Support`, Windows's `%APPDATA%`, or Linux's
-`$XDG_CONFIG_HOME` (falling back to `~/.config`). Missing or unknown IDs use Forma
+`$XDG_CONFIG_HOME` (falling back to `~/.config`). Missing or unknown IDs use Meshmallow
 Dark. I/O failures retain the usable session theme and report through the status
 bar. Native smoke tests use a preference file inside their output directory.
 
@@ -560,7 +560,7 @@ baking happens on the render worker only when a new light is selected. Custom
 HDR files are validated on a background executor before applying them; request
 identity guards reject stale completions after selecting another environment.
 
-For native Metal, GPUI 0.2.2's macOS surface compositor requires bi-planar NV12. Forma therefore
+For native Metal, GPUI 0.2.2's macOS surface compositor requires bi-planar NV12. Meshmallow therefore
 converts its RGB film to full-range BT.601 NV12 on the GPU and obtains output
 planes from a CoreVideo pixel-buffer pool. Normal display performs no CPU pixel
 copy. PNG export reads the RGB film, avoiding display chroma subsampling.
@@ -579,13 +579,13 @@ storage only after all consumers release it. These rules justify sending a
 completed frame between the worker and GPUI threads.
 
 Detailed BSDF, estimator, BVH and display behavior lives in the
-[renderer documentation](../crates/forma-render/README.md).
+[renderer documentation](../crates/meshmallow-render/README.md).
 
 ## Documents and undo
 
-The `.forma` format is versioned JSON with `format`, `version` and `scene` fields.
+The `.mallow` format is versioned JSON with `format`, `version` and `scene` fields.
 Version 4 adds CAD part data blocks (`parts`) and part objects; version-3 files
-migrate by gaining an empty part list, and files from a newer Forma are refused
+migrate by gaining an empty part list, and files from a newer Meshmallow are refused
 with a clear message. Version 3 stores shader settings, custom code and embedded texture images alongside
 the object graph, reusable mesh/material data blocks,
 collections, typed object payloads, camera, world and render preferences.
@@ -616,7 +616,7 @@ STL is a unitless triangle exchange path. The app asks for millimetres,
 centimetres, metres or inches before import/export; core APIs take an explicit
 positive finite metres-per-unit factor. Import multiplies file coordinates by
 that factor, and export divides world coordinates by it. Neither direction
-remaps axes: Forma's right-handed +Y-up coordinates are preserved. Materials and
+remaps axes: Meshmallow's right-handed +Y-up coordinates are preserved. Materials and
 vendor color attributes are omitted. Supplied facet normals are checked for
 finite values but geometry winding determines editable normals.
 

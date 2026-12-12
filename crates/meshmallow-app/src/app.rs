@@ -1,0 +1,3694 @@
+use crate::code_editor::{CodeEditor, EditorEvent};
+mod update_flow;
+pub(crate) mod update_smoke;
+use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
+use crate::render_worker::{RenderWorker, Request};
+use crate::shading_pie::ShadingPie;
+use crate::theme::{Colors, Theme, ThemePicker};
+use crate::{command_modifier, platform_shortcut};
+use meshmallow_core::{
+    DenoiseQuality, History, Material, MeshInstance, Object, Primitive, Scene, ShaderKind,
+    TextureMapping, TextureSlot,
+};
+use meshmallow_render::{Backend, Frame, PreviewSettings, RenderMode, RenderSettings, StudioLight};
+use glam::{Vec2, Vec3};
+use gpui::{prelude::*, *};
+use std::collections::BTreeSet;
+use std::{
+    cell::{Cell, OnceCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
+
+/// Longest the first frame waits for the startup scene's part, so a slow or
+/// failed CAD worker never keeps the viewport blank.
+const STARTUP_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Move,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditMode {
+    Object,
+    Face,
+    Edge,
+    Vertex,
+}
+
+impl EditMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Object => "Object",
+            Self::Face => "Face",
+            Self::Edge => "Edge",
+            Self::Vertex => "Vertex",
+        }
+    }
+    pub fn is_component(self) -> bool {
+        self != Self::Object
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Color(usize),
+    Translation(usize),
+    Rotation(usize),
+    Scale(usize),
+    Dimensions(usize),
+    Roughness,
+    Ior,
+    NormalStrength,
+    TextureScale(usize),
+    TextureOffset(usize),
+    Metallic,
+    Emission,
+    Exposure,
+    WorldStrength,
+    Samples,
+    Bounces,
+    DenoiseStart,
+    PreviewRotation,
+    PreviewStrength,
+    PreviewOpacity,
+    PreviewBlur,
+    /// A parameter of the "adjust last operation" panel.
+    CadAdjust(crate::cad_tools::AdjustParam),
+    /// A value of the feature selected in the part timeline.
+    Feature(crate::timeline::FeatureField),
+}
+
+impl Field {
+    /// Fields edited as free text rather than numeric expressions.
+    pub(crate) fn is_text(self) -> bool {
+        matches!(
+            self,
+            Field::Name | Field::Feature(crate::timeline::FeatureField::Name)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    ImportObj,
+    ExportObj,
+    ImportStl,
+    ExportStl,
+    ExportImage,
+    Add(Primitive),
+    Select(u64),
+    ToggleVisible(u64),
+    Delete,
+    Duplicate,
+    Undo,
+    Redo,
+    FrameSelected,
+    FrameAll,
+    ViewFront,
+    ViewBack,
+    ViewRight,
+    ViewLeft,
+    ViewTop,
+    ViewBottom,
+    ViewPerspective,
+    ToggleProjection,
+    SetMode(RenderMode),
+    SetTool(Tool),
+    ToggleEdit,
+    SetEditMode(EditMode),
+    Extrude,
+    Subdivide,
+    Inset,
+    Bevel,
+    Triangulate,
+    FlipNormals,
+    RecalculateNormals,
+    ApplyScale,
+    ApplyRotationScale,
+    CenterOrigin,
+    SelectAll,
+    DeselectAll,
+    InvertSelection,
+    SelectLinked,
+    BoxSelect,
+    ToggleGrid,
+    ToggleMeasurements,
+    ToggleViewportDenoise,
+    ToggleRenderDenoise,
+    SetDenoiseQuality(DenoiseQuality),
+    MaterialPreset(usize),
+    SetShader(ShaderKind),
+    SetTextureMapping(TextureMapping),
+    LoadTexture(TextureSlot),
+    ClearTexture(TextureSlot),
+    EditShader,
+    ApplyShader,
+    CloseShader,
+    TogglePalette,
+    ToggleTheme,
+    ToggleHelp,
+    CheckForUpdates,
+    ToggleUpdates,
+    DownloadUpdate,
+    RestartUpdate,
+    SkipUpdate,
+    ToggleUpdateChecks,
+    ToggleUpdateDownloads,
+    TogglePreviewSettings,
+    SetPreviewStudio(StudioLight),
+    TogglePreviewWorld,
+    TogglePreviewAo,
+    LoadPreviewHdri,
+    ResetPreview,
+    Draw(crate::sketch::DrawCommand),
+    Cad(crate::cad::CadCommand),
+    CadTool(crate::cad_tools::ToolCommand),
+    Timeline(crate::timeline::TimelineCommand),
+}
+
+pub(crate) struct TransformDrag {
+    pub tool: Tool,
+    pub constraint: crate::transform::Constraint,
+    pub motion: crate::transform::PointerMotion,
+    pub pivot: Vec3,
+    pub basis: glam::Mat3,
+    pub mesh_tool: Option<crate::modelling::MeshTool>,
+    pub mesh_faces: std::collections::BTreeSet<usize>,
+    pub selection_before: std::collections::BTreeSet<meshmallow_core::MeshElement>,
+    pub selection_object_before: Option<u64>,
+    pub selection_mode_before: EditMode,
+    pub history_before: Option<Scene>,
+    pub error: Option<String>,
+    pub original: Object,
+    pub objects: Vec<Object>,
+    pub objects_before: std::collections::BTreeSet<u64>,
+    pub before: Scene,
+    pub numeric: String,
+    pub numeric_replace: bool,
+    pub modal: bool,
+    pub changed: bool,
+    pub vertices: Vec<u32>,
+}
+
+pub struct Studio {
+    pub scene: Scene,
+    pub history: History,
+    pub selected: Option<u64>,
+    pub objects_selected: std::collections::BTreeSet<u64>,
+    pub selected_face: Option<usize>,
+    pub edit_mode: EditMode,
+    last_edit_mode: EditMode,
+    pub selected_edge: Option<[u32; 2]>,
+    pub selected_vertex: Option<u32>,
+    pub components: std::collections::BTreeSet<meshmallow_core::MeshElement>,
+    pub(crate) box_select: Option<crate::viewport::BoxSelection>,
+    pub(crate) show_measurements: bool,
+    pub(crate) measurement_cache: std::cell::RefCell<Option<crate::viewport::MeasurementCache>>,
+    local_dimension_cache: std::cell::RefCell<Option<(u64, Option<Vec3>)>>,
+    pub settings: RenderSettings,
+    pub samples: u32,
+    pub denoised_generation: Option<u64>,
+    pub denoise_error: Option<String>,
+    pub render_ms: f64,
+    pub device_name: String,
+    pub status: String,
+    pub project_name: String,
+    pub dirty: bool,
+    pub(crate) theme: Theme,
+    pub(crate) theme_picker: Option<ThemePicker>,
+    pub(crate) theme_path: Option<PathBuf>,
+    pub palette_open: bool,
+    pub(crate) palette_exports_only: bool,
+    pub palette_query: String,
+    pub palette_index: usize,
+    pub help_open: bool,
+    pub(crate) updates: crate::updater::Updater,
+    pub preview_open: bool,
+    pub preview_loading: bool,
+    pub shader_editor: Option<Entity<CodeEditor>>,
+    pub renderer_backend: Backend,
+    pub shader_message: Option<String>,
+    pub shader_compiling: bool,
+    pub texture_loading: bool,
+    shader_target: Option<u64>,
+    shader_request_id: u64,
+    texture_request_id: u64,
+    pub(crate) panels: crate::ui::PanelState,
+    pub(crate) shading_pie: Option<ShadingPie>,
+    pub active_field: Option<(Field, String)>,
+    pub(crate) stl_dialog: Option<StlDialog>,
+    pub(crate) stl_unit: StlUnit,
+    pub tool: Tool,
+    pub render_error: Option<String>,
+    pub(crate) focus: FocusHandle,
+    pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) viewport_scale: f32,
+    pub(crate) frame: Option<Frame>,
+    pub(crate) frame_image: Option<Arc<RenderImage>>,
+    pub(crate) last_mouse: Vec2,
+    pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
+    pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
+    pub(crate) transform_drag: Option<TransformDrag>,
+    pub(crate) sketch: crate::sketch::SketchState,
+    #[cfg(target_os = "macos")]
+    _pinch_monitor: Option<crate::trackpad::PinchMonitor>,
+    worker: RenderWorker,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) scene_revision: u64,
+    pub(crate) surface_query: OnceCell<meshmallow_core::SurfaceQuery>,
+    generation: u64,
+    field_replace: bool,
+    exporting: bool,
+    prompt_open: bool,
+    scene_snapshot: Arc<Scene>,
+    needs_render: bool,
+    needs_snapshot: bool,
+    pub(crate) project_epoch: u64,
+    saving: bool,
+    loading: bool,
+    exporting_obj: bool,
+    exporting_stl: bool,
+    preview_load_id: u64,
+    pub(crate) cad: crate::cad::CadState,
+    pub(crate) cad_tool: crate::cad_tools::CadToolState,
+    /// Set at launch while the startup scene's part regenerates: the first
+    /// presented frame waits for it (briefly) so the scene appears complete.
+    startup_hold: Option<std::time::Instant>,
+}
+
+impl Studio {
+    /// Joins GPU worker threads before process exit; see `RenderWorker::shutdown`.
+    pub(crate) fn shutdown_renderer(&self) {
+        self.worker.shutdown();
+    }
+}
+
+impl Studio {
+    pub fn new(
+        backend: Backend,
+        theme_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (theme, theme_error) = match theme_path.as_deref().map(Theme::load).transpose() {
+            Ok(theme) => (theme.unwrap_or_default(), None),
+            Err(error) => (
+                Theme::default(),
+                Some(format!("Could not load color theme: {error}")),
+            ),
+        };
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let scene = crate::startup::studio_scene();
+        let selected = crate::startup::hero(&scene);
+        let (worker, notifications) = RenderWorker::new(backend);
+        cx.on_release(|studio, cx| {
+            if let Some(image) = studio.frame_image.take() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while notifications.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.receive_output(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let entity = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            entity
+                .update(cx, |s, cx| s.should_close(window, cx))
+                .unwrap_or(true)
+        });
+        let scene_snapshot = Arc::new(scene.clone());
+        let update_path = theme_path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|path| path.join("updates.json"));
+        let smoke_session = std::env::args().any(|arg| arg == "--smoke-test");
+        let (updates, update_events) = crate::updater::Updater::new(update_path, !smoke_session);
+        let update_window = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = update_events.recv().await {
+                match event {
+                    crate::updater::Event::State(state) => {
+                        if this
+                            .update(cx, |s, cx| {
+                                s.updates.receive(state);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    crate::updater::Event::Exit => {
+                        let _ = update_window.update(cx, |_, window, _| window.remove_window());
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+        if !smoke_session {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                loop {
+                    if this
+                        .update(cx, |s, cx| {
+                            s.updates.check(false);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    // Spread checks from different installations across a ten-minute window.
+                    let jitter = std::process::id() as u64 % 600;
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(6 * 60 * 60 + jitter))
+                        .await;
+                }
+            })
+            .detach();
+        }
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.close_shading_pie(cx);
+                s.finish_panel_drag(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |s, w, cx| {
+            s.viewport_scale = w.scale_factor();
+            s.resize_viewport(cx);
+            s.close_shading_pie(cx);
+        })
+        .detach();
+        let mut studio = Self {
+            scene,
+            history: History::default(),
+            selected,
+            objects_selected: Default::default(),
+            selected_face: None,
+            edit_mode: EditMode::Object,
+            last_edit_mode: EditMode::Face,
+            selected_edge: None,
+            selected_vertex: None,
+            components: Default::default(),
+            box_select: None,
+            show_measurements: false,
+            measurement_cache: Default::default(),
+            local_dimension_cache: Default::default(),
+            settings: RenderSettings {
+                edit_wireframe: false,
+                edit_vertices: false,
+                show_edges: true,
+                light_viewport: false,
+                ghost_scene: false,
+                selection_rgb: 0,
+                mode: RenderMode::MaterialPreview,
+                width: 1000,
+                height: 760,
+                max_samples: 128,
+                max_bounces: 8,
+                exposure: 0.,
+                show_grid: true,
+                selected,
+                preview: PreviewSettings::default(),
+                denoise: Default::default(),
+            },
+            samples: 0,
+            denoised_generation: None,
+            denoise_error: None,
+            render_ms: 0.,
+            device_name: "Starting GPU renderer…".into(),
+            status: theme_error.unwrap_or_else(|| {
+                if selected.is_some() {
+                    "Ready".into()
+                } else {
+                    "Ready · Select an object to begin".into()
+                }
+            }),
+            project_name: "Studio study".into(),
+            dirty: false,
+            theme,
+            theme_picker: None,
+            theme_path,
+            palette_open: false,
+            palette_exports_only: false,
+            palette_query: String::new(),
+            palette_index: 0,
+            help_open: false,
+            updates,
+            preview_open: false,
+            preview_loading: false,
+            shader_editor: None,
+            renderer_backend: backend,
+            shader_message: None,
+            shader_compiling: false,
+            texture_loading: false,
+            shader_target: None,
+            shader_request_id: 0,
+            texture_request_id: 0,
+            panels: crate::ui::PanelState::default(),
+            shading_pie: None,
+            active_field: None,
+            stl_dialog: None,
+            stl_unit: StlUnit::Millimetres,
+            tool: Tool::Select,
+            render_error: None,
+            focus,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            viewport_scale: window.scale_factor(),
+            frame: None,
+            frame_image: None,
+            last_mouse: Vec2::ZERO,
+            navigation: None,
+            trackpad_gesture: Default::default(),
+            transform_drag: None,
+            sketch: Default::default(),
+            #[cfg(target_os = "macos")]
+            _pinch_monitor: crate::trackpad::PinchMonitor::install(window, cx),
+            worker,
+            path: None,
+            scene_revision: 1,
+            surface_query: OnceCell::new(),
+            generation: 0,
+            field_replace: false,
+            exporting: false,
+            prompt_open: false,
+            scene_snapshot,
+            needs_render: false,
+            needs_snapshot: false,
+            project_epoch: 0,
+            saving: false,
+            loading: false,
+            exporting_obj: false,
+            exporting_stl: false,
+            preview_load_id: 0,
+            cad: crate::cad::CadState::new(cx),
+            cad_tool: Default::default(),
+            startup_hold: Some(std::time::Instant::now()),
+        };
+        // The startup part has no tessellation yet; regenerate it now.
+        studio.sync_parts();
+        cx.spawn(async move |this, cx| {
+            Timer::after(STARTUP_HOLD).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.startup_hold.take().is_some() {
+                    s.invalidate(false, cx);
+                }
+            });
+        })
+        .detach();
+        studio.invalidate(false, cx);
+        studio
+    }
+
+    pub(crate) fn theme_colors(&self) -> Colors {
+        self.theme_picker
+            .as_ref()
+            .map_or(self.theme, ThemePicker::preview)
+            .colors()
+    }
+
+    pub(crate) fn cancel_theme(&mut self, cx: &mut Context<Self>) {
+        self.theme_picker = None;
+        cx.notify();
+    }
+
+    pub(crate) fn apply_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.theme_picker = None;
+        self.status = match self.theme_path.as_deref() {
+            Some(path) => match theme.save(path) {
+                Ok(()) => format!("Color theme · {}", theme.name()),
+                Err(error) => format!(
+                    "{} applied for this session · Could not save theme: {error}",
+                    theme.name()
+                ),
+            },
+            None => format!(
+                "{} applied for this session · No preferences directory available",
+                theme.name()
+            ),
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn selected_ids(&self) -> std::collections::BTreeSet<u64> {
+        let mut ids = if self.edit_mode == EditMode::Object {
+            self.objects_selected.clone()
+        } else {
+            Default::default()
+        };
+        ids.extend(self.selected);
+        ids.retain(|id| {
+            self.scene.object(*id).is_some_and(|o| o.selectable)
+                && self.scene.is_effectively_visible(*id)
+        });
+        ids
+    }
+
+    pub(crate) fn select_objects(
+        &mut self,
+        ids: std::collections::BTreeSet<u64>,
+        active: Option<u64>,
+    ) {
+        self.clear_components();
+        self.selected = active
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.last().copied());
+        self.objects_selected = ids;
+        // A feature is a sub-selection of one part; object picks reset it.
+        self.panels.timeline.clear_selection();
+    }
+
+    pub(crate) fn clear_components(&mut self) {
+        self.components.clear();
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.selected_vertex = None;
+    }
+
+    pub(crate) fn selected_element(&self) -> Option<meshmallow_core::MeshElement> {
+        use meshmallow_core::MeshElement;
+        match self.edit_mode {
+            EditMode::Object => None,
+            EditMode::Face => self.selected_face.map(MeshElement::Face),
+            EditMode::Edge => self.selected_edge.map(MeshElement::Edge),
+            EditMode::Vertex => self.selected_vertex.map(MeshElement::Vertex),
+        }
+    }
+
+    pub(crate) fn component_elements(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+        if !self.edit_mode.is_component() {
+            return Default::default();
+        }
+        let mut elements = self.components.clone();
+        elements.extend(self.selected_element());
+        elements
+    }
+
+    pub(crate) fn set_components(
+        &mut self,
+        elements: std::collections::BTreeSet<meshmallow_core::MeshElement>,
+    ) {
+        self.clear_components();
+        if let Some(element) = elements.last() {
+            match *element {
+                meshmallow_core::MeshElement::Face(i) => self.selected_face = Some(i),
+                meshmallow_core::MeshElement::Edge(edge) => self.selected_edge = Some(edge),
+                meshmallow_core::MeshElement::Vertex(i) => self.selected_vertex = Some(i),
+            }
+        }
+        self.components = elements;
+    }
+
+    pub(crate) fn all_components(&self) -> std::collections::BTreeSet<meshmallow_core::MeshElement> {
+        use meshmallow_core::MeshElement;
+        let Some(object) = self.selected_object() else {
+            return Default::default();
+        };
+        match self.edit_mode {
+            EditMode::Object => Default::default(),
+            EditMode::Vertex => (0..object.mesh.positions.len() as u32)
+                .map(MeshElement::Vertex)
+                .collect(),
+            EditMode::Edge => object
+                .mesh
+                .edges()
+                .into_iter()
+                .map(MeshElement::Edge)
+                .collect(),
+            EditMode::Face => (0..object.mesh.faces.len())
+                .map(MeshElement::Face)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn selected_faces(&self) -> std::collections::BTreeSet<usize> {
+        let vertices: std::collections::BTreeSet<_> =
+            self.component_vertices().into_iter().collect();
+        if self.edit_mode == EditMode::Face {
+            self.component_elements()
+                .into_iter()
+                .filter_map(|e| {
+                    if let meshmallow_core::MeshElement::Face(i) = e {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            self.selected_object()
+                .map(|o| {
+                    o.mesh
+                        .faces
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| f.iter().all(|i| vertices.contains(i)))
+                        .map(|(i, _)| i)
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    pub(crate) fn component_vertices(&self) -> Vec<u32> {
+        let Some(object) = self.selected_object() else {
+            return vec![];
+        };
+        self.component_elements()
+            .iter()
+            .flat_map(|element| element.vertex_indices(object.mesh))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    pub(crate) fn selection_center(&self) -> Option<Vec3> {
+        let object = self.selected_object()?;
+        if !self.edit_mode.is_component() {
+            let centers: Vec<_> = self
+                .selected_ids()
+                .iter()
+                .filter_map(|id| self.scene.world_transform(*id))
+                .map(|m| m.transform_point3(Vec3::ZERO))
+                .collect();
+            return (!centers.is_empty())
+                .then(|| centers.iter().sum::<Vec3>() / centers.len() as f32);
+        }
+        let vertices = self.component_vertices();
+        if vertices.is_empty() {
+            return None;
+        }
+        Some(
+            vertices
+                .iter()
+                .map(|i| {
+                    object
+                        .world_transform
+                        .transform_point3(object.mesh.positions[*i as usize])
+                })
+                .sum::<Vec3>()
+                / vertices.len() as f32,
+        )
+    }
+
+    pub fn selected_object(&self) -> Option<MeshInstance<'_>> {
+        self.selected.and_then(|id| self.scene.mesh_instance(id))
+    }
+
+    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.updates.restart_pending {
+            return false;
+        }
+        if !self.dirty {
+            return true;
+        }
+        if self.prompt_open {
+            return false;
+        }
+        self.prompt_open = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Close this project?",
+            Some("This project has unsaved changes. Save it before closing to keep your work."),
+            &["Cancel", "Discard changes"],
+            cx,
+        );
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let discard = answer.await.ok() == Some(1);
+            let _ = this.update(cx, |s, _| {
+                s.prompt_open = false;
+            });
+            if discard {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
+        false
+    }
+
+    fn request(&self) -> Request {
+        Request {
+            scene: self.scene_snapshot.clone(),
+            camera: self.scene.camera,
+            world: self.scene.world.clone(),
+            settings: self.settings.clone(),
+            revision: self.scene_revision,
+            generation: self.generation,
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self, geometry: bool, cx: &mut Context<Self>) {
+        self.update_viewport_dimensions();
+        if geometry {
+            self.scene_revision += 1;
+            self.needs_snapshot = true;
+            self.surface_query.take();
+            self.measurement_cache.get_mut().take();
+            self.local_dimension_cache.get_mut().take();
+            // Edits, undo and loads can leave part tessellations stale.
+            self.sync_parts();
+        }
+        self.generation += 1;
+        self.denoised_generation = None;
+        self.denoise_error = None;
+        self.settings.selected = self.selected;
+        self.settings.edit_wireframe = self.edit_mode.is_component();
+        self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
+        self.samples = 0;
+        if !self.needs_render {
+            self.needs_render = true;
+            let entity = cx.weak_entity();
+            // Flush after this input/effect cycle, with no timer delay. Multiple
+            // edits in one cycle share a single expensive geometry snapshot.
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |studio, _| studio.submit_render());
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn visibility_query(&self) -> &meshmallow_core::SurfaceQuery {
+        // Camera moves, selection changes and completed GPU frames all repaint
+        // overlays. Their world-space geometry is unchanged; rebuild lazily only
+        // after a scene edit, through the renderer's existing invalidation path.
+        self.surface_query
+            .get_or_init(|| meshmallow_core::SurfaceQuery::new(&self.scene))
+    }
+
+    fn submit_render(&mut self) {
+        if let Some(since) = self.startup_hold {
+            if self.cad_idle() || since.elapsed() >= STARTUP_HOLD {
+                self.startup_hold = None;
+            } else {
+                // Regeneration finishing (or the hold timing out) renders.
+                self.needs_render = false;
+                return;
+            }
+        }
+        if self.needs_snapshot {
+            // The document, plus a modelling tool's display-only preview.
+            self.scene_snapshot = Arc::new(self.render_scene());
+            self.needs_snapshot = false;
+        }
+        self.worker.request(self.request());
+        self.needs_render = false;
+    }
+
+    fn receive_output(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        {
+            let mut output = self.worker.take_output();
+            if let Some(name) = output.device.take() {
+                self.device_name = name;
+                changed = true;
+            }
+            if let Some((generation, frame, image)) = output.frame.take() {
+                // Display the latest completed work while input advances. Requiring an
+                // exact generation here would starve presentation throughout a drag.
+                self.samples = if generation == self.generation {
+                    frame.samples
+                } else {
+                    0
+                };
+                if let Some(error) = &frame.shader_error {
+                    self.status = error.clone();
+                }
+                self.render_ms = frame.elapsed_ms;
+                // Retain the clean image as the raw estimator keeps refining.
+                // Switching back to raw between denoising updates causes flicker.
+                if self.denoised_generation != Some(self.generation) {
+                    self.frame = Some(frame);
+                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image) {
+                        cx.drop_image(previous, None);
+                    }
+                }
+                self.render_error = None;
+                changed = true;
+            }
+            if let Some((generation, frame, image)) = output.denoised.take()
+                && generation == self.generation
+                && self.settings.mode.progressive()
+                && self.settings.denoise.viewport
+            {
+                self.denoised_generation = Some(generation);
+                self.denoise_error = None;
+                self.samples = self.samples.max(frame.samples);
+                self.frame = Some(frame);
+                if let Some(previous) = self.frame_image.replace(image) {
+                    cx.drop_image(previous, None);
+                }
+                changed = true;
+            }
+            if let Some((generation, error)) = output.denoise_error.take()
+                && generation == self.generation
+                && self.settings.denoise.viewport
+            {
+                self.denoise_error = Some(error);
+                changed = true;
+            }
+            if let Some((generation, error)) = output.render_error.take()
+                && (generation == self.generation || (generation == 0 && self.frame.is_none()))
+            {
+                self.render_error = Some(error.clone());
+                self.status = error;
+                changed = true;
+            }
+            while let Some(message) = output.messages.pop_front() {
+                match message {
+                    Ok(message) => self.status = message,
+                    Err(error) => {
+                        self.status = error.clone();
+                        self.render_error = Some(error);
+                    }
+                }
+                changed = true;
+            }
+            if output.export_finished {
+                self.exporting = false;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Called after viewport layout and when a window changes its backing scale.
+    pub(crate) fn resize_viewport(&mut self, cx: &mut Context<Self>) {
+        if self.update_viewport_dimensions() {
+            self.invalidate(false, cx);
+        }
+    }
+
+    fn update_viewport_dimensions(&mut self) -> bool {
+        let bounds = self.bounds.get();
+        let (width, height) = crate::viewport::render_dimensions(
+            bounds.size,
+            self.viewport_scale,
+            self.settings.mode,
+        );
+        if width > 32
+            && height > 32
+            && (width != self.settings.width || height != self.settings.height)
+        {
+            self.settings.width = width;
+            self.settings.height = height;
+            return true;
+        }
+        false
+    }
+
+    pub fn execute(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.updates.restart_pending {
+            return;
+        }
+        if matches!(
+            command,
+            Command::CheckForUpdates
+                | Command::ToggleUpdates
+                | Command::DownloadUpdate
+                | Command::RestartUpdate
+                | Command::SkipUpdate
+                | Command::ToggleUpdateChecks
+                | Command::ToggleUpdateDownloads
+        ) {
+            self.execute_update(command, window, cx);
+            return;
+        }
+        if self.updates.open {
+            return;
+        }
+        if let Some(editor) = &self.shader_editor {
+            if matches!(command, Command::Undo | Command::Redo) {
+                editor.update(cx, |editor, cx| editor.undo(command == Command::Redo, cx));
+                return;
+            }
+            if !matches!(command, Command::ApplyShader | Command::CloseShader) {
+                return;
+            }
+        }
+        window.focus(&self.focus);
+        self.stl_dialog = None;
+        self.shading_pie = None;
+        self.panels.close_menu();
+        if command != Command::ToggleTheme {
+            self.theme_picker = None;
+        }
+        if !matches!(
+            command,
+            Command::TogglePreviewSettings
+                | Command::SetPreviewStudio(_)
+                | Command::TogglePreviewWorld
+                | Command::TogglePreviewAo
+                | Command::LoadPreviewHdri
+                | Command::ResetPreview
+        ) {
+            self.preview_open = false;
+        }
+        if self.transform_drag.is_some() {
+            self.finish_transform(false, cx);
+            if self.transform_drag.is_some() {
+                return;
+            }
+        }
+        self.box_select = None;
+        self.active_field = None;
+        if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
+            self.palette_open = false;
+            self.help_open = false;
+        }
+        if self.draw_before_command(command, cx) {
+            cx.notify();
+            return;
+        }
+        if self.cad_tool_before_command(command, window, cx) {
+            cx.notify();
+            return;
+        }
+        if self.cad_blocks(command) {
+            cx.notify();
+            return;
+        }
+        match command {
+            Command::CheckForUpdates
+            | Command::ToggleUpdates
+            | Command::DownloadUpdate
+            | Command::RestartUpdate
+            | Command::SkipUpdate
+            | Command::ToggleUpdateChecks
+            | Command::ToggleUpdateDownloads => unreachable!(),
+            Command::New | Command::Open if self.dirty => {
+                if self.prompt_open {
+                    return;
+                }
+                self.prompt_open = true;
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Replace this project?",
+                    Some("Save your current project first if you want to keep the changes."),
+                    &["Cancel", "Discard changes"],
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    let discard = answer.await.ok() == Some(1);
+                    let _ = this.update(cx, |s, cx| {
+                        s.prompt_open = false;
+                        if discard {
+                            if command == Command::New {
+                                s.new_scene(cx);
+                            } else {
+                                s.choose_open(false, cx);
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+            Command::New => self.new_scene(cx),
+            Command::Open => self.choose_open(false, cx),
+            Command::ImportObj => self.choose_open(true, cx),
+            Command::ImportStl | Command::ExportStl => {
+                self.navigation = None;
+                self.stl_dialog = Some(StlDialog {
+                    direction: if command == Command::ImportStl {
+                        StlDirection::Import
+                    } else {
+                        StlDirection::Export
+                    },
+                    unit: self.stl_unit,
+                    selected_only: !self.selected_ids().is_empty(),
+                });
+            }
+            Command::Save => {
+                if let Some(path) = self.path.clone() {
+                    self.save_to(path, cx);
+                } else {
+                    self.choose_save(Command::SaveAs, cx);
+                }
+            }
+            Command::SaveAs | Command::ExportObj | Command::ExportImage => {
+                self.choose_save(command, cx)
+            }
+            Command::Add(primitive) => {
+                self.history.checkpoint(&self.scene);
+                let id = self.scene.add(primitive);
+                self.select_objects([id].into_iter().collect(), Some(id));
+                self.dirty = true;
+                self.status = format!("Added {}", primitive.label());
+                self.invalidate(true, cx);
+            }
+            Command::Select(id) => {
+                self.select_objects([id].into_iter().collect(), Some(id));
+                self.status = self
+                    .scene
+                    .object(id)
+                    .map(|o| format!("Selected {}", o.name))
+                    .unwrap_or_default();
+                self.invalidate(false, cx);
+            }
+            Command::ToggleVisible(id) => {
+                self.history.checkpoint(&self.scene);
+                if let Some(object) = self.scene.object_mut(id) {
+                    object.visible = !object.visible;
+                }
+                self.dirty = true;
+                self.invalidate(true, cx);
+            }
+            Command::Delete if self.edit_mode.is_component() => {
+                if let Some(id) = self.selected {
+                    let before = self.scene.clone();
+                    if !self.component_elements().is_empty() {
+                        let elements = self.component_elements();
+                        match self
+                            .scene
+                            .object_mesh_mut(id)
+                            .unwrap()
+                            .delete_elements(&elements)
+                        {
+                            Ok(()) => {
+                                self.history.checkpoint(&before);
+                                self.clear_components();
+                                self.dirty = true;
+                                self.status = "Component deleted".into();
+                                self.invalidate(true, cx);
+                            }
+                            Err(error) => self.status = error.to_string(),
+                        }
+                    } else {
+                        self.status = "Select a component first".into();
+                    }
+                }
+            }
+            Command::Delete => {
+                let ids = self.selected_ids();
+                if !ids.is_empty() {
+                    self.history.checkpoint(&self.scene);
+                    for id in &ids {
+                        self.scene.remove(*id);
+                    }
+                    self.select_objects(Default::default(), None);
+                    self.dirty = true;
+                    self.status = format!("{} objects deleted", ids.len());
+                    self.invalidate(true, cx);
+                }
+            }
+            Command::Duplicate => {
+                if let Some(id) = self.selected {
+                    let before = self.scene.clone();
+                    let selection_before = self.component_elements();
+                    let mode_before = self.edit_mode;
+                    let objects_before = self.selected_ids();
+                    if self.edit_mode.is_component() {
+                        let faces = self.selected_faces();
+                        if faces.is_empty() {
+                            self.status = "Select faces to duplicate a mesh region".into();
+                        } else {
+                            match self
+                                .scene
+                                .object_mesh_mut(id)
+                                .unwrap()
+                                .duplicate_faces(&faces)
+                            {
+                                Ok(faces) => {
+                                    self.edit_mode = EditMode::Face;
+                                    self.set_components(
+                                        faces
+                                            .into_iter()
+                                            .map(meshmallow_core::MeshElement::Face)
+                                            .collect(),
+                                    );
+                                    self.start_transform(Tool::Move, None, true, cx);
+                                }
+                                Err(error) => self.status = error.to_string(),
+                            }
+                        }
+                    } else {
+                        let mut copies = std::collections::BTreeMap::new();
+                        for original in &objects_before {
+                            if let Some(copy) = self.scene.duplicate(*original) {
+                                self.scene.object_mut(copy).unwrap().transform =
+                                    before.object(*original).unwrap().transform;
+                                copies.insert(*original, copy);
+                            }
+                        }
+                        for (&original, &copy) in &copies {
+                            if let Some(parent) = before
+                                .object(original)
+                                .and_then(|o| o.parent)
+                                .and_then(|p| copies.get(&p))
+                                .copied()
+                            {
+                                self.scene.object_mut(copy).unwrap().parent = Some(parent);
+                            }
+                        }
+                        self.select_objects(
+                            copies.values().copied().collect(),
+                            copies.get(&id).copied(),
+                        );
+                        self.start_transform(Tool::Move, None, true, cx);
+                    }
+                    if let Some(drag) = self.transform_drag.as_mut() {
+                        drag.history_before = Some(before);
+                        drag.selection_before = selection_before;
+                        drag.selection_mode_before = mode_before;
+                        drag.selection_object_before = Some(id);
+                        drag.objects_before = objects_before;
+                        drag.changed = true;
+                        self.status =
+                            "Duplicate · Move the copy · Enter confirm · Esc cancel".into();
+                        self.invalidate(true, cx);
+                    } else if self.scene != before {
+                        // Objects without a mesh (sketches) duplicate in place.
+                        self.history.checkpoint(&before);
+                        self.dirty = true;
+                        self.status = "Duplicated".into();
+                        self.invalidate(true, cx);
+                    }
+                }
+            }
+            Command::Undo | Command::Redo => {
+                let changed = if command == Command::Undo {
+                    self.history.undo(&mut self.scene)
+                } else {
+                    self.history.redo(&mut self.scene)
+                };
+                if changed {
+                    self.restore_render_preferences();
+                    if self
+                        .selected
+                        .is_some_and(|id| self.scene.object(id).is_none())
+                    {
+                        self.selected = self.scene.objects.first().map(|o| o.id);
+                    }
+                    self.clear_components();
+                    self.objects_selected.clear();
+                    self.dirty = true;
+                    self.status = if command == Command::Undo {
+                        "Undone"
+                    } else {
+                        "Redone"
+                    }
+                    .into();
+                    self.invalidate(true, cx);
+                }
+            }
+            Command::FrameSelected => {
+                if let Some((center, radius)) = self.selection_frame() {
+                    let size = self.bounds.get().size;
+                    let aspect = f32::from(size.width) / f32::from(size.height).max(1.);
+                    self.scene.camera.frame_in_viewport(center, radius, aspect);
+                    self.status = "Selection focused".into();
+                    self.invalidate(false, cx);
+                } else {
+                    self.status = "Select an object or face to focus".into();
+                }
+            }
+            Command::FrameAll => {
+                let mut minimum = Vec3::splat(f32::INFINITY);
+                let mut maximum = Vec3::splat(f32::NEG_INFINITY);
+                for instance in self
+                    .scene
+                    .mesh_instances()
+                    .filter(|o| self.scene.is_effectively_visible(o.id))
+                {
+                    for position in &instance.mesh.positions {
+                        let world = instance.world_transform.transform_point3(*position);
+                        minimum = minimum.min(world);
+                        maximum = maximum.max(world);
+                    }
+                }
+                if minimum.is_finite() && maximum.is_finite() {
+                    let size = self.bounds.get().size;
+                    let aspect = f32::from(size.width) / f32::from(size.height).max(1.);
+                    self.scene.camera.frame_in_viewport(
+                        (minimum + maximum) * 0.5,
+                        minimum.distance(maximum) * 0.5,
+                        aspect,
+                    );
+                    self.status = "All visible geometry focused".into();
+                    self.invalidate(false, cx);
+                } else {
+                    self.status = "No visible geometry to frame".into();
+                }
+            }
+            Command::ViewFront
+            | Command::ViewBack
+            | Command::ViewRight
+            | Command::ViewLeft
+            | Command::ViewTop
+            | Command::ViewBottom
+            | Command::ViewPerspective => {
+                let camera = &mut self.scene.camera;
+                match command {
+                    Command::ViewFront => {
+                        camera.yaw = 0.;
+                        camera.pitch = 0.;
+                        camera.orthographic = true;
+                    }
+                    Command::ViewBack => {
+                        camera.yaw = std::f32::consts::PI;
+                        camera.pitch = 0.;
+                        camera.orthographic = true;
+                    }
+                    Command::ViewLeft => {
+                        camera.yaw = -std::f32::consts::FRAC_PI_2;
+                        camera.pitch = 0.;
+                        camera.orthographic = true;
+                    }
+                    Command::ViewBottom => {
+                        camera.yaw = 0.;
+                        camera.pitch = -std::f32::consts::FRAC_PI_2;
+                        camera.orthographic = true;
+                    }
+                    Command::ViewRight => {
+                        camera.yaw = std::f32::consts::FRAC_PI_2;
+                        camera.pitch = 0.;
+                        camera.orthographic = true;
+                    }
+                    Command::ViewTop => {
+                        camera.yaw = 0.;
+                        camera.pitch = std::f32::consts::FRAC_PI_2;
+                        camera.orthographic = true;
+                    }
+                    _ => {
+                        camera.yaw = 0.65;
+                        camera.pitch = 0.36;
+                        camera.orthographic = false;
+                    }
+                }
+                self.invalidate(false, cx);
+            }
+            Command::ToggleProjection => {
+                self.scene.camera.orthographic = !self.scene.camera.orthographic;
+                self.invalidate(false, cx);
+            }
+            Command::SetMode(mode) => {
+                if self.settings.mode != mode {
+                    self.settings.mode = mode;
+                    self.invalidate(false, cx);
+                }
+                self.status = format!("{} viewport", mode.label());
+            }
+            Command::SetTool(tool) => {
+                self.tool = tool;
+                self.status = format!("{tool:?} tool · Drag the selected object or an axis handle");
+            }
+            Command::ToggleEdit | Command::SetEditMode(_) => {
+                let previous_mode = if self.edit_mode == EditMode::Object {
+                    self.last_edit_mode
+                } else {
+                    self.edit_mode
+                };
+                let mut stored = self.components.clone();
+                stored.extend(self.selected_face.map(meshmallow_core::MeshElement::Face));
+                stored.extend(self.selected_edge.map(meshmallow_core::MeshElement::Edge));
+                stored.extend(self.selected_vertex.map(meshmallow_core::MeshElement::Vertex));
+                let vertices: std::collections::BTreeSet<_> = self
+                    .selected_object()
+                    .map(|o| {
+                        stored
+                            .iter()
+                            .flat_map(|e| e.vertex_indices(o.mesh))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.edit_mode = match command {
+                    Command::SetEditMode(mode) => mode,
+                    _ if self.edit_mode.is_component() => EditMode::Object,
+                    _ => self.last_edit_mode,
+                };
+                if self.edit_mode.is_component() {
+                    self.last_edit_mode = self.edit_mode;
+                }
+                if previous_mode.is_component()
+                    && self.edit_mode.is_component()
+                    && previous_mode != self.edit_mode
+                {
+                    let object = self.selected_object();
+                    let elements = self
+                        .all_components()
+                        .into_iter()
+                        .filter(|e| {
+                            object.is_some_and(|o| {
+                                e.vertex_indices(o.mesh)
+                                    .iter()
+                                    .all(|i| vertices.contains(i))
+                            })
+                        })
+                        .collect();
+                    self.set_components(elements);
+                }
+                self.box_select = None;
+                self.status = format!(
+                    "{} mode · Shift-click extend · B box select · G / R / S transform",
+                    self.edit_mode.label()
+                );
+                self.invalidate(false, cx);
+            }
+            Command::SelectAll
+            | Command::DeselectAll
+            | Command::InvertSelection
+            | Command::SelectLinked => {
+                if self.edit_mode.is_component() {
+                    let all = self.all_components();
+                    let selected = self.component_elements();
+                    let elements = match command {
+                        Command::SelectAll => all,
+                        Command::DeselectAll => Default::default(),
+                        Command::InvertSelection => all.difference(&selected).copied().collect(),
+                        _ => {
+                            let mut vertices: std::collections::BTreeSet<_> =
+                                self.component_vertices().into_iter().collect();
+                            if let Some(object) = self.selected_object() {
+                                loop {
+                                    let before = vertices.len();
+                                    for face in &object.mesh.faces {
+                                        if face.iter().any(|i| vertices.contains(i)) {
+                                            vertices.extend(face);
+                                        }
+                                    }
+                                    if vertices.len() == before {
+                                        break;
+                                    }
+                                }
+                                all.into_iter()
+                                    .filter(|e| {
+                                        e.vertex_indices(object.mesh)
+                                            .iter()
+                                            .all(|i| vertices.contains(i))
+                                    })
+                                    .collect()
+                            } else {
+                                Default::default()
+                            }
+                        }
+                    };
+                    self.set_components(elements);
+                    self.status = self.component_summary();
+                    cx.notify();
+                } else {
+                    let all: std::collections::BTreeSet<_> = self
+                        .scene
+                        .mesh_instances()
+                        .filter(|o| o.selectable && self.scene.is_effectively_visible(o.id))
+                        .map(|o| o.id)
+                        .collect();
+                    let selected = self.selected_ids();
+                    let ids = match command {
+                        Command::SelectAll => all,
+                        Command::DeselectAll => Default::default(),
+                        Command::InvertSelection => all.difference(&selected).copied().collect(),
+                        _ => selected,
+                    };
+                    self.select_objects(ids, self.selected);
+                    self.status = format!("{} objects selected", self.selected_ids().len());
+                    self.invalidate(false, cx);
+                }
+            }
+            Command::BoxSelect => {
+                self.box_select = Some(crate::viewport::BoxSelection::default());
+                self.status =
+                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel".into();
+            }
+            Command::Extrude | Command::Inset => {
+                self.start_mesh_tool(
+                    if command == Command::Extrude {
+                        crate::modelling::MeshTool::Extrude
+                    } else {
+                        crate::modelling::MeshTool::Inset
+                    },
+                    cx,
+                );
+            }
+            Command::Bevel => self.start_mesh_tool(crate::modelling::MeshTool::Bevel, cx),
+            Command::Triangulate | Command::FlipNormals | Command::RecalculateNormals => {
+                self.finish_mesh(command, cx);
+            }
+            Command::ApplyScale | Command::ApplyRotationScale | Command::CenterOrigin => {
+                self.apply_object_command(command, cx);
+            }
+            Command::Subdivide => {
+                if let Some(id) = self
+                    .selected
+                    .filter(|id| self.scene.object_mesh(*id).is_some())
+                {
+                    if self.scene.object_mesh(id).unwrap().faces.len() > 100_000 {
+                        self.status = "Subdivision limit reached (100k input faces)".into();
+                    } else {
+                        let before = self.scene.clone();
+                        match self.scene.object_mesh_mut(id).unwrap().subdivide_checked() {
+                            Ok(()) => {
+                                self.history.checkpoint(&before);
+                                self.clear_components();
+                                self.dirty = true;
+                                self.status = "Catmull–Clark subdivision applied".into();
+                                self.invalidate(true, cx);
+                            }
+                            Err(error) => self.status = format!("Subdivision: {error:#}"),
+                        }
+                    }
+                }
+            }
+            Command::ToggleViewportDenoise
+            | Command::ToggleRenderDenoise
+            | Command::SetDenoiseQuality(_) => {
+                self.history.checkpoint(&self.scene);
+                match command {
+                    Command::ToggleViewportDenoise => {
+                        self.settings.denoise.viewport = !self.settings.denoise.viewport
+                    }
+                    Command::ToggleRenderDenoise => {
+                        self.settings.denoise.render = !self.settings.denoise.render
+                    }
+                    Command::SetDenoiseQuality(quality) => self.settings.denoise.quality = quality,
+                    _ => unreachable!(),
+                }
+                self.scene.render.denoise = self.settings.denoise;
+                self.dirty = true;
+                self.status = "Denoising updated".into();
+                self.invalidate(false, cx);
+            }
+            Command::ToggleGrid => {
+                self.settings.show_grid = !self.settings.show_grid;
+                self.invalidate(false, cx);
+            }
+            Command::ToggleMeasurements => {
+                self.show_measurements = !self.show_measurements;
+                self.status = if self.show_measurements {
+                    "Measurements on · World dimensions and selected edge lengths"
+                } else {
+                    "Measurements hidden"
+                }
+                .into();
+            }
+            Command::SetShader(ShaderKind::Custom) | Command::EditShader => {
+                self.open_shader_editor(window, cx)
+            }
+            Command::SetShader(kind) => {
+                self.edit_material(cx, |m| {
+                    if kind == ShaderKind::Glass && m.shader != kind {
+                        m.base_color = Vec3::ONE;
+                        m.roughness = 0.06;
+                        m.metallic = 0.0;
+                        m.emission = Vec3::ZERO;
+                    }
+                    m.shader = kind;
+                });
+            }
+            Command::SetTextureMapping(mapping) => self.edit_material(cx, |m| m.mapping = mapping),
+            Command::LoadTexture(slot) => self.choose_texture(slot, cx),
+            Command::ClearTexture(slot) => {
+                self.texture_request_id += 1;
+                self.texture_loading = false;
+                self.edit_material(cx, |m| m.textures[slot as usize] = None);
+            }
+            Command::ApplyShader => {
+                self.apply_shader(cx);
+                if let Some(editor) = &self.shader_editor {
+                    window.focus(&editor.read(cx).focus);
+                }
+            }
+            Command::ToggleTheme => {
+                self.theme_picker = if self.theme_picker.is_some() {
+                    None
+                } else {
+                    Some(ThemePicker::new(self.theme))
+                };
+                self.navigation = None;
+            }
+            Command::CloseShader => {
+                self.shader_request_id += 1;
+                self.shader_editor = None;
+                self.shader_target = None;
+                self.shader_compiling = false;
+                self.shader_message = None;
+            }
+            Command::MaterialPreset(preset) => {
+                let (color, metallic, roughness, emission) = match preset {
+                    1 => (Vec3::new(0.73, 0.76, 0.73), 0., 0.28, Vec3::ZERO),
+                    2 => (Vec3::new(0.76, 0.32, 0.13), 1., 0.23, Vec3::ZERO),
+                    3 => (Vec3::splat(0.055), 0.72, 0.3, Vec3::ZERO),
+                    4 => (Vec3::new(0.9, 0.83, 0.66), 0., 0.5, Vec3::new(8., 7.4, 6.)),
+                    _ => (Vec3::new(0.045, 0.42, 0.32), 0.45, 0.24, Vec3::ZERO),
+                };
+                self.edit_material(cx, |m| {
+                    m.shader = ShaderKind::Pbr;
+                    m.base_color = color;
+                    m.metallic = metallic;
+                    m.roughness = roughness;
+                    m.emission = emission;
+                });
+            }
+            Command::TogglePalette => {
+                self.palette_open = !self.palette_open;
+                self.palette_exports_only = false;
+                self.palette_query.clear();
+                self.palette_index = 0;
+                self.help_open = false;
+            }
+            Command::ToggleHelp => {
+                self.help_open = !self.help_open;
+                self.palette_open = false;
+            }
+            Command::TogglePreviewSettings => {
+                self.preview_open = !self.preview_open;
+                self.navigation = None;
+                if self.preview_open && self.settings.mode != RenderMode::MaterialPreview {
+                    self.settings.mode = RenderMode::MaterialPreview;
+                    self.invalidate(false, cx);
+                }
+            }
+            Command::SetPreviewStudio(studio) => {
+                self.preview_load_id += 1;
+                self.preview_loading = false;
+                self.settings.preview.studio = studio;
+                self.settings.preview.hdri_path = None;
+                self.settings.preview.use_scene_world = false;
+                self.status = format!("{} environment", studio.label());
+                self.invalidate(false, cx);
+            }
+            Command::TogglePreviewWorld => {
+                self.preview_load_id += 1;
+                self.preview_loading = false;
+                self.settings.preview.use_scene_world = !self.settings.preview.use_scene_world;
+                self.status = if self.settings.preview.use_scene_world {
+                    "Preview uses the scene world"
+                } else {
+                    "Preview uses environment lighting"
+                }
+                .into();
+                self.invalidate(false, cx);
+            }
+            Command::TogglePreviewAo => {
+                self.settings.preview.ambient_occlusion = !self.settings.preview.ambient_occlusion;
+                self.invalidate(false, cx);
+            }
+            Command::ResetPreview => {
+                self.preview_load_id += 1;
+                self.preview_loading = false;
+                self.settings.preview = PreviewSettings::default();
+                self.status = "Preview lighting reset".into();
+                self.invalidate(false, cx);
+            }
+            Command::LoadPreviewHdri => self.choose_preview_hdri(cx),
+            Command::Draw(_) => {}
+            Command::Cad(command) => self.execute_cad(command, cx),
+            Command::CadTool(_) => {}
+            Command::Timeline(command) => self.execute_timeline(command, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn new_scene(&mut self, cx: &mut Context<Self>) {
+        self.preview_load_id += 1;
+        self.preview_loading = false;
+        self.project_epoch += 1;
+        self.reset_cad_tools();
+        self.scene = crate::startup::studio_scene();
+        self.history = History::default();
+        self.restore_render_preferences();
+        self.selected = crate::startup::hero(&self.scene);
+        self.objects_selected.clear();
+        self.clear_components();
+        self.path = None;
+        self.project_name = "Untitled".into();
+        self.dirty = false;
+        self.status = "New studio scene".into();
+        self.invalidate(true, cx);
+    }
+
+    fn choose_preview_hdri(&mut self, cx: &mut Context<Self>) {
+        if self.preview_loading {
+            return;
+        }
+        self.preview_load_id += 1;
+        let load_id = self.preview_load_id;
+        self.preview_loading = true;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load Radiance HDR environment (.hdr)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.preview_load_id != load_id {
+                    return;
+                }
+                s.preview_loading = false;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.load_preview_hdri(path, cx);
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_preview_hdri(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.preview_load_id += 1;
+        let load_id = self.preview_load_id;
+        let epoch = self.project_epoch;
+        self.preview_loading = true;
+        self.status = "Loading HDR environment…".into();
+        let source = path.clone();
+        let decode = cx
+            .background_executor()
+            .spawn(async move { meshmallow_render::validate_hdri(&source) });
+        cx.spawn(async move |this, cx| {
+            let result = decode.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.preview_load_id != load_id {
+                    return;
+                }
+                s.preview_loading = false;
+                if s.project_epoch == epoch {
+                    match result {
+                        Ok(()) => {
+                            s.status = format!("HDR environment · {}", file_stem(&path));
+                            s.settings.preview.hdri_path = Some(path);
+                            s.settings.preview.use_scene_world = false;
+                            s.invalidate(false, cx);
+                        }
+                        Err(error) => s.status = format!("HDR environment: {error:#}"),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_open(&mut self, import: bool, cx: &mut Context<Self>) {
+        if self.loading {
+            self.status = "A project open or import is already in progress".into();
+            cx.notify();
+            return;
+        }
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if import {
+                    "Import Wavefront OBJ"
+                } else {
+                    "Open Meshmallow project"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                if !s.accepts_document_result(epoch, generation) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            s.open_from(path.clone(), import, cx);
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accepts_document_result(&self, epoch: u64, generation: u64) -> bool {
+        !self.updates.restart_pending
+            && self.project_epoch == epoch
+            && self.generation == generation
+            && self.transform_drag.is_none()
+            && self.active_field.is_none()
+    }
+
+    pub(crate) fn open_from(&mut self, path: PathBuf, import: bool, cx: &mut Context<Self>) {
+        self.open_document(path, import.then_some(MeshImport::Obj), cx);
+    }
+
+    pub(crate) fn open_stl_from(&mut self, path: PathBuf, unit: StlUnit, cx: &mut Context<Self>) {
+        self.open_document(path, Some(MeshImport::Stl(unit)), cx);
+    }
+
+    fn open_document(&mut self, path: PathBuf, format: Option<MeshImport>, cx: &mut Context<Self>) {
+        if self.loading {
+            self.status = "A project open or import is already in progress".into();
+            cx.notify();
+            return;
+        }
+        self.loading = true;
+        let import = format.is_some();
+        self.status = match format {
+            Some(MeshImport::Obj) => "Importing OBJ…",
+            Some(MeshImport::Stl(_)) => "Importing STL…",
+            None => "Opening project…",
+        }
+        .into();
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        // The worker owns its candidate. Neither parsing failures nor rejected
+        // completions can mutate the live document or its undo history.
+        let snapshot = import.then(|| self.scene.clone());
+        let source = path.clone();
+        let load = cx.background_executor().spawn(async move {
+            if let Some(mut scene) = snapshot {
+                let id = match format.unwrap() {
+                    MeshImport::Obj => scene.import_obj(&source)?,
+                    MeshImport::Stl(unit) => scene.import_stl(&source, unit.metres())?,
+                };
+                if let Some((center, radius)) = scene.bounds(id) {
+                    scene.camera.frame(center, radius);
+                }
+                Ok::<_, anyhow::Error>((scene, Some(id)))
+            } else {
+                Scene::load(&source).map(|scene| (scene, None))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = load.await;
+            let _ = this.update(cx, |s, cx| {
+                s.loading = false;
+                if !s.accepts_document_result(epoch, generation) {
+                    if s.project_epoch == epoch {
+                        s.status = if import {
+                            "Import skipped because the project changed · Import again to apply it"
+                        } else {
+                            "Open skipped because the project changed · Open again to replace it"
+                        }
+                        .into();
+                        cx.notify();
+                    }
+                    return;
+                }
+                match result {
+                    Ok((scene, Some(id))) => {
+                        s.reset_cad_tools();
+                        s.history.checkpoint(&s.scene);
+                        s.scene = scene;
+                        s.selected = Some(id);
+                        s.objects_selected.clear();
+                        s.clear_components();
+                        s.dirty = true;
+                        s.navigation = None;
+                        s.status = format!("Imported {}", path.display());
+                        s.invalidate(true, cx);
+                    }
+                    Ok((scene, None)) => {
+                        s.project_epoch += 1;
+                        s.reset_cad_tools();
+                        s.scene = scene;
+                        s.restore_render_preferences();
+                        s.history = History::default();
+                        s.selected = s.scene.objects.first().map(|o| o.id);
+                        s.objects_selected.clear();
+                        s.clear_components();
+                        s.navigation = None;
+                        s.path = Some(path.clone());
+                        s.project_name = file_stem(&path);
+                        s.dirty = false;
+                        s.status = "Project opened".into();
+                        s.invalidate(true, cx);
+                    }
+                    Err(error) => {
+                        s.status = format!(
+                            "{} failed: {error:#}",
+                            if import { "Import" } else { "Open" }
+                        )
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_save(&mut self, kind: Command, cx: &mut Context<Self>) {
+        if kind == Command::ExportImage && self.exporting {
+            self.status = "An image export is already running".into();
+            return;
+        }
+        if kind == Command::ExportObj && self.exporting_obj {
+            self.status = "An OBJ export is already running".into();
+            return;
+        }
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        let extension = match kind {
+            Command::ExportObj => "obj",
+            Command::ExportImage => "png",
+            _ => "mallow",
+        };
+        let name = format!("{}.{}", self.project_name, extension);
+        let directory = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                if !s.accepts_document_result(epoch, generation) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut path))) => {
+                        if path.extension().is_none() {
+                            path.set_extension(extension);
+                        }
+                        match kind {
+                            Command::ExportObj => {
+                                s.export_obj_to(path, cx);
+                            }
+                            Command::ExportImage => {
+                                s.export_image_to(path, cx);
+                            }
+                            _ => s.save_to(path, cx),
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_obj_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.exporting_obj {
+            self.status = "An OBJ export is already running".into();
+            cx.notify();
+            return;
+        }
+        self.exporting_obj = true;
+        self.status = "Exporting OBJ…".into();
+        let scene = self.scene.clone();
+        let epoch = self.project_epoch;
+        let destination = path.clone();
+        let export = cx
+            .background_executor()
+            .spawn(async move { scene.export_obj(&destination) });
+        cx.spawn(async move |this, cx| {
+            let result = export.await;
+            let _ = this.update(cx, |s, cx| {
+                s.exporting_obj = false;
+                if s.project_epoch != epoch {
+                    return;
+                }
+                s.status = match result {
+                    Ok(()) => format!("OBJ exported · {}", path.display()),
+                    Err(error) => format!("OBJ export failed: {error:#}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_stl_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(options) = self.stl_dialog else {
+            return;
+        };
+        if (options.direction == StlDirection::Import && self.loading)
+            || (options.direction == StlDirection::Export && self.exporting_stl)
+        {
+            self.status = "A file operation is already running · Try again when it finishes".into();
+            cx.notify();
+            return;
+        }
+        let selection = options.selected_only.then(|| self.selected_ids());
+        if options.direction == StlDirection::Export
+            && !self.scene.mesh_instances().any(|mesh| {
+                self.scene.is_effectively_visible(mesh.id)
+                    && selection.as_ref().is_none_or(|ids| ids.contains(&mesh.id))
+            })
+        {
+            self.status = "Nothing visible in the export scope".into();
+            cx.notify();
+            return;
+        }
+        self.stl_dialog = None;
+        self.stl_unit = options.unit;
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        if options.direction == StlDirection::Import {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import STL".into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let result = receiver.await;
+                let _ = this.update(cx, |s, cx| {
+                    if !s.accepts_document_result(epoch, generation) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.first() {
+                                s.open_stl_from(path.clone(), options.unit, cx);
+                            }
+                        }
+                        Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            let name = format!("{}.stl", self.project_name);
+            let directory = self
+                .path
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(|path| path.to_path_buf())
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+            cx.spawn(async move |this, cx| {
+                let result = receiver.await;
+                let _ = this.update(cx, |s, cx| {
+                    if !s.accepts_document_result(epoch, generation) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(Some(mut path))) => {
+                            if path.extension().is_none() {
+                                path.set_extension("stl");
+                            }
+                            s.export_stl_to(path, options.unit, selection, cx);
+                        }
+                        Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_stl_to(
+        &mut self,
+        path: PathBuf,
+        unit: StlUnit,
+        selection: Option<BTreeSet<u64>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.exporting_stl {
+            self.status = "An STL export is already running".into();
+            cx.notify();
+            return;
+        }
+        self.exporting_stl = true;
+        self.status = "Exporting STL…".into();
+        let scene = self.scene.clone();
+        let epoch = self.project_epoch;
+        let destination = path.clone();
+        let export = cx.background_executor().spawn(async move {
+            scene.export_stl(&destination, unit.metres(), selection.as_ref())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = export.await;
+            let _ = this.update(cx, |s, cx| {
+                s.exporting_stl = false;
+                // Export owns a snapshot, so editing need not discard its completion.
+                if s.project_epoch != epoch {
+                    return;
+                }
+                s.status = match result {
+                    Ok(()) => format!("STL exported · {} · {}", unit.label(), path.display()),
+                    Err(error) => format!("STL export failed: {error:#}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn export_image_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.exporting {
+            self.status = "An image export is already running".into();
+            cx.notify();
+            return;
+        }
+        self.exporting = true;
+        self.status = if self.settings.mode.progressive() {
+            format!(
+                "Rendering image · {} samples · You can keep editing",
+                self.settings.max_samples
+            )
+        } else {
+            format!("Exporting {} image…", self.settings.mode.label())
+        };
+        if self.needs_snapshot {
+            self.scene_snapshot = Arc::new(self.scene.clone());
+            self.needs_snapshot = false;
+        }
+        self.worker.export(self.request(), path);
+        cx.notify();
+    }
+
+    pub(crate) fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.saving {
+            self.status = "A project save is already in progress".into();
+            cx.notify();
+            return;
+        }
+        self.saving = true;
+        self.status = "Saving project…".into();
+        let scene = self.scene.clone();
+        let generation = self.generation;
+        let epoch = self.project_epoch;
+        let destination = path.clone();
+        let restart_after_save = self.updates.restart_pending;
+        let save = cx
+            .background_executor()
+            .spawn(async move { scene.save(&destination) });
+        cx.spawn(async move |this, cx| {
+            let result = save.await;
+            let _ = this.update(cx, |s, cx| {
+                s.saving = false;
+                if s.project_epoch != epoch {
+                    if restart_after_save {
+                        s.updates.restart_pending = false;
+                    }
+                    return;
+                }
+                let saved = result.is_ok();
+                match result {
+                    Ok(()) => {
+                        s.project_name = file_stem(&path);
+                        s.path = Some(path);
+                        if s.generation == generation {
+                            s.dirty = false;
+                            s.status = "Project saved".into();
+                        } else {
+                            s.status = "Project saved · Newer changes remain unsaved".into();
+                        }
+                    }
+                    Err(error) => s.status = format!("Save failed: {error:#}"),
+                }
+                if restart_after_save {
+                    s.finish_update_save(saved, (epoch, generation), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn field_value(&self, field: Field) -> String {
+        if let Some((active, text)) = &self.active_field
+            && *active == field
+        {
+            return text.clone();
+        }
+        if field == Field::Name {
+            return self
+                .selected
+                .and_then(|id| self.scene.object(id))
+                .map(|o| o.name.clone())
+                .unwrap_or_default();
+        }
+        if let Field::Feature(crate::timeline::FeatureField::Name) = field {
+            return self
+                .feature_field_text(crate::timeline::FeatureField::Name)
+                .unwrap_or_default();
+        }
+        self.field_numeric_value(field)
+            .map(|value| match field {
+                Field::Translation(_)
+                | Field::Rotation(_)
+                | Field::Scale(_)
+                | Field::Dimensions(_)
+                | Field::CadAdjust(_)
+                | Field::Feature(_)
+                // Whole degrees and percentages read better without "0.00".
+                | Field::PreviewRotation
+                | Field::PreviewOpacity
+                | Field::PreviewBlur => crate::transform::format_precision_value(value),
+                Field::Samples | Field::Bounces | Field::DenoiseStart => value.to_string(),
+                _ => format!("{value:.2}"),
+            })
+            .unwrap_or_else(|| "—".into())
+    }
+
+    // Shared by compact display and exact edit text; dimensions retain their
+    // geometry-invalidated cache rather than scanning vertices per axis.
+    pub(crate) fn field_numeric_value(&self, field: Field) -> Option<f32> {
+        let object = self.selected_object();
+        match field {
+            Field::Name => None,
+            Field::Color(axis) => object.map(|o| linear_to_srgb(o.material.base_color[axis])),
+            Field::Translation(axis) => object.map(|o| o.transform.translation[axis]),
+            Field::Rotation(axis) => object.map(|o| o.transform.rotation[axis].to_degrees()),
+            Field::Scale(axis) => object.map(|o| o.transform.scale[axis]),
+            Field::Dimensions(axis) => object.and_then(|object| {
+                let mut cached = self.local_dimension_cache.borrow_mut();
+                if cached.as_ref().is_none_or(|(id, _)| *id != object.id) {
+                    *cached = Some((
+                        object.id,
+                        crate::transform::local_dimensions(
+                            &object.mesh.positions,
+                            object.transform.scale,
+                        ),
+                    ));
+                }
+                cached
+                    .as_ref()
+                    .and_then(|(_, dimensions)| dimensions.map(|size| size[axis]))
+            }),
+            Field::Roughness => object.map(|o| o.material.roughness),
+            Field::Ior => object.map(|o| o.material.ior),
+            Field::NormalStrength => object.map(|o| o.material.normal_strength),
+            Field::TextureScale(axis) => object.map(|o| o.material.texture_scale[axis]),
+            Field::TextureOffset(axis) => object.map(|o| o.material.texture_offset[axis]),
+            Field::Metallic => object.map(|o| o.material.metallic),
+            Field::Emission => object.map(|o| o.material.emission.max_element()),
+            Field::Exposure => Some(self.settings.exposure),
+            Field::WorldStrength => Some(self.scene.world.strength),
+            Field::PreviewRotation => Some(self.settings.preview.rotation.to_degrees()),
+            Field::PreviewStrength => Some(self.settings.preview.strength),
+            Field::PreviewOpacity => Some(self.settings.preview.world_opacity * 100.),
+            Field::PreviewBlur => Some(self.settings.preview.background_blur * 100.),
+            Field::Samples => Some(self.settings.max_samples as f32),
+            Field::Bounces => Some(self.settings.max_bounces as f32),
+            Field::DenoiseStart => Some(self.settings.denoise.start_sample as f32),
+            Field::CadAdjust(param) => self.adjust_value(param),
+            Field::Feature(field) => self.feature_field_value(field),
+        }
+    }
+
+    pub fn field_is_active(&self, field: Field) -> bool {
+        self.active_field.as_ref().is_some_and(|(f, _)| *f == field)
+    }
+
+    pub(crate) fn field_selection_active(&self, field: Field) -> bool {
+        self.field_is_active(field) && self.field_replace
+    }
+
+    pub(crate) fn field_edit_text(&self, field: Field) -> String {
+        if let Field::Feature(field) = field {
+            return self.feature_field_text(field).unwrap_or_default();
+        }
+        if field == Field::Name {
+            self.selected
+                .and_then(|id| self.scene.object(id))
+                .map(|object| object.name.clone())
+                .unwrap_or_default()
+        } else {
+            self.field_numeric_value(field)
+                .map(|value| value.to_string())
+                .unwrap_or_default()
+        }
+    }
+
+    pub fn begin_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        if self
+            .active_field
+            .as_ref()
+            .is_some_and(|(active, _)| *active != field)
+        {
+            self.commit_field(cx);
+            if self.active_field.is_some() {
+                return;
+            }
+        }
+        let text = if let Some((active, text)) = &self.active_field
+            && *active == field
+        {
+            text.clone()
+        } else {
+            self.field_edit_text(field)
+        };
+        self.active_field = Some((field, text));
+        self.field_replace = true;
+        self.panels.reveal_field(field);
+        self.status = match field {
+            Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
+            Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
+            Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
+            Field::Name => "Object name · Enter apply · Esc cancel",
+            Field::Feature(field) => field.entry_hint(),
+            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
+        }.into();
+        cx.notify();
+    }
+
+    fn insert_field_text(&mut self, input: &str, cx: &mut Context<Self>) {
+        use crate::text_entry::{EntryKind, InputError};
+        let Some((field, text)) = self.active_field.as_mut() else {
+            return;
+        };
+        let is_name = field.is_text();
+        if let Err(error) = crate::text_entry::insert(
+            text,
+            &mut self.field_replace,
+            input,
+            if is_name {
+                EntryKind::Name
+            } else {
+                EntryKind::Expression
+            },
+        ) {
+            self.status = match error {
+                InputError::TooLong => "Input exceeds 128 bytes; current text kept",
+                InputError::UnsupportedCharacter if is_name => {
+                    "Names must be a single line without control characters"
+                }
+                InputError::UnsupportedCharacter => {
+                    "Use a single numeric expression with arithmetic or supported unit suffixes"
+                }
+            }
+            .into();
+        }
+        cx.notify();
+    }
+
+    fn insert_transform_text(&mut self, input: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
+        use crate::text_entry::{EntryKind, InputError};
+        let Some(drag) = self.transform_drag.as_mut() else {
+            return;
+        };
+        match crate::text_entry::insert(
+            &mut drag.numeric,
+            &mut drag.numeric_replace,
+            input,
+            EntryKind::Expression,
+        ) {
+            Ok(true) => {
+                self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx)
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.status = match error {
+                    InputError::TooLong => "Input exceeds 128 bytes; current expression kept",
+                    InputError::UnsupportedCharacter => {
+                        "Use a single numeric expression with arithmetic or supported unit suffixes"
+                    }
+                }
+                .into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn advance_field(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((current, _)) = self.active_field.as_ref() else {
+            return;
+        };
+        let current = *current;
+        self.commit_field(cx);
+        if self.active_field.is_some() {
+            return;
+        }
+        let next = crate::text_entry::next_field(current, backwards, |field| match field {
+            Field::Metallic => self
+                .selected_object()
+                .is_some_and(|object| object.material.shader != ShaderKind::Glass),
+            Field::NormalStrength => self.selected_object().is_some_and(|object| {
+                object.material.textures[TextureSlot::Normal as usize].is_some()
+            }),
+            Field::Samples | Field::Bounces => self.settings.mode.progressive(),
+            Field::DenoiseStart => {
+                self.settings.mode.progressive() && self.settings.denoise.viewport
+            }
+            Field::Feature(field) => self.feature_field_available(field),
+            Field::WorldStrength => {
+                self.settings.mode.progressive()
+                    || (self.settings.mode == RenderMode::MaterialPreview
+                        && self.settings.preview.use_scene_world)
+            }
+            _ => true,
+        });
+        self.begin_field(next, window, cx);
+        self.panels.scroll_to_active_field(next, window, cx);
+    }
+
+    pub(crate) fn commit_field(&mut self, cx: &mut Context<Self>) {
+        // Keep invalid input active so users can correct an expression or cancel
+        // it. History is recorded only after a valid value actually changes data.
+        let Some((field, text)) = self.active_field.clone() else {
+            return;
+        };
+        // Selection is independent of modification: selecting all of an edited
+        // expression must not turn Return or Tab into a silent cancellation.
+        if text == self.field_edit_text(field) {
+            self.active_field = None;
+            self.status = "Value unchanged".into();
+            cx.notify();
+            return;
+        }
+        if let Field::CadAdjust(param) = field {
+            // Amends the last operation within its own undo step.
+            self.commit_adjust(param, &text, cx);
+            return;
+        }
+        if let Field::Feature(field) = field {
+            self.commit_feature_field(field, &text, cx);
+            return;
+        }
+        if field == Field::Name {
+            let name = text.trim();
+            if name.is_empty() || name.len() > 128 {
+                self.status = "Use a name between 1 and 128 bytes".into();
+                cx.notify();
+                return;
+            }
+            let Some(object) = self.selected.and_then(|id| self.scene.object(id)) else {
+                self.status = "Select an object first".into();
+                cx.notify();
+                return;
+            };
+            self.active_field = None;
+            if object.name == name {
+                self.status = "Name unchanged".into();
+                cx.notify();
+                return;
+            }
+            let id = object.id;
+            self.history.checkpoint(&self.scene);
+            self.scene.object_mut(id).unwrap().name = name.to_owned();
+            self.dirty = true;
+            self.status = "Object renamed".into();
+            self.invalidate(true, cx);
+            return;
+        }
+        let parsed = match field {
+            Field::Translation(_) | Field::Dimensions(_) => crate::transform::distance_value(&text),
+            Field::Rotation(_) | Field::PreviewRotation => crate::transform::angle_value(&text),
+            _ => crate::transform::numeric_value(&text),
+        };
+        let Some(value) = parsed else {
+            self.status = match field {
+                Field::Translation(_) | Field::Dimensions(_) => {
+                    "Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm"
+                }
+                Field::Rotation(_) | Field::PreviewRotation => {
+                    "Enter an angle expression, e.g. 90, 45deg or 1.57rad"
+                }
+                _ => "Enter a finite, unitless expression, e.g. (2+3)/4",
+            }
+            .into();
+            cx.notify();
+            return;
+        };
+        if matches!(field, Field::Scale(_)) && !(1e-5..=1e6).contains(&value.abs()) {
+            self.status = "Scale magnitude must be between 0.00001 and 1000000; negative values mirror the object".into();
+            cx.notify();
+            return;
+        }
+        if matches!(field, Field::Translation(_)) && value.abs() > 1e8 {
+            self.status = "Position must be within ±100000000 metres".into();
+            cx.notify();
+            return;
+        }
+        let dimension_scale = if let Field::Dimensions(axis) = field {
+            let result = self
+                .selected_object()
+                .ok_or("Select a mesh object first")
+                .and_then(|object| {
+                    crate::transform::scale_for_dimension(
+                        &object.mesh.positions,
+                        object.transform.scale,
+                        axis,
+                        value,
+                    )
+                });
+            match result {
+                Ok(scale) => Some(scale),
+                Err(error) => {
+                    self.status = error.into();
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if matches!(
+            field,
+            Field::PreviewRotation
+                | Field::PreviewStrength
+                | Field::PreviewOpacity
+                | Field::PreviewBlur
+        ) {
+            match field {
+                Field::PreviewRotation => {
+                    self.settings.preview.rotation = value.rem_euclid(std::f32::consts::TAU)
+                }
+                Field::PreviewStrength => self.settings.preview.strength = value.clamp(0., 10.),
+                Field::PreviewOpacity => {
+                    self.settings.preview.world_opacity = value.clamp(0., 100.) / 100.
+                }
+                Field::PreviewBlur => {
+                    self.settings.preview.background_blur = value.clamp(0., 100.) / 100.
+                }
+                _ => unreachable!(),
+            }
+            self.active_field = None;
+            self.status = "Preview lighting updated".into();
+            self.invalidate(false, cx);
+            return;
+        }
+        let geometry = !matches!(
+            field,
+            Field::Exposure
+                | Field::WorldStrength
+                | Field::Samples
+                | Field::Bounces
+                | Field::DenoiseStart
+        );
+        if geometry && self.selected_object().is_none() {
+            self.status = "Select a mesh object first".into();
+            cx.notify();
+            return;
+        }
+        let before = self.scene.clone();
+        match field {
+            Field::Exposure => self.settings.exposure = value.clamp(-10., 10.),
+            Field::WorldStrength => self.scene.world.strength = value.clamp(0., 100.),
+            Field::Samples => self.settings.max_samples = (value as u32).clamp(1, 4096),
+            Field::Bounces => self.settings.max_bounces = (value as u32).clamp(1, 32),
+            Field::DenoiseStart => {
+                self.settings.denoise.start_sample = (value as u32).clamp(1, 4096)
+            }
+            _ => {
+                if let Some(id) = self.selected {
+                    match field {
+                        Field::Color(axis) => {
+                            self.scene.object_material_mut(id).unwrap().base_color[axis] =
+                                srgb_to_linear(value.clamp(0., 1.))
+                        }
+                        Field::Roughness => {
+                            self.scene.object_material_mut(id).unwrap().roughness =
+                                value.clamp(0.02, 1.)
+                        }
+                        Field::Ior => {
+                            self.scene.object_material_mut(id).unwrap().ior = value.clamp(1.01, 3.0)
+                        }
+                        Field::NormalStrength => {
+                            self.scene.object_material_mut(id).unwrap().normal_strength =
+                                value.clamp(0.0, 4.0)
+                        }
+                        Field::TextureScale(axis) => {
+                            self.scene.object_material_mut(id).unwrap().texture_scale[axis] =
+                                value.clamp(0.001, 1000.0)
+                        }
+                        Field::TextureOffset(axis) => {
+                            self.scene.object_material_mut(id).unwrap().texture_offset[axis] =
+                                value.clamp(-1000.0, 1000.0)
+                        }
+                        Field::Metallic => {
+                            self.scene.object_material_mut(id).unwrap().metallic =
+                                value.clamp(0., 1.)
+                        }
+                        Field::Emission => {
+                            self.scene.object_material_mut(id).unwrap().emission =
+                                Vec3::splat(value.clamp(0., 1000.))
+                        }
+                        Field::Translation(axis) => {
+                            self.scene.object_mut(id).unwrap().transform.translation[axis] = value
+                        }
+                        Field::Rotation(axis) => {
+                            self.scene.object_mut(id).unwrap().transform.rotation[axis] =
+                                value.rem_euclid(std::f32::consts::TAU)
+                        }
+                        Field::Scale(axis) => {
+                            self.scene.object_mut(id).unwrap().transform.scale[axis] = value
+                        }
+                        Field::Dimensions(axis) => {
+                            self.scene.object_mut(id).unwrap().transform.scale[axis] =
+                                dimension_scale.unwrap()
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.scene.render.exposure = self.settings.exposure;
+        self.scene.render.max_samples = self.settings.max_samples;
+        self.scene.render.max_bounces = self.settings.max_bounces;
+        self.scene.render.denoise = self.settings.denoise;
+        self.active_field = None;
+        if self.scene == before {
+            self.status = "Value unchanged".into();
+            cx.notify();
+            return;
+        }
+        // A scrub records one undo step when the drag ends.
+        if !self.panels.is_scrubbing() {
+            self.history.checkpoint(&before);
+        }
+        self.dirty = true;
+        self.status = "Value updated".into();
+        self.invalidate(geometry, cx);
+    }
+
+    fn restore_render_preferences(&mut self) {
+        self.settings.exposure = self.scene.render.exposure;
+        self.settings.max_samples = self.scene.render.max_samples;
+        self.settings.max_bounces = self.scene.render.max_bounces;
+        self.settings.denoise = self.scene.render.denoise;
+    }
+
+    pub(crate) fn open_shading_pie(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
+        self.preview_open = false;
+        let bounds = self.bounds.get();
+        let min = Vec2::new(bounds.left().into(), bounds.top().into());
+        let max = Vec2::new(bounds.right().into(), bounds.bottom().into());
+        self.navigation = None;
+        self.shading_pie = Some(ShadingPie::new(pointer, min, max));
+        cx.notify();
+    }
+
+    pub(crate) fn close_shading_pie(&mut self, cx: &mut Context<Self>) {
+        if self.shading_pie.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "z"
+            && let Some(pie) = self.shading_pie.as_mut()
+        {
+            if let Some(mode) = pie.release_trigger() {
+                self.execute(Command::SetMode(mode), window, cx);
+            } else {
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    pub(crate) fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.updates.restart_pending {
+            cx.stop_propagation();
+            return;
+        }
+        if self.updates.open {
+            if event.keystroke.key == "escape" {
+                self.updates.open = false;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if self.handle_menu_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(dialog) = self.stl_dialog.as_mut() {
+            match key {
+                "escape" => self.stl_dialog = None,
+                "enter" if !event.is_held => self.confirm_stl_dialog(cx),
+                "left" | "right" => dialog.unit = dialog.unit.cycle(key == "left"),
+                "tab" if dialog.direction == StlDirection::Export => {
+                    dialog.selected_only = !dialog.selected_only
+                }
+                _ => {}
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "t" && command_modifier(mods) && mods.shift {
+            if !event.is_held {
+                self.execute(Command::ToggleTheme, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(picker) = &mut self.theme_picker {
+            match key {
+                "escape" => self.cancel_theme(cx),
+                "up" => picker.navigate(-1),
+                "down" => picker.navigate(1),
+                "enter" => {
+                    if let Some(theme) = picker.selected() {
+                        self.apply_theme(theme, cx);
+                    }
+                }
+                "backspace" => {
+                    picker.query.pop();
+                    picker.index = 0;
+                }
+                _ => {
+                    if !mods.platform
+                        && !mods.control
+                        && !mods.alt
+                        && let Some(chars) = &event.keystroke.key_char
+                        && !chars.chars().any(char::is_control)
+                        && picker.query.len() < 80
+                    {
+                        picker.query.push_str(chars);
+                        picker.index = 0;
+                    }
+                }
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.shading_pie.is_some() {
+            if key == "escape" {
+                self.close_shading_pie(cx);
+            } else if !mods.platform && !mods.control && !mods.alt {
+                if let Some(mode) = ShadingPie::mode_for_key(key) {
+                    if matches!(key, "up" | "down" | "left" | "right") {
+                        self.shading_pie.as_mut().unwrap().hovered = Some(mode);
+                        cx.notify();
+                    } else {
+                        self.execute(Command::SetMode(mode), window, cx);
+                    }
+                } else if key == "enter"
+                    && let Some(mode) = self.shading_pie.as_ref().and_then(|p| p.hovered)
+                {
+                    self.execute(Command::SetMode(mode), window, cx);
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.shader_editor.is_some() {
+            return;
+        }
+        if self.help_open {
+            if matches!(key, "escape" | "h" | "?") {
+                self.help_open = false;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.palette_open {
+            let commands = self.palette_items();
+            match key {
+                "escape" => self.palette_open = false,
+                "k" if command_modifier(mods) => self.palette_open = false,
+                "up" => self.palette_index = self.palette_index.saturating_sub(1),
+                "down" => {
+                    self.palette_index =
+                        (self.palette_index + 1).min(commands.len().saturating_sub(1))
+                }
+                "enter" => {
+                    if self.palette_expand_more(self.palette_index) {
+                        // A folded group opened in place; nothing ran.
+                    } else if let Some((_, _, command)) = commands.get(self.palette_index) {
+                        if let Some(reason) = self.command_unavailable(*command) {
+                            self.status = reason.into();
+                            cx.notify();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        self.palette_open = false;
+                        self.panels.remember_command(*command);
+                        self.execute(*command, window, cx);
+                    }
+                }
+                "backspace" => {
+                    self.palette_query.pop();
+                    self.palette_index = 0;
+                }
+                _ => {
+                    if !mods.platform
+                        && !mods.control
+                        && let Some(chars) = &event.keystroke.key_char
+                        && !chars.chars().any(char::is_control)
+                        && self.palette_query.len() < 80
+                    {
+                        self.palette_query.push_str(chars);
+                        self.palette_index = 0;
+                    }
+                }
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.active_field.is_some() {
+            match key {
+                "enter" => self.commit_field(cx),
+                "tab" if !mods.platform && !mods.control && !mods.alt => {
+                    self.advance_field(mods.shift, window, cx);
+                }
+                "a" if command_modifier(mods) => {
+                    self.field_replace = true;
+                    self.status = "All text selected · Type or paste to replace".into();
+                    cx.notify();
+                }
+                "c" if command_modifier(mods) => {
+                    let text = self.active_field.as_ref().unwrap().1.clone();
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                "v" if command_modifier(mods) => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.insert_field_text(&text, cx);
+                    }
+                }
+                "escape" => {
+                    self.active_field = None;
+                    self.status = "Value edit cancelled".into();
+                    cx.notify();
+                }
+                "backspace" | "delete" => {
+                    let (_, text) = self.active_field.as_mut().unwrap();
+                    let erase = if key == "delete" {
+                        crate::text_entry::Erase::Delete
+                    } else if cfg!(target_os = "macos") && mods.platform {
+                        crate::text_entry::Erase::ToStart
+                    } else if mods.alt || (cfg!(not(target_os = "macos")) && mods.control) {
+                        crate::text_entry::Erase::PreviousWord
+                    } else {
+                        crate::text_entry::Erase::Backspace
+                    };
+                    crate::text_entry::erase(text, &mut self.field_replace, erase);
+                    cx.notify();
+                }
+                _ => {
+                    if !mods.platform
+                        && !mods.control
+                        && let Some(chars) = &event.keystroke.key_char
+                    {
+                        self.insert_field_text(chars, cx);
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.preview_open {
+            match key {
+                "escape" => {
+                    self.preview_open = false;
+                    cx.notify();
+                }
+                "z" if !mods.platform && !mods.control && !mods.alt && !mods.shift => {
+                    if !event.is_held {
+                        let pointer = window.mouse_position();
+                        self.open_shading_pie(Vec2::new(pointer.x.into(), pointer.y.into()), cx);
+                    }
+                }
+                "k" if command_modifier(mods) => self.execute(Command::TogglePalette, window, cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.box_select.is_some() {
+            if key == "escape" {
+                self.box_select = None;
+                self.status = "Box selection cancelled".into();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.transform_drag.is_some() {
+            match key {
+                "escape" => self.finish_transform(true, cx),
+                "enter" => self.finish_transform(false, cx),
+                "a" if command_modifier(mods) => {
+                    self.transform_drag.as_mut().unwrap().numeric_replace = true;
+                    self.status = "Numeric input selected · Type or paste to replace".into();
+                    cx.notify();
+                }
+                "c" if command_modifier(mods) => {
+                    let text = &self.transform_drag.as_ref().unwrap().numeric;
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }
+                }
+                "v" if command_modifier(mods) => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.insert_transform_text(&text, mods, cx);
+                    }
+                }
+                "x" | "y" | "z" if !mods.platform && !mods.control && !mods.alt => {
+                    self.transform_drag.as_mut().unwrap().constraint.cycle(
+                        match key {
+                            "x" => 0,
+                            "y" => 1,
+                            _ => 2,
+                        },
+                        mods.shift,
+                    );
+                    self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                }
+                "backspace" | "delete" => {
+                    let drag = self.transform_drag.as_mut().unwrap();
+                    let erase = if key == "delete" {
+                        crate::text_entry::Erase::Delete
+                    } else if cfg!(target_os = "macos") && mods.platform {
+                        crate::text_entry::Erase::ToStart
+                    } else if mods.alt || (cfg!(not(target_os = "macos")) && mods.control) {
+                        crate::text_entry::Erase::PreviousWord
+                    } else {
+                        crate::text_entry::Erase::Backspace
+                    };
+                    if crate::text_entry::erase(&mut drag.numeric, &mut drag.numeric_replace, erase)
+                    {
+                        self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    if !mods.platform
+                        && !mods.control
+                        && let Some(chars) = &event.keystroke.key_char
+                    {
+                        self.insert_transform_text(chars, mods, cx);
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // A running tool owns the keyboard first; then the timeline (its
+        // open menu, or ← → Esc Delete Return F2 with a feature selected),
+        // then part editing and the tools' entry keys.
+        if self.cad_tool_active() && self.cad_tool_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // The timeline only claims keys while a part (not a sketch) is
+        // active, and its open context menu takes every key.
+        if self.timeline_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.cad_tool_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.draw_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        let command = if command_modifier(mods) {
+            match key {
+                "s" if mods.shift => Some(Command::SaveAs),
+                "s" => Some(Command::Save),
+                "o" => Some(Command::Open),
+                "n" => Some(Command::New),
+                "z" if mods.shift => Some(Command::Redo),
+                "z" => Some(Command::Undo),
+                "y" if cfg!(not(target_os = "macos")) => Some(Command::Redo),
+                "d" => Some(Command::Duplicate),
+                "b" => Some(Command::Bevel),
+                "i" => Some(Command::InvertSelection),
+                "k" => Some(Command::TogglePalette),
+                _ => None,
+            }
+        } else if mods.platform || mods.control {
+            None
+        } else {
+            match key {
+                "escape" => {
+                    self.box_select = None;
+                    self.palette_open = false;
+                    self.help_open = false;
+                    self.preview_open = false;
+                    cx.notify();
+                    None
+                }
+                "g" | "r" | "s" => {
+                    self.start_transform(
+                        match key {
+                            "g" => Tool::Move,
+                            "r" => Tool::Rotate,
+                            _ => Tool::Scale,
+                        },
+                        None,
+                        true,
+                        cx,
+                    );
+                    None
+                }
+                "tab" => Some(Command::ToggleEdit),
+                "e" => Some(Command::Extrude),
+                "d" if mods.shift => Some(Command::Duplicate),
+                "a" if mods.alt => Some(Command::DeselectAll),
+                "a" if mods.shift => Some(Command::TogglePalette),
+                "a" => Some(Command::SelectAll),
+                "b" => Some(Command::BoxSelect),
+                "l" => Some(Command::SelectLinked),
+                "i" => Some(Command::Inset),
+                "backspace" | "delete" => Some(Command::Delete),
+                "f" | "`" | "." | "decimal" if !mods.alt && !mods.shift => {
+                    Some(Command::FrameSelected)
+                }
+                "1" if self.edit_mode.is_component() && !mods.alt => {
+                    Some(Command::SetEditMode(EditMode::Vertex))
+                }
+                "2" if self.edit_mode.is_component() => Some(Command::SetEditMode(EditMode::Edge)),
+                "3" if self.edit_mode.is_component() && !mods.alt => {
+                    Some(Command::SetEditMode(EditMode::Face))
+                }
+                "1" if mods.alt => Some(Command::ViewBack),
+                "3" if mods.alt => Some(Command::ViewLeft),
+                "7" if mods.alt => Some(Command::ViewBottom),
+                "1" => Some(Command::ViewFront),
+                "3" => Some(Command::ViewRight),
+                "7" => Some(Command::ViewTop),
+                "home" => Some(Command::FrameAll),
+                "m" if mods.shift => Some(Command::ToggleMeasurements),
+                "5" => Some(Command::ToggleProjection),
+                "0" => Some(Command::ViewPerspective),
+                "z" if !mods.alt && !mods.shift => {
+                    if !event.is_held {
+                        let pointer = window.mouse_position();
+                        self.open_shading_pie(Vec2::new(pointer.x.into(), pointer.y.into()), cx);
+                    }
+                    cx.stop_propagation();
+                    None
+                }
+                "x" => Some(Command::SetMode(RenderMode::Solid)),
+                "c" => Some(Command::SetMode(RenderMode::MaterialPreview)),
+                "v" => Some(Command::SetMode(RenderMode::Rendered)),
+                "h" | "?" => Some(Command::ToggleHelp),
+                "space" => Some(Command::TogglePalette),
+                "q" => Some(Command::SetTool(Tool::Select)),
+                _ => None,
+            }
+        };
+        if let Some(command) = command {
+            self.execute(command, window, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Render for Studio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The viewport backdrop follows the theme, including live previews in
+        // the theme picker. Re-render only when the light/dark side changes.
+        let colors = self.theme_colors();
+        let light = !colors.dark;
+        let ghost = self.is_drawing();
+        if self.settings.light_viewport != light
+            || self.settings.selection_rgb != colors.accent
+            || self.settings.ghost_scene != ghost
+        {
+            self.settings.light_viewport = light;
+            self.settings.selection_rgb = colors.accent;
+            self.settings.ghost_scene = ghost;
+            self.invalidate(false, cx);
+        }
+        let viewport = self.viewport(cx);
+        let chrome = crate::ui::render(self, viewport, window, cx);
+        div()
+            .id("meshmallow-root")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_key_up(cx.listener(Self::on_key_up))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, event: &MouseUpEvent, _, cx| {
+                    s.draw_mouse_up(event, cx);
+                    s.cad_tool_mouse_up(event, cx);
+                    if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
+                        s.finish_transform(false, cx);
+                    }
+                    if s.box_select.as_ref().is_some_and(|b| b.start.is_some()) {
+                        s.finish_box_select(cx);
+                    }
+                    s.navigation = None;
+                }),
+            )
+            .child(chrome)
+    }
+}
+
+fn file_stem(path: &std::path::Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    if value <= 0.0031308 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1. / 2.4) - 0.055
+    }
+}
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Every palette command, grouped in the order the palette draws its sections
+/// (see `ui::commands::command_group`). Shortcuts use the keycap format.
+pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, Command)> {
+    use crate::cad::{CadCommand, PartShape};
+    use crate::timeline::TimelineCommand;
+    use meshmallow_core::FeatureOperation;
+    let query = query.to_lowercase();
+    [
+        // File
+        (
+            "New project",
+            platform_shortcut("⌘ N", "Ctrl+N"),
+            Command::New,
+        ),
+        (
+            "Open project…",
+            platform_shortcut("⌘ O", "Ctrl+O"),
+            Command::Open,
+        ),
+        (
+            "Save project",
+            platform_shortcut("⌘ S", "Ctrl+S"),
+            Command::Save,
+        ),
+        (
+            "Save project as…",
+            platform_shortcut("⇧ ⌘ S", "Ctrl+Shift+S"),
+            Command::SaveAs,
+        ),
+        ("Import Wavefront OBJ…", "", Command::ImportObj),
+        ("Import STL…", "", Command::ImportStl),
+        ("Export image (PNG)…", "", Command::ExportImage),
+        ("Export Wavefront OBJ…", "", Command::ExportObj),
+        ("Export STL…", "", Command::ExportStl),
+        ("Import STEP…", "", Command::Cad(CadCommand::ImportStep)),
+        ("Export STEP…", "", Command::Cad(CadCommand::ExportStep)),
+        // Add
+        ("Add cube mesh", "", Command::Add(Primitive::Cube)),
+        ("Add sphere mesh", "", Command::Add(Primitive::Sphere)),
+        ("Add cylinder mesh", "", Command::Add(Primitive::Cylinder)),
+        ("Add torus mesh", "", Command::Add(Primitive::Torus)),
+        ("Add plane mesh", "", Command::Add(Primitive::Plane)),
+        // Draw
+        (
+            "New sketch",
+            "D",
+            Command::Draw(crate::sketch::DrawCommand::NewSketch),
+        ),
+        (
+            "Edit sketch",
+            "Return",
+            Command::Draw(crate::sketch::DrawCommand::EditSketch),
+        ),
+        (
+            "Finish sketch",
+            "Return",
+            Command::Draw(crate::sketch::DrawCommand::Finish),
+        ),
+        // Part
+        (
+            "Add box part",
+            "",
+            Command::Cad(CadCommand::AddPart(PartShape::Box)),
+        ),
+        (
+            "Add cylinder part",
+            "",
+            Command::Cad(CadCommand::AddPart(PartShape::Cylinder)),
+        ),
+        (
+            "Add sphere part",
+            "",
+            Command::Cad(CadCommand::AddPart(PartShape::Sphere)),
+        ),
+        (
+            "Boolean join",
+            "",
+            Command::Cad(CadCommand::Combine(FeatureOperation::Join)),
+        ),
+        (
+            "Boolean cut",
+            "",
+            Command::Cad(CadCommand::Combine(FeatureOperation::Cut)),
+        ),
+        (
+            "Boolean intersect",
+            "",
+            Command::Cad(CadCommand::Combine(FeatureOperation::Intersect)),
+        ),
+        (
+            "Convert to part",
+            "",
+            Command::Cad(CadCommand::ConvertToPart),
+        ),
+        (
+            "Convert to mesh",
+            "",
+            Command::Cad(CadCommand::ConvertToMesh),
+        ),
+        (
+            "Extrude sketch as a new part",
+            "",
+            Command::Cad(CadCommand::ExtrudeSketch),
+        ),
+        (
+            "Extrude sketch regions",
+            "E",
+            Command::CadTool(crate::cad_tools::ToolCommand::Extrude),
+        ),
+        (
+            "Revolve sketch regions",
+            "⇧ R",
+            Command::CadTool(crate::cad_tools::ToolCommand::Revolve),
+        ),
+        (
+            "Push/Pull faces",
+            "P",
+            Command::CadTool(crate::cad_tools::ToolCommand::PushPull),
+        ),
+        (
+            "Chamfer edges",
+            platform_shortcut("⌘ B", "Ctrl+B"),
+            Command::CadTool(crate::cad_tools::ToolCommand::Chamfer),
+        ),
+        (
+            "Sketch on face",
+            "D",
+            Command::CadTool(crate::cad_tools::ToolCommand::SketchOnFace),
+        ),
+        // Timeline (the selected part's history)
+        (
+            "Edit feature sketch",
+            "Return",
+            Command::Timeline(TimelineCommand::EditSketch),
+        ),
+        (
+            "Rename feature",
+            "F2",
+            Command::Timeline(TimelineCommand::Rename),
+        ),
+        (
+            "Suppress or unsuppress feature",
+            "",
+            Command::Timeline(TimelineCommand::ToggleSuppress),
+        ),
+        (
+            "Delete feature",
+            "Delete",
+            Command::Timeline(TimelineCommand::Delete),
+        ),
+        (
+            "Roll back to selected feature",
+            "",
+            Command::Timeline(TimelineCommand::RollBackHere),
+        ),
+        (
+            "Roll back one feature",
+            "⇧ ←",
+            Command::Timeline(TimelineCommand::StepMarker(-1)),
+        ),
+        (
+            "Roll forward one feature",
+            "⇧ →",
+            Command::Timeline(TimelineCommand::StepMarker(1)),
+        ),
+        (
+            "Roll to end",
+            "",
+            Command::Timeline(TimelineCommand::RollToEnd),
+        ),
+        (
+            "Previous feature",
+            "←",
+            Command::Timeline(TimelineCommand::Previous),
+        ),
+        (
+            "Next feature",
+            "→",
+            Command::Timeline(TimelineCommand::Next),
+        ),
+        // Object
+        ("Duplicate selection", "⇧ D", Command::Duplicate),
+        ("Delete selection", "Delete", Command::Delete),
+        ("Apply object scale", "", Command::ApplyScale),
+        (
+            "Apply object rotation and scale",
+            "",
+            Command::ApplyRotationScale,
+        ),
+        ("Origin to geometry center", "", Command::CenterOrigin),
+        // Mesh
+        ("Extrude face region", "E", Command::Extrude),
+        ("Inset face region", "I", Command::Inset),
+        (
+            "Bevel convex mesh edges",
+            platform_shortcut("⌘ B", "Ctrl+B"),
+            Command::Bevel,
+        ),
+        ("Subdivide mesh", "", Command::Subdivide),
+        ("Triangulate faces", "", Command::Triangulate),
+        ("Flip face normals", "", Command::FlipNormals),
+        (
+            "Recalculate normals outside",
+            "",
+            Command::RecalculateNormals,
+        ),
+        // Select
+        ("Select all components", "A", Command::SelectAll),
+        (
+            "Deselect all components",
+            platform_shortcut("⌥ A", "Alt+A"),
+            Command::DeselectAll,
+        ),
+        (
+            "Invert component selection",
+            platform_shortcut("⌘ I", "Ctrl+I"),
+            Command::InvertSelection,
+        ),
+        ("Select linked components", "L", Command::SelectLinked),
+        ("Box select components", "B", Command::BoxSelect),
+        (
+            "Object edit mode",
+            "Tab",
+            Command::SetEditMode(EditMode::Object),
+        ),
+        (
+            "Vertex edit mode",
+            "1 in edit mode",
+            Command::SetEditMode(EditMode::Vertex),
+        ),
+        (
+            "Edge edit mode",
+            "2 in edit mode",
+            Command::SetEditMode(EditMode::Edge),
+        ),
+        (
+            "Face edit mode",
+            "3 in edit mode",
+            Command::SetEditMode(EditMode::Face),
+        ),
+        // Shading
+        (
+            "Wireframe viewport",
+            "Z then 4",
+            Command::SetMode(RenderMode::Wireframe),
+        ),
+        ("Solid viewport", "X", Command::SetMode(RenderMode::Solid)),
+        (
+            "Material preview",
+            "C",
+            Command::SetMode(RenderMode::MaterialPreview),
+        ),
+        (
+            "Rendered viewport",
+            "V",
+            Command::SetMode(RenderMode::Rendered),
+        ),
+        (
+            "Material preview lighting",
+            "",
+            Command::TogglePreviewSettings,
+        ),
+        (
+            "PBR surface shader",
+            "",
+            Command::SetShader(ShaderKind::Pbr),
+        ),
+        (
+            "Glass surface shader",
+            "",
+            Command::SetShader(ShaderKind::Glass),
+        ),
+        ("Custom surface shader", "", Command::EditShader),
+        (
+            "Toggle viewport AI denoising",
+            "",
+            Command::ToggleViewportDenoise,
+        ),
+        (
+            "Toggle render export AI denoising",
+            "",
+            Command::ToggleRenderDenoise,
+        ),
+        // View
+        ("Frame selected", "F", Command::FrameSelected),
+        ("Frame all visible geometry", "Home", Command::FrameAll),
+        ("Perspective view", "0", Command::ViewPerspective),
+        (
+            "Toggle perspective / orthographic",
+            "5",
+            Command::ToggleProjection,
+        ),
+        ("Front view", "1", Command::ViewFront),
+        (
+            "Back view",
+            platform_shortcut("⌥ 1", "Alt+1"),
+            Command::ViewBack,
+        ),
+        ("Right view", "3", Command::ViewRight),
+        (
+            "Left view",
+            platform_shortcut("⌥ 3", "Alt+3"),
+            Command::ViewLeft,
+        ),
+        ("Top view", "7", Command::ViewTop),
+        (
+            "Bottom view",
+            platform_shortcut("⌥ 7", "Alt+7"),
+            Command::ViewBottom,
+        ),
+        ("Toggle grid", "", Command::ToggleGrid),
+        (
+            "Toggle selection measurements",
+            "⇧ M",
+            Command::ToggleMeasurements,
+        ),
+        // Workspace
+        ("Keyboard shortcuts", "?", Command::ToggleHelp),
+        (
+            "Color theme…",
+            platform_shortcut("⇧ ⌘ T", "Ctrl+Shift+T"),
+            Command::ToggleTheme,
+        ),
+        ("Check for updates…", "", Command::CheckForUpdates),
+        ("Update preferences…", "", Command::ToggleUpdates),
+    ]
+    .into_iter()
+    .filter(|(label, _, _)| {
+        query
+            .split_whitespace()
+            .all(|word| label.to_lowercase().contains(word))
+    })
+    .collect()
+}
+
+impl Studio {
+    /// Use one filtered list for drawing and keyboard dispatch so scoped menus
+    /// cannot execute an item from the unrestricted command palette. See
+    /// `ui::overlays::palette` for the order: commands for the selection,
+    /// recent commands, then every group; or ranked search results.
+    pub(crate) fn palette_items(&self) -> Vec<(&'static str, &'static str, Command)> {
+        self.palette_entries()
+            .into_iter()
+            .map(|entry| (entry.label, entry.shortcut, entry.command))
+            .collect()
+    }
+
+    /// Why a palette command cannot run now (shown on its row), if so.
+    pub(crate) fn command_unavailable(&self, command: Command) -> Option<&'static str> {
+        crate::exchange::export_unavailable(&self.scene, command)
+    }
+
+    fn selected_material_id(&self) -> Option<u64> {
+        self.scene
+            .object(self.selected?)?
+            .data
+            .material_ids()
+            .first()
+            .copied()
+    }
+    fn edit_material(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Material)) {
+        let Some(id) = self.selected_material_id() else {
+            return;
+        };
+        let mut material = self.scene.material(id).unwrap().material.clone();
+        edit(&mut material);
+        if let Err(error) = material.validate() {
+            self.status = error.to_string();
+            return;
+        }
+        if self.scene.material(id).unwrap().material == material {
+            return;
+        }
+        self.history.checkpoint(&self.scene);
+        self.scene.material_mut(id).unwrap().material = material;
+        self.dirty = true;
+        self.status = "Material updated".into();
+        self.invalidate(true, cx);
+    }
+    fn open_shader_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_material_id() else {
+            return;
+        };
+        let material = &self.scene.material(id).unwrap().material;
+        let language = self.renderer_backend.shader_language();
+        let mismatch = material.custom_language != language;
+        let code = if mismatch && material.custom_code == material.custom_language.default_code() {
+            language.default_code().to_owned()
+        } else {
+            material.custom_code.clone()
+        };
+        let language_message = mismatch.then(|| format!(
+            "This renderer uses {}. Applying replaces the saved {} body; adapt any existing code before applying.",
+            language.label(), material.custom_language.label()));
+        let editor = cx.new(|cx| CodeEditor::new(code, self.theme_colors(), cx));
+        cx.subscribe_in(&editor, window, |s, _, event, w, cx| {
+            s.execute(
+                match event {
+                    EditorEvent::Apply => Command::ApplyShader,
+                    EditorEvent::Cancel => Command::CloseShader,
+                },
+                w,
+                cx,
+            );
+        })
+        .detach();
+        window.focus(&editor.read(cx).focus);
+        self.shader_editor = Some(editor);
+        self.shader_target = Some(id);
+        self.shader_message = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.shader_error.clone())
+            .or(language_message);
+        self.shader_compiling = false;
+        self.shader_request_id += 1;
+        self.preview_open = false;
+        cx.notify();
+    }
+    fn apply_shader(&mut self, cx: &mut Context<Self>) {
+        if self.shader_compiling {
+            return;
+        }
+        let (Some(editor), Some(id)) = (&self.shader_editor, self.shader_target) else {
+            return;
+        };
+        let code = editor.read(cx).text.clone();
+        let Some(data) = self.scene.material(id) else {
+            return;
+        };
+        let original = data.material.clone();
+        let mut scene = self.scene.clone();
+        let material = &mut scene.material_mut(id).unwrap().material;
+        let backend = self.renderer_backend;
+        let language = backend.shader_language();
+        material.custom_code = code.clone();
+        material.custom_language = language;
+        material.shader = ShaderKind::Custom;
+        if let Err(error) = scene.validate() {
+            self.shader_message = Some(format!("{error:#}"));
+            cx.notify();
+            return;
+        }
+        self.shader_compiling = true;
+        self.shader_message = Some("Compiling Preview and Rendered shaders…".into());
+        self.shader_request_id += 1;
+        let request = self.shader_request_id;
+        let epoch = self.project_epoch;
+        let compile = cx
+            .background_executor()
+            .spawn(async move { backend.validate_custom_shaders(&scene) });
+        cx.spawn(async move |this, cx| {
+            let result = compile.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.shader_request_id != request || s.project_epoch != epoch {
+                    return;
+                }
+                s.shader_compiling = false;
+                if s.shader_editor
+                    .as_ref()
+                    .is_none_or(|editor| editor.read(cx).text != code)
+                {
+                    s.shader_message = Some(
+                        "Code changed during compilation. Apply again to compile this draft."
+                            .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                if s.scene
+                    .material(id)
+                    .is_none_or(|data| data.material != original)
+                {
+                    s.shader_message =
+                        Some("The material changed during compilation. Apply again.".into());
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if original.shader != ShaderKind::Custom
+                            || original.custom_code != code
+                            || original.custom_language != language
+                        {
+                            s.history.checkpoint(&s.scene);
+                            let material = &mut s.scene.material_mut(id).unwrap().material;
+                            material.custom_code = code;
+                            material.custom_language = language;
+                            material.shader = ShaderKind::Custom;
+                            s.dirty = true;
+                            s.invalidate(true, cx);
+                        }
+                        s.shader_message =
+                            Some("Compiled and applied · Save the project to keep changes".into());
+                        s.status = "Custom shader applied".into();
+                    }
+                    Err(error) => {
+                        s.shader_message = Some(format!(
+                            "Compilation failed — current material retained.\n{error:#}"
+                        ))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn choose_texture(&mut self, slot: TextureSlot, cx: &mut Context<Self>) {
+        if self.texture_loading {
+            return;
+        }
+        let Some(id) = self.selected_material_id() else {
+            return;
+        };
+        self.texture_request_id += 1;
+        let request = self.texture_request_id;
+        let epoch = self.project_epoch;
+        let original = self.scene.material(id).unwrap().material.textures[slot as usize].clone();
+        self.texture_loading = true;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(format!("{} texture · PNG or JPEG", slot.label()).into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        Some(
+                            cx.background_executor()
+                                .spawn(async move { meshmallow_render::load_texture(&path) })
+                                .await,
+                        )
+                    } else {
+                        None
+                    }
+                }
+                Ok(Err(error)) => Some(Err(error)),
+                _ => None,
+            };
+            let _ = this.update(cx, |s, cx| {
+                if s.texture_request_id != request {
+                    return;
+                }
+                s.texture_loading = false;
+                if s.project_epoch != epoch {
+                    cx.notify();
+                    return;
+                }
+                let Some(data) = s.scene.material(id) else {
+                    cx.notify();
+                    return;
+                };
+                if data.material.textures[slot as usize] != original {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Some(Ok(image)) => {
+                        let name = image.name.clone();
+                        let mut candidate = s.scene.clone();
+                        candidate.material_mut(id).unwrap().material.textures[slot as usize] =
+                            Some(Arc::new(image));
+                        match candidate.validate() {
+                            Ok(()) => {
+                                s.history.checkpoint(&s.scene);
+                                s.scene = candidate;
+                                s.dirty = true;
+                                s.status = format!("{} texture · {name}", slot.label());
+                                s.invalidate(true, cx);
+                            }
+                            Err(error) => s.status = format!("Texture: {error:#}"),
+                        }
+                    }
+                    Some(Err(error)) => s.status = format!("Texture: {error:#}"),
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

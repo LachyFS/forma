@@ -1,6 +1,6 @@
 # Platform support
 
-The application and `forma-render` expose the same modelling tools, project
+The application and `meshmallow-render` expose the same modelling tools, project
 format, four viewport modes, HDR import and PNG export on macOS, Windows and
 Linux. The viewport renderer is independent of GPUI's own UI compositor.
 
@@ -13,11 +13,11 @@ Linux. The viewport renderer is independent of GPUI's own UI compositor.
 | `dx12` | Error | wgpu DirectX 12 | Error |
 | `vulkan` | Error | wgpu Vulkan | wgpu Vulkan |
 
-Use `forma --renderer <selection>` or `FORMA_RENDERER=<selection>`. The command
+Use `meshmallow --renderer <selection>` or `MESHMALLOW_RENDERER=<selection>`. The command
 line wins over the environment. `Renderer::with_backend(Backend)` is the
 equivalent library API. Invalid values and unavailable graphics APIs fail with
 an error instead of switching silently. Renderer tests and headless tools honor
-`FORMA_RENDERER` through `Renderer::new()`.
+`MESHMALLOW_RENDERER` through `Renderer::new()`.
 
 PBR, glass and embedded image textures share the same controls and buffer layouts
 on every backend. Custom surface bodies use Metal on `native-metal` and WGSL on
@@ -59,11 +59,11 @@ shader compiler; it does not require shipping an extra DXC DLL. GPUI's Windows
 build requires the Windows SDK compiler. GPUI continues to own the native window,
 text rendering, dialogs, keyboard dispatch and UI graphics backend.
 
-- macOS: `scripts/bundle-macos.sh release` creates `target/release/Forma.app`.
+- macOS: `scripts/bundle-macos.sh release` creates `target/release/Meshmallow.app`.
 - Windows: `scripts/bundle-windows.ps1 -Profile release` creates a portable
   executable directory and zip in `target/release`.
 - Linux: `scripts/bundle-linux.sh release` creates a portable directory and
-  tarball with desktop/icon files in `target/release`. Run its `bin/forma`.
+  tarball with desktop/icon files in `target/release`. Run its `bin/meshmallow`.
 
 These scripts build the host architecture. Linux bundles depend on the host
 distribution's graphics, windowing and font libraries; they are not static
@@ -82,13 +82,13 @@ on macOS with an available GPU.
 Use these commands on machines exposing the relevant GPU API:
 
 ```sh
-cargo test --locked -p forma-render -- --test-threads=1
-cargo run --locked -p forma-render --bin render-smoke -- artifacts/render 32
-cargo run --locked -p forma -- --renderer wgpu --smoke-test artifacts/app
+cargo test --locked -p meshmallow-render -- --test-threads=1
+cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/render 32
+cargo run --locked -p meshmallow -- --renderer wgpu --smoke-test artifacts/app
 ```
 
-On macOS run the renderer suite once with `FORMA_RENDERER=native-metal` and once
-with `FORMA_RENDERER=metal`. On Windows run with `FORMA_RENDERER=dx12`, and test
+On macOS run the renderer suite once with `MESHMALLOW_RENDERER=native-metal` and once
+with `MESHMALLOW_RENDERER=metal`. On Windows run with `MESHMALLOW_RENDERER=dx12`, and test
 `vulkan` if distributing that alternative. On Linux use `vulkan`. The shared
 suite includes accumulation/reset, retained frames, nonblank distinct modes,
 HDR validation and recovery, preview materials/lighting, emission isolation and

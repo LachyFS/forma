@@ -26,7 +26,7 @@ the material to PBR. Editing a linked material changes all objects sharing it.
 
 Each slot has an image picker and a remove button. PNG and JPEG files are decoded
 in the background, and a failed or cancelled import leaves the material intact.
-The filename and dimensions appear on the slot. Images are embedded in `.forma`
+The filename and dimensions appear on the slot. Images are embedded in `.mallow`
 projects; the source file can be moved or removed after import.
 
 | Slot | Interpretation |
@@ -55,7 +55,7 @@ and counts them conservatively toward its memory budget.
 
 ## Custom shader contract
 
-Enter a **function body** in the language shown by the editor. Forma supplies the
+Enter a **function body** in the language shown by the editor. Meshmallow supplies the
 function signature and WGSL return statement. Texture slots are sampled
 first. `surface` contains the resulting values and `input` provides coordinates.
 The source runs at each shaded intersection, including secondary rays and sampled
@@ -137,10 +137,10 @@ The transport follows the dielectric model described in
 Native runtime compilation uses Metal's
 [source library API](https://developer.apple.com/documentation/metal/mtldevice/makelibrary(source:options:)).
 
-Run `cargo test --locked -p forma-core` for persistence and validation tests, and
-`cargo test --locked -p forma-render --lib` for CPU mip/source/geometry tests.
-`cargo test --locked -p forma-render` runs actual GPU texture, glass, custom
+Run `cargo test --locked -p meshmallow-core` for persistence and validation tests, and
+`cargo test --locked -p meshmallow-render --lib` for CPU mip/source/geometry tests.
+`cargo test --locked -p meshmallow-render` runs actual GPU texture, glass, custom
 compilation, fallback and recovery regressions on the selected backend. Use
-`FORMA_RENDERER` to choose a backend. Shader translation tests generate SPIR-V,
+`MESHMALLOW_RENDERER` to choose a backend. Shader translation tests generate SPIR-V,
 MSL and HLSL on any host. Native Metal output still requires a Mac; cross-target
 Rust checks do not compile native Metal source.
