@@ -299,6 +299,45 @@ pub(crate) fn paint(
     }
 }
 
+/// UI capture states for lights: the startup key light selected, a new spot
+/// light, and a three-point rig around the hero part.
+pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
+    use crate::app::{Command, Studio};
+    use crate::capture::{Scenario, select_hero, select_named};
+    use crate::ui::light_inspector::{add_command, rig_command};
+    fn undo(s: &mut Studio, w: &mut Window, cx: &mut gpui::Context<Studio>) {
+        s.execute(Command::Undo, w, cx);
+        select_hero(s, cx);
+    }
+    vec![
+        Scenario {
+            name: "lights-key",
+            enter: |s, _, cx| {
+                select_named(s, meshmallow_core::studio::KEY_LIGHT);
+                s.set_inspector_tab(crate::ui::InspectorTab::Object, cx);
+                s.invalidate(false, cx);
+            },
+            leave: |s, _, cx| select_hero(s, cx),
+        },
+        Scenario {
+            name: "lights-spot",
+            enter: |s, w, cx| {
+                select_hero(s, cx);
+                s.execute(add_command(LightKind::Spot), w, cx);
+            },
+            leave: undo,
+        },
+        Scenario {
+            name: "lights-rig",
+            enter: |s, w, cx| {
+                select_hero(s, cx);
+                s.execute(rig_command(), w, cx);
+            },
+            leave: undo,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{frame, glyphs, nearest, pick};

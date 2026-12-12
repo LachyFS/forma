@@ -887,6 +887,7 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
     ];
     scenarios.extend(crate::timeline::capture::scenarios());
     scenarios.extend(tool_scenarios());
+    scenarios.extend(crate::viewport_lights::capture_scenarios());
     scenarios
 }
 
