@@ -210,7 +210,8 @@ impl Mesh {
     /// [`BevelAffect::Edges`] mode; edges of selected faces are not implied)
     /// or the selected vertices (`selection.vertices`, in
     /// [`BevelAffect::Vertices`] mode). Blender's Bevel operator (Ctrl+B,
-    /// Ctrl+Shift+B), with sharp miters.
+    /// Ctrl+Shift+B), with sharp miters. Selected loose vertices (in no
+    /// face) are skipped, and loose vertices elsewhere are kept.
     ///
     /// Returns the new faces, plus all new vertices and the edges between
     /// them, flushed down so the selection works in every select mode. On
@@ -236,7 +237,21 @@ impl Mesh {
                     selection.vertices.iter().all(|&v| v < count),
                     "Selection contains a vertex that is not part of the mesh"
                 );
-                Target::Vertices(selection.vertices.iter().copied().collect())
+                // Loose vertices have no edges to bevel along: skip them.
+                let mut on_faces = vec![false; self.positions.len()];
+                for &v in self.faces.iter().flatten() {
+                    if let Some(slot) = on_faces.get_mut(v as usize) {
+                        *slot = true;
+                    }
+                }
+                let vertices: Vec<u32> = selection
+                    .vertices
+                    .iter()
+                    .copied()
+                    .filter(|&v| on_faces[v as usize])
+                    .collect();
+                ensure!(!vertices.is_empty(), "Select vertices of faces to bevel");
+                Target::Vertices(vertices)
             }
         };
         let output = run(self, &target, options)?;

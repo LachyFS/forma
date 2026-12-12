@@ -502,6 +502,50 @@ fn profile_shapes_follow_blenders_superellipse() {
 // ---------------------------------------------------------------- shapes
 
 #[test]
+fn slanted_ends_keep_a_circular_cross_section() {
+    // A parallelepiped whose beveled edge runs along x between the
+    // perpendicular z = 0 and y = 0 faces, with slanted end faces.
+    let (a, b, c) = (
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::new(0.3, 0.0, 1.0),
+    );
+    let mut positions = Vec::new();
+    for k in 0..2 {
+        for j in 0..2 {
+            for i in 0..2 {
+                positions.push(a * i as f32 + b * j as f32 + c * k as f32);
+            }
+        }
+    }
+    let at = |i: u32, j: u32, k: u32| i + 2 * j + 4 * k;
+    let faces = vec![
+        vec![at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)],
+        vec![at(0, 0, 1), at(1, 0, 1), at(1, 1, 1), at(0, 1, 1)],
+        vec![at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)],
+        vec![at(0, 1, 0), at(0, 1, 1), at(1, 1, 1), at(1, 1, 0)],
+        vec![at(0, 0, 0), at(0, 0, 1), at(0, 1, 1), at(0, 1, 0)],
+        vec![at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1)],
+    ];
+    let mut mesh = Mesh::new(positions, faces);
+    mesh.validate().unwrap();
+    assert!(volume(&mesh) > 0.0);
+    let width = 0.2;
+    let result = mesh
+        .bevel(&MeshSelection::from_edges([[0, 1]]), &options(width, 5))
+        .unwrap();
+    assert_closed(&mesh);
+    assert!(max_nonplanarity(&mesh) < 1e-5);
+    // Every profile is the circular cross-section seen along the edge.
+    assert_eq!(result.vertices.len(), 12);
+    for &v in &result.vertices {
+        let p = mesh.positions[v as usize];
+        let r = Vec2::new(p.y - width, p.z - width).length();
+        assert!((r - width).abs() < 1e-5, "{p:?}");
+    }
+}
+
+#[test]
 fn concave_edge_fillet_adds_material() {
     let mut mesh = l_prism();
     let edge = edge_at(&mesh, Vec3::new(1., 1., 0.), Vec3::new(1., 1., 1.));
@@ -772,6 +816,42 @@ fn vertex_bevel_rounds_a_plane_corner() {
     for p in arc {
         assert!((p.distance(center) - 0.5).abs() < 1e-5, "{p:?}");
     }
+}
+
+#[test]
+fn loose_vertices_are_kept_and_skipped() {
+    let mut base = cube();
+    let loose = base.positions.len() as u32;
+    base.positions.push(Vec3::new(5.0, 5.0, 5.0));
+    base.validate().unwrap();
+    let mut edges = base.clone();
+    let edge = bottom_front_edge(&edges);
+    edges
+        .bevel(&MeshSelection::from_edges([edge]), &options(0.2, 2))
+        .unwrap();
+    find(&edges, Vec3::splat(5.0));
+    assert_eq!(edges.positions.len(), 8 + 4 + 1);
+
+    let corner = find(&base, Vec3::splat(-1.0));
+    let vertex_options = BevelOptions {
+        affect: BevelAffect::Vertices,
+        ..options(0.2, 1)
+    };
+    let mut vertices = base.clone();
+    vertices
+        .bevel(
+            &MeshSelection::from_vertices([corner, loose]),
+            &vertex_options,
+        )
+        .unwrap();
+    find(&vertices, Vec3::splat(5.0));
+    assert_eq!(vertices.faces.len(), 7);
+    let mut only_loose = base.clone();
+    let error = only_loose
+        .bevel(&MeshSelection::from_vertices([loose]), &vertex_options)
+        .unwrap_err();
+    assert!(error.to_string().contains("Select vertices"), "{error}");
+    assert_eq!(only_loose, base);
 }
 
 // ---------------------------------------------------------------- clamping

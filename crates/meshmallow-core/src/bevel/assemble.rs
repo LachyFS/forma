@@ -66,7 +66,18 @@ pub(super) fn assemble(context: &Context) -> Result<Result<Assembled>> {
     let original_vertices = mesh.positions.len() as u32;
     let original_faces = mesh.faces.len();
     let mut output = builder.finish_unchecked();
-    let remap = output.remove_unused_vertices();
+    // Drop the beveled vertices the new geometry replaced, but keep loose
+    // vertices the mesh already had.
+    let mut keep = vec![false; output.positions.len()];
+    for &v in output.faces.iter().flatten() {
+        if let Some(slot) = keep.get_mut(v as usize) {
+            *slot = true;
+        }
+    }
+    for (v, slot) in keep.iter_mut().enumerate().take(original_vertices as usize) {
+        *slot |= !context.layout_of.contains_key(&(v as u32));
+    }
+    let remap = output.compact_vertices(&keep);
     if let Err(error) = output.validate() {
         return Ok(Err(error));
     }
@@ -166,10 +177,11 @@ fn make_corner(
         for j in 1..s {
             let tau = j as f64 / s as f64;
             let mut position = profile.eval(context.spacing, tau);
-            if layout.fill == Fill::Weld && i == 0 {
-                if let Some(other) = seg_profile[1] {
-                    position = 0.5 * (position + other.eval(context.spacing, 1.0 - tau));
-                }
+            if layout.fill == Fill::Weld
+                && i == 0
+                && let Some(other) = seg_profile[1]
+            {
+                position = 0.5 * (position + other.eval(context.spacing, 1.0 - tau));
             }
             let mix = if track {
                 blend(&[(&bv_mix[from], 1.0 - tau), (&bv_mix[to], tau)])
@@ -397,8 +409,8 @@ fn fill_hole(
             let mut points = Vec::new();
             for segment in 0..count {
                 let ids = &corner.seg_ids[segment];
-                for j in 0..ids.len() - 1 {
-                    points.push((ids[j], corner.seg_pos[segment][j], rep(segment, j)));
+                for (j, &id) in ids.iter().enumerate().take(ids.len() - 1) {
+                    points.push((id, corner.seg_pos[segment][j], rep(segment, j)));
                 }
             }
             add(builder, points);
@@ -449,11 +461,11 @@ fn grid_key(n: usize, s: usize, i: usize, a: usize, b: usize) -> GridKey {
         GridKey::Boundary(i, b)
     } else if b == 0 {
         GridKey::Boundary(previous, s - a)
-    } else if s % 2 == 0 && a == m && b == m {
+    } else if s.is_multiple_of(2) && a == m && b == m {
         GridKey::Center
-    } else if s % 2 == 0 && b == m {
+    } else if s.is_multiple_of(2) && b == m {
         GridKey::Spoke(i, a)
-    } else if s % 2 == 0 && a == m {
+    } else if s.is_multiple_of(2) && a == m {
         GridKey::Spoke(previous, b)
     } else {
         GridKey::Interior(i, a, b)

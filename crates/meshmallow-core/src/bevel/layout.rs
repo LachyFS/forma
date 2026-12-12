@@ -133,10 +133,10 @@ pub(super) fn build(fan: Fan, beveled_edges: &[bool], options: &BevelOptions) ->
     };
     if vertex_mode {
         let offsets = vertex_offsets(&fan, options);
-        for k in 0..n {
+        for (k, &offset) in offsets.iter().enumerate() {
             let home = if k < fan.face_count() { k } else { k - 1 };
             let id = placer.push(BoundVert {
-                disp: fan.dirs[k] * offsets[k],
+                disp: fan.dirs[k] * offset,
                 home,
                 kind: BvKind::OnEdge(k),
             });
