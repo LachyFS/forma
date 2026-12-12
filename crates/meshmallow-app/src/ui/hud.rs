@@ -988,6 +988,7 @@ fn update_notice(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Anim
                 ),
         )
         .with_animation("update-notice", enter(), |card, delta| {
+            let delta = motion(delta);
             card.opacity(delta).mb(px((1. - delta) * -8.))
         }),
     )

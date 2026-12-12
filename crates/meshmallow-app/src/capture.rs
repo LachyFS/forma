@@ -923,6 +923,7 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
     scenarios.extend(crate::timeline::capture::scenarios());
     scenarios.extend(tool_scenarios());
     scenarios.extend(crate::viewport_lights::capture_scenarios());
+    scenarios.extend(crate::capture_shots::scenarios());
     scenarios
 }
 
@@ -966,6 +967,8 @@ async fn run(
     cx: &mut AsyncApp,
 ) -> Result<usize> {
     std::fs::create_dir_all(output)?;
+    // No display frames drive animations here: entrances show their end state.
+    crate::ui::tokens::set_reduced_motion(true);
     settle(window, cx).await?;
     // Let progressive modes accumulate enough samples to look representative.
     cx.background_executor()
@@ -1009,7 +1012,7 @@ async fn run(
         // after a moment, rather than the first noisy samples.
         let deadline = Instant::now() + Duration::from_secs(30);
         while window.update(cx, |s, _, _| {
-            s.settings.mode.progressive() && s.samples < s.settings.max_samples.min(96)
+            s.settings.mode.progressive() && s.samples < s.settings.max_samples.min(128)
         })? && Instant::now() < deadline
         {
             cx.background_executor()

@@ -13,6 +13,8 @@ mod cad;
 mod cad_tools;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
+#[cfg(not(target_family = "wasm"))]
+mod capture_shots;
 mod code_editor;
 mod exchange;
 mod mesh_commands;

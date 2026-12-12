@@ -66,6 +66,24 @@ impl<T: Styled> TypeExt for T {}
 pub(crate) const MOTION_FAST: Duration = Duration::from_millis(110);
 pub(crate) const MOTION_BASE: Duration = Duration::from_millis(150);
 
+/// Captures and other runs without display frames set this: a window that
+/// is not on screen gets no animation frames, so an entrance would stay at
+/// its first, invisible frame. Entrances then show their end state at once.
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.store(reduced, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Animation progress `delta`, or the finished state under reduced motion.
+pub(crate) fn motion(delta: f32) -> f32 {
+    if REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+        1.
+    } else {
+        delta
+    }
+}
+
 pub(crate) fn enter() -> Animation {
     Animation::new(MOTION_BASE).with_easing(gpui::ease_out_quint())
 }
