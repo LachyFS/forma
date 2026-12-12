@@ -3,4 +3,5 @@
 *.log
 /artifacts
 /dist
+/web/dist/
 __pycache__/
