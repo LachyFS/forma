@@ -91,6 +91,34 @@ pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
     }
 }
 
+/// Hints for the dock editor holding keyboard focus, so typing in the Code
+/// tab or working the node canvas never shows viewport keys.
+fn editor_hints(
+    s: &Studio,
+    window: &Window,
+    cx: &App,
+) -> Option<Vec<(&'static str, &'static str)>> {
+    if s.code_editor_focused(window, cx) {
+        return Some(vec![
+            (platform_shortcut("⌘ Return", "Ctrl Enter"), "Apply"),
+            (platform_shortcut("⌘ Z", "Ctrl Z"), "Undo"),
+            ("Tab", "Indent"),
+            ("Esc", "Back to viewport"),
+        ]);
+    }
+    if s.material_editor.nodes.focus.is_focused(window) {
+        return Some(vec![
+            ("⇧ A", "Add node"),
+            ("Drag", "Connect"),
+            ("X", "Delete"),
+            ("⇧ D", "Duplicate"),
+            ("H", "Collapse"),
+            ("Home", "Frame all"),
+        ]);
+    }
+    None
+}
+
 impl Studio {
     /// The mesh component selection in the edit mode's own words, e.g.
     /// "768 faces selected". The status message and the selection readout
@@ -297,7 +325,8 @@ pub(super) fn statusbar(
     let performance = 64.;
     let progress_width = if progress { 96. } else { 0. };
     let mut budget = width - message - selection - performance - progress_width - 150.;
-    let hints: Vec<_> = input_hints(s)
+    let hints: Vec<_> = editor_hints(s, window, cx)
+        .unwrap_or_else(|| input_hints(s))
         .into_iter()
         .take_while(|(keys, label)| {
             budget -= hint_width(keys, label);

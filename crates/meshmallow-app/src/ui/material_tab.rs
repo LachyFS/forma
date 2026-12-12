@@ -5,7 +5,7 @@
 //! at weight 0 sits collapsed and dimmed; its switch turns it on without
 //! opening it first, and it opens once its weight is above 0 unless it was
 //! closed by hand.
-use super::assets::Icon;
+use super::assets::{Icon, icon};
 use super::color_picker::{ColorTarget, MaterialColor, color_row};
 use super::components::*;
 use super::material_preview::{MaterialPreviews, PreviewSize};
@@ -887,6 +887,11 @@ fn lobe_section(t: Colors, s: &Studio, lobe: Lobe, m: &Material, cx: &mut Contex
 /// material: preview and presets, essentials, then each lobe.
 pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
     let m = material(s)?;
+    // Code or a node graph owns the surface: the OpenPBR values would be
+    // stale, so say what drives it instead.
+    if m.shader == ShaderKind::Custom {
+        return Some(col().child(preview(t, s, m, cx)).child(driven(t, s, m, cx)));
+    }
     Some(
         col()
             .child(preview(t, s, m, cx))
@@ -895,11 +900,139 @@ pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Di
     )
 }
 
+/// What drives a custom material, read-only: the node graph, or the shader
+/// code with its `@ui` parameters and their current values.
+fn driven(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div {
+    let graph = m.code_from_graph();
+    let (glyph, title, detail, editor, open_command) = if graph {
+        (
+            Icon::Material,
+            "Driven by node graph",
+            "The Nodes editor sets this surface. Colour, roughness and the lobes come from the graph.",
+            "nodes",
+            Command::Dock(super::dock::DockCommand::Show("nodes")),
+        )
+    } else {
+        (
+            Icon::Code,
+            "Driven by shader code",
+            "The Code editor sets this surface. Its @ui parameters are listed below.",
+            "code",
+            Command::EditShader,
+        )
+    };
+    let params = if graph {
+        Vec::new()
+    } else {
+        meshmallow_core::shader_code::parse_params(&m.custom_code).0
+    };
+    let value_text = |param: &meshmallow_core::shader_code::UiParam| -> String {
+        use meshmallow_core::shader_code::ParamKind;
+        let value = param.value(&m.custom_params);
+        match param.kind {
+            ParamKind::Bool => if value.first().copied().unwrap_or(0.) > 0.5 {
+                "On"
+            } else {
+                "Off"
+            }
+            .into(),
+            ParamKind::Int => format!("{:.0}", value.first().copied().unwrap_or(0.)),
+            ParamKind::Float => compact_number(
+                crate::transform::format_precision_value(value.first().copied().unwrap_or(0.)),
+                5,
+            ),
+            ParamKind::Color => {
+                let rgb = |i: usize| value.get(i).copied().unwrap_or(0.);
+                format!(
+                    "#{:06X}",
+                    super::color_picker::pack(super::color_picker::to_srgb(glam::Vec3::new(
+                        rgb(0),
+                        rgb(1),
+                        rgb(2)
+                    )))
+                )
+            }
+        }
+    };
+    let editing = s.panels.dock.shows(editor);
+    col()
+        .px(px(SP_3))
+        .py(px(SP_3))
+        .gap(px(SP_2))
+        .border_b_1()
+        .border_color(rgb(t.hairline))
+        .child(
+            row()
+                .gap(px(SP_2))
+                .child(icon(glyph, ICON_MD, t.accent_text))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(TEXT_MD))
+                        .font_weight(WEIGHT_SEMIBOLD)
+                        .text_color(rgb(t.text))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_faint))
+                        .child("Read-only"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_muted))
+                .child(detail),
+        )
+        .when(!params.is_empty(), |d| {
+            d.child(col().children(params.iter().map(|param| {
+                row()
+                    .h(px(H_SM))
+                    .gap(px(SP_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(TEXT_SM))
+                            .text_color(rgb(t.text_muted))
+                            .child(param.label()),
+                    )
+                    .child(
+                        div()
+                            .tabular()
+                            .text_size(px(TEXT_SM))
+                            .text_color(rgb(t.text))
+                            .child(value_text(param)),
+                    )
+            })))
+        })
+        .when(!editing, |d| {
+            d.child(command_button(
+                t,
+                "material-open-driver",
+                if graph {
+                    "Open node editor"
+                } else {
+                    "Open shader code"
+                },
+                Some(glyph),
+                open_command,
+                Tone::Secondary,
+                cx,
+            ))
+        })
+}
+
 /// The shader the material uses: OpenPBR, the legacy glass shortcut, or the
 /// project's custom code, edited in the code view.
 pub(crate) fn shader_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
     let m = material(s)?;
     let kind = m.shader;
+    let code_button =
+        kind == ShaderKind::Custom && m.code_from_graph() && !s.panels.dock.shows("code");
     Some(disclosure(
         t,
         Disclosure {
@@ -940,7 +1073,9 @@ pub(crate) fn shader_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) ->
             );
             col()
                 .child(property_row(t, "Shader", kinds))
-                .when(kind == ShaderKind::Custom, |d| {
+                // Hand-written code opens from the Material summary above, and not
+                // at all while the Code tab already shows it.
+                .when(code_button, |d| {
                     d.child(property_row(
                         t,
                         "",
