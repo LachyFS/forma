@@ -122,9 +122,14 @@ impl CadState {
 
     fn host(&mut self) -> Result<&CadHost, String> {
         if self.host.is_none() {
+            #[cfg(not(target_family = "wasm"))]
             let mode = WorkerMode::current_exe().map_err(|error| {
                 format!("Could not locate Meshmallow to start the CAD worker: {error}")
             })?;
+            // A browser cannot spawn the worker process, so the kernel runs
+            // without crash isolation there.
+            #[cfg(target_family = "wasm")]
+            let mode = WorkerMode::InProcess;
             let events = self.events.clone();
             self.host = Some(CadHost::new(HostConfig::new(mode), move |event| {
                 let _ = events.try_send(event);

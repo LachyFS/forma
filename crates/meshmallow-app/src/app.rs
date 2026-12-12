@@ -1,5 +1,6 @@
 use crate::code_editor::{CodeEditor, EditorEvent};
 mod update_flow;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
 use crate::render_worker::{RenderWorker, Request};

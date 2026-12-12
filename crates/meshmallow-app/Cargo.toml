@@ -12,7 +12,6 @@ default-run = "meshmallow"
 meshmallow-core = { path = "../meshmallow-core" }
 meshmallow-cad = { path = "../meshmallow-cad" }
 meshmallow-render = { path = "../meshmallow-render" }
-meshmallow-update = { path = "../meshmallow-update" }
 anyhow.workspace = true
 glam.workspace = true
 image.workspace = true
@@ -30,6 +29,10 @@ gpui_platform = { version = "0.3.0", default-features = false, features = [
 ] }
 smallvec = "1"
 async-channel = "2.5"
+
+# Signed package updates replace an installed executable; browsers have none.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+meshmallow-update = { path = "../meshmallow-update" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

@@ -13,9 +13,11 @@
 //!
 //! The dock and inspector UI live in `ui::timeline` and
 //! `ui::feature_inspector`; this module owns behaviour.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod links;
 pub(crate) mod params;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
 
 use crate::app::{Command, Field, Studio};

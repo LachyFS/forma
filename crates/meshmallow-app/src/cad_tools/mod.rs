@@ -18,6 +18,7 @@
 //! - `Studio::cad_tool_hud` / `adjust_panel` from the reserved UI slots;
 //! - `Studio::cad_tool_hints` / `cad_tool_summary` from the status bar.
 mod adjust;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod demo;
 mod earcut;
 mod edit;
@@ -28,6 +29,7 @@ pub(crate) mod overlay;
 mod pick;
 mod push_pull;
 mod sketch_tool;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
 
 pub(crate) use adjust::{AdjustParam, LastOperation};

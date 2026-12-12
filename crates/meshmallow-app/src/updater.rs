@@ -1,6 +1,40 @@
 //! The updater worker owns all network, hashing, download and installer work.
+//! Browser builds have no installed package to replace: there the updater
+//! reports itself disabled and starts no worker.
+#[cfg(not(target_family = "wasm"))]
 use meshmallow_update::{Candidate, Preferences};
-use std::{path::PathBuf, sync::mpsc, thread};
+use std::{path::PathBuf, sync::mpsc};
+
+/// The native update preferences' fields, so the update UI builds unchanged.
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Preferences {
+    pub automatic_checks: bool,
+    pub automatic_downloads: bool,
+    pub skipped_version: Option<String>,
+}
+
+#[cfg(target_family = "wasm")]
+impl Preferences {
+    fn load(_: &std::path::Path) -> anyhow::Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn save(&self, _: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("Update preferences are not stored in the browser")
+    }
+}
+
+/// Whether this process can replace itself with a newer release.
+#[cfg(not(target_family = "wasm"))]
+fn installed() -> anyhow::Result<()> {
+    meshmallow_update::installed_version().map(|_| ())
+}
+
+#[cfg(target_family = "wasm")]
+fn installed() -> anyhow::Result<()> {
+    anyhow::bail!("Updates are not available in the browser.")
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum State {
@@ -70,13 +104,16 @@ impl Updater {
             ),
         };
         let available = if enabled {
-            meshmallow_update::installed_version().map(|_| ())
+            installed()
         } else {
             Err(anyhow::anyhow!("Updates are disabled for this session."))
         };
         let state = match available {
             Ok(()) => {
-                thread::spawn(move || run(incoming, events));
+                #[cfg(not(target_family = "wasm"))]
+                std::thread::spawn(move || run(incoming, events));
+                #[cfg(target_family = "wasm")]
+                let _ = (incoming, events);
                 error.map(State::Failed).unwrap_or(State::Idle)
             }
             Err(error) => State::Disabled(format!("{error:#}")),
@@ -174,6 +211,7 @@ impl Updater {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run(requests: mpsc::Receiver<Request>, events: async_channel::Sender<Event>) {
     let mut candidate: Option<Candidate> = None;
     for request in requests {
@@ -225,11 +263,12 @@ fn run(requests: mpsc::Receiver<Request>, events: async_channel::Sender<Event>) 
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn download(update: &Candidate, events: &async_channel::Sender<Event>) -> anyhow::Result<()> {
     events.send_blocking(Event::State(State::Downloading(0)))?;
     let (progress, incoming) = mpsc::channel();
     let output = events.clone();
-    let forward = thread::spawn(move || {
+    let forward = std::thread::spawn(move || {
         for percent in incoming {
             if output
                 .send_blocking(Event::State(State::Downloading(percent)))

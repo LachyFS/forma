@@ -12,6 +12,7 @@
 //! - [`Studio::is_drawing`] and [`Studio::active_sketch`] read its state.
 //! - `Command::Draw(DrawCommand::…)` drives it from menus and the palette.
 mod analysis;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod demo;
 pub(crate) mod hud;
 mod input;
