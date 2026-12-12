@@ -12,8 +12,8 @@ use crate::features::{RegenCache, evaluate_part};
 use crate::geom::matrix_d;
 use crate::protocol::{RegenStats, StepPart};
 use crate::tessellate::editable_mesh;
-use meshmallow_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
 use glam::DMat4;
+use meshmallow_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
 use truck_modeling::{Solid, Transformed, builder};
 
 /// Header timestamp for every export, so output is reproducible.
@@ -400,8 +400,8 @@ pub(crate) fn part_to_mesh_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshmallow_core::{Placement, PrimitiveFeature, PrimitiveShape};
     use glam::{Mat4, Vec3};
+    use meshmallow_core::{Placement, PrimitiveFeature, PrimitiveShape};
 
     fn cylinder_part() -> PartData {
         let mut part = PartData::new(1, "Pin");

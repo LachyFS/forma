@@ -58,7 +58,10 @@ struct Traps {
 }
 
 impl Traps {
-    fn new<'a>(hooks: bool, parts: impl IntoIterator<Item = &'a meshmallow_core::PartData>) -> Self {
+    fn new<'a>(
+        hooks: bool,
+        parts: impl IntoIterator<Item = &'a meshmallow_core::PartData>,
+    ) -> Self {
         let mut traps = Self {
             hang: None,
             abort: None,

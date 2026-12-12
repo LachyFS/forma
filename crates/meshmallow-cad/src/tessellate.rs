@@ -11,8 +11,8 @@ use crate::KernelError;
 use crate::body::Body;
 use crate::geom::dvec;
 use crate::protocol::{FaceInfo, SurfaceKind};
-use meshmallow_core::{Mesh, TessellationQuality};
 use glam::{DVec3, Vec3};
+use meshmallow_core::{Mesh, TessellationQuality};
 use std::collections::HashMap;
 use truck_polymesh::PolygonMesh;
 

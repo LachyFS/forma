@@ -2541,8 +2541,10 @@ impl Studio {
                                 srgb_to_linear(value.clamp(0., 1.))
                         }
                         Field::Roughness => {
-                            self.scene.object_material_mut(id).unwrap().specular_roughness =
-                                value.clamp(0.02, 1.)
+                            self.scene
+                                .object_material_mut(id)
+                                .unwrap()
+                                .specular_roughness = value.clamp(0.02, 1.)
                         }
                         Field::Ior => {
                             self.scene.object_material_mut(id).unwrap().specular_ior =
@@ -2564,12 +2566,11 @@ impl Studio {
                             self.scene.object_material_mut(id).unwrap().base_metalness =
                                 value.clamp(0., 1.)
                         }
-                        Field::Emission => {
-                            self.scene
-                                .object_material_mut(id)
-                                .unwrap()
-                                .set_emission(Vec3::splat(value.clamp(0., 1000.)))
-                        }
+                        Field::Emission => self
+                            .scene
+                            .object_material_mut(id)
+                            .unwrap()
+                            .set_emission(Vec3::splat(value.clamp(0., 1000.))),
                         Field::Translation(axis) => {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
