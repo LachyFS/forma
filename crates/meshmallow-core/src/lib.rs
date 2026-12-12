@@ -7,6 +7,7 @@ mod camera;
 mod edit;
 mod fill_ops;
 mod history;
+mod loop_ops;
 mod material;
 mod mesh;
 mod mesh_tools;
@@ -24,6 +25,7 @@ mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
+pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
