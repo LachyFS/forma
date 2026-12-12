@@ -282,12 +282,12 @@ fn modifier_variants_scale_by_weights_and_leave_the_source_alone() {
     edited.smooth_vertices(&all(&base), &options).unwrap();
     assert_eq!(full, edited);
     assert_eq!(base, bump());
-    let half = base.smoothed(Some(&vec![0.5; 25]), &options).unwrap();
+    let half = base.smoothed(Some(&[0.5; 25]), &options).unwrap();
     for v in 0..25 {
         let expected = base.positions[v].lerp(full.positions[v], 0.5);
         assert!(half.positions[v].distance(expected) < 1e-6);
     }
-    let none = base.smoothed(Some(&vec![0.0; 25]), &options).unwrap();
+    let none = base.smoothed(Some(&[0.0; 25]), &options).unwrap();
     assert_eq!(none, base);
     // A weight layer drives the influence (here 0 at x = 0, 1 at x = 4).
     let layer = base.weight_layer("mask").unwrap().weights.clone();
@@ -299,7 +299,7 @@ fn modifier_variants_scale_by_weights_and_leave_the_source_alone() {
     let smoothed = base.laplacian_smoothed(None, &laplacian).unwrap();
     assert!(smoothed.positions[CENTRE as usize].y < 1.0);
     let still = base
-        .laplacian_smoothed(Some(&vec![0.0; 25]), &laplacian)
+        .laplacian_smoothed(Some(&[0.0; 25]), &laplacian)
         .unwrap();
     assert_eq!(still, base);
     let mut half_weights = vec![0.0; 25];
@@ -355,7 +355,7 @@ fn smoothing_rejects_bad_input_atomically() {
         assert_eq!(mesh, base);
     }
     assert!(base.smoothed(Some(&[1.0; 3]), &good).is_err());
-    assert!(base.smoothed(Some(&vec![f32::NAN; 25]), &good).is_err());
+    assert!(base.smoothed(Some(&[f32::NAN; 25]), &good).is_err());
     assert!(
         base.laplacian_smoothed(Some(&[1.0; 3]), &Default::default())
             .is_err()
