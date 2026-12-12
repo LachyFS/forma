@@ -718,7 +718,12 @@ pub(crate) fn clip_highlight(
         rays: 0,
     };
     let mut highlight = ComponentHighlight::default();
-    if let Some(object) = active.and_then(|id| scene.mesh_instance(id)) {
+    // Components index the cage (the base mesh before modifiers).
+    let instance = |id: u64| match elements.is_empty() {
+        true => scene.mesh_instance(id),
+        false => scene.cage_instance(id),
+    };
+    if let Some(object) = active.and_then(instance) {
         let world = |i: u32| {
             object
                 .world_transform
@@ -1281,6 +1286,7 @@ impl Studio {
         let transforming = self.transform_drag.is_some();
         let sketch_overlay = self.sketch_overlay();
         let tool_overlay = self.cad_tool_overlay();
+        let model_overlay = self.model_overlay();
         let canvas = canvas(
             move |bounds, _, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
@@ -1336,6 +1342,9 @@ impl Studio {
                 // selection never turns into a field of beads. Everything is
                 // clipped to what the camera sees (`clip_highlight`), so no
                 // piece of an outline draws over the geometry hiding it.
+                if let Some(overlay) = model_overlay.as_ref() {
+                    crate::edit_tools::overlay::paint_under(overlay, matrix, bounds, window);
+                }
                 if let Some(highlight) = highlight.as_ref() {
                     let projector = crate::sketch::overlay::Projector { matrix, bounds };
                     if edit_mode == EditMode::Face {
@@ -1394,6 +1403,9 @@ impl Studio {
                 }
                 if let Some(overlay) = tool_overlay.as_ref() {
                     crate::cad_tools::overlay::paint(overlay, matrix, bounds, window, cx);
+                }
+                if let Some(overlay) = model_overlay.as_ref() {
+                    crate::edit_tools::overlay::paint_over(overlay, matrix, bounds, window, cx);
                 }
                 if let Some(center) = &geometry
                     && tool != Tool::Select
@@ -1556,6 +1568,10 @@ impl Studio {
     }
 
     pub(crate) fn scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.model_scroll(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.navigation_blocked() {
             self.trackpad_gesture = TrackpadGesture::default();
             return;
@@ -1668,6 +1684,9 @@ impl Studio {
         if self.cad_tool_mouse_down(event, window, cx) {
             return;
         }
+        if self.model_mouse_down(event, window, cx) {
+            return;
+        }
         if event.button != MouseButton::Left || event.modifiers.alt {
             self.navigation = Some((
                 event.button,
@@ -1728,7 +1747,9 @@ impl Studio {
         let uv = (self.last_mouse - mouse_point(bounds.origin))
             / Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let previous = (self.selected, self.component_vertices());
-        let component = if matches!(self.edit_mode, EditMode::Edge | EditMode::Vertex) {
+        let component = if self.cage_overlay_active() {
+            self.selected.zip(self.pick_cage_element(self.last_mouse))
+        } else if matches!(self.edit_mode, EditMode::Edge | EditMode::Vertex) {
             pick_component(
                 &self.scene,
                 self.visibility_query(),
@@ -1822,6 +1843,7 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
+        self.model_mouse_move(position, cx);
         if self.draw_mouse_move(event, cx) {
             self.last_mouse = position;
             return;

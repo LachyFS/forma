@@ -30,6 +30,11 @@ gpui_platform = { version = "0.3.0", default-features = false, features = [
 smallvec = "1"
 async-channel = "2.5"
 
+[features]
+# `--ui-capture` renders GPUI's scene offscreen instead of reading the window
+# compositor, so captures still work while the screen is locked or asleep.
+offscreen-capture = ["gpui/test-support", "gpui_platform/test-support"]
+
 # Signed package updates replace an installed executable; browsers have none.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 meshmallow-update = { path = "../meshmallow-update" }

@@ -888,7 +888,17 @@ pub(super) fn viewport_area(
                 .gap(px(SP_2))
                 .when(density == Density::Tight, |d| d.flex_col())
                 .child(tools)
-                .children(filter),
+                .child(
+                    // Narrow viewports stack the edit chips under the filter
+                    // so they never slide beneath the view controls.
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(SP_2))
+                        .when(density != Density::Full, |d| d.flex_col())
+                        .children(filter)
+                        .children(s.edit_chips(t, density != Density::Full, cx)),
+                ),
         )
         .child(
             div()

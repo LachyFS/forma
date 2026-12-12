@@ -886,6 +886,7 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         },
     ];
     scenarios.extend(crate::timeline::capture::scenarios());
+    scenarios.extend(crate::edit_tools::capture::scenarios());
     scenarios.extend(tool_scenarios());
     scenarios.extend(crate::anim::capture_scenarios());
     scenarios
@@ -983,7 +984,9 @@ async fn run(
         }
         prepare_capture(window, cx).await?;
         let path = output.join(format!("{}.png", scenario.name));
-        window.update(cx, |s, w, _| capture_window(s, w, &path))??;
+        window.update(cx, |s, w, _| {
+            crate::edit_tools::capture::save_window(s, w, &path, capture_window)
+        })??;
         println!("ui_capture={}", path.display());
         count += 1;
         window.update(cx, |s, w, cx| {
