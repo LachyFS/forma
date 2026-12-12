@@ -24,6 +24,9 @@ pub(crate) struct Uniforms {
     pub preview_display: [f32; 4],
     /// Custom surfaces: time in seconds, frame number.
     pub shader: [f32; 4],
+    /// Pixels to draw, x0, y0, x1, y1 (end exclusive). The rest of the film
+    /// keeps the last frame: a sculpt stroke redraws only around the brush.
+    pub region: [u32; 4],
 }
 
 impl Uniforms {
@@ -69,7 +72,8 @@ impl Uniforms {
                 },
             ),
             // Display flags: 1 light backdrop, 2 ghosted scene while drawing,
-            // bits 2-3 the view transform, 16 scene lights in Material Preview.
+            // bits 2-3 the view transform, 16 scene lights in Material Preview,
+            // 32 the sculpt matcap in Solid, 64 the sculpt mask.
             cam_up: with_w(
                 vector(Vec3::Y),
                 (u32::from(settings.light_viewport)
@@ -78,7 +82,9 @@ impl Uniforms {
                     | u32::from(
                         settings.mode == RenderMode::MaterialPreview
                             && settings.preview.scene_lights,
-                    ) << 4) as f32,
+                    ) << 4
+                    | u32::from(settings.sculpt_matcap && settings.mode == RenderMode::Solid) << 5
+                    | u32::from(settings.show_mask) << 6) as f32,
             ),
             // 24-bit RGB is exact in an f32 lane.
             cam_forward: with_w(
@@ -154,6 +160,7 @@ impl Uniforms {
                 [0.0; 4]
             },
             shader: [settings.shader_time, settings.shader_frame as f32, 0.0, 0.0],
+            region: [0, 0, width, height],
         }
     }
 }

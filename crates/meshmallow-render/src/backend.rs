@@ -330,6 +330,25 @@ impl Renderer {
         }
     }
 
+    /// Draw `live`'s vertices for its object instead of the scene's (see
+    /// [`crate::LiveMesh`]). The legacy native Metal renderer ignores it;
+    /// check [`Renderer::supports_live_mesh`].
+    pub fn set_live_mesh(&mut self, live: Option<Arc<crate::LiveMesh>>) {
+        match &mut self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => {}
+            Implementation::Portable(renderer) => renderer.set_live_mesh(live),
+        }
+    }
+
+    pub fn supports_live_mesh(&self) -> bool {
+        match &self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => false,
+            Implementation::Portable(_) => true,
+        }
+    }
+
     pub fn device_name(&self) -> String {
         match &self.implementation {
             #[cfg(target_os = "macos")]

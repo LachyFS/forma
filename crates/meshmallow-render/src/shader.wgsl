@@ -13,6 +13,8 @@ struct Uniforms {
     settings: vec4<f32>, preview_lighting: vec4<f32>, preview_display: vec4<f32>,
     // Custom surfaces: animation time in seconds, frame number.
     shader: vec4<f32>,
+    // Pixels to draw (x0, y0, x1, y1); the film keeps the rest.
+    region: vec4<u32>,
 }
 struct Ray { origin: vec3<f32>, direction: vec3<f32> }
 struct Hit { distance: f32, bary: vec2<f32>, triangle: u32 }
@@ -505,6 +507,14 @@ fn camera_ray(pixel: vec2<f32>) -> Ray {
 }
 fn light_viewport() -> bool { return (u32(u.cam_up.w + 0.5) & 1u) != 0u; }
 fn ghost_scene() -> bool { return (u32(u.cam_up.w + 0.5) & 2u) != 0u; }
+fn sculpt_matcap() -> bool { return (u32(u.cam_up.w + 0.5) & 32u) != 0u; }
+fn show_mask() -> bool { return (u32(u.cam_up.w + 0.5) & 64u) != 0u; }
+// The sculpt mask rides in the spare normal lanes, per corner.
+fn mask_at(hit: Hit) -> f32 {
+    let tri = triangles[hit.triangle];
+    let w = vec3(1.0 - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
+    return clamp(w.x * tri.n0.w + w.y * tri.n1.w + w.z * tri.n2.w, 0.0, 1.0);
+}
 fn viewport_background(ray: Ray) -> vec3<f32> {
     let t = smoothstep(-0.5, 0.7, ray.direction.y);
     // Deeper toward the horizon, so light models separate from the backdrop.
@@ -671,7 +681,23 @@ fn smooth_selection(coverage: f32, pixel: vec2<f32>) -> f32 {
     }
     return coverage * share;
 }
+// Sculpt matcap: studio clay lit in view space, so a form reads the same
+// from every side. A broad wrapped key from the upper left, a low cool fill,
+// a rim that separates the silhouette and a soft highlight, on a neutral
+// grey that keeps small creases visible.
+fn matcap_shading(s: Surface, ray: Ray) -> vec3<f32> {
+    let n = vec3(dot(s.normal, u.cam_right.xyz), dot(s.normal, u.cam_up.xyz), dot(s.normal, -ray.direction));
+    let key = normalize(vec3(-0.5, 0.7, 0.55));
+    let wrap = max(0.0, (dot(n, key) + 0.3) / 1.3);
+    let fill = max(0.0, dot(n, normalize(vec3(0.75, -0.25, 0.45)))) * 0.14;
+    let facing = clamp(n.z, 0.0, 1.0);
+    let rim = pow(1.0 - facing, 3.0) * 0.28 * smoothstep(-0.4, 0.5, n.y);
+    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0) * 0.2;
+    let base = select(vec3(0.56, 0.565, 0.58), vec3(0.6, 0.605, 0.62), light_viewport());
+    return base * (0.2 + 0.86 * wrap * wrap + fill) + vec3(rim + specular);
+}
 fn solid_shading(s: Surface, ray: Ray) -> vec3<f32> {
+    if sculpt_matcap() { return matcap_shading(s, ray); }
     let key = normalize(-u.cam_forward.xyz * 0.6 - u.cam_right.xyz * 0.45 + u.cam_up.xyz * 0.85);
     let fill = normalize(u.cam_right.xyz * 0.8 + u.cam_up.xyz * 0.2 - u.cam_forward.xyz * 0.25);
     let rim = normalize(u.cam_forward.xyz * 0.8 + u.cam_up.xyz * 0.6);
@@ -752,7 +778,10 @@ fn solid_ao(s: Surface) -> f32 {
 }
 fn solid_sample(p: vec2<f32>, ray: Ray, hit: Hit, ao: f32) -> vec3<f32> {
     var color = viewport_background(ray);
-    if hit.triangle != NO_HIT { color = solid_shading(surface_at(ray, hit), ray) * ao; }
+    if hit.triangle != NO_HIT {
+        color = solid_shading(surface_at(ray, hit), ray) * ao;
+        if show_mask() { color *= 1.0 - 0.7 * mask_at(hit); }
+    }
     return add_grid(color, ray, hit, p);
 }
 // Four rotated-grid samples: smooth silhouettes and edges at Solid's low cost.
@@ -887,6 +916,7 @@ fn wireframe_shading(ray: Ray, pixel: vec2<f32>, primary: Hit) -> vec3<f32> {
 fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let gid = global_id.xy;
     if gid.x >= u.image.x || gid.y >= u.image.y { return; }
+    if any(gid < u.region.xy) || any(gid >= u.region.zw) { return; }
     let index = gid.y * u.image.x + gid.x;
     var rng = hash_u32(index ^ hash_u32(u.image.z + 0x9e3779b9u));
     let progressive = u.image.w == 3u;

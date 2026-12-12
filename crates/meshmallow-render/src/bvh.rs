@@ -84,6 +84,18 @@ pub(crate) struct Geometry {
     pub lights: Vec<u32>,
 }
 
+/// Where one object's triangles landed in a built [`Geometry`], so a live
+/// mesh (a sculpt in progress) can patch them in place.
+pub(crate) struct TrackedObject {
+    pub object: u64,
+    pub transform: glam::Mat4,
+    pub vertex_count: usize,
+    /// The GPU triangle index of each tracked triangle.
+    pub slots: Vec<u32>,
+    /// The mesh vertices at each tracked triangle's corners.
+    pub corners: Vec<[u32; 3]>,
+}
+
 fn vec4(v: Vec3) -> [f32; 4] {
     [v.x, v.y, v.z, 0.0]
 }
@@ -324,6 +336,14 @@ impl MeshGeometry {
 
 impl Geometry {
     pub fn from_scene(scene: &Scene) -> Self {
+        Self::from_scene_tracking(scene, None).0
+    }
+
+    /// [`Geometry::from_scene`], also reporting where the triangles of mesh
+    /// object `track` went. Nothing is tracked when the object is hidden or
+    /// drawn through modifiers (its vertices are not the mesh's).
+    pub fn from_scene_tracking(scene: &Scene, track: Option<u64>) -> (Self, Option<TrackedObject>) {
+        let mut tracked: Option<(TrackedObject, usize)> = None;
         let mut triangles = Vec::new();
         let mut mesh_users = HashMap::<u64, usize>::new();
         for object in &scene.objects {
@@ -367,6 +387,25 @@ impl Geometry {
                 .iter()
                 .position(|m| Some(&m.id) == object.data.material_ids().first())
                 .unwrap_or(0);
+            // The sculpt mask rides in the spare normal lanes, per corner.
+            let mask = instance
+                .mesh
+                .weight_layer(meshmallow_core::sculpt::MASK_LAYER)
+                .map(|layer| layer.weights.as_slice())
+                .filter(|weights| weights.len() == instance.mesh.positions.len());
+            let mask_at = |vertex: u32| mask.map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0));
+            if track == Some(object.id) && std::ptr::eq(instance.mesh, instance.base_mesh) {
+                tracked = Some((
+                    TrackedObject {
+                        object: object.id,
+                        transform,
+                        vertex_count: instance.mesh.positions.len(),
+                        slots: Vec::new(),
+                        corners: prepared.triangles.iter().map(|t| t.vertices).collect(),
+                    },
+                    triangles.len(),
+                ));
+            }
             for triangle in &prepared.triangles {
                 let face = triangle.vertices;
                 let normals = triangle.normals.map(|normal| {
@@ -386,9 +425,9 @@ impl Geometry {
                     v0: vec4(positions[face[0] as usize]),
                     v1: vec4(positions[face[1] as usize]),
                     v2: vec4(positions[face[2] as usize]),
-                    n0: vec4(normals[0]),
-                    n1: vec4(normals[1]),
-                    n2: vec4(normals[2]),
+                    n0: normals[0].extend(mask_at(face[0])).to_array(),
+                    n1: normals[1].extend(mask_at(face[1])).to_array(),
+                    n2: normals[2].extend(mask_at(face[2])).to_array(),
                     base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
                     emission: instance
                         .material
@@ -410,10 +449,28 @@ impl Geometry {
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
         drop(shared);
-        Self::build(triangles)
+        let (geometry, order) = Self::build_ordered(triangles, tracked.is_some());
+        let tracked = tracked.map(|(mut tracked, start)| {
+            let mut slot_of = vec![0u32; order.len()];
+            for (slot, &original) in order.iter().enumerate() {
+                slot_of[original as usize] = slot as u32;
+            }
+            tracked.slots = (0..tracked.corners.len())
+                .map(|k| slot_of[start + k])
+                .collect();
+            tracked
+        });
+        (geometry, tracked)
     }
 
-    fn build(triangles: Vec<Triangle>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn build(triangles: Vec<Triangle>) -> Self {
+        Self::build_ordered(triangles, false).0
+    }
+
+    /// Build, also returning (when `keep_order`) the input index of each
+    /// output triangle.
+    fn build_ordered(triangles: Vec<Triangle>, keep_order: bool) -> (Self, Vec<u32>) {
         // Partition compact split inputs rather than 192-byte triangles, and
         // read each triangle's bounds and centroid once instead of at every
         // level and axis. Leaves address a contiguous range, so gathering the
@@ -443,11 +500,19 @@ impl Geometry {
             })
             .map(|(i, _)| i as u32)
             .collect();
-        Self {
-            triangles,
-            nodes,
-            lights,
-        }
+        let order = if keep_order {
+            items.iter().map(|item| item.index).collect()
+        } else {
+            Vec::new()
+        };
+        (
+            Self {
+                triangles,
+                nodes,
+                lights,
+            },
+            order,
+        )
     }
 }
 

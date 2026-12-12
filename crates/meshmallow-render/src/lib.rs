@@ -16,6 +16,9 @@ pub use denoise::{DenoiseInput, Denoiser};
 pub use meshmallow_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
 mod lights;
+mod live;
+pub use live::LiveMesh;
+mod live_gpu;
 mod material;
 pub use material::load_texture;
 /// For shader tests: the portable module with the given custom surfaces.
@@ -202,6 +205,11 @@ pub struct RenderSettings {
     /// as `input.time` and `input.frame`.
     pub shader_time: f32,
     pub shader_frame: u32,
+    /// Sculpt mode: shade Solid with the sculpt matcap, a studio clay that
+    /// shows small forms clearly.
+    pub sculpt_matcap: bool,
+    /// Sculpt mode: darken surfaces by their sculpt mask.
+    pub show_mask: bool,
 }
 
 impl Default for RenderSettings {
@@ -227,6 +235,8 @@ impl Default for RenderSettings {
             view_transform: ViewTransform::Aces,
             shader_time: 0.0,
             shader_frame: 0,
+            sculpt_matcap: false,
+            show_mask: false,
         }
     }
 }

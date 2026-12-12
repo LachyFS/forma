@@ -22,6 +22,8 @@ use crate::{
     bvh::Geometry,
     environment::EnvironmentKey,
     lights::{EmissiveGeometry, EnvironmentLight, light_table},
+    live::{LiveMesh, Patch, Tracking, screen_region},
+    live_gpu::Patcher,
     material::{
         MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_source,
     },
@@ -87,7 +89,24 @@ pub(crate) struct Renderer {
     overlay_selection: Option<f32>,
     samples: u32,
     frame: Option<Frame>,
+    /// A sculpt in progress: its vertices are drawn from here.
+    live: Option<Arc<LiveMesh>>,
+    tracking: Option<Tracking>,
+    patcher: Option<Patcher>,
+    live_vertices: Vec<u32>,
+    /// Accumulation key of the last frame without its live mesh epoch.
+    partial_base: Option<u64>,
+    /// The film holds a frame redrawn only around a live patch, whose
+    /// contact shading further out may be stale.
+    partial_dirty: bool,
 }
+
+/// World distance around patched triangles redrawn with them. Contact
+/// shading reaches further (`SOLID_AO_RADIUS`), but changes there are small
+/// and the next full frame settles them.
+const PARTIAL_MARGIN: f32 = 0.15;
+/// Pixels around the patched region: antialiasing and line probes.
+const PARTIAL_PIXELS: f32 = 4.0;
 
 impl Renderer {
     /// Adapter and device requests are asynchronous on every platform; the
@@ -205,7 +224,51 @@ impl Renderer {
             overlay_selection: None,
             samples: 0,
             frame: None,
+            live: None,
+            tracking: None,
+            patcher: None,
+            live_vertices: Vec::new(),
+            partial_base: None,
+            partial_dirty: false,
         })
+    }
+
+    /// Draw `live`'s vertices for its object instead of the scene's, patching
+    /// the GPU arrays as it changes. Attaching a new live mesh rebuilds the
+    /// geometry once, to learn where the object's triangles go.
+    pub fn set_live_mesh(&mut self, live: Option<Arc<LiveMesh>>) {
+        let same = match (&self.live, &live) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        // Attaching learns where the object's triangles go; detaching drops
+        // the patched data. Both rebuild from the scene.
+        self.live = live;
+        self.tracking = None;
+        self.geometry_hash = None;
+        self.checked_revision = None;
+    }
+
+    /// The patch that brings the GPU arrays up to the live mesh, if any.
+    fn live_patch(&mut self) -> Option<Patch> {
+        let (live, tracking) = (self.live.as_ref()?, self.tracking.as_mut()?);
+        let state = live.lock();
+        if !tracking.matches(live, &state) {
+            return None;
+        }
+        self.live_vertices.clear();
+        if !state.changes_since(tracking.epoch, &mut self.live_vertices) {
+            self.live_vertices.clear();
+            self.live_vertices.extend(0..state.positions.len() as u32);
+        }
+        if self.live_vertices.is_empty() {
+            return None;
+        }
+        Some(tracking.patch(&self.live_vertices, &state))
     }
 
     fn compile_custom(
@@ -371,7 +434,18 @@ impl Renderer {
             }
             let hash = geometry_hash(scene);
             if self.geometry_hash != Some(hash) {
-                let geometry = Geometry::from_scene(scene);
+                let live_object = self.live.as_ref().map(|live| live.object());
+                let (mut geometry, tracked) = Geometry::from_scene_tracking(scene, live_object);
+                self.tracking = None;
+                if let (Some(live), Some(tracked)) = (&self.live, tracked) {
+                    let mut tracking = Tracking::new(&geometry, tracked, live.session());
+                    let state = live.lock();
+                    if tracking.matches(live, &state) {
+                        tracking.apply_all(&mut geometry, &state);
+                        drop(state);
+                        self.tracking = Some(tracking);
+                    }
+                }
                 let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
                     Ok(GpuGeometry {
@@ -469,6 +543,10 @@ impl Renderer {
             })?;
             self.light_table = Some((light_key, buffer));
         }
+        let live_patch = self.live_patch();
+        if live_patch.is_some() && self.patcher.is_none() {
+            self.patcher = Some(Patcher::new(&self.device)?);
+        }
         let geometry = self.geometry.as_ref().context("Missing GPU geometry")?;
         let mut uniforms = Uniforms::new(
             scene,
@@ -497,7 +575,35 @@ impl Renderer {
         {
             light_key.hash(&mut hasher);
         }
-        let key = hasher.finish();
+        let base_key = hasher.finish();
+        let key = {
+            let mut hasher = DefaultHasher::new();
+            base_key.hash(&mut hasher);
+            self.tracking
+                .as_ref()
+                .map(|tracking| (tracking.session, tracking.epoch))
+                .hash(&mut hasher);
+            hasher.finish()
+        };
+        // A live patch on an unchanged Solid or Wireframe view redraws only
+        // the pixels around it; the film keeps the rest.
+        let partial_region = match &live_patch {
+            Some(patch)
+                if matches!(settings.mode, RenderMode::Solid | RenderMode::Wireframe)
+                    && self.partial_base == Some(base_key)
+                    && self.samples > 0 =>
+            {
+                patch.bounds.and_then(|(min, max)| {
+                    screen_region(&uniforms, min, max, PARTIAL_MARGIN, PARTIAL_PIXELS)
+                })
+            }
+            _ => None,
+        };
+        if live_patch.is_none() && self.partial_dirty {
+            // The stroke paused: settle the whole view.
+            self.samples = 0;
+            self.frame = None;
+        }
         if self.accumulation_key != Some(key) {
             self.samples = 0;
             self.frame = None;
@@ -519,6 +625,11 @@ impl Renderer {
             uniforms.settings[3] = 1.0;
         }
         uniforms.image[2] = self.samples;
+        if let Some(region) = partial_region {
+            uniforms.region = region;
+        }
+        self.partial_dirty = partial_region.is_some();
+        self.partial_base = Some(base_key);
         let film = self.film.as_ref().context("Missing GPU film")?;
         let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
         let environment_view = match &render_environment {
@@ -593,6 +704,16 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Meshmallow viewport sample and frame readback"),
                 });
+            if let (Some(patch), Some(patcher)) = (&live_patch, self.patcher.as_mut()) {
+                patcher.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &geometry.triangles,
+                    &geometry.nodes,
+                    patch,
+                );
+            }
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Meshmallow viewport sample"),
