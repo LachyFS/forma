@@ -18,13 +18,14 @@ projects and are available through `meshmallow_core::Material` and
   refraction, including total internal reflection. Use a closed mesh for a
   solid glass object. Without a transmission depth the tint applies at each
   transmitted interface; with one it is absorbed along the path inside.
-- **Custom** opens a multiline code editor. Native Metal uses Metal code; wgpu
-  (Vulkan, DirectX 12 or Metal) uses WGSL. **Compile & apply** (⌘Return on macOS,
-  Ctrl+Return on Windows/Linux)
-  validates both rendering entry points on a background executor. Compiler errors
-  appear below the code with file/line diagnostics. A failed compile leaves the
-  applied material and document history intact. Apply creates one undo step;
-  ⌘Z / Ctrl+Z inside the editor edits the draft's separate undo history.
+- **Custom** opens the **Code** tab of the bottom dock (see
+  [Shader code](#shader-code)). WGSL is the shading language on every wgpu
+  backend (Vulkan, DirectX 12, Metal and the browser). The legacy native Metal
+  renderer (macOS only, no new features) still takes Metal code.
+
+Materials can also be built as a node graph in the dock's **Nodes** tab; see
+[Node graphs](#node-graphs). A graph compiles to the same WGSL custom code, so
+everything below about custom code applies to graphs too.
 
 Switching shader types or color presets retains image slots and saved custom
 code. Glass initializes its tint/roughness when selected. Color presets return
@@ -144,6 +145,147 @@ four megapixels per image. A scene may contain 64 MiB of decoded RGBA texture
 references. Projects use base64 for image bytes; history shares immutable pixels
 and counts them conservatively toward its memory budget.
 
+## The bottom dock
+
+The dock sits under the viewport: a 32 px tab strip and a panel you can drag
+taller or shorter (double-click its top edge to reset). ⌘J / Ctrl+J shows or
+hides the panel, ⌘⌥1 / Ctrl+Alt+1 opens **Nodes** and ⌘⌥2 / Ctrl+Alt+2
+opens **Code**. The split button at the right of the strip shows a second tab
+beside the active one. Both tabs edit the first material of the selected
+object; the command palette lists them as **Node editor** and **Shader code**.
+
+## Node graphs
+
+A material may carry an optional graph (`Material::graph`, saved in projects
+and absent from older ones). **Convert material to nodes** builds a graph that
+renders the same surface: an OpenPBR Surface node wired to the Material output,
+plus an Image texture node for each image slot in use.
+
+Unlinked OpenPBR Surface inputs are the material's own fields, so the node, the
+inspector and presets show and edit the same values. Only linked inputs reach
+the generated code. Edits regenerate the material's WGSL 300 ms after they
+settle, so dragging a value does not recompile on every frame; each edit (a
+drag, a connection, a deletion) is one undo step.
+
+Working on the canvas:
+
+| Action | How |
+| --- | --- |
+| Add a node | Shift+A, right click, double-click empty canvas, or start typing a name |
+| Connect | Drag from an output to an input (or the reverse); incompatible sockets refuse |
+| Re-route or disconnect | Drag a linked input to another input, or drop it on empty canvas |
+| New node for a link | Drop a dragged link on empty canvas: search opens and connects the new node |
+| Edit a number | Drag it to scrub (Shift for fine steps, Ctrl to round), click to type |
+| Edit a color | Click the swatch for an HSV picker (linear values shown) |
+| Select | Click, Shift+click to extend, drag on empty canvas to box select, ⌘A for all |
+| Move | Drag a header; hold Ctrl to snap to the 20-unit grid |
+| Duplicate / delete | ⌘D or Shift+D / X, Delete or Backspace |
+| Collapse | Click the chevron, double-click the header, or H |
+| Pan / zoom | Scroll or middle drag / pinch, mouse wheel or ⌘ scroll (25 to 200%) |
+| Frame all | Home or the frame button |
+
+Socket colors give the type: gray float, yellow color, blue vector, green
+shader. Floats, colors and vectors convert into each other (a float fills all
+three components, a color becomes its luminance and a vector the mean of its
+components). Shader
+sockets connect only to shader sockets. Graphs hold at most 128 nodes and 384
+links; connections that would make a cycle are refused.
+
+Nodes, by category:
+
+| Node | Inputs | Outputs and settings |
+| --- | --- | --- |
+| Texture coordinate (Input) | | Generated, UV, Object, Position, Normal, Reflection |
+| Value, RGB (Input) | constant | Value / Color |
+| Fresnel (Input) | IOR, Normal | Fac (dielectric Fresnel) |
+| Layer weight (Input) | Blend, Normal | Fresnel, Facing |
+| Noise texture (Texture) | Vector, Scale, Detail, Roughness, Distortion | Fac, Color (fractal Perlin) |
+| Voronoi texture (Texture) | Vector, Scale, Randomness | Distance, Color, Position; F1, F2 or distance to edge |
+| Wave texture (Texture) | Vector, Scale, Distortion, Detail, Detail scale, Detail roughness, Phase | Color, Fac; bands or rings, X/Y/Z/diagonal, sine/saw/triangle |
+| Checker texture (Texture) | Vector, Color 1, Color 2, Scale | Color, Fac |
+| Gradient texture (Texture) | Vector | Color, Fac; linear, quadratic, easing, diagonal, spherical, quadratic sphere, radial |
+| Brick texture (Texture) | Vector, colors, Mortar, Scale, Mortar size/smooth, Bias, Brick width, Row height, Offset | Color, Fac |
+| Ridged noise (Texture) | Vector, Scale, Detail, Dimension, Lacunarity, Offset, Gain | Fac (Musgrave ridged multifractal) |
+| Image texture (Texture) | Vector (UV) | Color, Alpha; one of the material's five image slots |
+| Color ramp (Color) | Fac | Color, Alpha; up to 16 stops, linear, ease or constant |
+| Mix color (Color) | Fac, A, B | Result; 18 blend modes from Mix to Value, optional clamp |
+| Separate color, Combine color (Color) | Color or channels | RGB or HSV channels |
+| Mapping (Vector) | Vector, Location, Rotation °, Scale | Vector; point, texture, vector or normal |
+| Vector math (Vector) | Vector, Vector, Scale | Vector, Value; 20 operations |
+| Separate XYZ, Combine XYZ (Vector) | | components |
+| Bump (Vector) | Strength, Distance, Height, Normal | Normal; optional invert |
+| Normal map (Vector) | Strength, Color | Normal (tangent space, OpenGL +Y) |
+| Math (Converter) | up to three values | Value; 30 operations, optional clamp |
+| Map range (Converter) | Value, From min/max, To min/max, Steps | Result; linear, stepped, smoothstep |
+| OpenPBR Surface (Shader) | every OpenPBR 1.1 input, grouped Base, Specular, Transmission, Subsurface, Coat, Fuzz, Thin film, Emission, Geometry | Surface |
+| Material output (Output) | Surface | |
+
+There is no ambient occlusion node: the path tracer already computes
+occlusion from the scene, and a per-point estimate inside a surface function
+would need extra rays the custom-code path does not have. Bump evaluates its
+height input three times (at the point and one small step along the tangent
+and bitangent), so a large graph behind a Bump costs up to three times as much.
+
+Node previews are rendered on the CPU by `shader_graph::eval`, which mirrors
+the WGSL library. They show each node's first linked output (or its color
+output) over UV 0 to 1; the OpenPBR Surface preview is a lit sphere. They are
+close to, not identical with, what the GPU renders: image textures are
+sampled without filtering and the sphere's lighting is a fixed approximation.
+
+The toolbar shows the graph's state: **Up to date**, **Updating…** while an
+edit waits to compile, a count of issues (such as an unconnected Material
+output), or **Graph error** when generation fails, in which case the material
+keeps its last good code.
+
+## Shader code
+
+The **Code** tab edits the selected material's WGSL surface body.
+
+- Every edit is checked in the background 300 ms after typing stops: the body
+  is wrapped in the real surface function, with the library and parameter
+  prelude, then parsed and validated with naga. Problems are listed at the
+  right with their line and column (click one to jump to it), underlined in
+  the code and marked in the gutter.
+- With **Live** on (the default) code that checks clean is applied at once.
+  Applies within two seconds of each other share one undo step. Turn Live off
+  to apply only with **Apply** (⌘Return / Ctrl+Return).
+- Applying still compiles the full Preview and Rendered pipelines on a
+  background executor before the material changes. A failed compile keeps
+  the applied material and history unchanged and shows the compiler output.
+- **Presets** replaces the text with a starting point (one local undo step):
+  the template, Marble, Wood, Brushed metal, Carbon fibre, Toon, Hologram and
+  Procedural tiles. Choosing one resets stored parameter values.
+- ⌘Z / Ctrl+Z inside the editor undoes typing; outside it, document history.
+  ⌘/ toggles comments and Escape returns to the viewport. Unapplied text is
+  kept per material while the app runs; only applied code is saved.
+- When the code came from a node graph a banner says so. Applying edited code
+  replaces the graph (undo brings it back); applying the generated code
+  unchanged keeps it.
+
+The legacy native Metal renderer takes Metal code: the tab works the same,
+but background checks and Live apply are WGSL only, so Metal code is checked
+when you apply.
+
+### Parameters
+
+A comment of the form `// @ui <kind> <name> [min..max] [= default]` declares
+a parameter. It becomes a WGSL `let` of that name before your code, and a
+slider, switch or color swatch above the editor:
+
+```wgsl
+// @ui float scale 1..20 = 8
+// @ui int steps 1..8 = 4
+// @ui bool invert = false
+// @ui color tint = 0.85, 0.55, 0.2
+```
+
+Kinds are `float`, `int` (`i32` in code), `bool` and `color` (`vec3<f32>`,
+linear). Values are stored per material in `Material::custom_params` and
+reach the GPU in a 16-float parameter block (`input.params`), so moving a
+slider re-renders without recompiling. Parameters past the 16 floats keep
+their default as a constant. Malformed annotations are reported as warnings
+in Problems.
+
 ## Custom shader contract
 
 Enter a **function body** in the language shown by the editor. Meshmallow supplies the
@@ -160,6 +302,18 @@ for the path tracer or its BSDF sampling/PDF implementation.
 | `input.position` | `float3`, world position |
 | `input.normal` | `float3`, normal after image normal mapping |
 | `input.view_direction` | `float3`, direction toward the incident ray origin |
+| `input.time` | WGSL `f32`, seconds (`RenderSettings::shader_time`) |
+| `input.frame` | WGSL `u32`, frame number (`RenderSettings::shader_frame`) |
+| `input.object_id` | WGSL `u32`, index of the shaded object instance |
+| `input.material` | WGSL `u32`, index of the material in the frame's material table |
+| `input.ray_depth` | WGSL `u32`, 0 for camera rays, then one per bounce |
+| `input.random` | WGSL `f32`, 0 to 1, different per point, sample and bounce |
+| `input.footprint` | WGSL `f32`, the ray's footprint at the point, as texture filtering uses it to pick a mip level |
+| `input.smooth_normal` | WGSL `vec3<f32>`, interpolated normal before normal mapping |
+| `input.tangent`, `input.bitangent` | WGSL `vec3<f32>`, UV-aligned shading frame |
+| `input.generated_dt`, `input.generated_db` | WGSL `vec3<f32>`, change of `generated` per unit along the tangent and bitangent |
+| `input.uv_dt`, `input.uv_db` | WGSL `vec2<f32>`, the same for `uv` |
+| `input.params` | WGSL `array<vec4<f32>, 4>`, the `@ui` parameter block |
 | `surface.color` | `float3`, linear base color or glass tint, 0–1 |
 | `surface.emission` | `float3`, linear emitted radiance, 0–1,000,000 |
 | `surface.roughness` | `float`, bounded to 0.025–1 in the renderer |
@@ -168,12 +322,52 @@ for the path tracer or its BSDF sampling/PDF implementation.
 | `surface.normal` | `float3`, normalized and checked against the visible hemisphere |
 | `surface.glass` | `bool`, choose the glass BSDF instead of PBR |
 
-In WGSL, `surface` also carries the OpenPBR fields under their material
-names (for example `surface.coat_weight`, `surface.fuzz_color` or
-`surface.transmission_depth`), with `surface.thin_walled` for
-`geometry_thin_walled` and `surface.opacity` for `geometry_opacity`. Values a
+In WGSL, `surface` also carries every OpenPBR field under its material name
+(for example `surface.coat_weight`, `surface.fuzz_color`,
+`surface.specular_roughness_anisotropy` or `surface.transmission_depth`), with
+`surface.thin_walled` for `geometry_thin_walled`, `surface.opacity` for
+`geometry_opacity` and `surface.tangent` for the anisotropy direction. Values a
 custom body writes are clamped to their valid ranges. Metal custom code has
-only the fields in the table.
+only the `surface` fields in the table and the first five `input` rows.
+
+`input.time` and `input.frame` stay 0 until something sets
+`RenderSettings::shader_time` and `shader_frame`; the app does not animate
+them yet. `input.object_id` and `input.random` give per-object variation and
+dithering (for example `mm_random(input.object_id)`).
+
+### Library
+
+WGSL custom code and generated graphs share one library of `mm_` functions,
+included with every custom surface (`meshmallow_core::shader_code::WGSL_LIBRARY`):
+
+| Function | Returns |
+| --- | --- |
+| `mm_hash1(x)`, `mm_hash2(p)`, `mm_hash3(p)`, `mm_hash33(p)` | stable 0 to 1 hashes of a coordinate's integer cell |
+| `mm_random(seed: u32)` | 0 to 1 random value for an integer seed |
+| `mm_perlin(p)` | signed Perlin gradient noise, about -1 to 1 |
+| `mm_fbm(p, detail, roughness, lacunarity)` | fractal Perlin noise, 0 to 1 |
+| `mm_noise(p, scale, detail, roughness, distortion)` | the Noise node, 0 to 1 |
+| `mm_noise_color(p, scale, detail, roughness, distortion)` | three decorrelated noise channels |
+| `mm_ridged(p, scale, detail, dimension, lacunarity, offset, gain)` | ridged multifractal |
+| `mm_voronoi(p, scale, randomness, second)` | `MmVoronoi` (distance, color, position) |
+| `mm_voronoi_edge(p, scale, randomness)` | distance to the nearest cell boundary |
+| `mm_wave(p, kind, direction, profile, scale, distortion, detail, detail_scale, detail_roughness, phase)` | bands or rings, 0 to 1 |
+| `mm_checker(p, scale)` | 1 on the first color's squares |
+| `mm_gradient(p, kind)` | the Gradient node's seven kinds |
+| `mm_brick(p, scale, mortar_size, mortar_smooth, bias, brick_width, row_height, offset)` | `vec2(tint, mortar)` |
+| `mm_luminance`, `mm_srgb_to_linear`, `mm_linear_to_srgb`, `mm_rgb_to_hsv`, `mm_hsv_to_rgb` | color utilities |
+| `mm_blend(mode, fac, a, b)` | the Mix node's 18 blend modes |
+| `mm_rotate_euler(v, degrees)`, `mm_rotate_euler_inverse(v, degrees)` | XYZ Euler rotation |
+| `mm_fresnel_dielectric(cosine, eta)` | dielectric reflectance |
+| `mm_triplanar_weights`, `mm_triplanar_fbm`, `mm_triplanar_image` | tri-planar projection of noise or an image slot |
+| `mm_bump(normal, tangent, bitangent, h, h_t, h_b, ...)` | normal perturbed by a height field |
+| `mm_normal_map(normal, tangent, bitangent, color, strength)` | tangent-space normal map |
+| `mm_image(input, slot, uv)` | a material image slot (0 to 4), filtered |
+| `mm_map_range`, `mm_smoothstep`, `mm_smootherstep`, `mm_safe_divide`, `mm_safe_mod`, `mm_wrap`, `mm_snap`, `mm_pingpong`, `mm_smooth_min` | scalar math |
+
+The comments in `crates/meshmallow-core/src/shader_library.wgsl` give each
+function's exact parameters and ranges. Names starting with `mm_` are
+reserved.
 
 Types in the table use Metal notation; WGSL uses `vec2<f32>`, `vec3<f32>` and
 `f32` in place of `float2`, `float3` and `float`. The fields have the same meaning
@@ -217,7 +411,8 @@ Nonfinite shader outputs fall back to the material values instead of contaminati
 the film. Source is GPU code; successful compilation
 does not guarantee a user-written function will finish or run cheaply.
 
-Only applied code is saved. Closing the editor discards unapplied draft edits.
+Only applied code is saved; unapplied text in the Code tab lasts until the
+app quits.
 Version-3 projects store these materials and embedded images; version-1 and
 version-2 projects migrate to PBR with empty texture slots.
 
@@ -236,7 +431,9 @@ The transport follows the dielectric model described in
 Native runtime compilation uses Metal's
 [source library API](https://developer.apple.com/documentation/metal/mtldevice/makelibrary(source:options:)).
 
-Run `cargo test --locked -p meshmallow-core` for persistence and validation tests, and
+Run `cargo test --locked -p meshmallow-core` for persistence and validation
+tests, including node graph validation, code generation (checked with naga)
+and CPU evaluation in `shader_graph::tests`, and
 `cargo test --locked -p meshmallow-render --lib` for CPU mip/source/geometry tests.
 `cargo test --locked -p meshmallow-render` runs actual GPU texture, glass, custom
 compilation, fallback and recovery regressions on the selected backend, plus
