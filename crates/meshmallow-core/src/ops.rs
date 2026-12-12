@@ -938,10 +938,7 @@ fn set(scene: &mut Scene, target: &str, values: &Values) -> Result<Outcome> {
                 format!("Rejected {}", keys.join(", "))
             })?;
         for (_, path, value, existed, key) in written.iter().filter(|entry| entry.0 == *section) {
-            let stored = canonical
-                .as_ref()
-                .map_or(Some(json), |canonical| Some(canonical))
-                .and_then(|json| lookup(json, path));
+            let stored = lookup(canonical.as_ref().unwrap_or(json), path);
             if !stored.is_some_and(|stored| approx_eq(stored, value)) {
                 if !existed {
                     bail!(
