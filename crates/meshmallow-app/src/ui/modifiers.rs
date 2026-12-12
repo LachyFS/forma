@@ -1686,22 +1686,25 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
         .gap(px(SP_1_5))
         .cursor_pointer()
         .group("modifiers-header")
+        // The same 12 px semibold title as every other inspector section.
         .child(
             div()
-                .text_size(px(TEXT_LG))
+                .text_size(px(TEXT_MD))
                 .font_weight(WEIGHT_SEMIBOLD)
                 .text_color(rgb(t.text))
                 .child("Modifiers"),
         )
-        .when(!stack.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(px(TEXT_LG))
-                    .text_color(rgb(t.text_faint))
-                    .tabular()
-                    .child(format!("{}", stack.len())),
-            )
-        })
+        .child(
+            div()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .tabular()
+                .child(if stack.is_empty() {
+                    "None".to_owned()
+                } else {
+                    format!("{}", stack.len())
+                }),
+        )
         .child(spacer())
         .child(on_menu(
             button(t, "modifiers-add", "Add", Some(Icon::Plus), Tone::Secondary)
@@ -1725,25 +1728,22 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
             EditMenu::Stack,
             cx,
         ))
-        .child(
-            svg_chevron(t, open)
-                .group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
-        )
+        .when(!stack.is_empty(), |d| {
+            d.child(
+                svg_chevron(t, open)
+                    .group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
+            )
+        })
         .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
         .on_click(cx.listener(|s, _, _, cx| {
             s.model.modifiers.folded = !s.model.modifiers.folded;
             cx.notify();
         }));
     let mut body = col().px(px(SP_2)).pb(px(SP_2)).gap(px(1.));
-    if stack.is_empty() {
-        body = body.child(
-            div()
-                .px(px(SP_1))
-                .pb(px(SP_1))
-                .text_color(rgb(t.text_faint))
-                .child("Stack effects like Mirror or Subdivision without changing the mesh."),
-        );
-    } else {
+    // An empty stack is just its header: "None" and the Add button say all
+    // there is, and the Add menu's search explains each modifier.
+    let empty = stack.is_empty();
+    if !empty {
         let issues = s.scene.modifier_issues(id, EvalMode::Viewport);
         let marker = rollback(stack);
         let drag = ui.drag.filter(|d| d.moved && d.object == id);
@@ -1782,7 +1782,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
             .border_b_1()
             .border_color(rgb(t.hairline))
             .child(header)
-            .when(open, |d| d.child(body))
+            .when(open && !empty, |d| d.child(body))
             .when(ui.drag.is_some(), |d| d.child(drag_capture(cx))),
     )
 }

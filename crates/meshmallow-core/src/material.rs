@@ -663,14 +663,16 @@ impl MaterialPreset {
                 subsurface_radius_scale: Vec3::new(0.5, 1.0, 0.6),
                 ..base
             },
+            // White paraffin: a cool, neutral white that scatters deep, so
+            // its swatch never reads as cream.
             Self::Wax => Material {
-                base_color: Vec3::new(0.9, 0.74, 0.5),
+                base_color: Vec3::new(0.82, 0.85, 0.85),
                 specular_roughness: 0.38,
                 specular_ior: 1.45,
                 subsurface_weight: 1.0,
-                subsurface_color: Vec3::new(0.92, 0.76, 0.52),
+                subsurface_color: Vec3::new(0.86, 0.89, 0.88),
                 subsurface_radius: 0.15,
-                subsurface_radius_scale: Vec3::new(1.0, 0.6, 0.3),
+                subsurface_radius_scale: Vec3::new(1.0, 0.85, 0.7),
                 ..base
             },
             Self::Skin => Material {
@@ -720,7 +722,8 @@ impl MaterialPreset {
                 ..base
             },
             Self::Ceramic => Material {
-                base_color: Vec3::new(0.86, 0.84, 0.79),
+                // Cool porcelain white, never cream.
+                base_color: Vec3::new(0.85, 0.86, 0.88),
                 base_diffuse_roughness: 0.3,
                 specular_roughness: 0.5,
                 coat_weight: 1.0,

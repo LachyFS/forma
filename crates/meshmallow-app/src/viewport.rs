@@ -1291,6 +1291,7 @@ impl Studio {
         let sketch_overlay = self.sketch_overlay();
         let tool_overlay = self.cad_tool_overlay();
         let light_glyphs = crate::viewport_lights::glyphs(&self.scene, &self.selected_ids());
+        let rendered_view = self.settings.mode == RenderMode::Rendered;
         let model_overlay = self.model_overlay();
         let canvas = canvas(
             move |bounds, _, cx| {
@@ -1416,7 +1417,9 @@ impl Studio {
                     matrix,
                     bounds,
                     t,
+                    rendered_view,
                     window,
+                    cx,
                 );
                 if let Some(overlay) = model_overlay.as_ref() {
                     crate::edit_tools::overlay::paint_over(overlay, matrix, bounds, window, cx);

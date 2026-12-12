@@ -462,12 +462,6 @@ impl Studio {
 // ---------------------------------------------------------------------------
 // Elements.
 
-fn ink_on(srgb: Vec3) -> u32 {
-    // Rec. 709 luma of the display colour picks dark or light text.
-    let luma = 0.2126 * srgb.x + 0.7152 * srgb.y + 0.0722 * srgb.z;
-    if luma > 0.6 { 0x1b1d21 } else { 0xf5f6f7 }
-}
-
 /// A labelled colour swatch that opens the picker beneath it.
 pub(crate) fn color_row(
     t: Colors,
@@ -480,23 +474,42 @@ pub(crate) fn color_row(
     let srgb = to_srgb(linear);
     let open = s.panels.props.color.is_open(target);
     let hex = ColorProp::Hex(target).format(pack(srgb) as f32);
+    // The same well as every value field: a swatch chip at the leading
+    // edge, then the hex in body ink, so the value reads on any colour.
     let swatch = row()
         .id(SharedString::from(format!("color-{}", target.id())))
         .flex_1()
         .min_w(px(0.))
         .h(px(H_SM))
-        .px(px(SP_2))
+        .pl(px(3.))
+        .pr(px(SP_2))
+        .gap(px(SP_2))
         .rounded(px(R_SM))
         .cursor_pointer()
-        .bg(rgb(pack(srgb)))
+        .bg(rgb(t.field))
+        .hover(move |d| d.bg(rgb(t.field_hover)))
         .border_1()
-        .border_color(rgb(if open { t.focus } else { t.border }))
-        .when(open, |d| d.border_2())
+        .border_color(if open {
+            Hsla::from(rgb(t.focus))
+        } else {
+            field_edge(t)
+        })
+        .child(
+            div()
+                .w(px(28.))
+                .h(px(H_SM - 8.))
+                .flex_shrink_0()
+                .rounded(px(R_XS))
+                .bg(rgb(pack(srgb)))
+                .border_1()
+                .border_color(tint(0x000000, if t.dark { 0.35 } else { 0.18 })),
+        )
         .child(spacer())
         .child(
             div()
-                .text_size(px(TEXT_SM))
-                .text_color(rgb(ink_on(srgb)))
+                .tabular()
+                .text_size(px(TEXT_MD))
+                .text_color(rgb(t.text))
                 .child(hex),
         )
         .tooltip(tip(

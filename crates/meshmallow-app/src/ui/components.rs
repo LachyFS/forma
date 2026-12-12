@@ -616,35 +616,48 @@ pub(crate) fn dot(color: u32, size: f32) -> Div {
 // ---------------------------------------------------------------------------
 // Tabs.
 
-/// Underlined tab. Tabs sit in a row with a hairline beneath.
-pub(crate) fn tab(
+/// Page tab: a 28 px pill with an icon and label. The active page sits on a
+/// filled, raised chip in full-strength ink, so which page is showing reads
+/// from across the screen; the others are quiet text that lifts on hover.
+pub(crate) fn page_tab(
     t: Colors,
     id: impl Into<ElementId>,
+    glyph: Icon,
     label: &'static str,
     active: bool,
 ) -> Stateful<Div> {
-    col()
+    row()
         .id(id.into())
-        .h_full()
+        .h(px(H_MD))
+        .flex_1()
+        .min_w(px(0.))
         .justify_center()
-        .px(px(SP_1))
-        .relative()
+        .gap(px(SP_1_5))
+        .px(px(SP_2))
+        .rounded(px(R_SM))
         .cursor_pointer()
         .text_size(px(TEXT_MD))
-        .font_weight(WEIGHT_MEDIUM)
+        .font_weight(if active {
+            WEIGHT_SEMIBOLD
+        } else {
+            WEIGHT_MEDIUM
+        })
         .text_color(rgb(if active { t.text } else { t.text_muted }))
-        .when(!active, |d| d.hover(move |d| d.text_color(rgb(t.text))))
-        .child(label)
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(px(SP_1))
-                .right(px(SP_1))
-                .h(px(2.))
-                .rounded_full()
-                .bg(if active { hex(t.accent) } else { clear() }),
-        )
+        .when(active, |d| {
+            d.bg(rgb(t.control_active))
+                .border_1()
+                .border_color(rgb(t.border))
+                .shadow(elevation(t, 0))
+        })
+        .when(!active, |d| {
+            d.hover(move |d| d.text_color(rgb(t.text)).bg(rgb(t.control_hover)))
+        })
+        .child(icon(
+            glyph,
+            ICON_SM,
+            if active { t.text } else { t.text_faint },
+        ))
+        .child(div().whitespace_nowrap().child(label))
 }
 
 // ---------------------------------------------------------------------------
@@ -869,6 +882,17 @@ pub(crate) fn row_numbers(texts: &[String], max: usize) -> Vec<String> {
         .collect()
 }
 
+/// How far along its range a bounded field's value sits, 0 to 1, or `None`
+/// for values with no natural range.
+fn field_fill(s: &Studio, f: Field) -> Option<f32> {
+    let Field::Prop(prop) = f else {
+        return None;
+    };
+    let (low, high) = prop.fill_range()?;
+    let value = prop.value(s)?;
+    Some(((value - low) / (high - low)).clamp(0., 1.))
+}
+
 /// Editable value well. Drag horizontally to scrub (Shift for fine steps);
 /// click to type an exact expression. Values use tabular numerals.
 pub(crate) fn numeric_field(
@@ -928,12 +952,32 @@ pub(crate) fn numeric_field_showing(
             field_edge(t)
         })
         .tabular()
-        .when(!active, |d| d.hover(move |d| d.bg(rgb(t.field_hover))))
+        // Hover lifts the well and firms its edge, so a value reads as
+        // draggable before it is touched.
+        .when(!active, |d| {
+            d.hover(move |d| d.bg(rgb(t.field_hover)).border_color(rgb(t.border_strong)))
+        })
         .cursor(if active || name {
             CursorStyle::IBeam
         } else {
             CursorStyle::ResizeLeftRight
         });
+    // Bounded values fill their well up to where they sit, in a neutral
+    // tone (accent stays for selection), so a weight of 0.4 reads as 40%
+    // before the number does and dragging shows its travel.
+    if !active && let Some(fill) = field_fill(s, f) {
+        field = field.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(relative(fill))
+                .rounded_l(px(R_SM - 1.))
+                .when(fill > 0.98, |d| d.rounded_r(px(R_SM - 1.)))
+                .bg(rgb(if scrubbing { t.border_strong } else { t.border })),
+        );
+    }
     if !tooltip.is_empty() && !active {
         field = field.tooltip(tip_detail(
             t,

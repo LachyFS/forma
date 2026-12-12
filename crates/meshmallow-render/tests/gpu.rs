@@ -456,9 +456,10 @@ fn occluded_selection_preserves_holes_and_respects_object_visibility() {
         assert!(expected.iter().any(|&coverage| coverage > 0.5));
         let row = &expected[(48 * 128)..(49 * 128)];
         assert_eq!(row[64], 0.0, "The torus hole must remain empty");
+        // Rising edges into the band; the soft halo inside it stays below.
         let bands = row
             .windows(2)
-            .filter(|pair| pair[0] == 0.0 && pair[1] > 0.5)
+            .filter(|pair| pair[0] < 0.5 && pair[1] > 0.5)
             .count();
         assert_eq!(bands, 4, "Both the outer silhouette and hole need outlines");
 
