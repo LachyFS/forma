@@ -1,8 +1,17 @@
 //! CPU picking benchmark. Run with --release; scene loading and ray preparation
 //! are outside the timed region. Timings are observations, not pass/fail limits.
+// The benchmark reads a scene file, and the browser has no filesystem.
+#![cfg_attr(
+    all(target_family = "wasm", target_os = "unknown"),
+    allow(dead_code, unused_imports)
+)]
 use meshmallow_core::{Primitive, Ray, Scene, Vec2, Vec3};
 use std::{hint::black_box, path::Path, time::Instant};
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn main() {}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn main() {
     println!("samples=21 warmup=3; picking includes triangulation and all allocations");
     let default = Scene::default();

@@ -14,3 +14,7 @@ base64 = "0.22"
 [dev-dependencies]
 tempfile = "3"
 
+
+# The portable tests also run in the browser target under Node.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

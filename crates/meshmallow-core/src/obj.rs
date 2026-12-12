@@ -1,12 +1,25 @@
-use crate::scene::{MAX_FILE_BYTES, atomic_write, read_limited};
+use crate::scene::MAX_FILE_BYTES;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use crate::scene::{atomic_write, read_limited};
 use crate::{Mesh, Scene};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Vec3;
-use std::{fmt::Write as _, path::Path};
+use std::fmt::Write as _;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use std::path::Path;
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn read(path: &Path) -> Result<Mesh> {
-    let bytes = read_limited(path)?;
-    let text = std::str::from_utf8(&bytes).context("OBJ must be UTF-8 text")?;
+    parse(&read_limited(path)?)
+}
+
+/// Parse OBJ text from memory, with the same limits as a file.
+pub(crate) fn parse(bytes: &[u8]) -> Result<Mesh> {
+    ensure!(
+        bytes.len() as u64 <= MAX_FILE_BYTES,
+        "File exceeds the 256 MiB limit"
+    );
+    let text = std::str::from_utf8(bytes).context("OBJ must be UTF-8 text")?;
     let mut mesh = Mesh {
         positions: Vec::new(),
         faces: Vec::new(),
@@ -149,9 +162,18 @@ fn index(text: &str, count: usize, kind: &str) -> Result<u32> {
     Ok(resolved as u32)
 }
 
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn write(scene: &Scene, path: &Path) -> Result<()> {
+    let output = encode(scene)?;
+    atomic_write(path, output.as_bytes())
+        .with_context(|| format!("Could not export {}", path.display()))
+}
+
+/// The world-space OBJ text of every mesh instance.
+pub(crate) fn encode(scene: &Scene) -> Result<String> {
     scene.validate().context("Cannot export invalid scene")?;
-    let mut output = String::from("# Meshmallow — world-space polygon geometry, right handed +Y up\n");
+    let mut output =
+        String::from("# Meshmallow — world-space polygon geometry, right handed +Y up\n");
     let mut offset = 1_u32;
     for instance in scene.mesh_instances() {
         let name: String = instance
@@ -193,6 +215,5 @@ pub(crate) fn write(scene: &Scene, path: &Path) -> Result<()> {
             "Export exceeds the 256 MiB limit"
         );
     }
-    atomic_write(path, output.as_bytes())
-        .with_context(|| format!("Could not export {}", path.display()))
+    Ok(output)
 }
