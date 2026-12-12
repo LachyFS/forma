@@ -5,3 +5,4 @@
 /dist
 /web/dist/
 __pycache__/
+/web/native-bin/

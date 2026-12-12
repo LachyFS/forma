@@ -3,25 +3,30 @@ name = "meshmallow-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Meshmallow in the browser: a GPUI 0.3 web entry point, in-browser CAD and WebMCP tools."
+description = "Meshmallow in the browser: the real Studio on GPUI 0.3's web platform, with WebMCP tools."
 publish = false
 
 [lib]
-# `cdylib` is what wasm-bindgen consumes; `rlib` keeps the portable modules
-# (tools, preview) testable natively.
+# `cdylib` is what wasm-bindgen consumes; `rlib` keeps the portable tool
+# table (src/tools.rs) testable natively.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-meshmallow-core = { path = "../meshmallow-core" }
-# Parts regenerate in the browser through the in-process CAD host.
-meshmallow-cad = { path = "../meshmallow-cad" }
-glam.workspace = true
+# `schema` derives JSON Schemas for the op vocabulary, which become the op
+# tools' input schemas.
+meshmallow-core = { path = "../meshmallow-core", features = ["schema"] }
+schemars = "1"
+serde.workspace = true
 serde_json.workspace = true
 
-# Everything browser-bound is wasm-only, so native and workspace builds on
-# the pinned toolchain compile just the portable modules. GPUI 0.3 needs a
-# newer toolchain than the workspace pin: build with `cargo +1.100.0`.
+# Everything browser-bound is wasm-only, so native builds compile just the
+# tool table and its tests.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+# The Studio itself (`meshmallow::run_studio_with`).
+meshmallow = { path = "../meshmallow-app" }
+anyhow.workspace = true
+base64 = "0.22"
+web-time = "1.1"
 gpui = { version = "0.3", default-features = false }
 # Without the default `multithreaded` feature: one thread and no
 # SharedArrayBuffer, so the page needs no COOP/COEP headers.
@@ -36,8 +41,8 @@ web-sys = { version = "0.3", features = [
     "CustomEvent",
     "CustomEventInit",
     "Document",
-    "Element",
     "Navigator",
+    "Performance",
     "Window",
     "console",
 ] }

@@ -219,18 +219,28 @@ async fn run(
         let Some(request) = &active else {
             continue;
         };
+        let started = web_time::Instant::now();
         let rendered = renderer
             .render_async(scene.as_ref().unwrap(), &request.settings, request.revision)
-            .await
-            .and_then(|frame| {
-                let image = frame
-                    .rgba()
-                    .map(|rgba| presentation_image(frame.width(), frame.height(), rgba))
-                    .transpose()?;
-                Ok((frame, image))
-            });
+            .await;
+        let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
+        let rendered = rendered.and_then(|frame| {
+            let image = frame
+                .rgba()
+                .map(|rgba| presentation_image(frame.width(), frame.height(), rgba))
+                .transpose()?;
+            Ok((frame, image))
+        });
         match rendered {
             Ok((frame, image)) => {
+                record_frame(
+                    started.elapsed().as_secs_f64() * 1000.,
+                    gpu_ms,
+                    request.settings.mode.label(),
+                    frame.samples,
+                    frame.width(),
+                    frame.height(),
+                );
                 complete = !request.settings.mode.progressive()
                     || frame.samples >= request.settings.max_samples;
                 let generation = request.generation;
@@ -264,6 +274,56 @@ async fn run(
         // Give input and painting a turn between progressive samples even
         // when the GPU answers immediately.
         yield_to_event_loop().await;
+    }
+}
+
+/// Keep viewport frame timings in `globalThis.meshmallowRenderStats` for
+/// test scripts: `frames` (count), `last` (the latest frame) and `recent`
+/// (the last 240 as `[milliseconds, timestamp, gpu milliseconds]`). The
+/// total covers rendering, readback and preparing the image for GPUI; the
+/// GPU part ends when the pixels are back in WebAssembly memory.
+fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, height: u32) {
+    use js_sys::{Array, Object, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
+    let scope = js_sys::global();
+    let key = JsValue::from_str("meshmallowRenderStats");
+    let stats = Reflect::get(&scope, &key)
+        .ok()
+        .filter(|stats| stats.is_object())
+        .unwrap_or_else(|| {
+            let stats: JsValue = Object::new().into();
+            let _ = Reflect::set(&stats, &"recent".into(), &Array::new());
+            let _ = Reflect::set(&scope, &key, &stats);
+            stats
+        });
+    let frames = Reflect::get(&stats, &"frames".into())
+        .ok()
+        .and_then(|frames| frames.as_f64())
+        .unwrap_or(0.);
+    let _ = Reflect::set(&stats, &"frames".into(), &(frames + 1.).into());
+    let now = web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0., |performance| performance.now());
+    let last = Object::new();
+    for (name, value) in [
+        ("ms", JsValue::from(ms)),
+        ("gpu_ms", JsValue::from(gpu_ms)),
+        ("mode", JsValue::from_str(mode)),
+        ("samples", samples.into()),
+        ("width", width.into()),
+        ("height", height.into()),
+        ("at", now.into()),
+    ] {
+        let _ = Reflect::set(&last, &name.into(), &value);
+    }
+    let _ = Reflect::set(&stats, &"last".into(), &last);
+    if let Ok(recent) = Reflect::get(&stats, &"recent".into())
+        && let Ok(recent) = recent.dyn_into::<Array>()
+    {
+        recent.push(&Array::of3(&ms.into(), &now.into(), &gpu_ms.into()));
+        if recent.length() > 240 {
+            recent.shift();
+        }
     }
 }
 

@@ -2,20 +2,16 @@
 //!
 //! The wasm build exports one entry point, [`start`], which the page's
 //! loader calls after instantiating the module. It boots GPUI 0.3's
-//! single-threaded web platform (WebGPU, falling back to WebGL2) and mounts
-//! the proof window from `app::mount`: the shared studio scene from
-//! `meshmallow_core::studio`, its CAD part regenerated in WebAssembly, and
-//! the WebMCP tools in [`tools`]. Once `meshmallow-app` is on GPUI 0.3 the
-//! integrator replaces `app::mount(cx)` with `meshmallow::run_studio(cx)`.
+//! single-threaded web platform and opens the real Meshmallow Studio
+//! (`meshmallow::run_studio_with`), with its viewport drawn by
+//! meshmallow-render on WebGPU, then registers the WebMCP tools of
+//! [`tools`] for in-browser agents.
 //!
-//! [`tools`] and [`preview`] are plain Rust that build and test natively.
-pub mod preview;
+//! [`tools`] is plain Rust that builds and tests natively.
 pub mod tools;
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-mod app;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
-mod fonts;
+mod host;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod webmcp;
 
@@ -24,10 +20,12 @@ mod webmcp;
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn start() {
     gpui_platform::web_init();
-    gpui_platform::single_threaded_web().run(|cx| {
-        // The integration seam: `meshmallow::run_studio(cx)` replaces this
-        // once the app crate is on GPUI 0.3.
-        app::mount(cx);
-        cx.activate(true);
-    });
+    gpui_platform::single_threaded_web()
+        .with_assets(meshmallow::Assets)
+        .run(|cx| {
+            meshmallow::run_studio_with(cx, Default::default(), |studio, cx| {
+                host::install(studio, cx);
+            });
+            cx.activate(true);
+        });
 }

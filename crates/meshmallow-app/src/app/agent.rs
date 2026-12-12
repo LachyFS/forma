@@ -197,6 +197,8 @@ pub struct ViewportStatus {
     pub cad_busy: bool,
     pub width: u32,
     pub height: u32,
+    /// Time the renderer took for the latest frame, in milliseconds.
+    pub render_ms: f64,
     pub device: String,
     pub error: Option<String>,
 }
@@ -396,6 +398,7 @@ impl StudioHandle {
                 cad_busy: !studio.cad_idle(),
                 width: studio.frame.as_ref().map_or(0, |frame| frame.width()),
                 height: studio.frame.as_ref().map_or(0, |frame| frame.height()),
+                render_ms: studio.render_ms,
                 device: studio.device_name.clone(),
                 error: studio.render_error.clone(),
             }

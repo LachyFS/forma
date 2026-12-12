@@ -1,14 +1,42 @@
 //! The tools Meshmallow offers to in-browser agents through WebMCP, as plain
-//! JSON in and JSON out. Nothing here touches the browser, so the tool
-//! surface is tested natively; [`crate::webmcp`] registers these with
-//! `document.modelContext`.
+//! JSON in and JSON out. Nothing here touches the browser or GPUI: the
+//! Studio is reached through [`ToolHost`], so the whole surface is tested
+//! natively against a plain scene, and [`crate::webmcp`] registers the same
+//! table with `document.modelContext`.
 //!
-//! The set is deliberately small for now. It will mirror the command-line
-//! exec ops once they exist (`meshmallow-core/src/ops.rs`): each op becomes
-//! one [`Tool`], and [`call`] dispatches to the op instead of a hand-written
-//! handler. See `docs/WEBMCP.md`.
+//! There are four groups:
+//!
+//! - **Scene ops**, one tool per op of `meshmallow_core::ops` (`add`, `set`,
+//!   `remove`, `duplicate`, `rename`, `parent`, `material`, `view`). The
+//!   input is the op's JSON without its `op` tag, exactly as in
+//!   `mallow exec`, and the input schema is generated from the op's type.
+//! - **Reads**: `get_scene_info`, `get_object`, `list_materials`,
+//!   `get_selection` and `render_viewport_png` (answered by the browser
+//!   layer, because it waits for the GPU).
+//! - **Actions**: `select`, `set_mode`, `undo`, `redo`, `frame_all`,
+//!   `set_view`, `run_batch`, `new_scene`, `load_scene_json`,
+//!   `save_scene_json`.
+//! - `ping`, to check the page answers.
+//!
+//! Every edit is one undo step in the Studio and redraws the viewport.
 use meshmallow_core::Scene;
-use serde_json::{Value, json};
+use meshmallow_core::ops::{
+    self, AddOp, DuplicateOp, MaterialOp, Op, Outcome, ParentOp, RemoveOp, RenameOp, SetOp,
+    ViewOp,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+/// How a tool affects the Studio, which sets its WebMCP annotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Reads state only (`readOnlyHint`).
+    Read,
+    /// Changes the scene or the editor's state, undoably.
+    Edit,
+    /// Replaces the whole document (`consequentialHint`); still one undo step.
+    Replace,
+}
 
 /// One tool as agents see it.
 #[derive(Clone, Copy, Debug)]
@@ -17,8 +45,10 @@ pub struct Tool {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// The tool only reads state (WebMCP's `readOnlyHint`).
-    pub read_only: bool,
+    pub effect: Effect,
+    /// The result carries text from the scene, which may come from an
+    /// imported file (`untrustedContentHint`).
+    pub untrusted_output: bool,
     input_schema: fn() -> Value,
     output_schema: fn() -> Value,
 }
@@ -34,6 +64,10 @@ impl Tool {
         (self.output_schema)()
     }
 
+    pub fn read_only(&self) -> bool {
+        self.effect == Effect::Read
+    }
+
     /// The descriptor fields WebMCP's `registerTool` takes, without
     /// `execute` (which the browser layer adds).
     pub fn descriptor(&self) -> Value {
@@ -43,31 +77,574 @@ impl Tool {
             "description": self.description,
             "inputSchema": self.input_schema(),
             "outputSchema": self.output_schema(),
-            "annotations": { "readOnlyHint": self.read_only },
+            "annotations": {
+                "readOnlyHint": self.read_only(),
+                "consequentialHint": self.effect == Effect::Replace,
+                "untrustedContentHint": self.untrusted_output,
+            },
         })
     }
 }
 
+/// Find a tool by name.
+pub fn tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.name == name)
+}
+
+// ------------------------------------------------------------- schemas
+
+/// A schemars schema made self-contained: every `$ref` into `$defs` is
+/// replaced by the definition, and `$schema`/`$defs` are dropped, so agents
+/// that do not resolve references still see every field.
+fn inline_schema(mut schema: Value) -> Value {
+    let defs = schema
+        .as_object_mut()
+        .and_then(|map| map.remove("$defs"))
+        .unwrap_or(Value::Null);
+    if let Some(map) = schema.as_object_mut() {
+        map.remove("$schema");
+    }
+    fn resolve(value: &mut Value, defs: &Value, depth: usize) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(reference)) = map.get("$ref").cloned()
+                    && let Some(name) = reference.strip_prefix("#/$defs/")
+                    && let Some(Value::Object(definition)) = defs.get(name)
+                    && depth < 16
+                {
+                    map.remove("$ref");
+                    for (key, value) in definition {
+                        map.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                for child in map.values_mut() {
+                    resolve(child, defs, depth + 1);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    resolve(item, defs, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    resolve(&mut schema, &defs, 0);
+    schema
+}
+
+fn schema_of<T: schemars::JsonSchema>() -> Value {
+    let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default();
+    let mut schema = inline_schema(schema);
+    if let Some(map) = schema.as_object_mut() {
+        // The tool's own description says this better; titles are type names.
+        map.remove("title");
+    }
+    schema
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn empty_input() -> Value {
+    object(json!({}), &[])
+}
+
+fn outcome_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string" },
+            "id": { "type": "integer", "description": "The object created or edited." },
+            "name": { "type": "string" },
+            "changed": { "type": "array", "items": { "type": "string" } },
+            "notes": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["op"]
+    })
+}
+
+fn op_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ok": { "type": "boolean" },
+            "outcome": outcome_schema(),
+            "selection": selection_schema(),
+        },
+        "required": ["ok", "outcome"]
+    })
+}
+
+fn selection_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "active": { "type": ["object", "null"], "properties": {
+                "id": { "type": "integer" }, "name": { "type": "string" }, "kind": { "type": "string" } } },
+            "objects": { "type": "array", "items": { "type": "object" } },
+            "mode": { "enum": ["object", "face", "edge", "vertex"] },
+            "components": { "type": "integer", "description": "Selected faces, edges or vertices in an edit mode." }
+        },
+        "required": ["objects", "mode"]
+    })
+}
+
+fn ok_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "ok": { "type": "boolean" }, "status": { "type": "string" } },
+        "required": ["ok"]
+    })
+}
+
+const TARGET: &str = "An object's exact name, or its id as `#12`.";
+
+// --------------------------------------------------------------- table
+
 /// Every tool, in registration order.
 pub const TOOLS: &[Tool] = &[
+    // Scene ops, shared with `mallow exec`.
+    Tool {
+        name: "add",
+        title: "Add an object",
+        description: "Add a mesh primitive, CAD part, light, camera or empty to the open scene. \
+            kind: cube, sphere, cylinder, torus, plane, cone, part-box, part-cylinder, \
+            part-sphere, light, camera, empty. `at` is a world position in metres (+Y up), \
+            `rotate` XYZ degrees, `size` the bounding size in metres (one number fits the \
+            largest side), `preset` a material preset (see list_materials), `look_at` aims \
+            lights and cameras, and `values` sets dotted fields afterwards like the set tool. \
+            The new object becomes the selection. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set",
+        title: "Set fields",
+        description: "Write dotted fields on an object, or on `@scene` for world.*, render.* \
+            and view.*. Object sections: name, visible, selectable, transform (rotation_deg \
+            takes degrees), material (the first material), light, camera, empty, part. Colors \
+            are linear RGB arrays or `#rrggbb` sRGB strings. Unknown fields are rejected with \
+            the list of known ones. Example: {\"target\": \"Torus\", \"values\": \
+            {\"transform.translation.y\": 1.2, \"material.roughness\": 0.2}}. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "remove",
+        title: "Remove an object",
+        description: "Delete an object. Children keep their world placement unless `children` \
+            is true. Unused mesh, material and part data are purged. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<RemoveOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "duplicate",
+        title: "Duplicate an object",
+        description: "Copy an object. A normal copy owns its mesh, material and part data; \
+            `linked` shares them. `at` sets the copy's local translation (default: offset by \
+            0.4 m in X and Z). The copy becomes the selection. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<DuplicateOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "rename",
+        title: "Rename an object",
+        description: "Give an object a new, unique name. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<RenameOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "parent",
+        title: "Parent an object",
+        description: "Parent `target` under `parent`, or clear its parent with null. The world \
+            placement is kept unless keep_transform is false. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<ParentOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "material",
+        title: "Edit a material",
+        description: "Edit an object's first material: apply a preset (gold, copper, steel, \
+            glass, plastic and more; see list_materials), then `values` with keys relative to \
+            the material such as roughness, metallic, base_color, emission or the OpenPBR \
+            fields. A shared material changes for every user unless single_user is true. \
+            One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<MaterialOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "view",
+        title: "Move the view camera",
+        description: "Move the viewport camera: fov (degrees), orthographic, from/to (world \
+            points), yaw/pitch (degrees around the target), then frame to fit visible geometry \
+            or `objects`. The camera is part of the document, so this is one undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<ViewOp>,
+        output_schema: op_output,
+    },
+    // Reads.
+    Tool {
+        name: "get_scene_info",
+        title: "Get scene information",
+        description: "Describe the open scene as `mallow info --json` does: statistics, \
+            bounds, the view camera, world and render settings, the object hierarchy, every \
+            object (id, name, kind, transform, world position, materials, light, camera, CAD \
+            part features and issues) and every material. Also the project name, undo and \
+            redo availability, the selection and the viewport's state. Coordinates are \
+            metres, right handed, +Y up.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "include_objects": {
+                        "type": "boolean",
+                        "description": "Include objects, hierarchy and materials (default true).",
+                        "default": true
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "project": { "type": "object" },
+                    "stats": { "type": "object" },
+                    "bounds": { "type": ["object", "null"] },
+                    "view": { "type": "object" },
+                    "world": { "type": "object" },
+                    "render": { "type": "object" },
+                    "hierarchy": { "type": "array" },
+                    "objects": { "type": "array" },
+                    "materials": { "type": "array" },
+                    "selection": selection_schema(),
+                    "viewport": { "type": "object" }
+                },
+                "required": ["stats", "view", "project"]
+            })
+        },
+    },
+    Tool {
+        name: "get_object",
+        title: "Get an object",
+        description: "Everything about one object: its info as in get_scene_info, its full \
+            transform, its materials' fields, its light or camera data and, for a CAD part, \
+            the feature history.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({ "target": { "type": "string", "description": TARGET } }),
+                &["target"],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "info": { "type": "object" },
+                    "transform": { "type": "object" },
+                    "materials": { "type": "array" },
+                    "data": { "type": "object" }
+                },
+                "required": ["info"]
+            })
+        },
+    },
+    Tool {
+        name: "list_materials",
+        title: "List materials and presets",
+        description: "The scene's materials (id, name, the objects using them, every field) \
+            and the built-in presets the add and material tools accept.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: empty_input,
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "materials": { "type": "array" },
+                    "presets": { "type": "array" }
+                },
+                "required": ["materials", "presets"]
+            })
+        },
+    },
+    Tool {
+        name: "get_selection",
+        title: "Get the selection",
+        description: "The selected objects (ids, names, kinds), the active one, and whether \
+            the editor is in Object mode or a face, edge or vertex edit mode.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: empty_input,
+        output_schema: selection_schema,
+    },
+    Tool {
+        name: "render_viewport_png",
+        title: "Capture the viewport",
+        description: "A PNG of the viewport as a data URL (data:image/png;base64,...), scaled \
+            to at most max_size pixels on its longer side. Waits until the current view is \
+            drawn; in Rendered mode, until `samples` samples have accumulated (at most the \
+            scene's sample target) or timeout_ms passes. Switch shading with set_view first. \
+            Look at the image before saying an edit looks right.",
+        effect: Effect::Read,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({
+                    "max_size": {
+                        "type": "integer", "minimum": 64, "maximum": MAX_IMAGE_SIZE,
+                        "default": DEFAULT_IMAGE_SIZE,
+                        "description": "Longest side of the returned image, in pixels."
+                    },
+                    "samples": {
+                        "type": "integer", "minimum": 1, "maximum": 4096,
+                        "description": "Rendered mode: wait for this many samples (default: the scene's target)."
+                    },
+                    "timeout_ms": {
+                        "type": "integer", "minimum": 0, "maximum": 120000,
+                        "default": DEFAULT_TIMEOUT_MS,
+                        "description": "Give up waiting after this long and return what is drawn."
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "image": { "type": "string", "description": "data:image/png;base64,..." },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "mode": { "type": "string" },
+                    "samples": { "type": "integer" },
+                    "settled": { "type": "boolean", "description": "The view finished drawing before the timeout." },
+                    "bytes": { "type": "integer" }
+                },
+                "required": ["image", "width", "height", "mode", "settled"]
+            })
+        },
+    },
+    // Editor actions.
+    Tool {
+        name: "select",
+        title: "Select objects",
+        description: "Select objects by name or `#id` (an empty list clears the selection). \
+            `active` picks which one the inspector shows; by default the last. Selection is \
+            not an undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({
+                    "targets": { "type": "array", "items": { "type": "string" }, "description": TARGET },
+                    "active": { "type": "string", "description": TARGET }
+                }),
+                &["targets"],
+            )
+        },
+        output_schema: selection_schema,
+    },
+    Tool {
+        name: "set_mode",
+        title: "Set the editing mode",
+        description: "Switch between Object mode and Edit mode (face, edge or vertex \
+            selection on the active mesh). `edit` means face mode. Edit modes need an \
+            editable mesh selected; CAD parts are edited through their features.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({ "mode": { "enum": ["object", "edit", "face", "edge", "vertex"] } }),
+                &["mode"],
+            )
+        },
+        output_schema: selection_schema,
+    },
+    Tool {
+        name: "undo",
+        title: "Undo",
+        description: "Undo the last edit, the user's or an agent's.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: empty_input,
+        output_schema: history_output,
+    },
+    Tool {
+        name: "redo",
+        title: "Redo",
+        description: "Redo the last undone edit.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: empty_input,
+        output_schema: history_output,
+    },
+    Tool {
+        name: "frame_all",
+        title: "Frame all",
+        description: "Fit the viewport to every visible object, keeping the view direction.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: empty_input,
+        output_schema: ok_output,
+    },
+    Tool {
+        name: "set_view",
+        title: "Set the view and shading",
+        description: "Change how the viewport looks: a fixed view (front, back, left, right, \
+            top, bottom, or perspective for the default orbit), the projection, and the \
+            shading mode: wireframe, solid, material_preview (image-based lighting) or \
+            rendered (progressive path tracing on the GPU). Shading is session state, not an \
+            undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({
+                    "view": { "enum": ["front", "back", "left", "right", "top", "bottom", "perspective"] },
+                    "projection": { "enum": ["perspective", "orthographic"] },
+                    "shading": { "enum": ["wireframe", "solid", "material_preview", "rendered"] }
+                }),
+                &[],
+            )
+        },
+        output_schema: ok_output,
+    },
+    Tool {
+        name: "run_batch",
+        title: "Run a batch of ops",
+        description: "Apply a list of scene ops in order as one transaction and one undo step, \
+            exactly like `mallow exec`: every op must succeed or nothing changes, and the \
+            error names the failing op (op_index). Each op is {\"op\": \"add\" | \"set\" | \
+            \"remove\" | \"duplicate\" | \"rename\" | \"parent\" | \"material\" | \"view\", \
+            ...the fields of that tool}. With dry_run the ops are checked against a copy and \
+            nothing changes.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: || {
+            let mut op = schema_of::<Op>();
+            if let Some(map) = op.as_object_mut() {
+                map.remove("description");
+            }
+            object(
+                json!({
+                    "ops": { "type": "array", "items": op, "minItems": 1, "maxItems": MAX_BATCH },
+                    "dry_run": { "type": "boolean", "default": false }
+                }),
+                &["ops"],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "dry_run": { "type": "boolean" },
+                    "outcomes": { "type": "array", "items": outcome_schema() },
+                    "selection": selection_schema()
+                },
+                "required": ["ok", "outcomes"]
+            })
+        },
+    },
+    Tool {
+        name: "new_scene",
+        title: "New scene",
+        description: "Replace the open scene with the startup studio scene (default) or an \
+            empty one. The project becomes Untitled. One undo step, so undo brings the \
+            previous scene back.",
+        effect: Effect::Replace,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({ "template": { "enum": ["studio", "empty"], "default": "studio" } }),
+                &[],
+            )
+        },
+        output_schema: ok_output,
+    },
+    Tool {
+        name: "load_scene_json",
+        title: "Load a scene document",
+        description: "Replace the open scene with a .mallow document: the JSON object that \
+            save_scene_json returns or a .mallow file contains (or that JSON as a string). It \
+            is validated first; an invalid document changes nothing. One undo step.",
+        effect: Effect::Replace,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({
+                    "scene": {
+                        "type": ["object", "string"],
+                        "description": "A .mallow document: {\"format\": \"meshmallow\", \"version\": N, \"scene\": {...}}."
+                    },
+                    "name": { "type": "string", "description": "Project name to show (default Untitled)." }
+                }),
+                &["scene"],
+            )
+        },
+        output_schema: ok_output,
+    },
+    Tool {
+        name: "save_scene_json",
+        title: "Save the scene as JSON",
+        description: "The open scene as a .mallow document (JSON), as Save writes it, \
+            including mesh data and CAD part caches. Nothing is written to disk.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: empty_input,
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "bytes": { "type": "integer" },
+                    "scene": { "type": "object" }
+                },
+                "required": ["name", "bytes", "scene"]
+            })
+        },
+    },
     Tool {
         name: "ping",
         title: "Ping Meshmallow",
         description: "Check that the Meshmallow page is running and answering tool calls. \
-                      Echoes an optional message back.",
-        read_only: true,
+            Echoes an optional message back.",
+        effect: Effect::Read,
+        untrusted_output: false,
         input_schema: || {
-            json!({
-                "type": "object",
-                "properties": {
-                    "message": {
-                        "type": "string",
-                        "description": "Text to echo back.",
-                        "maxLength": 1000
-                    }
-                },
-                "additionalProperties": false
-            })
+            object(
+                json!({
+                    "message": { "type": "string", "description": "Text to echo back.", "maxLength": 1000 }
+                }),
+                &[],
+            )
         },
         output_schema: || {
             json!({
@@ -83,45 +660,104 @@ pub const TOOLS: &[Tool] = &[
             })
         },
     },
-    Tool {
-        name: "get_scene_info",
-        title: "Get scene information",
-        description: "Describe the open Meshmallow scene: object, mesh, material and CAD \
-                      part counts, and each object's id, name, kind and visibility. \
-                      Parts report their feature count and whether their geometry is \
-                      up to date. Coordinates are metres, right handed, +Y up.",
-        read_only: true,
-        input_schema: || {
-            json!({
-                "type": "object",
-                "properties": {
-                    "include_objects": {
-                        "type": "boolean",
-                        "description": "List each object (default true).",
-                        "default": true
-                    }
-                },
-                "additionalProperties": false
-            })
-        },
-        output_schema: || {
-            json!({
-                "type": "object",
-                "properties": {
-                    "counts": { "type": "object" },
-                    "objects": { "type": "array" },
-                    "parts": { "type": "array" },
-                    "bounds": { "type": ["object", "null"] }
-                },
-                "required": ["counts", "parts"]
-            })
-        },
-    },
 ];
 
-/// What tools can see of the running editor.
-pub struct ToolContext<'a> {
-    pub scene: &'a Scene,
+fn history_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ok": { "type": "boolean" },
+            "changed": { "type": "boolean", "description": "Something was undone or redone." },
+            "can_undo": { "type": "boolean" },
+            "can_redo": { "type": "boolean" }
+        },
+        "required": ["ok", "changed"]
+    })
+}
+
+/// Longest side `render_viewport_png` returns, and its default.
+pub const MAX_IMAGE_SIZE: u32 = 2048;
+pub const DEFAULT_IMAGE_SIZE: u32 = 1024;
+pub const DEFAULT_TIMEOUT_MS: u32 = 20_000;
+/// Ops in one `run_batch`.
+pub const MAX_BATCH: usize = 1000;
+/// Largest scene `load_scene_json` takes, as JSON text.
+pub const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
+
+// ----------------------------------------------------------------- host
+
+/// The selection, as the host reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Selection {
+    pub active: Option<u64>,
+    pub objects: Vec<u64>,
+    /// object, face, edge or vertex.
+    pub mode: &'static str,
+    pub components: usize,
+}
+
+/// The editor's mode for `set_mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Object,
+    Face,
+    Edge,
+    Vertex,
+}
+
+/// A fixed view for `set_view`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Perspective,
+}
+
+/// A viewport shading mode for `set_view`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shading {
+    Wireframe,
+    Solid,
+    MaterialPreview,
+    Rendered,
+}
+
+/// What the tools need from the running editor. The browser implements it
+/// over the real Studio; tests over a plain scene.
+pub trait ToolHost {
+    fn read_scene(&mut self, read: &mut dyn FnMut(&Scene)) -> Result<(), String>;
+    /// Apply ops as one transaction and one undo step.
+    fn apply(&mut self, ops: &[Op]) -> Result<Vec<Outcome>, String>;
+    /// Check ops against a copy of the scene.
+    fn dry_run(&mut self, ops: &[Op]) -> Result<Vec<Outcome>, String>;
+    fn selection(&mut self) -> Result<Selection, String>;
+    fn select(&mut self, ids: &[u64], active: Option<u64>) -> Result<Selection, String>;
+    fn set_mode(&mut self, mode: Mode) -> Result<Selection, String>;
+    /// Whether anything changed.
+    fn undo(&mut self) -> Result<bool, String>;
+    fn redo(&mut self) -> Result<bool, String>;
+    /// (can undo, can redo).
+    fn history(&mut self) -> Result<(bool, bool), String>;
+    fn frame_all(&mut self) -> Result<(), String>;
+    fn set_view(
+        &mut self,
+        view: Option<View>,
+        orthographic: Option<bool>,
+        shading: Option<Shading>,
+    ) -> Result<(), String>;
+    fn new_scene(&mut self, empty: bool) -> Result<(), String>;
+    fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String>;
+    /// The project name and the scene as a `.mallow` document.
+    fn save_scene(&mut self) -> Result<(String, Vec<u8>), String>;
+    fn project_name(&mut self) -> Result<String, String>;
+    /// The status line.
+    fn status(&mut self) -> Result<String, String>;
+    /// The viewport's state for `get_scene_info` (mode, samples, device).
+    fn viewport(&mut self) -> Result<Value, String>;
 }
 
 /// A failed tool call, phrased for the agent.
@@ -136,22 +772,412 @@ impl std::fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+impl From<String> for ToolError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+type Answer = Result<Value, ToolError>;
+
+/// The input as an object (null for none).
+fn input_object(input: &Value) -> Result<Map<String, Value>, ToolError> {
+    match input {
+        Value::Null => Ok(Map::new()),
+        Value::Object(map) => Ok(map.clone()),
+        _ => Err(ToolError("The tool input must be a JSON object".into())),
+    }
+}
+
+fn parse<T: DeserializeOwned>(tool: &str, input: &Value) -> Result<T, ToolError> {
+    let input = Value::Object(input_object(input)?);
+    serde_json::from_value(input)
+        .map_err(|error| ToolError(format!("Invalid {tool} input: {error}")))
+}
+
 /// Run tool `name` on `input` (a JSON object, or null for none).
-pub fn call(name: &str, input: &Value, context: &ToolContext) -> Result<Value, ToolError> {
-    let input = match input {
-        Value::Null => &Value::Object(Default::default()),
-        Value::Object(_) => input,
-        _ => return Err(ToolError("The tool input must be a JSON object".into())),
-    };
+/// `render_viewport_png` waits for the GPU, so the browser layer answers it.
+pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
     match name {
+        "add" => op(host, Op::Add(parse(name, input)?)),
+        "set" => op(host, Op::Set(parse(name, input)?)),
+        "remove" => op(host, Op::Remove(parse(name, input)?)),
+        "duplicate" => op(host, Op::Duplicate(parse(name, input)?)),
+        "rename" => op(host, Op::Rename(parse(name, input)?)),
+        "parent" => op(host, Op::Parent(parse(name, input)?)),
+        "material" => op(host, Op::Material(parse(name, input)?)),
+        "view" => op(host, Op::View(parse(name, input)?)),
+        "get_scene_info" => scene_info(host, input),
+        "get_object" => get_object(host, input),
+        "list_materials" => list_materials(host, input),
+        "get_selection" => {
+            input_object(input)?;
+            selection_json(host)
+        }
+        "select" => select(host, input),
+        "set_mode" => set_mode(host, input),
+        "undo" | "redo" => {
+            input_object(input)?;
+            let changed = if name == "undo" {
+                host.undo()?
+            } else {
+                host.redo()?
+            };
+            let (can_undo, can_redo) = host.history()?;
+            Ok(json!({ "ok": true, "changed": changed, "can_undo": can_undo, "can_redo": can_redo }))
+        }
+        "frame_all" => {
+            input_object(input)?;
+            host.frame_all()?;
+            Ok(json!({ "ok": true, "status": host.status()? }))
+        }
+        "set_view" => set_view(host, input),
+        "run_batch" => run_batch(host, input),
+        "new_scene" => new_scene(host, input),
+        "load_scene_json" => load_scene_json(host, input),
+        "save_scene_json" => save_scene_json(host, input),
         "ping" => ping(input),
-        "get_scene_info" => scene_info(input, context.scene),
+        "render_viewport_png" => Err(ToolError(
+            "render_viewport_png is answered by the browser layer".into(),
+        )),
         _ => Err(ToolError(format!("Unknown tool {name}"))),
     }
 }
 
-fn ping(input: &Value) -> Result<Value, ToolError> {
-    let echo = match input.get("message") {
+fn op(host: &mut dyn ToolHost, op: Op) -> Answer {
+    let mut outcomes = host.apply(std::slice::from_ref(&op))?;
+    let outcome = outcomes.pop().unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "outcome": outcome,
+        "selection": selection_json(host)?,
+    }))
+}
+
+fn run_batch(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batch {
+        ops: Vec<Op>,
+        #[serde(default)]
+        dry_run: bool,
+    }
+    let batch: Batch = parse("run_batch", input)?;
+    if batch.ops.is_empty() {
+        return Err(ToolError("ops is empty".into()));
+    }
+    if batch.ops.len() > MAX_BATCH {
+        return Err(ToolError(format!("A batch takes at most {MAX_BATCH} ops")));
+    }
+    let outcomes = if batch.dry_run {
+        host.dry_run(&batch.ops)?
+    } else {
+        host.apply(&batch.ops)?
+    };
+    Ok(json!({
+        "ok": true,
+        "dry_run": batch.dry_run,
+        "outcomes": outcomes,
+        "selection": selection_json(host)?,
+    }))
+}
+
+fn with_scene<R>(
+    host: &mut dyn ToolHost,
+    read: impl FnOnce(&Scene) -> R,
+) -> Result<R, ToolError> {
+    let mut read = Some(read);
+    let mut result = None;
+    host.read_scene(&mut |scene| {
+        if let Some(read) = read.take() {
+            result = Some(read(scene));
+        }
+    })?;
+    result.ok_or_else(|| ToolError("The scene could not be read".into()))
+}
+
+fn scene_info(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    let input = input_object(input)?;
+    let include_objects = match input.get("include_objects") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(include)) => *include,
+        Some(_) => return Err(ToolError("include_objects must be a boolean".into())),
+    };
+    if let Some(key) = input.keys().find(|key| *key != "include_objects") {
+        return Err(ToolError(format!("Unknown field `{key}`")));
+    }
+    let mut info = with_scene(host, |scene| {
+        serde_json::to_value(ops::info(scene)).unwrap_or_default()
+    })?;
+    if let Some(map) = info.as_object_mut() {
+        if !include_objects {
+            map.remove("objects");
+            map.remove("hierarchy");
+            map.remove("materials");
+        }
+        let (can_undo, can_redo) = host.history()?;
+        map.insert(
+            "project".into(),
+            json!({
+                "name": host.project_name()?,
+                "can_undo": can_undo,
+                "can_redo": can_redo,
+                "status": host.status()?,
+            }),
+        );
+        map.insert("selection".into(), selection_json(host)?);
+        map.insert("viewport".into(), host.viewport()?);
+    }
+    Ok(info)
+}
+
+fn get_object(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        target: String,
+    }
+    let Input { target } = parse("get_object", input)?;
+    with_scene(host, |scene| -> Answer {
+        let id = ops::resolve(scene, &target).map_err(|error| ToolError(format!("{error:#}")))?;
+        let object = scene.object(id).expect("resolved");
+        let info = ops::info(scene)
+            .objects
+            .into_iter()
+            .find(|info| info.id == id)
+            .map(|info| serde_json::to_value(info).unwrap_or_default())
+            .unwrap_or_default();
+        let materials: Vec<Value> = object
+            .data
+            .material_ids()
+            .iter()
+            .filter_map(|material| scene.material(*material))
+            .map(|data| {
+                json!({
+                    "id": data.id,
+                    "name": data.name,
+                    "users": scene.material_users(data.id),
+                    "material": ops::material_summary(&data.material),
+                })
+            })
+            .collect();
+        let data = match scene.object_part(id) {
+            Some(part) => json!({ "part": serde_json::to_value(part).unwrap_or_default() }),
+            None => {
+                let mut data = serde_json::to_value(&object.data).unwrap_or_default();
+                // Mesh payloads are references; geometry is summarized in info.
+                if let Some(map) = data.as_object_mut() {
+                    map.remove("mesh");
+                }
+                data
+            }
+        };
+        Ok(json!({
+            "info": info,
+            "transform": serde_json::to_value(object.transform).unwrap_or_default(),
+            "materials": materials,
+            "data": data,
+        }))
+    })?
+}
+
+fn list_materials(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    input_object(input)?;
+    let materials = with_scene(host, |scene| ops::info(scene).materials)?;
+    Ok(json!({
+        "materials": materials,
+        "presets": ops::material_presets(),
+    }))
+}
+
+fn selection_json(host: &mut dyn ToolHost) -> Answer {
+    let selection = host.selection()?;
+    with_scene(host, |scene| {
+        let describe = |id: u64| {
+            scene.object(id).map(|object| {
+                json!({ "id": id, "name": object.name, "kind": object.kind() })
+            })
+        };
+        json!({
+            "active": selection.active.and_then(describe),
+            "objects": selection.objects.iter().filter_map(|id| describe(*id)).collect::<Vec<_>>(),
+            "mode": selection.mode,
+            "components": selection.components,
+        })
+    })
+}
+
+fn select(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        targets: Vec<String>,
+        #[serde(default)]
+        active: Option<String>,
+    }
+    let Input { targets, active } = parse("select", input)?;
+    let (ids, active) = with_scene(host, |scene| -> Result<_, ToolError> {
+        let resolve = |target: &String| {
+            ops::resolve(scene, target).map_err(|error| ToolError(format!("{error:#}")))
+        };
+        let ids = targets.iter().map(resolve).collect::<Result<Vec<_>, _>>()?;
+        let active = active.as_ref().map(resolve).transpose()?;
+        Ok((ids, active))
+    })??;
+    host.select(&ids, active)?;
+    selection_json(host)
+}
+
+fn set_mode(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        mode: String,
+    }
+    let Input { mode } = parse("set_mode", input)?;
+    let mode = match mode.as_str() {
+        "object" => Mode::Object,
+        "edit" | "face" => Mode::Face,
+        "edge" => Mode::Edge,
+        "vertex" => Mode::Vertex,
+        other => {
+            return Err(ToolError(format!(
+                "Unknown mode `{other}` · use object, edit, face, edge or vertex"
+            )));
+        }
+    };
+    host.set_mode(mode)?;
+    selection_json(host)
+}
+
+fn set_view(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        view: Option<String>,
+        #[serde(default)]
+        projection: Option<String>,
+        #[serde(default)]
+        shading: Option<String>,
+    }
+    let input: Input = parse("set_view", input)?;
+    let view = input
+        .view
+        .as_deref()
+        .map(|view| {
+            Ok(match view {
+                "front" => View::Front,
+                "back" => View::Back,
+                "left" => View::Left,
+                "right" => View::Right,
+                "top" => View::Top,
+                "bottom" => View::Bottom,
+                "perspective" => View::Perspective,
+                other => {
+                    return Err(ToolError(format!(
+                        "Unknown view `{other}` · use front, back, left, right, top, bottom or perspective"
+                    )));
+                }
+            })
+        })
+        .transpose()?;
+    let orthographic = input
+        .projection
+        .as_deref()
+        .map(|projection| match projection {
+            "perspective" => Ok(false),
+            "orthographic" => Ok(true),
+            other => Err(ToolError(format!(
+                "Unknown projection `{other}` · use perspective or orthographic"
+            ))),
+        })
+        .transpose()?;
+    let shading = input
+        .shading
+        .as_deref()
+        .map(|shading| {
+            Ok(match shading {
+                "wireframe" => Shading::Wireframe,
+                "solid" => Shading::Solid,
+                "material_preview" | "preview" | "material" => Shading::MaterialPreview,
+                "rendered" => Shading::Rendered,
+                other => {
+                    return Err(ToolError(format!(
+                        "Unknown shading `{other}` · use wireframe, solid, material_preview or rendered"
+                    )));
+                }
+            })
+        })
+        .transpose()?;
+    if view.is_none() && orthographic.is_none() && shading.is_none() {
+        return Err(ToolError(
+            "Give at least one of view, projection or shading".into(),
+        ));
+    }
+    host.set_view(view, orthographic, shading)?;
+    Ok(json!({ "ok": true, "status": host.status()? }))
+}
+
+fn new_scene(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        template: Option<String>,
+    }
+    let Input { template } = parse("new_scene", input)?;
+    let empty = match template.as_deref() {
+        None | Some("studio") => false,
+        Some("empty") => true,
+        Some(other) => {
+            return Err(ToolError(format!(
+                "Unknown template `{other}` · use studio or empty"
+            )));
+        }
+    };
+    host.new_scene(empty)?;
+    Ok(json!({ "ok": true, "status": host.status()? }))
+}
+
+fn load_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        scene: Value,
+        #[serde(default)]
+        name: Option<String>,
+    }
+    let Input { scene, name } = parse("load_scene_json", input)?;
+    let bytes = match scene {
+        Value::String(text) => text.into_bytes(),
+        Value::Object(_) => serde_json::to_vec(&scene).unwrap_or_default(),
+        _ => {
+            return Err(ToolError(
+                "scene must be a .mallow document object or its JSON text".into(),
+            ));
+        }
+    };
+    if bytes.len() > MAX_SCENE_BYTES {
+        return Err(ToolError(format!(
+            "The scene is larger than {} MiB",
+            MAX_SCENE_BYTES / (1024 * 1024)
+        )));
+    }
+    host.load_scene(&bytes, name.as_deref())?;
+    Ok(json!({ "ok": true, "status": host.status()? }))
+}
+
+fn save_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    input_object(input)?;
+    let (name, bytes) = host.save_scene()?;
+    let scene: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| ToolError(format!("The scene did not serialize: {error}")))?;
+    Ok(json!({ "name": name, "bytes": bytes.len(), "scene": scene }))
+}
+
+fn ping(input: &Value) -> Answer {
+    let echo = match input_object(input)?.get("message") {
         None | Some(Value::Null) => None,
         Some(Value::String(message)) if message.chars().count() <= 1000 => Some(message.clone()),
         Some(Value::String(_)) => return Err(ToolError("message exceeds 1000 characters".into())),
@@ -166,84 +1192,237 @@ fn ping(input: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-fn scene_info(input: &Value, scene: &Scene) -> Result<Value, ToolError> {
-    let include_objects = match input.get("include_objects") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(include)) => *include,
-        Some(_) => return Err(ToolError("include_objects must be a boolean".into())),
-    };
-    let mut info = json!({
-        "counts": {
-            "objects": scene.objects.len(),
-            "meshes": scene.meshes.len(),
-            "materials": scene.materials.len(),
-            "parts": scene.parts.len(),
-            "collections": scene.collections.len(),
-            "vertices": scene.meshes.iter().map(|data| data.mesh.positions.len()).sum::<usize>(),
-            "faces": scene.meshes.iter().map(|data| data.mesh.faces.len()).sum::<usize>(),
-        },
-        "parts": scene.parts.iter().map(|part| {
-            let evaluated = part.evaluated.as_ref().filter(|e| e.stamp == part.stamp);
-            json!({
-                "id": part.id,
-                "name": part.name,
-                "features": meshmallow_core::all_features(&part.features).count(),
-                "up_to_date": evaluated.is_some(),
-                "issues": evaluated.map(|e| e.issues.iter().map(|issue| {
-                    json!({ "feature": issue.feature, "message": issue.message, "warning": issue.warning })
-                }).collect::<Vec<_>>()).unwrap_or_default(),
-            })
-        }).collect::<Vec<_>>(),
-        "bounds": bounds(scene),
-    });
-    if include_objects {
-        info["objects"] = scene
-            .objects
-            .iter()
-            .map(|object| {
-                json!({
-                    "id": object.id,
-                    "name": object.name,
-                    "kind": object.kind(),
-                    "visible": object.visible,
-                    "parent": object.parent,
-                    "translation": object.transform.translation.to_array(),
-                })
-            })
-            .collect();
-    }
-    Ok(info)
+/// `render_viewport_png`'s input, checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderRequest {
+    pub max_size: u32,
+    pub samples: Option<u32>,
+    pub timeout_ms: u32,
 }
 
-/// World-space bounds of the visible mesh geometry, parts included once
-/// they are tessellated.
-fn bounds(scene: &Scene) -> Value {
-    let mut min = glam::Vec3::splat(f32::INFINITY);
-    let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
-    for instance in scene.mesh_instances() {
-        if !scene.is_effectively_visible(instance.id) {
-            continue;
-        }
-        for &point in &instance.mesh.positions {
-            let point = instance.world_transform.transform_point3(point);
-            min = min.min(point);
-            max = max.max(point);
+pub fn render_request(input: &Value) -> Result<RenderRequest, ToolError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        samples: Option<u32>,
+        #[serde(default)]
+        timeout_ms: Option<u32>,
+    }
+    let input: Input = parse("render_viewport_png", input)?;
+    Ok(RenderRequest {
+        max_size: input
+            .max_size
+            .unwrap_or(DEFAULT_IMAGE_SIZE)
+            .clamp(64, MAX_IMAGE_SIZE),
+        samples: input.samples.map(|samples| samples.clamp(1, 4096)),
+        timeout_ms: input.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(120_000),
+    })
+}
+
+// ------------------------------------------------------------- the log
+
+/// One line for an agent log: the input without bulky values.
+pub fn summarize_input(input: &Value) -> String {
+    fn shrink(value: &Value, depth: usize) -> Value {
+        match value {
+            Value::String(text) if text.len() > 48 => {
+                Value::String(format!("{}… ({} chars)", truncate(text, 40), text.len()))
+            }
+            Value::Array(items) if depth > 2 || items.len() > 8 => {
+                Value::String(format!("[{} items]", items.len()))
+            }
+            Value::Array(items) => Value::Array(items.iter().map(|v| shrink(v, depth + 1)).collect()),
+            Value::Object(map) if depth > 2 => Value::String(format!("{{{} fields}}", map.len())),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), shrink(value, depth + 1)))
+                    .collect(),
+            ),
+            other => other.clone(),
         }
     }
-    if min.cmple(max).all() {
-        json!({ "min": min.to_array(), "max": max.to_array() })
-    } else {
-        Value::Null
+    match input {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        _ => truncate(&shrink(input, 0).to_string(), 240),
     }
 }
+
+/// One line for an agent log: what a result said.
+pub fn summarize_output(tool: &str, output: &Value) -> String {
+    let text = match tool {
+        "render_viewport_png" => format!(
+            "{}×{} PNG, {} · {} samples",
+            output["width"], output["height"], output["mode"].as_str().unwrap_or("?"), output["samples"]
+        ),
+        "save_scene_json" => format!("{} bytes", output["bytes"]),
+        "get_scene_info" => format!("{} objects", output["stats"]["objects"]),
+        "run_batch" => format!(
+            "{} ops{}",
+            output["outcomes"].as_array().map_or(0, Vec::len),
+            if output["dry_run"] == true { " (dry run)" } else { "" }
+        ),
+        _ => match output.get("outcome") {
+            Some(outcome) => {
+                let name = outcome["name"].as_str().unwrap_or_default();
+                match outcome["id"].as_u64() {
+                    Some(id) => format!("{} {name} #{id}", outcome["op"].as_str().unwrap_or(tool)),
+                    None => outcome["op"].as_str().unwrap_or(tool).to_owned(),
+                }
+            }
+            None => output
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| summarize_input(output)),
+        },
+    };
+    truncate(&text, 240)
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_owned()
+    } else {
+        let mut cut: String = text.chars().take(limit).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+// --------------------------------------------------------------- tests
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshmallow_core::studio;
+    use meshmallow_core::{History, studio};
+
+    /// A host over a plain scene with the Studio's undo model.
+    struct SceneHost {
+        scene: Scene,
+        history: History,
+        selection: Selection,
+        shading: Option<Shading>,
+        name: String,
+    }
+
+    impl SceneHost {
+        fn new(scene: Scene) -> Self {
+            Self {
+                scene,
+                history: History::default(),
+                selection: Selection {
+                    mode: "object",
+                    ..Default::default()
+                },
+                shading: None,
+                name: "Studio study".into(),
+            }
+        }
+    }
+
+    impl ToolHost for SceneHost {
+        fn read_scene(&mut self, read: &mut dyn FnMut(&Scene)) -> Result<(), String> {
+            read(&self.scene);
+            Ok(())
+        }
+        fn apply(&mut self, ops: &[Op]) -> Result<Vec<Outcome>, String> {
+            let mut staged = self.scene.clone();
+            let outcomes = ops::apply_batch(&mut staged, ops).map_err(|e| e.to_string())?;
+            self.history.checkpoint(&self.scene);
+            self.scene = staged;
+            if let Some(id) = outcomes.iter().rev().find_map(|outcome| outcome.id)
+                && matches!(ops.last(), Some(Op::Add(_)))
+            {
+                self.selection.active = Some(id);
+                self.selection.objects = vec![id];
+            }
+            Ok(outcomes)
+        }
+        fn dry_run(&mut self, ops: &[Op]) -> Result<Vec<Outcome>, String> {
+            let mut staged = self.scene.clone();
+            ops::apply_batch(&mut staged, ops).map_err(|e| e.to_string())
+        }
+        fn selection(&mut self) -> Result<Selection, String> {
+            Ok(self.selection.clone())
+        }
+        fn select(&mut self, ids: &[u64], active: Option<u64>) -> Result<Selection, String> {
+            self.selection.objects = ids.to_vec();
+            self.selection.active = active.or(ids.last().copied());
+            Ok(self.selection.clone())
+        }
+        fn set_mode(&mut self, mode: Mode) -> Result<Selection, String> {
+            self.selection.mode = match mode {
+                Mode::Object => "object",
+                Mode::Face => "face",
+                Mode::Edge => "edge",
+                Mode::Vertex => "vertex",
+            };
+            Ok(self.selection.clone())
+        }
+        fn undo(&mut self) -> Result<bool, String> {
+            Ok(self.history.undo(&mut self.scene))
+        }
+        fn redo(&mut self) -> Result<bool, String> {
+            Ok(self.history.redo(&mut self.scene))
+        }
+        fn history(&mut self) -> Result<(bool, bool), String> {
+            Ok((self.history.can_undo(), self.history.can_redo()))
+        }
+        fn frame_all(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_view(
+            &mut self,
+            _: Option<View>,
+            _: Option<bool>,
+            shading: Option<Shading>,
+        ) -> Result<(), String> {
+            self.shading = shading.or(self.shading);
+            Ok(())
+        }
+        fn new_scene(&mut self, empty: bool) -> Result<(), String> {
+            self.history.checkpoint(&self.scene);
+            self.scene = if empty {
+                Scene::empty()
+            } else {
+                studio::studio_scene()
+            };
+            Ok(())
+        }
+        fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
+            let scene = Scene::from_bytes(bytes).map_err(|e| format!("{e:#}"))?;
+            self.history.checkpoint(&self.scene);
+            self.scene = scene;
+            self.name = name.unwrap_or("Untitled").into();
+            Ok(())
+        }
+        fn save_scene(&mut self) -> Result<(String, Vec<u8>), String> {
+            Ok((
+                self.name.clone(),
+                self.scene.to_bytes().map_err(|e| e.to_string())?,
+            ))
+        }
+        fn project_name(&mut self) -> Result<String, String> {
+            Ok(self.name.clone())
+        }
+        fn status(&mut self) -> Result<String, String> {
+            Ok("Ready".into())
+        }
+        fn viewport(&mut self) -> Result<Value, String> {
+            Ok(json!({ "mode": "material_preview" }))
+        }
+    }
+
+    fn studio_host() -> SceneHost {
+        SceneHost::new(studio::studio_scene())
+    }
 
     #[test]
-    fn tool_names_follow_the_webmcp_rule_and_are_unique() {
+    fn tools_follow_the_webmcp_rules_and_cover_every_op() {
         let mut names = std::collections::BTreeSet::new();
         for tool in TOOLS {
             assert!((1..=128).contains(&tool.name.len()));
@@ -255,47 +1434,246 @@ mod tests {
             assert!(names.insert(tool.name), "{} is registered twice", tool.name);
             assert!(!tool.description.is_empty());
             let descriptor = tool.descriptor();
-            assert_eq!(descriptor["inputSchema"]["type"], "object");
-            assert_eq!(descriptor["annotations"]["readOnlyHint"], true);
+            assert_eq!(descriptor["inputSchema"]["type"], "object", "{}", tool.name);
+            assert_eq!(descriptor["outputSchema"]["type"], "object", "{}", tool.name);
+            let text = descriptor.to_string();
+            assert!(!text.contains("$ref"), "{} has an unresolved $ref", tool.name);
+            assert!(!text.contains("$defs"), "{}", tool.name);
+        }
+        for op in ops::OP_NAMES {
+            assert!(names.contains(op), "no tool for op {op}");
+        }
+        for name in [
+            "get_scene_info",
+            "get_object",
+            "list_materials",
+            "get_selection",
+            "render_viewport_png",
+            "select",
+            "set_mode",
+            "undo",
+            "redo",
+            "frame_all",
+            "set_view",
+            "run_batch",
+            "new_scene",
+            "load_scene_json",
+            "save_scene_json",
+        ] {
+            assert!(names.contains(name), "{name} is missing");
         }
     }
 
     #[test]
-    fn ping_echoes() {
-        let scene = Scene::empty();
-        let context = ToolContext { scene: &scene };
-        let reply = call("ping", &json!({ "message": "hi" }), &context).unwrap();
-        assert_eq!(reply["reply"], "pong");
-        assert_eq!(reply["echo"], "hi");
+    fn annotations_say_what_each_tool_does() {
+        let read_only: Vec<_> = TOOLS
+            .iter()
+            .filter(|tool| tool.read_only())
+            .map(|tool| tool.name)
+            .collect();
         assert_eq!(
-            call("ping", &Value::Null, &context).unwrap()["echo"],
-            Value::Null
+            read_only,
+            [
+                "get_scene_info",
+                "get_object",
+                "list_materials",
+                "get_selection",
+                "render_viewport_png",
+                "save_scene_json",
+                "ping"
+            ]
         );
-        assert!(call("ping", &json!({ "message": 3 }), &context).is_err());
-        assert!(call("ping", &json!([1]), &context).is_err());
-        assert!(call("nope", &Value::Null, &context).is_err());
+        assert_eq!(
+            tool("new_scene").unwrap().descriptor()["annotations"]["consequentialHint"],
+            true
+        );
+        assert_eq!(
+            tool("add").unwrap().descriptor()["annotations"]["readOnlyHint"],
+            false
+        );
+        // The add schema comes from the op's type: kinds are enumerated.
+        let add = tool("add").unwrap().input_schema();
+        assert!(add["properties"]["kind"].to_string().contains("part-box"));
+        assert_eq!(add["additionalProperties"], false);
+        let batch = tool("run_batch").unwrap().input_schema();
+        assert!(batch["properties"]["ops"]["items"].to_string().contains("\"material\""));
     }
 
     #[test]
-    fn scene_info_describes_the_studio() {
-        let scene = studio::studio_scene();
-        let context = ToolContext { scene: &scene };
-        let info = call("get_scene_info", &json!({}), &context).unwrap();
-        assert_eq!(info["counts"]["objects"], scene.objects.len());
-        assert_eq!(info["counts"]["parts"], 1);
-        let part = &info["parts"][0];
-        assert_eq!(part["name"], studio::HERO_PART);
-        assert_eq!(part["up_to_date"], false, "no tessellation yet");
-        assert!(part["features"].as_u64().unwrap() >= 5);
-        let objects = info["objects"].as_array().unwrap();
-        assert!(objects.iter().any(|o| o["kind"] == "part"));
-        assert!(info["bounds"]["min"].is_array());
-        let brief = call(
-            "get_scene_info",
-            &json!({ "include_objects": false }),
-            &context,
+    fn op_tools_edit_the_scene_as_one_undo_step_each() {
+        let mut host = studio_host();
+        let objects = host.scene.objects.len();
+        let added = call(
+            &mut host,
+            "add",
+            &json!({ "kind": "sphere", "name": "Ball", "at": [0, 1, 0], "size": 0.5, "preset": "gold" }),
         )
         .unwrap();
+        assert_eq!(added["outcome"]["name"], "Ball");
+        assert_eq!(added["selection"]["active"]["name"], "Ball");
+        assert_eq!(host.scene.objects.len(), objects + 1);
+        call(
+            &mut host,
+            "material",
+            &json!({ "target": "Ball", "preset": "copper" }),
+        )
+        .unwrap();
+        let info = call(&mut host, "get_object", &json!({ "target": "Ball" })).unwrap();
+        assert_eq!(info["info"]["kind"], "mesh");
+        assert!(info["materials"][0]["material"]["base_metalness"].as_f64().unwrap() > 0.5);
+        // A bad op changes nothing.
+        let error = call(&mut host, "set", &json!({ "target": "Ball", "values": { "material.nope": 1 } }))
+            .unwrap_err();
+        assert!(error.0.contains("nope"), "{error}");
+        assert!(call(&mut host, "add", &json!({ "kind": "sphere", "bogus": 1 })).is_err());
+        // Two undo steps take the sphere away again.
+        assert_eq!(call(&mut host, "undo", &json!({})).unwrap()["changed"], true);
+        assert_eq!(call(&mut host, "undo", &json!({})).unwrap()["changed"], true);
+        assert_eq!(host.scene.objects.len(), objects);
+        assert_eq!(call(&mut host, "redo", &json!({})).unwrap()["can_redo"], true);
+    }
+
+    #[test]
+    fn batches_are_transactions() {
+        let mut host = studio_host();
+        let before = host.scene.clone();
+        let failed = call(
+            &mut host,
+            "run_batch",
+            &json!({ "ops": [
+                { "op": "add", "kind": "cube", "name": "A" },
+                { "op": "set", "target": "Missing", "values": { "visible": false } }
+            ]}),
+        )
+        .unwrap_err();
+        assert!(failed.0.contains("op 1"), "{failed}");
+        assert_eq!(host.scene, before);
+        let dry = call(
+            &mut host,
+            "run_batch",
+            &json!({ "dry_run": true, "ops": [{ "op": "add", "kind": "cube", "name": "A" }] }),
+        )
+        .unwrap();
+        assert_eq!(dry["dry_run"], true);
+        assert_eq!(host.scene, before);
+        let done = call(
+            &mut host,
+            "run_batch",
+            &json!({ "ops": [
+                { "op": "add", "kind": "cube", "name": "A" },
+                { "op": "add", "kind": "cone", "name": "B", "at": [1, 0, 0] },
+                { "op": "view", "frame": true }
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(done["outcomes"].as_array().unwrap().len(), 3);
+        assert!(host.undo().unwrap());
+        assert_eq!(host.scene, before, "one batch is one undo step");
+    }
+
+    #[test]
+    fn reads_describe_the_scene_and_the_session() {
+        let mut host = studio_host();
+        let info = call(&mut host, "get_scene_info", &json!({})).unwrap();
+        assert_eq!(info["stats"]["objects"], host.scene.objects.len());
+        assert_eq!(info["project"]["name"], "Studio study");
+        assert!(info["objects"].as_array().unwrap().iter().any(|o| o["kind"] == "part"));
+        let brief = call(&mut host, "get_scene_info", &json!({ "include_objects": false })).unwrap();
         assert!(brief.get("objects").is_none());
+        assert!(call(&mut host, "get_scene_info", &json!({ "bogus": 1 })).is_err());
+        let materials = call(&mut host, "list_materials", &Value::Null).unwrap();
+        assert!(!materials["materials"].as_array().unwrap().is_empty());
+        assert!(materials["presets"].to_string().contains("gold"));
+        let part = call(
+            &mut host,
+            "get_object",
+            &json!({ "target": studio::HERO_PART }),
+        )
+        .unwrap();
+        assert!(part["data"]["part"]["features"].as_array().unwrap().len() >= 5);
+        assert!(call(&mut host, "get_object", &json!({ "target": "Nope" })).is_err());
+    }
+
+    #[test]
+    fn selection_mode_and_view_tools_check_their_input() {
+        let mut host = studio_host();
+        let selected = call(
+            &mut host,
+            "select",
+            &json!({ "targets": ["Torus", studio::HERO_PART], "active": "Torus" }),
+        )
+        .unwrap();
+        assert_eq!(selected["active"]["name"], "Torus");
+        assert_eq!(selected["objects"].as_array().unwrap().len(), 2);
+        assert!(call(&mut host, "select", &json!({ "targets": ["Nope"] })).is_err());
+        assert_eq!(
+            call(&mut host, "set_mode", &json!({ "mode": "edit" })).unwrap()["mode"],
+            "face"
+        );
+        assert!(call(&mut host, "set_mode", &json!({ "mode": "sculpt" })).is_err());
+        call(&mut host, "set_view", &json!({ "shading": "rendered", "view": "front" })).unwrap();
+        assert_eq!(host.shading, Some(Shading::Rendered));
+        assert!(call(&mut host, "set_view", &json!({})).is_err());
+        assert!(call(&mut host, "set_view", &json!({ "shading": "toon" })).is_err());
+    }
+
+    #[test]
+    fn scenes_round_trip_through_json_and_replace_undoably() {
+        let mut host = studio_host();
+        let saved = call(&mut host, "save_scene_json", &json!({})).unwrap();
+        assert_eq!(saved["scene"]["format"], "meshmallow");
+        call(&mut host, "new_scene", &json!({ "template": "empty" })).unwrap();
+        assert!(host.scene.objects.is_empty());
+        call(
+            &mut host,
+            "load_scene_json",
+            &json!({ "scene": saved["scene"], "name": "Back" }),
+        )
+        .unwrap();
+        assert_eq!(host.scene.objects.len(), studio::studio_scene().objects.len());
+        assert_eq!(host.name, "Back");
+        assert!(
+            call(&mut host, "load_scene_json", &json!({ "scene": { "format": "nope" } }))
+                .is_err()
+        );
+        assert!(host.undo().unwrap());
+        assert!(host.scene.objects.is_empty(), "load was one undo step");
+    }
+
+    #[test]
+    fn render_requests_are_clamped() {
+        assert_eq!(
+            render_request(&Value::Null).unwrap(),
+            RenderRequest {
+                max_size: DEFAULT_IMAGE_SIZE,
+                samples: None,
+                timeout_ms: DEFAULT_TIMEOUT_MS
+            }
+        );
+        let request = render_request(&json!({ "max_size": 99999, "samples": 0 })).unwrap();
+        assert_eq!(request.max_size, MAX_IMAGE_SIZE);
+        assert_eq!(request.samples, Some(1));
+        assert!(render_request(&json!({ "size": 3 })).is_err());
+    }
+
+    #[test]
+    fn log_summaries_stay_short() {
+        let long = "x".repeat(5000);
+        let summary = summarize_input(&json!({ "scene": { "a": [long.clone()] }, "name": long }));
+        assert!(summary.chars().count() <= 241, "{summary}");
+        assert_eq!(summarize_input(&json!({})), "");
+        let output = json!({ "ok": true, "outcome": { "op": "add", "id": 7, "name": "Ball" } });
+        assert_eq!(summarize_output("add", &output), "add Ball #7");
+    }
+
+    #[test]
+    fn ping_echoes() {
+        let mut host = SceneHost::new(Scene::empty());
+        let reply = call(&mut host, "ping", &json!({ "message": "hi" })).unwrap();
+        assert_eq!(reply["reply"], "pong");
+        assert_eq!(reply["echo"], "hi");
+        assert!(call(&mut host, "ping", &json!({ "message": 3 })).is_err());
+        assert!(call(&mut host, "ping", &json!([1])).is_err());
+        assert!(call(&mut host, "nope", &Value::Null).is_err());
     }
 }
