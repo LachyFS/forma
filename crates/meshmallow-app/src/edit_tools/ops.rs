@@ -353,6 +353,70 @@ impl Studio {
         self.finish_uv(id, result, "Packed islands", cx);
     }
 
+    /// Turn (a quarter turn counterclockwise) or mirror (left to right) the
+    /// selected faces' UVs about the center of their bounds.
+    pub(crate) fn uv_turn(&mut self, turn: bool, cx: &mut Context<Self>) {
+        let Some((id, mut mesh)) = self.menu_target(cx) else {
+            return;
+        };
+        let faces = self.uv_faces();
+        let index = mesh.attributes.active_uv_map;
+        let Some(map) = mesh.attributes.uv_maps.get_mut(index) else {
+            self.status = "Unwrap first · U opens the UV menu".into();
+            cx.notify();
+            return;
+        };
+        let points: Vec<glam::Vec2> = faces
+            .iter()
+            .filter_map(|face| map.uvs.get(*face))
+            .flatten()
+            .copied()
+            .collect();
+        if points.is_empty() {
+            self.status = "Select faces first · A selects all".into();
+            cx.notify();
+            return;
+        }
+        let min = points.iter().fold(glam::Vec2::MAX, |a, b| a.min(*b));
+        let max = points.iter().fold(glam::Vec2::MIN, |a, b| a.max(*b));
+        let pivot = (min + max) * 0.5;
+        for face in &faces {
+            for uv in map.uvs.get_mut(*face).into_iter().flatten() {
+                let d = *uv - pivot;
+                *uv = pivot
+                    + if turn {
+                        glam::Vec2::new(-d.y, d.x)
+                    } else {
+                        glam::Vec2::new(-d.x, d.y)
+                    };
+            }
+        }
+        self.finish_uv(
+            id,
+            Ok(mesh),
+            if turn {
+                "Rotated UVs 90°"
+            } else {
+                "Mirrored UVs"
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn uv_average_scale(&mut self, cx: &mut Context<Self>) {
+        let Some((id, mut mesh)) = self.menu_target(cx) else {
+            return;
+        };
+        if mesh.active_uv_map().is_none() {
+            self.status = "Unwrap first · U opens the UV menu".into();
+            cx.notify();
+            return;
+        }
+        let faces = self.uv_faces();
+        let result = mesh.average_island_scale(&faces).map(|_| mesh);
+        self.finish_uv(id, result, "Averaged island scale", cx);
+    }
+
     pub(crate) fn uv_seams_from_islands(&mut self, cx: &mut Context<Self>) {
         let Some((id, mut mesh)) = self.menu_target(cx) else {
             return;

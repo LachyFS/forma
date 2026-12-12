@@ -1,10 +1,13 @@
 //! The UV editor split (UX-AUDIT C9): in Edit mode the viewport area
-//! splits 45/55 with the UV canvas on the left. It draws the active UV map's
-//! islands on an 8 x 8 checker in the unit square, tints each island, marks
-//! seams in the danger colour and keeps selection in sync with the 3D view.
-//! Drag moves the selected faces' UVs; ⌥-drag rotates and ⌘-drag scales
-//! them about their center. Wheel pans, ⌘ or pinch zooms.
-use super::assets::{Icon, icon};
+//! splits 42/58 with the UV canvas on the left. It draws the active UV map's
+//! islands on an 8 x 8 checker in the unit square, labels the square's 0 and
+//! 1 bounds, tints each island, draws UV edges and vertices with the
+//! selection in the accent, marks seams in the danger colour and keeps
+//! selection in sync with the 3D view. A tool rail picks select, move,
+//! rotate or scale and holds the island actions; the select-mode control is
+//! the 3D view's own. ⌥-drag rotates and ⌘-drag scales whatever the tool.
+//! Wheel pans, ⌘ or pinch zooms.
+use super::assets::Icon;
 use super::components::*;
 use super::tokens::*;
 use crate::app::{Command, EditMode, Studio};
@@ -13,20 +16,30 @@ use crate::sketch::overlay::ink;
 use crate::theme::Colors;
 use glam::Vec2;
 use gpui::{
-    Bounds, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, canvas, div, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, CursorStyle, DispatchPhase, Div, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, TextAlign, TextRun,
+    Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use meshmallow_core::{Mesh, Scene};
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The default share of the split given to the UV canvas.
-pub(crate) const DEFAULT_SPLIT: f32 = 0.45;
-const TOOLBAR_H: f32 = 32.;
-const FOOTER_H: f32 = 24.;
-/// Island tints: mint, blue, amber, coral, green, cyan.
-const ISLAND_COLORS: [u32; 6] = [0x5fd4b0, 0x5f9ff5, 0xf0b44c, 0xf2757a, 0x7ccf6a, 0x4cc9e0];
+pub(crate) const DEFAULT_SPLIT: f32 = 0.42;
+const TOOLBAR_H: f32 = 36.;
+const FOOTER_H: f32 = 28.;
+/// Room the canvas keeps clear around the unit square: the floating rail
+/// and V labels on the left, the select-mode bar on top, U labels below.
+const ROOM_LEFT: f32 = 72.;
+const ROOM_TOP: f32 = 56.;
+const ROOM_RIGHT: f32 = 24.;
+const ROOM_BOTTOM: f32 = 28.;
+/// Above this many UV corners only selected vertices get dots.
+const DOT_LIMIT: usize = 4000;
+/// Island tints: blue, amber, cyan, lime, pink, orange. None is the accent
+/// or the seam red, so selection and seams always read over them.
+const ISLAND_COLORS: [u32; 6] = [0x6aa8ff, 0xe9b45f, 0x56c8e6, 0xb5d86a, 0xe58fb8, 0xf09a5c];
 
 /// How a UV drag changes the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +59,26 @@ pub(crate) struct UvDrag {
     pub moved: bool,
 }
 
+/// The UV canvas's tools. Select picks faces and drags what it picked;
+/// Move, Rotate and Scale drag the selection from anywhere in the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UvTool {
+    #[default]
+    Select,
+    Move,
+    Rotate,
+    Scale,
+}
+
 /// UV editor state. Session only: never saved or undone.
 pub(crate) struct UvState {
     pub open: bool,
     pub checker: bool,
+    /// Paint the checker on the mesh in the 3D view as well. A hook for the
+    /// viewport's material preview, read through `Studio::uv_checker_on_mesh`.
+    pub checker_on_mesh: bool,
     pub sync: bool,
+    pub tool: UvTool,
     /// Share of the split for the UV canvas.
     pub split: f32,
     pub zoom: f32,
@@ -69,7 +97,9 @@ impl Default for UvState {
         Self {
             open: false,
             checker: true,
+            checker_on_mesh: false,
             sync: true,
+            tool: UvTool::Select,
             split: DEFAULT_SPLIT,
             zoom: 1.,
             pan: Vec2::ZERO,
@@ -84,12 +114,12 @@ impl Default for UvState {
 /// The unit square's placement in the canvas: bottom-left corner and
 /// pixels per UV unit.
 pub(crate) fn frame(bounds: Bounds<Pixels>, zoom: f32, pan: Vec2) -> (Vec2, f32) {
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let side = ((w.min(h) - 48.).max(32.)) * zoom;
+    let w = f32::from(bounds.size.width) - ROOM_LEFT - ROOM_RIGHT;
+    let h = f32::from(bounds.size.height) - ROOM_TOP - ROOM_BOTTOM;
+    let side = w.min(h).max(32.) * zoom;
     let center = Vec2::new(
-        f32::from(bounds.origin.x) + w * 0.5,
-        f32::from(bounds.origin.y) + h * 0.5,
+        f32::from(bounds.origin.x) + ROOM_LEFT + w * 0.5,
+        f32::from(bounds.origin.y) + ROOM_TOP + h * 0.5,
     ) + pan;
     (center + Vec2::new(-side * 0.5, side * 0.5), side)
 }
@@ -128,6 +158,13 @@ fn face_area(mesh: &Mesh, face: &[u32]) -> f32 {
         * 0.5
 }
 
+/// Center of the bounds of `points`: the pivot rotate and scale turn about.
+fn bounds_center(points: &[Vec2]) -> Vec2 {
+    let min = points.iter().fold(Vec2::MAX, |a, b| a.min(*b));
+    let max = points.iter().fold(Vec2::MIN, |a, b| a.max(*b));
+    (min + max) * 0.5
+}
+
 fn point_in_polygon(p: Vec2, polygon: &[Vec2]) -> bool {
     let mut inside = false;
     let mut j = polygon.len().wrapping_sub(1);
@@ -146,6 +183,11 @@ fn point_in_polygon(p: Vec2, polygon: &[Vec2]) -> bool {
 pub(crate) struct UvPicture {
     /// (face, island, selected, uv polygon)
     pub faces: Vec<(usize, usize, bool, Vec<Vec2>)>,
+    /// UV corners, merged where faces share a vertex and its UV, and whether
+    /// that vertex is selected.
+    pub points: Vec<(Vec2, bool)>,
+    /// UV edges whose two vertices are selected.
+    pub selected_edges: Vec<[Vec2; 2]>,
     pub seams: Vec<[Vec2; 2]>,
     pub islands: usize,
     pub coverage: f32,
@@ -159,6 +201,7 @@ pub(crate) fn picture(
     mesh: &Mesh,
     shown: &BTreeSet<usize>,
     selected: &BTreeSet<usize>,
+    selected_vertices: &BTreeSet<u32>,
 ) -> UvPicture {
     let Some(map) = mesh.active_uv_map() else {
         return UvPicture::default();
@@ -179,6 +222,7 @@ pub(crate) fn picture(
     };
     let (mut uv_total, mut world_total) = (0f32, 0f32);
     let mut ratios = Vec::new();
+    let mut points: BTreeMap<(u32, i32, i32), (Vec2, bool)> = BTreeMap::new();
     for (face, vertices) in mesh.faces.iter().enumerate() {
         if !shown.is_empty() && !shown.contains(&face) {
             continue;
@@ -191,6 +235,16 @@ pub(crate) fn picture(
             if mesh.is_seam(vertices[k], vertices[next]) {
                 picture.seams.push([*uv, uvs[next]]);
             }
+            let on = selected_vertices.contains(&vertices[k]);
+            if on && selected_vertices.contains(&vertices[next]) {
+                picture.selected_edges.push([*uv, uvs[next]]);
+            }
+            let key = (
+                vertices[k],
+                (uv.x * 4096.).round() as i32,
+                (uv.y * 4096.).round() as i32,
+            );
+            points.entry(key).or_insert((*uv, on));
         }
         let uv_area = area2(uvs).abs() * 0.5;
         let world_area = face_area(mesh, vertices);
@@ -206,6 +260,7 @@ pub(crate) fn picture(
             uvs.clone(),
         ));
     }
+    picture.points = points.into_values().collect();
     picture.coverage = uv_total;
     if world_total > 1.0e-12 && uv_total > 1.0e-12 {
         let mean = uv_total / world_total;
@@ -223,6 +278,13 @@ impl Studio {
     /// Whether the UV pane is on screen.
     pub(crate) fn uv_editor_visible(&self) -> bool {
         self.model.uv.open && self.mesh_editing()
+    }
+
+    /// Whether the 3D view should paint the UV checker on the edited mesh.
+    /// Nothing sets `checker_on_mesh` until the viewport can draw it.
+    #[allow(dead_code)]
+    pub(crate) fn uv_checker_on_mesh(&self) -> bool {
+        self.uv_editor_visible() && self.model.uv.checker && self.model.uv.checker_on_mesh
     }
 
     /// Faces the UV canvas shows: every face with sync on, otherwise the
@@ -266,25 +328,31 @@ impl Studio {
         let Some(id) = self.selected else {
             return;
         };
+        let tool = self.model.uv.tool;
         let face = self.uv_face_at(pointer);
         let mut selected = self.selected_faces();
-        match face {
-            Some(face) if !selected.contains(&face) || event.modifiers.shift => {
-                if !event.modifiers.shift {
-                    selected.clear();
+        // Move, rotate and scale drag the selection from anywhere; select
+        // picks first, then drags what it picked.
+        let anywhere = tool != UvTool::Select && !selected.is_empty() && !event.modifiers.shift;
+        if !anywhere {
+            match face {
+                Some(face) if !selected.contains(&face) || event.modifiers.shift => {
+                    if !event.modifiers.shift {
+                        selected.clear();
+                    }
+                    if !selected.insert(face) {
+                        selected.remove(&face);
+                    }
+                    self.select_uv_faces(&selected);
                 }
-                if !selected.insert(face) {
-                    selected.remove(&face);
+                Some(_) => {}
+                None => {
+                    if !event.modifiers.shift {
+                        self.select_uv_faces(&BTreeSet::new());
+                    }
+                    cx.notify();
+                    return;
                 }
-                self.select_uv_faces(&selected);
-            }
-            Some(_) => {}
-            None => {
-                if !event.modifiers.shift {
-                    self.select_uv_faces(&BTreeSet::new());
-                }
-                cx.notify();
-                return;
             }
         }
         let selected = self.selected_faces();
@@ -305,13 +373,17 @@ impl Studio {
             cx.notify();
             return;
         }
-        let pivot = points.iter().sum::<Vec2>() / points.len() as f32;
+        let pivot = bounds_center(&points);
         let gesture = if event.modifiers.alt {
             UvGesture::Rotate
         } else if event.modifiers.platform || event.modifiers.control {
             UvGesture::Scale
         } else {
-            UvGesture::Move
+            match tool {
+                UvTool::Rotate => UvGesture::Rotate,
+                UvTool::Scale => UvGesture::Scale,
+                UvTool::Select | UvTool::Move => UvGesture::Move,
+            }
         };
         self.model.uv.drag = Some(UvDrag {
             gesture,
@@ -484,21 +556,26 @@ pub(crate) fn uv_editor(
     }
     let cage = s.selected_cage()?;
     let selected = s.selected_faces();
+    let selected_vertices: BTreeSet<u32> = s.component_vertices().into_iter().collect();
     let shown = s.uv_shown_faces();
-    let picture = Rc::new(picture(cage.mesh, &shown, &selected));
+    let picture = Rc::new(picture(cage.mesh, &shown, &selected, &selected_vertices));
     let uv = &s.model.uv;
-    let toggle = |id: &'static str,
-                  label: &'static str,
+    // On/off switches as icon toggles: filled while on, and the tooltip
+    // says which.
+    let switch = |id: &'static str,
+                  glyph: Icon,
                   on: bool,
                   command: ModelCommand,
+                  label: &'static str,
                   detail: &'static str,
                   cx: &mut Context<Studio>| {
         on_command(
-            segment(t, id, on, H_SM)
-                .px(px(SP_2))
-                .text_size(px(TEXT_SM))
-                .child(label)
-                .tooltip(tip_detail(t, label, detail, None)),
+            icon_button(t, id, glyph, on, H_SM).tooltip(tip_detail(
+                t,
+                format!("{label} · {}", if on { "on" } else { "off" }),
+                detail,
+                None,
+            )),
             Command::Model(command),
             cx,
         )
@@ -507,20 +584,23 @@ pub(crate) fn uv_editor(
         .h(px(TOOLBAR_H))
         .flex_shrink_0()
         .px(px(SP_2))
-        .gap(px(SP_1))
+        .gap(px(SP_1_5))
         .border_b_1()
         .border_color(rgb(t.hairline))
         .child(
             div()
                 .pl(px(SP_1))
-                .pr(px(SP_1_5))
+                .pr(px(SP_1))
+                .text_size(px(TEXT_LG))
                 .font_weight(WEIGHT_SEMIBOLD)
                 .text_color(rgb(t.text))
-                .child("UV"),
+                .whitespace_nowrap()
+                .child("UV editor"),
         )
+        .child(vrule(t, 16.))
         .child(
             on_command(
-                button(t, "uv-unwrap", "Unwrap", None, Tone::Ghost),
+                button(t, "uv-unwrap", "Unwrap", None, Tone::Secondary),
                 Command::Model(ModelCommand::Unwrap(false)),
                 cx,
             )
@@ -529,33 +609,32 @@ pub(crate) fn uv_editor(
         )
         .child(
             on_command(
-                button(t, "uv-pack", "Pack", None, Tone::Ghost),
+                button(t, "uv-pack", "Pack", None, Tone::Secondary),
                 Command::Model(ModelCommand::PackIslands),
                 cx,
             )
             .tooltip(command_tip(t, Command::Model(ModelCommand::PackIslands))),
         )
-        .child(vrule(t, 16.))
-        .child(
-            segmented(t)
-                .child(toggle(
-                    "uv-checker",
-                    "Checker",
-                    uv.checker,
-                    ModelCommand::ToggleUvChecker,
-                    "An 8 x 8 grid shows stretching",
-                    cx,
-                ))
-                .child(toggle(
-                    "uv-sync",
-                    "Sync",
-                    uv.sync,
-                    ModelCommand::ToggleUvSync,
-                    "Show every face and select in both views",
-                    cx,
-                )),
-        )
         .child(spacer())
+        .child(switch(
+            "uv-checker",
+            Icon::Checker,
+            uv.checker,
+            ModelCommand::ToggleUvChecker,
+            "Checker",
+            "An 8 x 8 grid behind the islands shows stretching",
+            cx,
+        ))
+        .child(switch(
+            "uv-sync",
+            Icon::Link,
+            uv.sync,
+            ModelCommand::ToggleUvSync,
+            "Sync selection",
+            "Show every face and select in both views",
+            cx,
+        ))
+        .child(vrule(t, 16.))
         .child(command_icon(
             t,
             "uv-close",
@@ -565,30 +644,118 @@ pub(crate) fn uv_editor(
             H_SM,
             cx,
         ));
+    // The rail: the canvas tools, then one-shot island actions.
+    let tool = uv.tool;
+    let rail = hud(t)
+        .flex_col()
+        .items_stretch()
+        .children(
+            [
+                (
+                    UvTool::Select,
+                    Icon::Select,
+                    "Select",
+                    "Click a face, ⇧-click adds; drag the selection to move it",
+                ),
+                (
+                    UvTool::Move,
+                    Icon::Move,
+                    "Move",
+                    "Drag anywhere to move the selection",
+                ),
+                (
+                    UvTool::Rotate,
+                    Icon::Rotate,
+                    "Rotate",
+                    "Drag anywhere to turn the selection about its center",
+                ),
+                (
+                    UvTool::Scale,
+                    Icon::Scale,
+                    "Scale",
+                    "Drag anywhere to scale the selection about its center",
+                ),
+            ]
+            .into_iter()
+            .map(|(kind, glyph, label, detail)| {
+                icon_button(
+                    t,
+                    SharedString::from(format!("uv-tool-{label}")),
+                    glyph,
+                    tool == kind,
+                    H_LG,
+                )
+                .tooltip(tip_detail(t, label, detail, None))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.model.uv.tool = kind;
+                    cx.notify();
+                }))
+            }),
+        )
+        .child(
+            div()
+                .mx(px(SP_1_5))
+                .my(px(3.))
+                .h(px(1.))
+                .bg(rgba(t.hud_border)),
+        )
+        .children(
+            [
+                ("uv-rotate-90", Icon::RotateQuarter, ModelCommand::RotateUvs),
+                ("uv-mirror", Icon::FlipDirection, ModelCommand::MirrorUvs),
+                (
+                    "uv-average-scale",
+                    Icon::AverageScale,
+                    ModelCommand::AverageIslandScale,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, glyph, command)| {
+                command_icon(t, id, glyph, Command::Model(command), false, H_LG, cx)
+            }),
+        );
+    let overlay = div()
+        .absolute()
+        .top(px(super::hud::HUD_INSET))
+        .left(px(super::hud::HUD_INSET))
+        .flex()
+        .items_start()
+        .gap(px(SP_2))
+        .child(rail)
+        .child(super::hud::component_filter(t, s, width >= 340., false, cx));
     let bounds_cell = uv.bounds.clone();
     let (zoom, pan, checker) = (uv.zoom, uv.pan, uv.checker);
     let painted = picture.clone();
     let canvas_el = canvas(
         move |bounds, _, _| bounds_cell.set(bounds),
-        move |bounds, _, window, _| {
-            paint_canvas(t, &painted, bounds, zoom, pan, checker, window);
+        move |bounds, _, window, cx| {
+            paint_canvas(t, &painted, bounds, zoom, pan, checker, tool, window, cx);
         },
     )
     .size_full();
-    let stats = if picture.has_uvs {
-        format!(
-            "{} · {}% coverage · stretch {:.2} · {} px/m",
-            if picture.islands == 1 {
-                "1 island".to_owned()
-            } else {
-                format!("{} islands", picture.islands)
-            },
-            (picture.coverage * 100.).round() as i64,
-            picture.stretch,
-            picture.density.round() as i64
-        )
+    let stat = |label: &'static str, value: String| {
+        row()
+            .flex_shrink_0()
+            .gap(px(SP_1))
+            .child(div().text_color(rgb(t.text_faint)).child(label))
+            .child(div().text_color(rgb(t.text)).tabular().child(value))
+    };
+    let stats: Vec<Div> = if picture.has_uvs {
+        vec![
+            stat("Islands", picture.islands.to_string()),
+            stat(
+                "Coverage",
+                format!("{}%", (picture.coverage * 100.).round() as i64),
+            ),
+            stat("Stretch", format!("{:.2}", picture.stretch)),
+            stat(
+                "Density",
+                format!("{} px/m", picture.density.round() as i64),
+            ),
+        ]
     } else {
-        "No UV map".to_owned()
+        vec![stat("UV map", "none".to_owned())]
     };
     let empty = (!picture.has_uvs).then(|| {
         div()
@@ -639,6 +806,7 @@ pub(crate) fn uv_editor(
                 .bg(rgb(t.sunken))
                 .cursor(CursorStyle::Arrow)
                 .child(canvas_el)
+                .child(overlay)
                 .children(empty)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -658,14 +826,13 @@ pub(crate) fn uv_editor(
                 .h(px(FOOTER_H))
                 .flex_shrink_0()
                 .px(px(SP_3))
-                .gap(px(SP_2))
+                .gap(px(SP_4))
+                .overflow_hidden()
                 .border_t_1()
                 .border_color(rgb(t.hairline))
                 .text_size(px(TEXT_SM))
-                .text_color(rgb(t.text_muted))
-                .tabular()
-                .child(icon(Icon::Grid, ICON_SM, t.text_faint))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(stats))
+                .children(stats)
+                .child(spacer())
                 .when(!picture.seams.is_empty(), |d| {
                     // The key for the red edges, so they read as seams and
                     // never as errors.
@@ -673,20 +840,21 @@ pub(crate) fn uv_editor(
                         row()
                             .flex_shrink_0()
                             .gap(px(SP_1_5))
+                            .text_color(rgb(t.text_muted))
                             .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(rgb(t.danger)))
                             .child("Seam"),
                     )
                 }),
         )
         .child(
-            // The divider: a hairline with a wider grip.
+            // The divider: a border line with a wider grip.
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .right(px(-1.))
                 .w(px(1.))
-                .bg(rgb(t.hairline))
+                .bg(rgb(t.border))
                 .child(
                     div()
                         .id("uv-divider")
@@ -722,6 +890,40 @@ pub(crate) fn uv_editor(
     Some(pane)
 }
 
+/// Paint `text` at `x`, `y` (its top), shifted left by `anchor` of its width.
+#[allow(clippy::too_many_arguments)]
+fn paint_label(
+    window: &mut Window,
+    cx: &mut App,
+    text: &'static str,
+    x: f32,
+    y: f32,
+    anchor: f32,
+    color: Hsla,
+) {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(SharedString::from(text), px(TEXT_SM), &[run], None);
+    let x = x - f32::from(line.width) * anchor;
+    let _ = line.paint(
+        point(px(x), px(y)),
+        px(TEXT_SM + 3.),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_canvas(
     t: Colors,
     picture: &UvPicture,
@@ -729,8 +931,11 @@ fn paint_canvas(
     zoom: f32,
     pan: Vec2,
     checker: bool,
-    window: &mut gpui::Window,
+    tool: UvTool,
+    window: &mut Window,
+    cx: &mut App,
 ) {
+    use crate::sketch::overlay::{dot, fill_polygons, ring, stroke_runs};
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         let (origin, scale) = frame(bounds, zoom, pan);
         let square = Bounds::new(
@@ -740,6 +945,7 @@ fn paint_canvas(
         window.paint_quad(fill(square, ink(t.surface, 1.)));
         if checker {
             let cell = scale / 8.;
+            let light = ink(t.text, if t.dark { 0.12 } else { 0.08 });
             for row in 0..8 {
                 for column in 0..8 {
                     if (row + column) % 2 == 0 {
@@ -753,16 +959,17 @@ fn paint_canvas(
                             ),
                             size(px(cell), px(cell)),
                         ),
-                        ink(t.text, if t.dark { 0.07 } else { 0.06 }),
+                        light,
                     ));
                 }
             }
         }
-        // Grid: hairlines every 0.1, stronger lines at 0.5, the square's edge.
+        // Grid in eighths, on the checker's cells, with the halves stronger
+        // and the square's edge strongest.
         let mut fine = Vec::new();
         let mut strong = Vec::new();
-        for i in 1..10 {
-            let f = i as f32 / 10.;
+        for i in 1..8 {
+            let f = i as f32 / 8.;
             let lines = [
                 vec![
                     to_screen(Vec2::new(f, 0.), origin, scale),
@@ -773,19 +980,48 @@ fn paint_canvas(
                     to_screen(Vec2::new(1., f), origin, scale),
                 ],
             ];
-            if i == 5 {
+            if i == 4 {
                 strong.extend(lines);
             } else {
                 fine.extend(lines);
             }
         }
-        crate::sketch::overlay::stroke_runs(window, &fine, 1., ink(t.hairline, 1.));
-        crate::sketch::overlay::stroke_runs(window, &strong, 1., ink(t.border, 1.));
+        if !checker {
+            stroke_runs(window, &fine, 1., ink(t.hairline, 1.));
+        }
+        stroke_runs(window, &strong, 1., ink(t.border, 1.));
         let edge: Vec<Point<Pixels>> = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]]
             .into_iter()
             .map(|[u, v]| to_screen(Vec2::new(u, v), origin, scale))
             .collect();
-        crate::sketch::overlay::stroke_runs(window, &[edge], 1., ink(t.border_strong, 1.));
+        stroke_runs(window, &[edge], 1., ink(t.border_strong, 1.));
+        // The square's 0 and 1 bounds and its middle on both axes.
+        let strong_label: Hsla = ink(t.text_muted, 1.).into();
+        let quiet_label: Hsla = ink(t.text_faint, 1.).into();
+        let below = origin.y + 6.;
+        let left = origin.x - 7.;
+        paint_label(window, cx, "0", left, below, 1., strong_label);
+        paint_label(
+            window,
+            cx,
+            "0.5",
+            origin.x + scale * 0.5,
+            below,
+            0.5,
+            quiet_label,
+        );
+        paint_label(window, cx, "1", origin.x + scale, below, 0.5, strong_label);
+        let middle = origin.y - scale * 0.5 - 7.;
+        paint_label(window, cx, "0.5", left, middle, 1., quiet_label);
+        paint_label(
+            window,
+            cx,
+            "1",
+            left,
+            origin.y - scale - 7.,
+            1.,
+            strong_label,
+        );
         // Island tints, then the selection on top.
         let polygon = |uvs: &[Vec2]| -> Vec<Point<Pixels>> {
             uvs.iter().map(|uv| to_screen(*uv, origin, scale)).collect()
@@ -799,7 +1035,7 @@ fn paint_canvas(
                 })
                 .map(|(_, _, _, uvs)| polygon(uvs))
                 .collect();
-            crate::sketch::overlay::fill_polygons(window, &fills, ink(*color, 0.16));
+            fill_polygons(window, &fills, ink(*color, 0.14));
         }
         let selected: Vec<Vec<Point<Pixels>>> = picture
             .faces
@@ -807,7 +1043,7 @@ fn paint_canvas(
             .filter(|(_, _, selected, _)| *selected)
             .map(|(_, _, _, uvs)| polygon(uvs))
             .collect();
-        crate::sketch::overlay::fill_polygons(window, &selected, ink(t.accent, 0.28));
+        fill_polygons(window, &selected, ink(t.accent, 0.32));
         let outline = |uvs: &[Vec2]| {
             let mut run = polygon(uvs);
             if let Some(first) = run.first().copied() {
@@ -818,23 +1054,50 @@ fn paint_canvas(
         let edges: Vec<Vec<Point<Pixels>>> = picture
             .faces
             .iter()
-            .filter(|(_, _, selected, _)| !selected)
             .map(|(_, _, _, uvs)| outline(uvs))
             .collect();
-        crate::sketch::overlay::stroke_runs(window, &edges, 1.5, ink(t.text_muted, 0.9));
+        stroke_runs(window, &edges, 1.25, ink(t.text_muted, 0.9));
         let selected_edges: Vec<Vec<Point<Pixels>>> = picture
-            .faces
+            .selected_edges
             .iter()
-            .filter(|(_, _, selected, _)| *selected)
-            .map(|(_, _, _, uvs)| outline(uvs))
+            .map(|[a, b]| vec![to_screen(*a, origin, scale), to_screen(*b, origin, scale)])
             .collect();
-        crate::sketch::overlay::stroke_runs(window, &selected_edges, 2., ink(t.accent, 1.));
+        stroke_runs(window, &selected_edges, 2., ink(t.accent, 1.));
         let seams: Vec<Vec<Point<Pixels>>> = picture
             .seams
             .iter()
             .map(|[a, b]| vec![to_screen(*a, origin, scale), to_screen(*b, origin, scale)])
             .collect();
-        crate::sketch::overlay::stroke_runs(window, &seams, 2., ink(t.danger, 1.));
+        stroke_runs(window, &seams, 2., ink(t.danger, 1.));
+        // Vertices: small dots, the selected ones in the accent on a dark rim
+        // and painted last.
+        let dense = picture.points.len() > DOT_LIMIT;
+        for (uv, on) in &picture.points {
+            if !on && !dense {
+                dot(window, to_screen(*uv, origin, scale), 4., ink(t.text, 0.85));
+            }
+        }
+        for (uv, on) in &picture.points {
+            if *on {
+                let at = to_screen(*uv, origin, scale);
+                dot(window, at, 7., ink(0x000000, 0.5));
+                dot(window, at, 5., ink(t.accent, 1.));
+            }
+        }
+        // Rotate and scale turn about the selection's center: mark it.
+        if matches!(tool, UvTool::Rotate | UvTool::Scale) {
+            let points: Vec<Vec2> = picture
+                .faces
+                .iter()
+                .filter(|(_, _, selected, _)| *selected)
+                .flat_map(|(_, _, _, uvs)| uvs.iter().copied())
+                .collect();
+            if !points.is_empty() {
+                let at = to_screen(bounds_center(&points), origin, scale);
+                ring(window, at, 7., 1.5, ink(t.accent, 1.));
+                dot(window, at, 3., ink(t.accent, 1.));
+            }
+        }
     });
 }
 
@@ -899,20 +1162,31 @@ mod tests {
         }
         mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default())
             .unwrap();
-        let picture = picture(&mesh, &BTreeSet::new(), &[0usize].into_iter().collect());
+        let vertices: BTreeSet<u32> = mesh.faces[0].iter().copied().collect();
+        let picture = picture(
+            &mesh,
+            &BTreeSet::new(),
+            &[0usize].into_iter().collect(),
+            &vertices,
+        );
         assert!(picture.has_uvs);
         assert!(picture.islands >= 1);
         assert_eq!(picture.faces.len(), mesh.faces.len());
         assert!(picture.coverage > 0.05 && picture.coverage <= 1.01);
         assert!(!picture.seams.is_empty());
         assert_eq!(picture.faces.iter().filter(|f| f.2).count(), 1);
+        // The face's corners are selected (more than four where seams
+        // split them) and its four edges highlighted.
+        assert!(picture.points.iter().filter(|p| p.1).count() >= 4);
+        assert!(picture.selected_edges.len() >= 4);
     }
 
     #[test]
     fn frame_maps_the_unit_square_into_the_canvas() {
         let bounds = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(300.)));
         let (origin, scale) = frame(bounds, 1., Vec2::ZERO);
-        assert!((scale - 252.).abs() < 1e-3);
+        // 300 tall less the select-mode bar above and the labels below.
+        assert!((scale - (300. - ROOM_TOP - ROOM_BOTTOM)).abs() < 1e-3);
         let corner = to_uv(origin, origin, scale);
         assert!(corner.length() < 1e-5);
         assert!(point_in_polygon(

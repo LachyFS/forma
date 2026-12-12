@@ -157,7 +157,23 @@ fn u6(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         ..Camera::default()
     };
     s.execute(Command::SetEditMode(EditMode::Face), w, cx);
-    s.execute(Command::SelectAll, w, cx);
+    // The top and front faces, so the canvas shows selected and unselected
+    // islands side by side.
+    if let Some(mesh) = s.scene.object_mesh(id) {
+        let faces = (0..mesh.faces.len())
+            .filter(|face| {
+                let vertices = &mesh.faces[*face];
+                let center = vertices
+                    .iter()
+                    .map(|v| mesh.positions[*v as usize])
+                    .sum::<Vec3>()
+                    / vertices.len().max(1) as f32;
+                center.y > 0.4 || center.z > 0.4
+            })
+            .map(meshmallow_core::MeshElement::Face)
+            .collect();
+        s.set_components(faces);
+    }
     s.model.uv.open = true;
     s.model.uv.checker = true;
     s.model.uv.sync = true;
