@@ -4,6 +4,7 @@
 pub mod attributes;
 mod builder;
 mod camera;
+mod decimate;
 mod edit;
 mod history;
 mod material;
@@ -21,6 +22,7 @@ mod topology;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use decimate::{DecimateAxis, DecimateOptions};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
