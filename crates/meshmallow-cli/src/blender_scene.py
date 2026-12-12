@@ -5,9 +5,8 @@
 # to rebuild the scene in Blender 5 and render it with Cycles. Arguments
 # after `--`: --out PNG, --samples N, --width W, --height H,
 # --denoise/--no-denoise, --device auto|gpu|cpu, --view-transform NAME,
-# --view-exposure STOPS,
-# --show-lights/--no-show-lights, --blend FILE (also save a .blend),
-# --seed N, --keep-exr.
+# --view-exposure STOPS, --show-lights/--no-show-lights, --blend FILE (also
+# save a .blend), --seed N, --time-limit SECONDS, --keep-exr.
 #
 # Meshes are world-space triangles with the exact per-corner normals
 # Meshmallow's renderer computes (45 degree crease). Coordinates are
@@ -31,6 +30,7 @@ from mathutils import Matrix
 
 SCENE = json.loads(__SCENE_JSON__)
 MESHES = __MESH_BLOBS__
+POST_SCRIPT = __POST_SCRIPT__
 
 
 def parse_args():
@@ -50,11 +50,11 @@ def parse_args():
                    help="stops added to the scene exposure for a Blender view transform; "
                         "+1.05 makes 'ACES 1.3' closest to Meshmallow's curve")
     p.add_argument("--show-lights", action=argparse.BooleanOptionalAction,
-                   default=d["show_lights"],
-                   help="make lights visible to camera rays, like the emissive stand-ins "
-                        "`mallow render` draws for light objects")
+                   default=d["show_lights"], help="make lights visible to camera rays")
     p.add_argument("--blend", default=None, help="also save the scene as a .blend")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--time-limit", type=float, default=0.0,
+                   help="stop sampling after this many seconds (0: render all samples)")
     p.add_argument("--keep-exr", action="store_true", help="keep the linear EXR beside the PNG")
     return p.parse_args(argv)
 
@@ -85,41 +85,150 @@ def matrix(rows):
     return Matrix([rows[0:4], rows[4:8], rows[8:12], rows[12:16]])
 
 
-def build_materials():
-    materials = []
-    for spec in SCENE["materials"]:
-        mat = bpy.data.materials.new(spec["name"])
-        nodes = node_tree(mat).nodes
-        bsdf = nodes.get("Principled BSDF")
-        if bsdf is None:
-            bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-            nodes.get("Material Output") and mat.node_tree.links.new(
-                bsdf.outputs[0], nodes["Material Output"].inputs["Surface"])
-        bsdf.distribution = spec.get("distribution", "GGX")
-        for name, value in spec["inputs"].items():
-            socket = bsdf.inputs.get(name)
-            if socket is None:
-                print(f"mallow: Principled BSDF has no input '{name}', skipped")
-                continue
-            if isinstance(value, list):
-                size = len(socket.default_value)
-                socket.default_value = (list(value) + [1.0] * size)[:size]
-            else:
-                socket.default_value = value
-        volume = spec.get("volume")
-        if volume:
+def rgba(value):
+    return list(value)[:3] + [1.0]
+
+
+def set_input(node, name, value):
+    socket = node.inputs.get(name)
+    if socket is None:
+        print(f"mallow: {node.bl_idname} has no input '{name}', skipped")
+        return
+    if isinstance(value, list):
+        size = len(socket.default_value)
+        socket.default_value = (list(value) + [1.0] * size)[:size]
+    else:
+        socket.default_value = value
+
+
+def principled(nodes, spec, inputs):
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.distribution = spec.get("distribution", "MULTI_GGX")
+    bsdf.subsurface_method = spec.get("subsurface_method", "RANDOM_WALK")
+    for name, value in inputs.items():
+        set_input(bsdf, name, value)
+    return bsdf
+
+
+def mix_shader(nodes, links, fac, a, b):
+    """(1 - fac) a + fac b."""
+    mix = nodes.new("ShaderNodeMixShader")
+    mix.inputs["Fac"].default_value = fac
+    links.new(a, mix.inputs[1])
+    links.new(b, mix.inputs[2])
+    return mix.outputs["Shader"]
+
+
+def add_shader(nodes, links, a, b):
+    add = nodes.new("ShaderNodeAddShader")
+    links.new(a, add.inputs[0])
+    links.new(b, add.inputs[1])
+    return add.outputs["Shader"]
+
+
+def math_node(nodes, links, operation, *values):
+    node = nodes.new("ShaderNodeMath")
+    node.operation = operation
+    for index, value in enumerate(values):
+        if isinstance(value, (int, float)):
+            node.inputs[index].default_value = value
+        else:
+            links.new(value, node.inputs[index])
+    return node.outputs["Value"]
+
+
+def build_material(spec):
+    mat = bpy.data.materials.new(spec["name"])
+    tree = node_tree(mat)
+    nodes, links = tree.nodes, tree.links
+    for node in list(nodes):
+        if node.type != "OUTPUT_MATERIAL":
+            nodes.remove(node)
+    output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if output is None:
+        output = nodes.new("ShaderNodeOutputMaterial")
+    bsdf = principled(nodes, spec, spec["inputs"])
+    if spec.get("tangent"):
+        # Principled ignores anisotropy without a tangent; Meshmallow's
+        # default tangent runs around the object's up axis, as RADIAL Z.
+        tangent = nodes.new("ShaderNodeTangent")
+        tangent.direction_type = "RADIAL"
+        tangent.axis = "Z"
+        links.new(tangent.outputs["Tangent"], bsdf.inputs["Tangent"])
+    surface = bsdf.outputs["BSDF"]
+    film = spec.get("film_weight")
+    if film is not None:
+        plain = principled(nodes, spec, dict(spec["inputs"], **{"Thin Film Thickness": 0.0}))
+        if spec.get("tangent"):
+            links.new(tangent.outputs["Tangent"], plain.inputs["Tangent"])
+        surface = mix_shader(nodes, links, film, plain.outputs["BSDF"], surface)
+    thin = spec.get("thin_walled")
+    if thin:
+        # Slab transmission (1 - F) / (1 + F) along the view direction. The
+        # Fresnel node inverts its IOR on back faces; undo that so both sides
+        # see the same slab.
+        geometry = nodes.new("ShaderNodeNewGeometry")
+        ior = thin["ior"]
+        facing_ior = math_node(nodes, links, "MULTIPLY_ADD",
+                               geometry.outputs["Backfacing"], 1.0 / ior - ior, ior)
+        fresnel = nodes.new("ShaderNodeFresnel")
+        links.new(facing_ior, fresnel.inputs["IOR"])
+        f = fresnel.outputs["Factor"]
+        ratio = math_node(nodes, links, "DIVIDE",
+                          math_node(nodes, links, "SUBTRACT", 1.0, f),
+                          math_node(nodes, links, "ADD", 1.0, f))
+        scale = nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        scale.inputs[0].default_value = [c * thin["weight"] for c in thin["tint"]]
+        links.new(ratio, scale.inputs["Scale"])
+        transparent = nodes.new("ShaderNodeBsdfTransparent")
+        links.new(scale.outputs["Vector"], transparent.inputs["Color"])
+        surface = add_shader(nodes, links, surface, transparent.outputs["BSDF"])
+    dispersion = spec.get("dispersion")
+    if dispersion:
+        # One glass lobe per channel; each carries only its channel, so a
+        # path that refracts keeps the IOR of the channel it picked.
+        glass_sum = None
+        for channel, ior in enumerate(dispersion["iors"]):
+            glass = nodes.new("ShaderNodeBsdfGlass")
+            glass.distribution = "MULTI_GGX"
+            color = [0.0, 0.0, 0.0]
+            color[channel] = dispersion["tint"][channel]
+            glass.inputs["Color"].default_value = color + [1.0]
+            glass.inputs["IOR"].default_value = ior
+            glass.inputs["Roughness"].default_value = dispersion["roughness"]
+            out = glass.outputs["BSDF"]
+            glass_sum = out if glass_sum is None else add_shader(nodes, links, glass_sum, out)
+        surface = mix_shader(nodes, links, dispersion["weight"], surface, glass_sum)
+    links.new(surface, output.inputs["Surface"])
+    volume = spec.get("volume")
+    if volume:
+        shaders = []
+        if "absorption" in volume:
             absorb = nodes.new("ShaderNodeVolumeAbsorption")
-            absorb.inputs["Color"].default_value = list(volume["color"]) + [1.0]
-            absorb.inputs["Density"].default_value = volume["density"]
-            mat.node_tree.links.new(absorb.outputs[0], nodes["Material Output"].inputs["Volume"])
-        if spec.get("emissive"):
-            # Meshmallow emission is two-sided radiance.
-            try:
-                mat.emission_sampling = "FRONT_BACK"
-            except Exception:
-                pass
-        materials.append(mat)
-    return materials
+            absorb.inputs["Color"].default_value = rgba(volume["absorption"]["color"])
+            absorb.inputs["Density"].default_value = volume["absorption"]["density"]
+            shaders.append(absorb.outputs["Volume"])
+        if "scatter" in volume:
+            scatter = nodes.new("ShaderNodeVolumeScatter")
+            scatter.phase = "HENYEY_GREENSTEIN"
+            scatter.inputs["Color"].default_value = rgba(volume["scatter"]["color"])
+            scatter.inputs["Density"].default_value = volume["scatter"]["density"]
+            scatter.inputs["Anisotropy"].default_value = volume["scatter"]["anisotropy"]
+            shaders.append(scatter.outputs["Volume"])
+        shader = shaders[0] if len(shaders) == 1 else add_shader(nodes, links, *shaders)
+        links.new(shader, output.inputs["Volume"])
+    if spec.get("emissive"):
+        # Meshmallow emission is two-sided radiance.
+        try:
+            mat.emission_sampling = "FRONT_BACK"
+        except Exception:
+            pass
+    return mat
+
+
+def build_materials():
+    return [build_material(spec) for spec in SCENE["materials"]]
 
 
 def build_meshes(scene, materials):
@@ -154,17 +263,24 @@ def build_lights(scene, args):
         light = bpy.data.lights.new(spec["name"], spec["type"])
         light.color = spec["color"]
         light.energy = spec["energy"]
+        # Watts spread over the emitter whatever its size, as Meshmallow.
+        if hasattr(light, "normalize"):
+            light.normalize = True
+        if hasattr(light, "exposure"):
+            light.exposure = 0.0
         if spec["type"] in ("POINT", "SPOT"):
             light.shadow_soft_size = spec["radius"]
             if hasattr(light, "use_soft_falloff"):
                 light.use_soft_falloff = False
         if spec["type"] == "SPOT":
             light.spot_size = spec["spot_size"]
-            light.spot_blend = 0.0
+            light.spot_blend = spec["spot_blend"]
             light.show_cone = True
         if spec["type"] == "AREA":
-            light.shape = "DISK"
+            light.shape = spec["shape"]
             light.size = spec["size"]
+            light.size_y = spec["size_y"]
+            light.spread = math.pi
         if spec["type"] == "SUN":
             light.angle = spec["angle"]
         obj = bpy.data.objects.new(spec["name"], light)
@@ -191,15 +307,16 @@ def build_camera(scene, args):
     scene.camera = obj
 
 
-def studio_environment(width=1024, height=512):
-    """Meshmallow's procedural Studio rig (Material Preview), evaluated on
-    Blender's equirectangular layout with axes converted to +Y up."""
+def builtin_environment(name, width=512, height=256):
+    """Meshmallow's procedural environments, evaluated on the same 512 x 256
+    texel grid Meshmallow bakes them to. Meshmallow's equirectangular layout
+    is Blender's with rows top to bottom, so only the row order changes."""
     def smooth(a, b, x):
         t = np.clip((x - a) / (b - a), 0.0, 1.0)
         return t * t * (3.0 - 2.0 * t)
 
-    def soft_panel(d, center, hw, hh):
-        c = np.array(center, np.float32)
+    def panel(d, center, hw, hh, soft):
+        c = np.array(center, np.float64)
         c /= np.linalg.norm(c)
         right = np.cross(c, [0.0, 1.0, 0.0])
         right /= np.linalg.norm(right)
@@ -208,31 +325,45 @@ def studio_environment(width=1024, height=512):
         safe = np.where(forward > 0, forward, 1.0)
         x = np.abs(d @ right) / safe
         y = np.abs(d @ up) / safe
-        value = (1.0 - smooth(hw * 0.45, hw, x)) * (1.0 - smooth(hh * 0.45, hh, y))
+        value = (1.0 - smooth(hw * soft, hw, x)) * (1.0 - smooth(hh * soft, hh, y))
         return np.where(forward > 0, value, 0.0)[..., None]
 
-    u = (np.arange(width, dtype=np.float32) + 0.5) / width
-    v = (np.arange(height, dtype=np.float32) + 0.5) / height
-    uu, vv = np.meshgrid(u, v)
-    azimuth = (0.5 - uu) * 2.0 * math.pi
-    elevation = (vv - 0.5) * math.pi
-    bx = np.cos(elevation) * np.cos(azimuth)
-    by = np.cos(elevation) * np.sin(azimuth)
-    bz = np.sin(elevation)
-    d = np.stack([bx, bz, -by], axis=-1)  # Blender (x, y, z) to Meshmallow (x, z, -y)
+    def lerp(a, b, t):
+        a = np.array(a, np.float64)
+        b = np.array(b, np.float64)
+        return a + (b - a) * t
+
+    def toward(d, direction):
+        v = np.array(direction, np.float64)
+        return (d @ (v / np.linalg.norm(v)))[..., None]
+
+    theta = (np.arange(height, dtype=np.float64) + 0.5) / height * math.pi
+    phi = ((np.arange(width, dtype=np.float64) + 0.5) / width - 0.5) * 2.0 * math.pi
+    pp, tt = np.meshgrid(phi, theta)
+    d = np.stack([np.sin(tt) * np.cos(pp), np.cos(tt), np.sin(tt) * np.sin(pp)], axis=-1)
     dy = d[..., 1:2]
-    lo = np.array([0.08, 0.085, 0.095], np.float32)
-    hi = np.array([0.27, 0.28, 0.3], np.float32)
-    ambient = lo + (hi - lo) * smooth(-0.5, 0.9, dy)
-    horizon = np.array([0.34, 0.34, 0.35], np.float32) * (1.0 - smooth(0.0, 0.5, np.abs(dy)))
-    color = (ambient + horizon
-             + np.array([6.4, 6.2, 5.9], np.float32) * soft_panel(d, (-0.6, 0.9, 0.55), 0.55, 0.42)
-             + np.array([2.5, 2.6, 2.75], np.float32) * soft_panel(d, (0.85, 0.3, -0.45), 0.32, 0.7)
-             + np.array([3.6, 3.3, 3.0], np.float32) * soft_panel(d, (-0.3, 0.2, -0.9), 0.18, 0.8))
-    rgba = np.concatenate([color, np.ones((height, width, 1), np.float32)], axis=-1)
-    image = bpy.data.images.new("Meshmallow Studio", width, height, alpha=False, float_buffer=True)
+    if name == "studio":
+        color = (lerp([0.08, 0.085, 0.095], [0.27, 0.28, 0.3], smooth(-0.5, 0.9, dy))
+                 + np.array([0.34, 0.34, 0.35]) * (1.0 - smooth(0.0, 0.5, np.abs(dy)))
+                 + np.array([6.4, 6.2, 5.9]) * panel(d, (-0.6, 0.9, 0.55), 0.55, 0.42, 0.45)
+                 + np.array([2.5, 2.6, 2.75]) * panel(d, (0.85, 0.3, -0.45), 0.32, 0.7, 0.45)
+                 + np.array([3.6, 3.3, 3.0]) * panel(d, (-0.3, 0.2, -0.9), 0.18, 0.8, 0.45))
+    elif name == "courtyard":
+        sky = lerp([0.32, 0.48, 0.78], [0.75, 1.15, 1.85], smooth(0.0, 0.95, dy))
+        color = (lerp(np.broadcast_to([0.17, 0.21, 0.16], sky.shape), sky, smooth(-0.04, 0.12, dy))
+                 + np.array([10.0, 9.6, 8.5]) * smooth(0.972, 0.994, toward(d, (-0.35, 0.8, 0.48)))
+                 + np.array([0.45, 0.39, 0.3]) * panel(d, (0.8, 0.2, -0.5), 0.55, 0.65, 0.88))
+    elif name == "sunset":
+        sky = lerp([1.1, 0.33, 0.12], [0.11, 0.23, 0.48], smooth(0.0, 0.8, dy))
+        color = (lerp(np.broadcast_to([0.07, 0.045, 0.045], sky.shape), sky, smooth(-0.12, 0.08, dy))
+                 + np.array([28.0, 10.0, 2.5]) * smooth(0.987, 0.997, toward(d, (-0.75, 0.18, 0.64))))
+    else:
+        raise SystemExit(f"mallow: unknown built-in environment {name}")
+    color = color[::-1]  # Blender stores rows bottom to top
+    pixels = np.concatenate([color, np.ones((height, width, 1))], axis=-1)
+    image = bpy.data.images.new(f"Meshmallow {name}", width, height, alpha=False, float_buffer=True)
     image.colorspace_settings.name = "Linear Rec.709"
-    image.pixels.foreach_set(rgba.astype(np.float32).ravel())
+    image.pixels.foreach_set(pixels.astype(np.float32).ravel())
     image.pack()
     return image
 
@@ -240,28 +371,32 @@ def studio_environment(width=1024, height=512):
 def build_world(scene):
     spec = SCENE["world"]
     world = bpy.data.worlds.new("Meshmallow world")
-    nodes = node_tree(world).nodes
+    tree = node_tree(world)
+    nodes, links = tree.nodes, tree.links
     background = nodes.get("Background") or nodes.new("ShaderNodeBackground")
-    if spec["kind"] == "studio":
-        texture = nodes.new("ShaderNodeTexEnvironment")
-        texture.image = studio_environment()
-        links = world.node_tree.links
-        links.new(texture.outputs["Color"], background.inputs["Color"])
-        background.inputs["Strength"].default_value = 1.0
-        # Material Preview lights with the rig but, at its default World
-        # opacity of 0, shows the dark viewport backdrop to the camera.
-        output = next(n for n in nodes if n.type == "OUTPUT_WORLD")
-        backdrop = nodes.new("ShaderNodeBackground")
-        backdrop.inputs["Color"].default_value = (0.024, 0.029, 0.038, 1.0)
-        path = nodes.new("ShaderNodeLightPath")
-        mix = nodes.new("ShaderNodeMixShader")
-        links.new(path.outputs["Is Camera Ray"], mix.inputs["Fac"])
-        links.new(background.outputs["Background"], mix.inputs[1])
-        links.new(backdrop.outputs["Background"], mix.inputs[2])
-        links.new(mix.outputs["Shader"], output.inputs["Surface"])
-    else:
-        background.inputs["Color"].default_value = list(spec["color"]) + [1.0]
+    if spec["kind"] == "constant":
+        background.inputs["Color"].default_value = rgba(spec["color"])
         background.inputs["Strength"].default_value = spec["strength"]
+    else:
+        texture = nodes.new("ShaderNodeTexEnvironment")
+        texture.interpolation = "Linear"
+        if spec["kind"] == "builtin":
+            texture.image = builtin_environment(spec["name"])
+        else:
+            texture.image = bpy.data.images.load(spec["path"], check_existing=True)
+            texture.image.colorspace_settings.name = "Linear Rec.709"
+        # Meshmallow turns the environment about +Y by `rotation`; looking
+        # up direction R(-rotation) about Blender's +Z is the same turn.
+        coords = nodes.new("ShaderNodeTexCoord")
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.vector_type = "VECTOR"
+        mapping.inputs["Rotation"].default_value = (0.0, 0.0, -spec["rotation"])
+        links.new(coords.outputs["Generated"], mapping.inputs["Vector"])
+        links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
+        links.new(texture.outputs["Color"], background.inputs["Color"])
+        background.inputs["Strength"].default_value = spec["strength"]
+    output = next(n for n in nodes if n.type == "OUTPUT_WORLD")
+    links.new(background.outputs["Background"], output.inputs["Surface"])
     scene.world = world
 
 
@@ -289,24 +424,30 @@ def configure_render(scene, args):
     cycles.device = device
     cycles.samples = args.samples
     cycles.use_adaptive_sampling = False
+    cycles.time_limit = max(args.time_limit, 0.0)
     cycles.seed = args.seed
     cycles.use_denoising = bool(args.denoise)
     if args.denoise:
         cycles.denoiser = "OPENIMAGEDENOISE"
-    bounces = spec["max_bounces"]
+    # Meshmallow's `max_bounces` counts scattering events; Cycles stops one
+    # event later than its setting, so it gets one less.
+    bounces = max(int(spec["max_bounces"]) - 1, 0)
     cycles.max_bounces = bounces
     cycles.diffuse_bounces = bounces
     cycles.glossy_bounces = bounces
     cycles.transmission_bounces = bounces
     cycles.volume_bounces = bounces
-    cycles.transparent_max_bounces = bounces
-    # Meshmallow's path tracer is unbiased: no clamping, no glossy blur,
-    # caustics on, a one-pixel box filter.
+    # Meshmallow passes up to 32 transparent surfaces outside the count.
+    cycles.transparent_max_bounces = 32
+    # Meshmallow clamps indirect samples only (by their largest channel;
+    # Cycles by the sum), with no glossy blur, caustics on and a one-pixel
+    # box filter. Every light is sampled, however dim.
     cycles.sample_clamp_direct = 0.0
-    cycles.sample_clamp_indirect = 0.0
+    cycles.sample_clamp_indirect = spec["indirect_clamp"]
     cycles.blur_glossy = 0.0
     cycles.caustics_reflective = True
     cycles.caustics_refractive = True
+    cycles.light_sampling_threshold = 0.0
     cycles.pixel_filter_type = "BOX"
     cycles.filter_width = 1.0
     scene.render.resolution_x = args.width
@@ -385,6 +526,17 @@ def render(scene, args):
     return seconds
 
 
+def run_post(scene, materials):
+    """The `mallow blender --post` hook: node setups the bridge cannot
+    derive, such as approximations of custom shader code."""
+    if not POST_SCRIPT:
+        return
+    names = {mat.name: mat for mat in materials}
+    exec(compile(POST_SCRIPT, "post.py", "exec"),
+         {"bpy": bpy, "np": np, "math": math, "SCENE": scene, "MATERIALS": names,
+          "__name__": "mallow_post"})
+
+
 def main():
     args = parse_args()
     scene = clear_scene()
@@ -394,6 +546,7 @@ def main():
     build_camera(scene, args)
     build_world(scene)
     device = configure_render(scene, args)
+    run_post(scene, materials)
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
     result = {"triangles": triangles, "samples": args.samples, "device": device,

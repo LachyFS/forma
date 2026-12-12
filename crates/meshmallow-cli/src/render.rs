@@ -1,31 +1,24 @@
 //! Headless rendering through `meshmallow-render`.
 //!
-//! Two things the editor does not need are done here, on a render-only copy
-//! of the scene that is never saved:
-//!
-//! * `--camera NAME` turns a camera object into the scene's view camera,
-//!   the only camera the renderer reads.
-//! * Light objects become emissive proxy geometry, because the path tracer
-//!   samples mesh emission only. A point light becomes a sphere of its
-//!   radius, an area light a disk with a black backing (so it emits from
-//!   its front only, like Blender's), and a sun a distant disk of its
-//!   angular diameter. Spot lights are skipped. Radiance follows Blender's
-//!   definitions, so the Blender bridge's native lights match: see
-//!   `docs/CLI.md`.
+//! The renderer lights scenes from light objects (point, spot, sun, rect and
+//! disk area lights, in Blender's units), emissive meshes and the world, so
+//! the scene is rendered as saved. The only render-time change is
+//! `--camera NAME`, which turns a camera object into the scene's view
+//! camera, the one camera the renderer reads, on a copy that is never saved.
+use crate::world::{Builtin, World, WorldOptions};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
-use glam::{Quat, Vec3};
-use meshmallow_core::{Camera, LightKind, Material, Mesh, ObjectData, Primitive, Scene, ops};
+use glam::Vec3;
+use meshmallow_core::{Camera, ObjectData, Scene, ops};
 use meshmallow_render::{
-    Backend, Denoiser, PreviewSettings, RenderMode, RenderSettings, Renderer, StudioLight,
+    Backend, Denoiser, PathTracingSettings, RenderMode, RenderSettings, Renderer,
 };
 use serde::{Deserialize, Serialize};
-use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-/// Highest emission the core material validator accepts.
-const MAX_RADIANCE: f32 = 1.0e6;
+/// Cycles' and Meshmallow's default Clamp Indirect.
+pub const DEFAULT_INDIRECT_CLAMP: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,10 +43,9 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// The pre-`--world` Material Preview rig flag, kept as an alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Environment {
-    #[default]
     Studio,
     Courtyard,
     Sunset,
@@ -65,9 +57,13 @@ pub struct Options {
     pub width: u32,
     #[arg(long, default_value_t = 720)]
     pub height: u32,
-    /// Samples per pixel (default: the scene's render.max_samples).
+    /// Samples per pixel (default: the scene's render.max_samples, or no
+    /// limit with --time-limit).
     #[arg(long)]
     pub samples: Option<u32>,
+    /// Stop sampling after this many seconds of sampling (rendered mode).
+    #[arg(long)]
+    pub time_limit: Option<f64>,
     #[arg(long, value_enum, default_value_t = Mode::Rendered)]
     pub mode: Mode,
     /// `view` for the scene's view camera, or a camera object's name.
@@ -85,18 +81,21 @@ pub struct Options {
     /// Path length limit (default: the scene's render.max_bounces).
     #[arg(long)]
     pub bounces: Option<u32>,
-    /// Ignore light objects instead of rendering emissive proxies.
-    #[arg(long)]
-    pub no_light_proxies: bool,
+    /// Largest contribution of light that bounced at least once, per
+    /// sample and channel (Clamp Indirect); 0 disables it.
+    #[arg(long, default_value_t = DEFAULT_INDIRECT_CLAMP)]
+    pub indirect_clamp: f32,
+    #[command(flatten)]
+    pub world: WorldOptions,
     /// Draw the ground grid (preview, solid and wireframe).
     #[arg(long)]
     pub grid: bool,
     /// Outline part edges and mesh creases (solid and preview).
     #[arg(long)]
     pub edges: bool,
-    /// Material Preview lighting.
-    #[arg(long, value_enum, default_value_t = Environment::Studio)]
-    pub environment: Environment,
+    /// Alias of --world for Material Preview (older scripts).
+    #[arg(long, value_enum, hide = true)]
+    pub environment: Option<Environment>,
 }
 
 impl Default for Options {
@@ -105,17 +104,40 @@ impl Default for Options {
             width: 1280,
             height: 720,
             samples: None,
+            time_limit: None,
             mode: Mode::Rendered,
             camera: "view".into(),
             backend: "auto".into(),
             denoise: false,
             exposure: None,
             bounces: None,
-            no_light_proxies: false,
+            indirect_clamp: DEFAULT_INDIRECT_CLAMP,
+            world: WorldOptions::default(),
             grid: false,
             edges: false,
-            environment: Environment::Studio,
+            environment: None,
         }
+    }
+}
+
+impl Options {
+    /// The world this render uses: `--world`, else the rendered default
+    /// (the constant world) or the preview default (Studio).
+    pub fn world(&self) -> World {
+        let fallback = match (self.mode, self.environment) {
+            (_, Some(environment)) => World::Builtin {
+                name: match environment {
+                    Environment::Studio => Builtin::Studio,
+                    Environment::Courtyard => Builtin::Courtyard,
+                    Environment::Sunset => Builtin::Sunset,
+                },
+            },
+            (Mode::Preview, None) => World::Builtin {
+                name: Builtin::Studio,
+            },
+            _ => World::Constant,
+        };
+        self.world.resolved(fallback)
     }
 }
 
@@ -134,6 +156,10 @@ pub struct Report {
     pub backend: String,
     pub device: String,
     pub camera: String,
+    pub world: String,
+    pub indirect_clamp: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<f64>,
     pub denoised: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -152,16 +178,41 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
             parent.display()
         );
     }
-    let samples = options.samples.unwrap_or(scene.render.max_samples);
+    let time_limit = match options.time_limit {
+        Some(seconds) => {
+            ensure!(
+                seconds.is_finite() && seconds > 0.0,
+                "--time-limit must be a positive number of seconds"
+            );
+            Some(Duration::from_secs_f64(seconds))
+        }
+        None => None,
+    };
+    let samples = options.samples.unwrap_or(if time_limit.is_some() {
+        65_536
+    } else {
+        scene.render.max_samples
+    });
     ensure!(
         (1..=65_536).contains(&samples),
         "Samples must be 1 to 65536"
     );
+    ensure!(
+        options.indirect_clamp.is_finite() && options.indirect_clamp >= 0.0,
+        "--indirect-clamp must be 0 (off) or more"
+    );
+    options.world.validate()?;
+    let world = options.world();
     let aspect = options.width as f32 / options.height as f32;
     let (scene, mut notes) = prepare(scene, options, aspect)?;
     let backend: Backend = options.backend.parse()?;
     let mut renderer = Renderer::with_backend(backend)?;
     let mode = options.mode.render_mode();
+    if renderer.backend() == Backend::NativeMetal && mode == RenderMode::Rendered {
+        notes.push(
+            "Native Metal ignores light objects, environments and OpenPBR lobes; use wgpu".into(),
+        );
+    }
     let settings = RenderSettings {
         mode,
         width: options.width,
@@ -175,15 +226,12 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
         show_grid: options.grid,
         selected: None,
         show_edges: options.edges,
-        preview: PreviewSettings {
-            studio: match options.environment {
-                Environment::Studio => StudioLight::Studio,
-                Environment::Courtyard => StudioLight::Courtyard,
-                Environment::Sunset => StudioLight::Sunset,
-            },
-            ..PreviewSettings::default()
-        },
+        preview: options.world.preview(&world),
         denoise: scene.render.denoise,
+        path_tracing: PathTracingSettings {
+            environment: options.world.environment(&world),
+            indirect_clamp: options.indirect_clamp,
+        },
         ..RenderSettings::default()
     };
     let target = if mode.progressive() { samples } else { 1 };
@@ -193,7 +241,9 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
     let frame = loop {
         let frame = renderer.render(&scene, &settings, 1)?;
         gpu_ms += frame.elapsed_ms;
-        if frame.samples >= target {
+        if frame.samples >= target
+            || time_limit.is_some_and(|limit| sampling.elapsed() >= limit)
+        {
             break frame;
         }
     };
@@ -233,6 +283,9 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
         backend: renderer.backend().to_string(),
         device: renderer.device_name(),
         camera: options.camera.clone(),
+        world: world.label(),
+        indirect_clamp: options.indirect_clamp,
+        time_limit: options.time_limit,
         denoised: options.denoise,
         notes,
     })
@@ -242,8 +295,7 @@ fn round(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
-/// The render-only scene: the chosen camera, and light proxies in
-/// Rendered mode.
+/// The render-only scene: the chosen camera as the view camera.
 pub fn prepare(mut scene: Scene, options: &Options, aspect: f32) -> Result<(Scene, Vec<String>)> {
     let mut notes = Vec::new();
     if options.camera != "view" {
@@ -251,9 +303,6 @@ pub fn prepare(mut scene: Scene, options: &Options, aspect: f32) -> Result<(Scen
         let (camera, mut camera_notes) = camera_view(&scene, id, aspect)?;
         scene.camera = camera;
         notes.append(&mut camera_notes);
-    }
-    if options.mode == Mode::Rendered && !options.no_light_proxies {
-        notes.extend(add_light_proxies(&mut scene)?);
     }
     scene.validate().context("The render scene is invalid")?;
     Ok((scene, notes))
@@ -324,193 +373,19 @@ pub fn vertical_fov(focal_length_mm: f32, sensor_mm: f32, aspect: f32) -> f32 {
     }
 }
 
-/// Emitted radiance of a light proxy, enlarging the emitter when the
-/// radiance would exceed what a material may store.
-struct Emitter {
-    radius: f32,
-    radiance: Vec3,
-    enlarged: bool,
-}
-
-/// `radiance_per_unit(r)` gives the radiance of a white emitter of size r.
-fn emitter(color: Vec3, radius: f32, radiance_per_unit: impl Fn(f32) -> f32) -> Emitter {
-    let mut radius = radius.max(1.0e-4);
-    let mut enlarged = false;
-    for _ in 0..64 {
-        if (color * radiance_per_unit(radius)).max_element() <= MAX_RADIANCE {
-            break;
-        }
-        radius *= 1.25;
-        enlarged = true;
-    }
-    Emitter {
-        radius,
-        radiance: color * radiance_per_unit(radius),
-        enlarged,
-    }
-}
-
-fn disk(radius: f32, y: f32, segments: u32) -> Mesh {
-    let positions = (0..segments)
-        .map(|i| {
-            let phi = std::f32::consts::TAU * i as f32 / segments as f32;
-            Vec3::new(radius * phi.cos(), y, radius * phi.sin())
-        })
-        .collect();
-    // Wound to face -Y, the emitting side of lights.
-    Mesh::new(positions, vec![(0..segments).collect()])
-}
-
-fn add_proxy(
-    scene: &mut Scene,
-    name: &str,
-    mesh: Mesh,
-    emission: Vec3,
-    translation: Vec3,
-    rotation: Quat,
-) -> Result<()> {
-    let mesh_id = scene.create_mesh_data(name, mesh)?;
-    // Black and fully rough: like a Blender light, the proxy reflects nothing.
-    let material = scene.create_material_data(
-        name,
-        Material {
-            base_color: Vec3::ZERO,
-            base_metalness: 0.0,
-            specular_roughness: 1.0,
-            emission_luminance: 1.0,
-            emission_color: emission,
-            ..Material::default()
-        },
-    )?;
-    let id = scene.instantiate_mesh(name, mesh_id, vec![material])?;
-    let object = scene.object_mut(id).context("Proxy object is missing")?;
-    object.transform.translation = translation;
-    let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
-    object.transform.rotation = Vec3::new(x, y, z);
-    object.selectable = false;
-    Ok(())
-}
-
-/// Replace visible light objects by emissive geometry. See the module docs.
-pub fn add_light_proxies(scene: &mut Scene) -> Result<Vec<String>> {
-    let mut notes = Vec::new();
-    let lights: Vec<(u64, String, meshmallow_core::Light)> = scene
-        .objects
-        .iter()
-        .filter(|object| scene.is_effectively_visible(object.id))
-        .filter_map(|object| match &object.data {
-            ObjectData::Light { light } => Some((object.id, object.name.clone(), light.clone())),
-            _ => None,
-        })
-        .collect();
-    if lights.is_empty() {
-        return Ok(notes);
-    }
-    let visible: Vec<u64> = scene
-        .objects
-        .iter()
-        .filter(|object| scene.is_effectively_visible(object.id))
-        .map(|object| object.id)
-        .collect();
-    let (center, extent) = ops::world_bounds(scene, &visible)
-        .map(|(min, max)| ((min + max) * 0.5, ((max - min) * 0.5).length()))
-        .unwrap_or((Vec3::ZERO, 1.0));
-    for (id, name, light) in lights {
-        let world = scene
-            .world_transform(id)
-            .context("Invalid light hierarchy")?;
-        let (_, rotation, position) = world.to_scale_rotation_translation();
-        let proxy = format!("{name} (light proxy)");
-        let color = light.color;
-        match light.kind {
-            LightKind::Point => {
-                // A sphere light of power P: L = P / (4 pi^2 r^2).
-                let e = emitter(color, light.radius, |r| {
-                    light.energy / (4.0 * PI * PI * r * r)
-                });
-                let mut mesh = Mesh::primitive(Primitive::Sphere);
-                for p in &mut mesh.positions {
-                    *p *= e.radius;
-                }
-                add_proxy(scene, &proxy, mesh, e.radiance, position, Quat::IDENTITY)?;
-                if e.enlarged {
-                    notes.push(format!(
-                        "Light `{name}` renders with radius {:.4} m to keep its radiance storable",
-                        e.radius
-                    ));
-                }
-            }
-            LightKind::Area => {
-                // A one-sided disk of power P: L = P / (pi A).
-                let e = emitter(color, light.radius, |r| light.energy / (PI * PI * r * r));
-                add_proxy(
-                    scene,
-                    &proxy,
-                    disk(e.radius, 0.0, 48),
-                    e.radiance,
-                    position,
-                    rotation,
-                )?;
-                // A black backing just behind absorbs the back-face emission.
-                add_proxy(
-                    scene,
-                    &format!("{name} (light backing)"),
-                    disk(e.radius * 1.001, e.radius * 0.002 + 1.0e-4, 48),
-                    Vec3::ZERO,
-                    position,
-                    rotation,
-                )?;
-                if e.enlarged {
-                    notes.push(format!(
-                        "Light `{name}` renders with radius {:.4} m to keep its radiance storable",
-                        e.radius
-                    ));
-                }
-            }
-            LightKind::Sun => {
-                // A distant disk of angular radius a gives irradiance
-                // E = L pi sin^2(a) at normal incidence.
-                let direction = (rotation * Vec3::NEG_Y).normalize();
-                let distance = (extent * 50.0).max(100.0);
-                let angular = (light.radius * 0.5).clamp(1.0e-4, 0.5);
-                let e = emitter(color, angular, |a| light.energy / (PI * a.sin().powi(2)));
-                let radius = distance * e.radius.tan();
-                add_proxy(
-                    scene,
-                    &proxy,
-                    disk(radius, 0.0, 48),
-                    e.radiance,
-                    center - direction * distance,
-                    rotation,
-                )?;
-                if e.enlarged {
-                    notes.push(format!(
-                        "Sun `{name}` renders {:.2} degrees wide to keep its radiance storable",
-                        (2.0 * e.radius).to_degrees()
-                    ));
-                }
-            }
-            LightKind::Spot => notes.push(format!(
-                "Spot light `{name}` is not rendered: the path tracer has no spot lights yet"
-            )),
-            _ => notes.push(format!("Light `{name}` has an unsupported type")),
-        }
-    }
-    Ok(notes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use meshmallow_core::ops::{AddKind, AddOp, LightType, Op, apply};
 
     #[test]
-    fn proxies_carry_blender_radiance() {
+    fn lights_render_as_saved_without_stand_ins() {
         let mut scene = Scene::empty();
         for (name, light) in [
             ("P", LightType::Point),
             ("A", LightType::Area),
             ("S", LightType::Sun),
+            ("Spot", LightType::Spot),
         ] {
             apply(
                 &mut scene,
@@ -524,23 +399,38 @@ mod tests {
             )
             .unwrap();
         }
-        let notes = add_light_proxies(&mut scene).unwrap();
+        let before = scene.objects.len();
+        let (prepared, notes) = prepare(scene, &Options::default(), 16.0 / 9.0).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        scene.validate().unwrap();
-        let emission = |name: &str| {
-            let id = ops::resolve(&scene, name).unwrap();
-            scene.object_material(id).unwrap().emission().x
+        assert_eq!(prepared.objects.len(), before, "no proxy geometry");
+        assert!(prepared.meshes.is_empty());
+    }
+
+    #[test]
+    fn worlds_default_by_mode() {
+        let rendered = Options::default();
+        assert_eq!(rendered.world(), World::Constant);
+        let preview = Options {
+            mode: Mode::Preview,
+            ..Options::default()
         };
-        // 1000 W point light of radius 0.1 m.
-        let point = 1000.0 / (4.0 * PI * PI * 0.01);
-        assert!((emission("P (light proxy)") - point).abs() < point * 1e-5);
-        // 500 W disk of radius 0.5 m.
-        let area = 500.0 / (PI * PI * 0.25);
-        assert!((emission("A (light proxy)") - area).abs() < area * 1e-5);
-        assert_eq!(emission("A (light backing)"), 0.0);
-        // The sun disk sits far above, opposite its direction (down).
-        let sun = ops::resolve(&scene, "S (light proxy)").unwrap();
-        assert!(scene.object(sun).unwrap().transform.translation.y > 99.0);
+        assert_eq!(
+            preview.world(),
+            World::Builtin {
+                name: Builtin::Studio
+            }
+        );
+        let legacy = Options {
+            mode: Mode::Preview,
+            environment: Some(Environment::Sunset),
+            ..Options::default()
+        };
+        assert_eq!(
+            legacy.world(),
+            World::Builtin {
+                name: Builtin::Sunset
+            }
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! their position in the batch, but write their files only after the save.
 //! `--dry-run` runs everything except the save and those writes.
 use crate::output::Output;
+use crate::world::{WorldOptions, parse_world};
 use crate::{cad, document, exchange, render};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::Scene;
@@ -83,8 +84,20 @@ pub struct RenderOp {
     pub denoise: bool,
     #[serde(default)]
     pub exposure: Option<f32>,
+    /// Stop sampling after this many seconds.
     #[serde(default)]
-    pub light_proxies: Option<bool>,
+    pub time_limit: Option<f64>,
+    /// Clamp Indirect (default 10; 0 disables it).
+    #[serde(default)]
+    pub indirect_clamp: Option<f32>,
+    /// constant, studio, courtyard, sunset or hdri:PATH.
+    #[serde(default)]
+    pub world: Option<String>,
+    /// Environment rotation about +Y in degrees.
+    #[serde(default)]
+    pub world_rotation: Option<f32>,
+    #[serde(default)]
+    pub world_strength: Option<f32>,
 }
 
 impl RenderOp {
@@ -97,16 +110,28 @@ impl RenderOp {
             Some("wireframe") => render::Mode::Wireframe,
             Some(other) => bail!("Unknown mode `{other}` · rendered, preview, solid or wireframe"),
         };
+        let world = WorldOptions {
+            world: self
+                .world
+                .as_deref()
+                .map(parse_world)
+                .transpose()
+                .map_err(anyhow::Error::msg)?,
+            world_rotation: self.world_rotation.unwrap_or(0.0),
+            world_strength: self.world_strength.unwrap_or(1.0),
+        };
         Ok(render::Options {
             width: self.width.unwrap_or(defaults.width),
             height: self.height.unwrap_or(defaults.height),
             samples: self.samples,
+            time_limit: self.time_limit,
             mode,
             camera: self.camera.clone().unwrap_or(defaults.camera),
             backend: self.backend.clone().unwrap_or(defaults.backend),
             denoise: self.denoise,
             exposure: self.exposure,
-            no_light_proxies: self.light_proxies == Some(false),
+            indirect_clamp: self.indirect_clamp.unwrap_or(defaults.indirect_clamp),
+            world,
             ..defaults
         })
     }
