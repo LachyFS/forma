@@ -1499,3 +1499,101 @@ fn exports_use_evaluated_meshes() {
     let faces = text.lines().filter(|line| line.starts_with("f ")).count();
     assert_eq!(faces, 12);
 }
+
+// ---------------------------------------------------------------- robustness
+
+/// Every modifier over every primitive with ordinary and extreme settings:
+/// never panics, and every success is a valid mesh with aligned attributes.
+#[test]
+fn modifiers_never_panic_and_only_return_valid_meshes() {
+    let mut meshes: Vec<Mesh> = [
+        Primitive::Cube,
+        Primitive::Plane,
+        Primitive::Sphere,
+        Primitive::Cylinder,
+        Primitive::Torus,
+    ]
+    .into_iter()
+    .map(Mesh::primitive)
+    .collect();
+    meshes.push(uv_grid(3));
+    meshes.push(half_box());
+    let kinds = [
+        ModifierKind::Mirror(MirrorModifier {
+            axes: [true, true, true],
+            merge_distance: 5.0,
+            ..MirrorModifier::default()
+        }),
+        ModifierKind::Mirror(MirrorModifier::default()),
+        ModifierKind::Array(ArrayModifier {
+            count: 7,
+            merge: true,
+            merge_first_last: true,
+            merge_distance: 3.0,
+            ..ArrayModifier::default()
+        }),
+        ModifierKind::Array(ArrayModifier {
+            count: 3,
+            relative_offset: Vec3::ZERO,
+            merge: true,
+            ..ArrayModifier::default()
+        }),
+        ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 2,
+            keep_corners: true,
+            ..SubdivisionModifier::default()
+        }),
+        ModifierKind::Solidify(SolidifyModifier {
+            thickness: 50.0,
+            even_thickness: true,
+            ..SolidifyModifier::default()
+        }),
+        ModifierKind::Solidify(SolidifyModifier {
+            thickness: -0.05,
+            offset: 0.0,
+            flip_normals: true,
+            ..SolidifyModifier::default()
+        }),
+        ModifierKind::Weld(WeldModifier {
+            merge_distance: 10.0,
+            ..WeldModifier::default()
+        }),
+        ModifierKind::Weld(WeldModifier {
+            merge_distance: 0.5,
+            mode: WeldMode::Connected,
+            ..WeldModifier::default()
+        }),
+        ModifierKind::Displace(DisplaceModifier {
+            strength: 1000.0,
+            ..DisplaceModifier::default()
+        }),
+        ModifierKind::Displace(DisplaceModifier {
+            texture_coordinates: TextureCoordinates::Uv,
+            direction: DisplaceDirection::X,
+            ..DisplaceModifier::default()
+        }),
+        ModifierKind::Triangulate(TriangulateModifier {
+            quad_method: QuadMethod::Beauty,
+            ..TriangulateModifier::default()
+        }),
+        ModifierKind::Wireframe(WireframeModifier {
+            thickness: 10.0,
+            use_boundary: true,
+            even_thickness: false,
+            ..WireframeModifier::default()
+        }),
+        ModifierKind::Wireframe(WireframeModifier::default()),
+    ];
+    let mut successes = 0;
+    for mesh in &meshes {
+        for kind in &kinds {
+            let result = evaluate_modifiers(mesh, &[modifier(kind.clone())]);
+            if let Ok(output) = result {
+                output.validate().unwrap();
+                assert_attributes_aligned(&output);
+                successes += 1;
+            }
+        }
+    }
+    assert!(successes > meshes.len() * kinds.len() / 2, "{successes}");
+}
