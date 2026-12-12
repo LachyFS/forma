@@ -1,0 +1,634 @@
+//! Automation of the open Studio, for agents: the browser's WebMCP tools
+//! drive it through [`StudioHandle`], and every call can be recorded in the
+//! session's [`AgentLog`] for an "Agent log" panel to show.
+//!
+//! Edits go through the same path as the editor's own commands: a scene
+//! edit is one undo checkpoint, marks the document dirty, regenerates stale
+//! CAD parts and redraws. Scene edits use the shared op vocabulary of
+//! `meshmallow_core::ops`, so an agent's `add` or `material` behaves exactly
+//! as in `mallow exec`.
+use super::{Command, EditMode, Studio};
+use anyhow::{Context as _, Result, anyhow, bail};
+use gpui::{App, Context, Global, Window, WindowHandle};
+use meshmallow_core::ops::{self, Op, Outcome};
+use meshmallow_core::{History, Scene};
+use meshmallow_render::RenderMode;
+use std::collections::{BTreeSet, VecDeque};
+
+/// One tool call by an agent, as an agent log shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentCall {
+    /// Position in the session's log, from 1. Set by [`AgentLog::record`].
+    pub sequence: u64,
+    /// The tool's name, such as `add` or `render_viewport_png`.
+    pub tool: String,
+    /// A short, single-line summary of the arguments.
+    pub args: String,
+    /// A short summary of the result, or the error the agent saw.
+    pub result: Result<String, String>,
+    /// Whether the call changed the scene.
+    pub mutated: bool,
+}
+
+impl AgentCall {
+    pub fn new(
+        tool: impl Into<String>,
+        args: impl Into<String>,
+        result: Result<String, String>,
+        mutated: bool,
+    ) -> Self {
+        Self {
+            sequence: 0,
+            tool: tool.into(),
+            args: args.into(),
+            result,
+            mutated,
+        }
+    }
+}
+
+/// The agent calls of this session, newest last, plus live subscribers. It
+/// is a GPUI global: read it with `cx.try_global::<AgentLog>()`, or follow it
+/// with [`StudioHandle::subscribe_agent_calls`].
+#[derive(Default)]
+pub struct AgentLog {
+    calls: VecDeque<AgentCall>,
+    recorded: u64,
+    subscribers: Vec<async_channel::Sender<AgentCall>>,
+}
+
+impl Global for AgentLog {}
+
+impl AgentLog {
+    /// Calls kept for display; older ones are dropped.
+    pub const CAPACITY: usize = 200;
+
+    /// The kept calls, oldest first.
+    pub fn calls(&self) -> impl DoubleEndedIterator<Item = &AgentCall> {
+        self.calls.iter()
+    }
+
+    /// Calls recorded this session, including dropped ones.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
+    }
+
+    /// Append a call, numbering it, and send it to every subscriber.
+    pub fn record(&mut self, mut call: AgentCall) -> u64 {
+        self.recorded += 1;
+        call.sequence = self.recorded;
+        self.subscribers
+            .retain(|subscriber| subscriber.try_send(call.clone()).is_ok());
+        if self.calls.len() == Self::CAPACITY {
+            self.calls.pop_front();
+        }
+        self.calls.push_back(call);
+        self.recorded
+    }
+
+    /// Every call recorded from now on.
+    pub fn subscribe(&mut self) -> async_channel::Receiver<AgentCall> {
+        let (sender, receiver) = async_channel::unbounded();
+        self.subscribers.push(sender);
+        receiver
+    }
+}
+
+impl Studio {
+    /// Record an agent's tool call in this session's [`AgentLog`] and redraw,
+    /// so a log panel shows it.
+    pub fn record_agent_call(&mut self, call: AgentCall, cx: &mut Context<Self>) -> u64 {
+        let sequence = cx.default_global::<AgentLog>().record(call);
+        cx.notify();
+        sequence
+    }
+}
+
+/// Object mode, or one of the component (edit) modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractionMode {
+    Object,
+    Face,
+    Edge,
+    Vertex,
+}
+
+impl InteractionMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::Face => "face",
+            Self::Edge => "edge",
+            Self::Vertex => "vertex",
+        }
+    }
+
+    fn of(mode: EditMode) -> Self {
+        match mode {
+            EditMode::Object => Self::Object,
+            EditMode::Face => Self::Face,
+            EditMode::Edge => Self::Edge,
+            EditMode::Vertex => Self::Vertex,
+        }
+    }
+
+    fn edit_mode(self) -> EditMode {
+        match self {
+            Self::Object => EditMode::Object,
+            Self::Face => EditMode::Face,
+            Self::Edge => EditMode::Edge,
+            Self::Vertex => EditMode::Vertex,
+        }
+    }
+}
+
+/// The viewport's fixed views, as the view gizmo and numpad keys offer them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedView {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Perspective,
+}
+
+impl NamedView {
+    fn command(self) -> Command {
+        match self {
+            Self::Front => Command::ViewFront,
+            Self::Back => Command::ViewBack,
+            Self::Left => Command::ViewLeft,
+            Self::Right => Command::ViewRight,
+            Self::Top => Command::ViewTop,
+            Self::Bottom => Command::ViewBottom,
+            Self::Perspective => Command::ViewPerspective,
+        }
+    }
+}
+
+/// What is selected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionInfo {
+    /// The active object, which the inspector shows.
+    pub active: Option<u64>,
+    /// Every selected object, active included.
+    pub objects: Vec<u64>,
+    pub mode: InteractionMode,
+    /// Selected faces, edges or vertices of the active mesh in an edit mode.
+    pub components: usize,
+}
+
+/// The viewport's progress towards a finished image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportStatus {
+    pub mode: RenderMode,
+    /// Samples in the displayed frame for the current view (0 while the
+    /// current view has not been drawn yet).
+    pub samples: u32,
+    /// Samples Rendered mode accumulates before it stops.
+    pub target_samples: u32,
+    /// The displayed frame shows the current scene and view, and it is
+    /// final: one frame in Solid, Wireframe and Material Preview, every
+    /// target sample in Rendered.
+    pub settled: bool,
+    /// CAD parts are regenerating.
+    pub cad_busy: bool,
+    pub width: u32,
+    pub height: u32,
+    pub device: String,
+    pub error: Option<String>,
+}
+
+/// A PNG of the viewport's current frame.
+#[derive(Clone, Debug)]
+pub struct ViewportPng {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Size of the full frame before scaling down.
+    pub source_width: u32,
+    pub source_height: u32,
+    pub samples: u32,
+    pub mode: RenderMode,
+}
+
+/// A handle to the open Studio window that automation can hold and use from
+/// any later task on the UI thread.
+#[derive(Clone, Copy)]
+pub struct StudioHandle {
+    window: WindowHandle<Studio>,
+}
+
+impl StudioHandle {
+    pub(crate) fn new(window: WindowHandle<Studio>) -> Self {
+        Self { window }
+    }
+
+    fn update<R>(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) -> R,
+    ) -> Result<R> {
+        self.window
+            .update(cx, f)
+            .map_err(|_| anyhow!("Meshmallow's window is closed"))
+    }
+
+    /// Read the scene as it is now.
+    pub fn read_scene<R>(&self, cx: &mut App, f: impl FnOnce(&Scene) -> R) -> Result<R> {
+        self.update(cx, |studio, _, _| f(&studio.scene))
+    }
+
+    /// Apply ops in order as one transaction and one undo step. Nothing
+    /// changes unless every op succeeds; the error names the failing op
+    /// (`op 2 (set): ...`).
+    pub fn apply(&self, cx: &mut App, ops: &[Op]) -> Result<Vec<Outcome>> {
+        self.update(cx, |studio, _, cx| studio.agent_apply(ops, cx))?
+    }
+
+    /// Check ops against a copy of the scene without changing anything.
+    pub fn dry_run(&self, cx: &mut App, ops: &[Op]) -> Result<Vec<Outcome>> {
+        self.read_scene(cx, |scene| {
+            let mut staged = scene.clone();
+            ops::apply_batch(&mut staged, ops).map_err(anyhow::Error::from)
+        })?
+    }
+
+    pub fn selection(&self, cx: &mut App) -> Result<SelectionInfo> {
+        self.update(cx, |studio, _, _| SelectionInfo {
+            active: studio.selected,
+            objects: studio.selected_ids().into_iter().collect(),
+            mode: InteractionMode::of(studio.edit_mode),
+            components: studio.component_elements().len(),
+        })
+    }
+
+    /// Select objects (an empty list clears the selection). `active` must be
+    /// one of them; by default it is the last.
+    pub fn select(&self, cx: &mut App, ids: &[u64], active: Option<u64>) -> Result<SelectionInfo> {
+        self.update(cx, |studio, _, cx| studio.agent_select(ids, active, cx))??;
+        self.selection(cx)
+    }
+
+    /// Switch between Object mode and the face, edge and vertex edit modes.
+    pub fn set_mode(&self, cx: &mut App, mode: InteractionMode) -> Result<SelectionInfo> {
+        self.update(cx, |studio, window, cx| {
+            if mode != InteractionMode::Object {
+                let editable = studio
+                    .selected
+                    .and_then(|id| studio.scene.object(id))
+                    .is_some_and(|object| object.data.is_editable_mesh());
+                if !editable {
+                    bail!("Edit modes need an editable mesh selected; select one first");
+                }
+            }
+            studio.agent_command(Command::SetEditMode(mode.edit_mode()), window, cx);
+            Ok(())
+        })??;
+        self.selection(cx)
+    }
+
+    /// Undo the last edit. Returns whether anything changed.
+    pub fn undo(&self, cx: &mut App) -> Result<bool> {
+        self.history_step(cx, Command::Undo)
+    }
+
+    /// Redo the last undone edit. Returns whether anything changed.
+    pub fn redo(&self, cx: &mut App) -> Result<bool> {
+        self.history_step(cx, Command::Redo)
+    }
+
+    fn history_step(&self, cx: &mut App, command: Command) -> Result<bool> {
+        self.update(cx, |studio, window, cx| {
+            // A step that changes the scene bumps its revision.
+            let before = studio.scene_revision;
+            studio.agent_command(command, window, cx);
+            studio.scene_revision != before
+        })
+    }
+
+    /// Fit the view to every visible object.
+    pub fn frame_all(&self, cx: &mut App) -> Result<()> {
+        self.update(cx, |studio, window, cx| {
+            studio.agent_command(Command::FrameAll, window, cx)
+        })
+    }
+
+    /// Change the view: a fixed view, the projection and the viewport
+    /// shading mode, each optional.
+    pub fn set_view(
+        &self,
+        cx: &mut App,
+        view: Option<NamedView>,
+        orthographic: Option<bool>,
+        shading: Option<RenderMode>,
+    ) -> Result<()> {
+        self.update(cx, |studio, window, cx| {
+            if let Some(view) = view {
+                studio.agent_command(view.command(), window, cx);
+            }
+            if let Some(orthographic) = orthographic
+                && studio.scene.camera.orthographic != orthographic
+            {
+                studio.agent_command(Command::ToggleProjection, window, cx);
+            }
+            if let Some(mode) = shading {
+                studio.agent_command(Command::SetMode(mode), window, cx);
+            }
+        })
+    }
+
+    /// Replace the scene with the startup studio scene, or an empty one, as
+    /// one undo step. The project becomes Untitled.
+    pub fn new_scene(&self, cx: &mut App, empty: bool) -> Result<()> {
+        let scene = if empty {
+            Scene::empty()
+        } else {
+            crate::startup::studio_scene()
+        };
+        self.update(cx, |studio, _, cx| {
+            studio.agent_replace_scene(scene, "Untitled", "New scene", cx)
+        })?
+    }
+
+    /// Replace the scene with a `.mallow` document (its JSON bytes), as one
+    /// undo step.
+    pub fn load_scene(&self, cx: &mut App, bytes: &[u8], name: Option<&str>) -> Result<()> {
+        let scene = Scene::from_bytes(bytes)?;
+        self.update(cx, |studio, _, cx| {
+            studio.agent_replace_scene(scene, name.unwrap_or("Untitled"), "Scene loaded", cx)
+        })?
+    }
+
+    /// The scene as a `.mallow` document (JSON bytes), as Save writes it.
+    pub fn save_scene(&self, cx: &mut App) -> Result<Vec<u8>> {
+        self.read_scene(cx, Scene::to_bytes)?
+    }
+
+    /// The project name shown in the title bar.
+    pub fn project_name(&self, cx: &mut App) -> Result<String> {
+        self.update(cx, |studio, _, _| studio.project_name.clone())
+    }
+
+    /// The status line.
+    pub fn status(&self, cx: &mut App) -> Result<String> {
+        self.update(cx, |studio, _, _| studio.status.clone())
+    }
+
+    pub fn can_undo(&self, cx: &mut App) -> Result<(bool, bool)> {
+        self.update(cx, |studio, _, _| {
+            (studio.history.can_undo(), studio.history.can_redo())
+        })
+    }
+
+    pub fn viewport_status(&self, cx: &mut App) -> Result<ViewportStatus> {
+        self.update(cx, |studio, _, _| {
+            let mode = studio.settings.mode;
+            let samples = studio.samples;
+            let drawn = samples > 0 && studio.frame.is_some() && !studio.needs_render;
+            ViewportStatus {
+                mode,
+                samples,
+                target_samples: studio.settings.max_samples,
+                settled: drawn && (!mode.progressive() || samples >= studio.settings.max_samples),
+                cad_busy: !studio.cad_idle(),
+                width: studio.frame.as_ref().map_or(0, |frame| frame.width()),
+                height: studio.frame.as_ref().map_or(0, |frame| frame.height()),
+                device: studio.device_name.clone(),
+                error: studio.render_error.clone(),
+            }
+        })
+    }
+
+    /// The displayed viewport frame as a PNG, scaled down to fit
+    /// `max_size` pixels on its longer side. `None` before the first frame.
+    pub fn viewport_png(&self, cx: &mut App, max_size: u32) -> Result<Option<ViewportPng>> {
+        let frame = self.update(cx, |studio, _, _| {
+            studio
+                .frame
+                .clone()
+                .map(|frame| (frame, studio.samples, studio.settings.mode))
+        })?;
+        let Some((frame, samples, mode)) = frame else {
+            return Ok(None);
+        };
+        let rgba = frame
+            .rgba()
+            .context("This renderer presents frames without readable pixels")?;
+        let (width, height) = (frame.width(), frame.height());
+        let mut image = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+            .context("The viewport frame has the wrong size")?;
+        let max_size = max_size.max(16);
+        if width.max(height) > max_size {
+            let scale = max_size as f32 / width.max(height) as f32;
+            image = image::imageops::resize(
+                &image,
+                ((width as f32 * scale).round() as u32).max(1),
+                ((height as f32 * scale).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image.clone())
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        Ok(Some(ViewportPng {
+            png,
+            width: image.width(),
+            height: image.height(),
+            source_width: width,
+            source_height: height,
+            samples,
+            mode,
+        }))
+    }
+
+    /// Record a tool call in the session's [`AgentLog`].
+    pub fn record_agent_call(&self, cx: &mut App, call: AgentCall) -> Result<u64> {
+        self.update(cx, |studio, _, cx| studio.record_agent_call(call, cx))
+    }
+
+    /// Every agent call recorded from now on.
+    pub fn subscribe_agent_calls(&self, cx: &mut App) -> async_channel::Receiver<AgentCall> {
+        cx.default_global::<AgentLog>().subscribe()
+    }
+}
+
+impl Studio {
+    /// Run an editor command on behalf of an agent, without stealing focus
+    /// state the user is in the middle of.
+    fn agent_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.execute(command, window, cx);
+    }
+
+    fn ensure_idle_for_agent(&self) -> Result<()> {
+        if self.transform_drag.is_some() {
+            bail!("The user is transforming objects; try again when they finish");
+        }
+        if self.updates.restart_pending {
+            bail!("Meshmallow is restarting to install an update");
+        }
+        Ok(())
+    }
+
+    fn agent_apply(&mut self, ops: &[Op], cx: &mut Context<Self>) -> Result<Vec<Outcome>> {
+        self.ensure_idle_for_agent()?;
+        let mut staged = self.scene.clone();
+        let outcomes = ops::apply_batch(&mut staged, ops).map_err(anyhow::Error::from)?;
+        if staged == self.scene {
+            return Ok(outcomes);
+        }
+        self.history.checkpoint(&self.scene);
+        let render_changed = staged.render != self.scene.render;
+        self.scene = staged;
+        if render_changed {
+            self.restore_render_preferences();
+        }
+        // Like the editor's Add: the newest created object becomes the selection.
+        let created = outcomes
+            .iter()
+            .zip(ops)
+            .filter(|(_, op)| matches!(op, Op::Add(_) | Op::Duplicate(_)))
+            .filter_map(|(outcome, _)| outcome.id)
+            .next_back();
+        if let Some(id) = created {
+            self.select_objects([id].into_iter().collect(), Some(id));
+        } else {
+            self.drop_missing_selection();
+        }
+        self.dirty = true;
+        self.status = format!(
+            "Agent · {}",
+            ops.iter().map(Op::name).collect::<Vec<_>>().join(", ")
+        );
+        self.invalidate(true, cx);
+        Ok(outcomes)
+    }
+
+    fn drop_missing_selection(&mut self) {
+        let ids: BTreeSet<u64> = self
+            .objects_selected
+            .iter()
+            .copied()
+            .filter(|id| self.scene.object(*id).is_some())
+            .collect();
+        let active = self.selected.filter(|id| self.scene.object(*id).is_some());
+        if ids != self.objects_selected || active != self.selected {
+            self.select_objects(ids, active);
+        }
+    }
+
+    fn agent_select(
+        &mut self,
+        ids: &[u64],
+        active: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
+        for id in ids.iter().chain(active.iter()) {
+            let object = self
+                .scene
+                .object(*id)
+                .with_context(|| format!("There is no object #{id}"))?;
+            if !object.selectable {
+                bail!("{} (#{id}) is not selectable", object.name);
+            }
+        }
+        if let Some(active) = active
+            && !ids.contains(&active)
+        {
+            bail!("The active object #{active} must be one of the selected ids");
+        }
+        if self.edit_mode.is_component() && ids.len() != 1 {
+            self.edit_mode = EditMode::Object;
+        }
+        self.select_objects(ids.iter().copied().collect(), active);
+        self.status = match ids.len() {
+            0 => "Selection cleared".into(),
+            1 => format!(
+                "Selected {}",
+                self.scene.object(ids[0]).map_or("", |o| o.name.as_str())
+            ),
+            count => format!("{count} objects selected"),
+        };
+        self.invalidate(false, cx);
+        Ok(())
+    }
+
+    /// Replace the whole scene as one undo step.
+    fn agent_replace_scene(
+        &mut self,
+        scene: Scene,
+        name: &str,
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
+        scene.validate()?;
+        self.reset_cad_tools();
+        self.history.checkpoint(&self.scene);
+        self.scene = scene;
+        self.restore_render_preferences();
+        self.selected = crate::startup::hero(&self.scene)
+            .or_else(|| self.scene.objects.first().map(|object| object.id));
+        self.objects_selected.clear();
+        self.clear_components();
+        self.edit_mode = EditMode::Object;
+        self.navigation = None;
+        self.path = None;
+        self.project_name = name.into();
+        self.dirty = true;
+        self.status = status.into();
+        self.invalidate(true, cx);
+        Ok(())
+    }
+
+    /// Adopt a scene restored from storage as a fresh document: no undo
+    /// history, no file, not dirty. Used by the browser's autosave.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn adopt_restored_scene(&mut self, scene: Scene, name: &str, cx: &mut Context<Self>) {
+        self.project_epoch += 1;
+        self.reset_cad_tools();
+        self.scene = scene;
+        self.restore_render_preferences();
+        self.history = History::default();
+        self.selected = crate::startup::hero(&self.scene)
+            .or_else(|| self.scene.objects.first().map(|object| object.id));
+        self.objects_selected.clear();
+        self.clear_components();
+        self.navigation = None;
+        self.path = None;
+        self.project_name = name.into();
+        self.dirty = false;
+        self.status = "Restored your last session from this browser".into();
+        self.invalidate(true, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_log_numbers_keeps_and_broadcasts_calls() {
+        let mut log = AgentLog::default();
+        let receiver = log.subscribe();
+        for index in 0..AgentLog::CAPACITY + 5 {
+            log.record(AgentCall::new(
+                "add",
+                format!("kind=sphere #{index}"),
+                Ok("Sphere".into()),
+                true,
+            ));
+        }
+        assert_eq!(log.recorded(), AgentLog::CAPACITY as u64 + 5);
+        assert_eq!(log.calls().count(), AgentLog::CAPACITY);
+        assert_eq!(log.calls().next().unwrap().sequence, 6);
+        assert_eq!(receiver.len(), AgentLog::CAPACITY + 5);
+        assert_eq!(receiver.try_recv().unwrap().sequence, 1);
+        drop(receiver);
+        log.record(AgentCall::new("undo", "", Err("nothing".into()), false));
+        assert!(log.subscribers.is_empty());
+    }
+}

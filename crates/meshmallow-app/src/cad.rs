@@ -9,7 +9,8 @@
 use crate::app::{Command, EditMode, Studio};
 use glam::{Mat4, Vec3};
 use gpui::{Context, PathPromptOptions};
-use meshmallow_cad::host::{CadHost, HostConfig, HostEvent, Job, WorkerMode};
+use meshmallow_cad::CadBackend;
+use meshmallow_cad::host::{HostEvent, Job};
 use meshmallow_cad::{FaceInfo, RegenStats, StepPart};
 use meshmallow_core::{
     CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation, Mesh,
@@ -81,7 +82,7 @@ enum Pending {
 
 /// Editor-side CAD state. The worker starts on first use.
 pub(crate) struct CadState {
-    host: Option<CadHost>,
+    host: Option<Box<dyn CadBackend>>,
     events: async_channel::Sender<HostEvent>,
     /// Stamp requested per part, so unchanged parts are not resubmitted.
     requested: HashMap<u64, u64>,
@@ -120,22 +121,21 @@ impl CadState {
         }
     }
 
-    fn host(&mut self) -> Result<&CadHost, String> {
+    fn host(&mut self) -> Result<&dyn CadBackend, String> {
         if self.host.is_none() {
-            #[cfg(not(target_family = "wasm"))]
-            let mode = WorkerMode::current_exe().map_err(|error| {
-                format!("Could not locate Meshmallow to start the CAD worker: {error}")
-            })?;
-            // A browser cannot spawn the worker process, so the kernel runs
-            // without crash isolation there.
-            #[cfg(target_family = "wasm")]
-            let mode = WorkerMode::InProcess;
+            // Natively the worker process (this executable); in a browser the
+            // kernel runs in the page, without crash isolation.
             let events = self.events.clone();
-            self.host = Some(CadHost::new(HostConfig::new(mode), move |event| {
-                let _ = events.try_send(event);
-            }));
+            self.host = Some(
+                meshmallow_cad::default_backend(move |event| {
+                    let _ = events.try_send(event);
+                })
+                .map_err(|error| {
+                    format!("Could not locate Meshmallow to start the CAD worker: {error}")
+                })?,
+            );
         }
-        Ok(self.host.as_ref().unwrap())
+        Ok(self.host.as_deref().unwrap())
     }
 
     fn ticket(&mut self, pending: Pending) -> u64 {
@@ -533,7 +533,7 @@ impl Studio {
     }
 
     fn choose_step_import(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
@@ -622,7 +622,7 @@ impl Studio {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let name = format!("{}.step", parts[0].name);
-        let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+        let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut path))) = receiver.await else {
                 return;
@@ -784,7 +784,7 @@ impl Studio {
                         Ok(text) => {
                             let destination = path.clone();
                             let write = cx.background_executor().spawn(async move {
-                                std::fs::write(&destination, text.as_bytes())
+                                crate::platform::write_file(&destination, text.as_bytes())
                             });
                             cx.spawn(async move |this, cx| {
                                 let result = write.await;
@@ -928,11 +928,11 @@ pub(crate) fn mesh_to_part_in_place(scene: &mut Scene, object: u64) -> Result<()
 }
 
 fn read_step(path: &std::path::Path) -> Result<String, String> {
-    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if metadata.len() > meshmallow_core::MAX_PART_STEP_BYTES as u64 {
+    let length = crate::platform::file_len(path).map_err(|e| e.to_string())?;
+    if length > meshmallow_core::MAX_PART_STEP_BYTES as u64 {
         return Err("the file is larger than 32 MiB".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = crate::platform::read_file(path).map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|_| "the file is not text STEP (ISO 10303-21)".into())
 }
 

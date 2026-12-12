@@ -1,5 +1,10 @@
 use crate::code_editor::{CodeEditor, EditorEvent};
+pub(crate) mod agent;
 mod update_flow;
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+use crate::platform::SceneFiles as _;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
@@ -285,7 +290,7 @@ pub struct Studio {
     pub(crate) cad_tool: crate::cad_tools::CadToolState,
     /// Set at launch while the startup scene's part regenerates: the first
     /// presented frame waits for it (briefly) so the scene appears complete.
-    startup_hold: Option<std::time::Instant>,
+    startup_hold: Option<crate::platform::Instant>,
 }
 
 impl Studio {
@@ -339,7 +344,7 @@ impl Studio {
             .as_ref()
             .and_then(|path| path.parent())
             .map(|path| path.join("updates.json"));
-        let smoke_session = std::env::args().any(|arg| arg == "--smoke-test");
+        let smoke_session = crate::platform::smoke_session();
         let (updates, update_events) = crate::updater::Updater::new(update_path, !smoke_session);
         let update_window = window.window_handle();
         cx.spawn(async move |this, cx| {
@@ -380,7 +385,7 @@ impl Studio {
                         break;
                     }
                     // Spread checks from different installations across a ten-minute window.
-                    let jitter = std::process::id() as u64 % 600;
+                    let jitter = crate::platform::process_id() as u64 % 600;
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(6 * 60 * 60 + jitter))
                         .await;
@@ -506,7 +511,7 @@ impl Studio {
             preview_load_id: 0,
             cad: crate::cad::CadState::new(cx),
             cad_tool: Default::default(),
-            startup_hold: Some(std::time::Instant::now()),
+            startup_hold: Some(crate::platform::Instant::now()),
         };
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
@@ -1657,7 +1662,7 @@ impl Studio {
         self.preview_load_id += 1;
         let load_id = self.preview_load_id;
         self.preview_loading = true;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
@@ -1728,7 +1733,7 @@ impl Studio {
         }
         let epoch = self.project_epoch;
         let generation = self.generation;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
@@ -1895,7 +1900,7 @@ impl Studio {
             .map(|p| p.to_path_buf())
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+        let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |s, cx| {
@@ -1985,7 +1990,7 @@ impl Studio {
         let epoch = self.project_epoch;
         let generation = self.generation;
         if options.direction == StlDirection::Import {
-            let receiver = cx.prompt_for_paths(PathPromptOptions {
+            let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
@@ -2019,7 +2024,7 @@ impl Studio {
                 .map(|path| path.to_path_buf())
                 .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("."));
-            let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+            let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
             cx.spawn(async move |this, cx| {
                 let result = receiver.await;
                 let _ = this.update(cx, |s, cx| {
@@ -3568,9 +3573,7 @@ impl Studio {
         self.shader_request_id += 1;
         let request = self.shader_request_id;
         let epoch = self.project_epoch;
-        let compile = cx
-            .background_executor()
-            .spawn(async move { backend.validate_custom_shaders(&scene) });
+        let compile = crate::platform::validate_custom_shaders(cx, backend, scene);
         cx.spawn(async move |this, cx| {
             let result = compile.await;
             let _ = this.update(cx, |s, cx| {
@@ -3640,7 +3643,7 @@ impl Studio {
         let epoch = self.project_epoch;
         let original = self.scene.material(id).unwrap().material.textures[slot as usize].clone();
         self.texture_loading = true;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
