@@ -8,6 +8,7 @@
 //! `target_family = "wasm"`: the application menus, the updater worker, the
 //! CAD worker process and the smoke and UI-capture harnesses.
 
+mod anim;
 mod app;
 mod cad;
 mod cad_tools;

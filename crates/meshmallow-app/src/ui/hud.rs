@@ -877,6 +877,7 @@ pub(super) fn viewport_area(
         .overflow_hidden()
         .bg(rgb(t.sunken))
         .child(viewport)
+        .children(super::timeline_dock::recording_overlay(t, s, cx))
         .child(
             div()
                 .absolute()
