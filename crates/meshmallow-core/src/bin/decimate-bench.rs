@@ -1,8 +1,11 @@
-//! Quadric decimation benchmark; run with
+//! Benchmark of the heavy mesh operators (quadric decimation, voxel remesh
+//! and exact booleans); run with
 //! `cargo run --release -p meshmallow-core --bin decimate-bench`.
 //! Pass `--quick` for a small smoke run. Timings are observations, not
 //! pass/fail thresholds.
-use meshmallow_core::{DecimateOptions, Mesh, Vec2, Vec3};
+use meshmallow_core::{
+    BooleanOperation, BooleanOptions, DecimateOptions, Mesh, Vec2, Vec3, VoxelRemeshOptions,
+};
 use std::{hint::black_box, time::Instant};
 
 fn main() {
@@ -46,6 +49,56 @@ fn main() {
             );
         }
     }
+
+    let voxel_size = if quick { 0.1 } else { 0.02 };
+    let ball = sphere(64, 32);
+    let options = VoxelRemeshOptions {
+        voxel_size,
+        ..VoxelRemeshOptions::default()
+    };
+    let (out, median, min) = time(samples.min(5), || ball.remeshed_voxel(&options).unwrap());
+    println!(
+        "remesh sphere r=1 voxel={voxel_size} output_faces={} median_ms={median:.2} min_ms={min:.2}",
+        out.faces.len()
+    );
+
+    let rings = if quick { 22 } else { 50 };
+    let a = sphere(rings * 2, rings);
+    let mut b = a.clone();
+    for p in &mut b.positions {
+        *p += Vec3::new(0.5, 0.31, 0.23);
+    }
+    println!(
+        "boolean of two spheres with {} triangles each",
+        a.faces.len()
+    );
+    for operation in [
+        BooleanOperation::Union,
+        BooleanOperation::Intersect,
+        BooleanOperation::Difference,
+    ] {
+        let (out, median, min) = time(samples, || {
+            a.boolean(&b, operation, &BooleanOptions::default())
+                .unwrap()
+        });
+        println!(
+            "  {operation:?} output_faces={} median_ms={median:.2} min_ms={min:.2}",
+            out.faces.len()
+        );
+    }
+}
+
+/// Run `f` `samples` times; the last output, median and minimum in ms.
+fn time(samples: usize, mut f: impl FnMut() -> Mesh) -> (Mesh, f64, f64) {
+    let mut timings = Vec::with_capacity(samples);
+    let mut out = Mesh::default();
+    for _ in 0..samples.max(1) {
+        let start = Instant::now();
+        out = black_box(f());
+        timings.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    timings.sort_by(f64::total_cmp);
+    (out, timings[timings.len() / 2], timings[0])
 }
 
 /// A triangulated UV sphere with `segments` x `rings` cells.
