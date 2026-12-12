@@ -768,6 +768,17 @@ impl Studio {
         Some(tool.hints())
     }
 
+    /// The running tool and its primary value for the status bar's readout,
+    /// e.g. "Loop cut · 2 cuts", so it agrees with the HUD while a tool runs.
+    pub(crate) fn model_tool_summary(&self) -> Option<String> {
+        let tool = self.model.tool.as_ref()?;
+        let value = self.pill_text().filter(|(_, warn)| !warn).map(|(v, _)| v);
+        Some(match value {
+            Some(value) => format!("{} · {value}", tool.kind.label()),
+            None => tool.kind.label().to_owned(),
+        })
+    }
+
     /// The value shown in a model field.
     pub(crate) fn model_field_value(&self, field: ModelField) -> Option<f32> {
         match field {

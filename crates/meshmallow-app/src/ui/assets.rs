@@ -159,6 +159,12 @@ icons! {
     // Generic.
     Eye => "eye",
     EyeOff => "eye-off",
+    Grip => "grip-vertical",
+    Monitor => "monitor",
+    Power => "power",
+    Minimap => "map",
+    Zoom => "zoom-in",
+    Pin => "pin",
     ChevronDown => "chevron-down",
     ChevronRight => "chevron-right",
     ChevronUp => "chevron-up",

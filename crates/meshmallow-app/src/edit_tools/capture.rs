@@ -49,7 +49,7 @@ fn b02_stack(s: &mut Studio, id: u64) {
     let modifiers = [
         ModifierKind::Subdivision(SubdivisionModifier {
             levels: 2,
-            render_levels: 3,
+            render_levels: 2,
             ..Default::default()
         }),
         ModifierKind::Mirror(MirrorModifier::default()),
