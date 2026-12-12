@@ -7,6 +7,7 @@ mod camera;
 mod dissolve;
 mod edit;
 mod history;
+mod knife;
 mod material;
 mod merge_ops;
 mod mesh;
@@ -46,6 +47,7 @@ pub use dissolve::{
     DissolveEdgesOptions, DissolveFacesOptions, DissolveReport, DissolveVerticesOptions,
     LimitedDissolveOptions,
 };
+pub use knife::{BisectOptions, KnifeOptions};
 pub use merge_ops::MergeMode;
 pub use misc_ops::{Axis, MirrorOptions, PokeCenter, PokeOptions};
 
