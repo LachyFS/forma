@@ -16,6 +16,7 @@ mod part;
 mod scene;
 mod selection;
 mod sketch;
+mod smooth;
 mod spin;
 mod stl;
 mod surface_query;
@@ -37,6 +38,7 @@ pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
     SketchCurve, SketchEntity, SketchPlane, TrimPiece,
 };
+pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
 pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
