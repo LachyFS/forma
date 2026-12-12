@@ -1,11 +1,11 @@
 //! Crash isolation: the host survives worker hangs, aborts and panics, and
 //! still regenerates the rest of a part when one feature takes it down.
+use glam::Vec3;
 use meshmallow_cad::host::{CadHost, HostConfig, HostEvent, Job, WorkerMode};
 use meshmallow_cad::protocol::DebugAction;
 use meshmallow_core::{
     FeatureKind, FeatureOperation, PartData, Placement, PrimitiveFeature, PrimitiveShape,
 };
-use glam::Vec3;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 

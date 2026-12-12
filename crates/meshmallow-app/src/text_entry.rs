@@ -148,6 +148,7 @@ pub(crate) fn next_field(
             PreviewBlur,
         ],
         Feature(_) => &FEATURE_FIELDS,
+        Model(field) => return Model(field.next(backwards)),
     };
     let Some(index) = group.iter().position(|field| *field == current) else {
         return current;

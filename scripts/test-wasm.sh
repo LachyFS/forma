@@ -12,7 +12,7 @@ target=wasm32-unknown-unknown
 jobs="${JOBS:-4}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 
-if ! rustup target list --installed | grep -qx "$target"; then
+if ! grep -qx "$target" <<<"$(rustup target list --installed)"; then
   rustup target add "$target"
 fi
 

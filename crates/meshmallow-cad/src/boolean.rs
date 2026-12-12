@@ -654,8 +654,8 @@ pub(crate) fn transform_body(body: &Body, matrix: DMat4) -> Result<Body, KernelE
 mod tests {
     use super::*;
     use crate::body::primitive;
-    use meshmallow_core::PrimitiveShape;
     use glam::Vec3;
+    use meshmallow_core::PrimitiveShape;
     use std::f64::consts::PI;
 
     fn cube(size: f32) -> Body {

@@ -267,7 +267,7 @@ pub fn dispatch_agent_call(call: &Value) {
     };
     let log = Reflect::get(&window, &"meshmallowAgentLog".into())
         .ok()
-        .filter(|log| js_sys::Array::is_array(log))
+        .filter(js_sys::Array::is_array)
         .map(|log| log.unchecked_into::<js_sys::Array>())
         .unwrap_or_else(|| {
             let log = js_sys::Array::new();

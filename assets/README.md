@@ -1,8 +1,8 @@
 # Meshmallow application icon
 
-The icon extends the editor's mint outline cube and charcoal palette. It uses an
-untextured rounded tile, three restrained face colors, and transparent margins.
-The cube's stroke is optically strengthened at 16 and 32 pixels.
+The icon is a soft marshmallow wrapped in a quad mesh, on the editor's charcoal tile. It uses an
+untextured rounded tile, a near-white body, teal mesh lines and transparent margins.
+At 16 and 32 pixels the inner mesh is dropped and the outline is heavier.
 
 The canonical vector definition is `scripts/generate-icon.swift`. Regenerate all
 outputs with:

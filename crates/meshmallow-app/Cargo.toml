@@ -32,6 +32,11 @@ async-channel = "2.5"
 # Names the oneshot receivers of GPUI's file dialogs (src/platform).
 futures = "0.3"
 
+[features]
+# `--ui-capture` renders GPUI's scene offscreen instead of reading the window
+# compositor, so captures still work while the screen is locked or asleep.
+offscreen-capture = ["gpui/test-support", "gpui_platform/test-support"]
+
 # Signed package updates replace an installed executable; browsers have none.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 meshmallow-update = { path = "../meshmallow-update" }

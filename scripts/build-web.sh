@@ -23,7 +23,7 @@ out=web/dist
 target_dir="${CARGO_TARGET_DIR:-target}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 
-if ! rustup "+$toolchain" target list --installed | grep -qx "$target"; then
+if ! grep -qx "$target" <<<"$(rustup "+$toolchain" target list --installed)"; then
   echo "Adding the $target target to Rust $toolchain"
   rustup target add --toolchain "$toolchain" "$target"
 fi
@@ -55,7 +55,9 @@ opt="${WASM_OPT:-}"
 if [ -z "$opt" ]; then
   opt="$(command -v wasm-opt || true)"
   if [ -z "$opt" ]; then
-    opt="$(ls -1d "$HOME"/Library/Caches/.wasm-pack/wasm-opt-*/bin/wasm-opt "$HOME"/.cache/.wasm-pack/wasm-opt-*/bin/wasm-opt 2>/dev/null | head -n 1 || true)"
+    for candidate in "$HOME"/Library/Caches/.wasm-pack/wasm-opt-*/bin/wasm-opt "$HOME"/.cache/.wasm-pack/wasm-opt-*/bin/wasm-opt; do
+      if [ -x "$candidate" ]; then opt="$candidate"; break; fi
+    done
   fi
 fi
 if [ -n "$opt" ] && [ "$opt" != "0" ] && [ -x "$opt" ]; then
