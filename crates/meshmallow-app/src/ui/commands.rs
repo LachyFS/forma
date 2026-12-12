@@ -8,6 +8,7 @@ use crate::cad_tools::{Operation, ToolCommand};
 use crate::platform_shortcut;
 use crate::sketch::{DrawCommand, DrawTool};
 use crate::timeline::TimelineCommand;
+use crate::ui::dock::DockCommand;
 use meshmallow_core::FeatureOperation;
 use meshmallow_core::Primitive;
 use meshmallow_render::RenderMode;
@@ -191,6 +192,7 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
             detail: None,
         },
         Command::Prop(command) => command.info(),
+        Command::Dock(command) => crate::ui::dock::command_info(command),
     }
 }
 
@@ -469,7 +471,9 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         Command::ToggleMeasurements => Icon::Measure,
         Command::ToggleViewportDenoise | Command::ToggleRenderDenoise => Icon::Denoise,
         Command::SetShader(_) => Icon::Material,
-        Command::EditShader => Icon::Code,
+        Command::EditShader | Command::Dock(DockCommand::Show("code")) => Icon::Code,
+        Command::Dock(DockCommand::Show("nodes")) => Icon::Material,
+        Command::Dock(_) => Icon::Views,
         Command::ToggleHelp => Icon::Keyboard,
         Command::TogglePreviewSettings => Icon::Lighting,
         Command::CheckForUpdates => Icon::Update,
@@ -588,6 +592,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         Command::Timeline(_) => "Timeline",
         Command::Anim(_) => "Animation",
         Command::Prop(command) => command.group(),
+        Command::Dock(_) => "View",
         Command::Duplicate
         | Command::Delete
         | Command::ApplyScale
@@ -649,6 +654,9 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
         Command::Prop(command) => command.keywords(),
+        Command::Dock(DockCommand::Show("nodes")) => "shader graph material nodes",
+        Command::Dock(DockCommand::Show("code")) => "shader wgsl script material code",
+        Command::Dock(_) => "panel bottom",
         _ => "",
     }
 }

@@ -22,6 +22,8 @@ pub(crate) struct Uniforms {
     pub settings: [f32; 4],
     pub preview_lighting: [f32; 4],
     pub preview_display: [f32; 4],
+    /// Custom surfaces: time in seconds, frame number.
+    pub shader: [f32; 4],
 }
 
 impl Uniforms {
@@ -151,6 +153,7 @@ impl Uniforms {
             } else {
                 [0.0; 4]
             },
+            shader: [settings.shader_time, settings.shader_frame as f32, 0.0, 0.0],
         }
     }
 }

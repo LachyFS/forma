@@ -41,6 +41,8 @@ mod scene;
 mod scene_modifiers;
 mod select_ops;
 mod selection;
+pub mod shader_code;
+pub mod shader_graph;
 mod sketch;
 mod smooth;
 mod spin;

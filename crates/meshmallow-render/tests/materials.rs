@@ -264,3 +264,80 @@ fn incompatible_language_reports_error_and_recovers_when_language_changes() {
     );
     assert_ne!(pixels(&mut renderer), baseline);
 }
+
+/// A node graph renders through the custom surface path in both modes, and
+/// `@ui` parameter values and the shader time reach the code as uniforms.
+#[test]
+fn node_graphs_parameters_and_time_reach_the_gpu() {
+    use meshmallow_core::shader_graph::{NodeKind, ShaderGraph};
+    if language() != ShaderLanguage::Wgsl {
+        return;
+    }
+    let center = (24 * 48 + 24) * 3;
+    for mode in [RenderMode::MaterialPreview, RenderMode::Rendered] {
+        let (mut scene, id) = scene();
+        let mut settings = settings(mode);
+        let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+        // Noise into a ramp from black to green drives base color.
+        let mut graph = ShaderGraph::new_default();
+        let surface = graph.surface_node().unwrap();
+        let noise = graph.add_node(NodeKind::Noise, [0.0; 2]);
+        let mut ramp_kind = NodeKind::catalog()
+            .into_iter()
+            .find(|kind| kind.id() == "color_ramp")
+            .unwrap();
+        if let NodeKind::ColorRamp { stops, .. } = &mut ramp_kind {
+            stops[0].color = [0.0, 0.0, 0.0, 1.0];
+            stops.last_mut().unwrap().color = [0.0, 1.0, 0.0, 1.0];
+        }
+        let ramp = graph.add_node(ramp_kind, [0.0; 2]);
+        graph.connect(noise, "fac", ramp, "fac").unwrap();
+        graph.connect(ramp, "color", surface, "base_color").unwrap();
+        let m = scene.object_material_mut(id).unwrap();
+        m.graph = Some(graph);
+        m.sync_graph().unwrap();
+        let frame = renderer.render(&scene, &settings, 1).unwrap();
+        assert!(frame.shader_error.is_none(), "{:?}", frame.shader_error);
+        let shaded = pixels(&mut renderer);
+        assert!(
+            shaded[center + 1] > shaded[center] + 10,
+            "{:?}",
+            &shaded[center..center + 3]
+        );
+
+        let m = scene.object_material_mut(id).unwrap();
+        m.graph = None;
+        m.custom_code = "// @ui color tint = #ff0000\n\
+                         surface.color = vec3(0.0);\n\
+                         surface.emission = tint * 4.0 + vec3(0.0, 0.0, input.time);"
+            .into();
+        renderer.render(&scene, &settings, 2).unwrap();
+        let red = pixels(&mut renderer);
+        assert!(
+            red[center] > red[center + 1] + 50,
+            "{:?}",
+            &red[center..center + 3]
+        );
+        scene
+            .object_material_mut(id)
+            .unwrap()
+            .custom_params
+            .insert("tint".into(), vec![0.0, 1.0, 0.0]);
+        let frame = renderer.render(&scene, &settings, 3).unwrap();
+        assert!(frame.shader_error.is_none());
+        let green = pixels(&mut renderer);
+        assert!(
+            green[center + 1] > green[center] + 50,
+            "{:?}",
+            &green[center..center + 3]
+        );
+        settings.shader_time = 4.0;
+        renderer.render(&scene, &settings, 4).unwrap();
+        let blue = pixels(&mut renderer);
+        assert!(
+            blue[center + 2] > green[center + 2] + 50,
+            "{:?}",
+            &blue[center..center + 3]
+        );
+    }
+}

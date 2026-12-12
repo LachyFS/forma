@@ -1,12 +1,14 @@
-//! Small native multiline shader editor: UTF-8 selections, IME input, clipboard,
-//! local undo/redo and scrolling. Document history is touched only by Apply.
+//! Native multiline WGSL editor for the Code tab: UTF-8 selections, IME
+//! input, clipboard, local undo/redo, scrolling, syntax colors and inline
+//! diagnostics. Document history is touched only when code is applied.
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
+use meshmallow_render::ShaderDiagnostic;
 use std::ops::Range;
 
-const ROW: f32 = 20.0;
-const GUTTER: f32 = 48.0;
-const HEIGHT: f32 = 320.0;
+const ROW: f32 = 18.0;
+const FONT: f32 = 12.0;
+const GUTTER: f32 = 46.0;
 #[derive(Clone)]
 struct Snapshot {
     text: String,
@@ -16,11 +18,15 @@ struct Snapshot {
 pub enum EditorEvent {
     Apply,
     Cancel,
+    /// The text changed; the owner schedules a background check.
+    Changed,
 }
 pub struct CodeEditor {
     pub focus: FocusHandle,
     pub text: String,
     pub(crate) colors: Colors,
+    /// Problems from the last background check, on body lines.
+    pub(crate) diagnostics: Vec<ShaderDiagnostic>,
     cursor: usize,
     anchor: usize,
     marked: Option<Range<usize>>,
@@ -39,6 +45,7 @@ impl CodeEditor {
             focus: cx.focus_handle(),
             text,
             colors,
+            diagnostics: Vec::new(),
             cursor: 0,
             anchor: 0,
             marked: None,
@@ -51,6 +58,49 @@ impl CodeEditor {
             selecting: false,
         }
     }
+    /// Show another material's code: a fresh document with no local history.
+    pub(crate) fn load(&mut self, text: String, cx: &mut Context<Self>) {
+        self.text = text;
+        self.cursor = 0;
+        self.anchor = 0;
+        self.marked = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.scroll = 0;
+        self.scroll_x = px(0.);
+        self.diagnostics.clear();
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+    /// Replace the whole text as one local undo step (presets).
+    pub(crate) fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let all = 0..self.text.len();
+        self.replace(all, text, cx);
+        self.cursor = 0;
+        self.anchor = 0;
+        self.scroll = 0;
+    }
+    /// Put the caret at a 1-based line and byte column and show it.
+    pub(crate) fn goto(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
+        let mut offset = 0;
+        for (index, text) in self.text.split('\n').enumerate() {
+            if index + 1 == line as usize {
+                let column = (column.max(1) as usize - 1).min(text.len());
+                let mut at = offset + column;
+                while !self.text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                self.move_to(at, false, cx);
+                return;
+            }
+            offset += text.len() + 1;
+        }
+    }
+    fn visible_rows(&self) -> usize {
+        self.bounds
+            .map_or(16, |b| (f32::from(b.size.height) / ROW).floor() as usize)
+            .max(1)
+    }
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }
@@ -61,12 +111,13 @@ impl CodeEditor {
             anchor: self.anchor,
         }
     }
-    fn restore(&mut self, state: Snapshot) {
+    fn restore(&mut self, state: Snapshot, cx: &mut Context<Self>) {
         self.text = state.text;
         self.cursor = state.cursor;
         self.anchor = state.anchor;
         self.marked = None;
         self.reveal();
+        cx.emit(EditorEvent::Changed);
     }
     pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
         let previous = if redo {
@@ -81,7 +132,7 @@ impl CodeEditor {
             } else {
                 self.redo.push(current);
             }
-            self.restore(previous);
+            self.restore(previous, cx);
             cx.notify();
         }
     }
@@ -108,6 +159,7 @@ impl CodeEditor {
         self.anchor = self.cursor;
         self.marked = None;
         self.reveal();
+        cx.emit(EditorEvent::Changed);
         cx.notify();
     }
     fn reveal(&mut self) {
@@ -118,7 +170,7 @@ impl CodeEditor {
         self.scroll = self
             .scroll
             .min(line)
-            .max(line.saturating_sub((HEIGHT / ROW) as usize - 2));
+            .max(line.saturating_sub(self.visible_rows().saturating_sub(2)));
         // The next prepaint adjusts horizontal scrolling using shaped glyphs.
     }
     fn move_to(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
@@ -163,6 +215,38 @@ impl CodeEditor {
         let line = self.text[target..].split('\n').next().unwrap_or("");
         target + line.char_indices().nth(col).map_or(line.len(), |(i, _)| i)
     }
+    /// Toggle `// ` at the start of every selected line.
+    fn toggle_comment(&mut self, cx: &mut Context<Self>) {
+        let range = self.range();
+        let start = self.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let end = self.text[range.end..]
+            .find('\n')
+            .map_or(self.text.len(), |n| range.end + n);
+        let block = &self.text[start..end];
+        let commented = block
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .all(|line| line.trim_start().starts_with("//"));
+        let lines: Vec<String> = block
+            .split('\n')
+            .map(|line| {
+                if commented {
+                    let indent = line.len() - line.trim_start().len();
+                    let rest = &line[indent..];
+                    let rest = rest
+                        .strip_prefix("// ")
+                        .or_else(|| rest.strip_prefix("//"))
+                        .unwrap_or(rest);
+                    format!("{}{rest}", &line[..indent])
+                } else if line.trim().is_empty() {
+                    line.to_string()
+                } else {
+                    format!("// {line}")
+                }
+            })
+            .collect();
+        self.replace(start..end, &lines.join("\n"), cx);
+    }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
@@ -171,10 +255,11 @@ impl CodeEditor {
             "escape" => cx.emit(EditorEvent::Cancel),
             "enter" if crate::command_modifier(m) || m.control => cx.emit(EditorEvent::Apply),
             "enter" => {
-                let indent: String = self.text[self.line_start()..self.cursor]
-                    .chars()
-                    .take_while(|c| *c == ' ')
-                    .collect();
+                let before = &self.text[self.line_start()..self.cursor];
+                let mut indent: String = before.chars().take_while(|c| *c == ' ').collect();
+                if before.trim_end().ends_with('{') {
+                    indent.push_str("    ");
+                }
                 self.replace(range, &format!("\n{indent}"), cx);
             }
             "tab" => self.replace(range, "    ", cx),
@@ -260,6 +345,7 @@ impl CodeEditor {
                 }
             }
             "z" if crate::command_modifier(m) => self.undo(m.shift, cx),
+            "/" if crate::command_modifier(m) => self.toggle_comment(cx),
             _ => return, // Text input and IME are delivered by EntityInputHandler.
         }
         cx.stop_propagation();
@@ -395,12 +481,154 @@ impl EntityInputHandler for CodeEditor {
         Some(self.utf16(self.mouse_index(point)))
     }
 }
+
+/// Syntax classes the editor colors.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Token {
+    Plain,
+    Comment,
+    Annotation,
+    Keyword,
+    Type,
+    Number,
+    Function,
+    Library,
+    Contract,
+}
+
+const KEYWORDS: &[&str] = &[
+    "let", "var", "const", "fn", "if", "else", "for", "loop", "while", "return", "break",
+    "continue", "switch", "case", "default", "true", "false", "struct", "discard", "select",
+];
+const TYPES: &[&str] = &[
+    "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "vec2f", "vec3f", "vec4f", "vec2i",
+    "vec3i", "vec4i", "vec2u", "vec3u", "vec4u", "mat2x2", "mat3x3", "mat4x4", "array",
+];
+
+/// Split one line into colored spans. Block comments are not tracked across
+/// lines; custom surface bodies use line comments.
+fn tokenize(line: &str) -> Vec<(Range<usize>, Token)> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let token = if line[i..]
+                .trim_start_matches('/')
+                .trim_start()
+                .starts_with("@ui")
+            {
+                Token::Annotation
+            } else {
+                Token::Comment
+            };
+            spans.push((i..bytes.len(), token));
+            break;
+        }
+        if c.is_ascii_digit() || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'.'
+                    || ((bytes[i] == b'-' || bytes[i] == b'+')
+                        && matches!(bytes[i - 1], b'e' | b'E')))
+            {
+                i += 1;
+            }
+            spans.push((start..i, Token::Number));
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let after = line[i..].trim_start();
+            let token = if KEYWORDS.contains(&word) {
+                Token::Keyword
+            } else if TYPES.contains(&word) {
+                Token::Type
+            } else if word == "surface" || word == "input" {
+                Token::Contract
+            } else if word.starts_with("mm_") {
+                Token::Library
+            } else if after.starts_with('(') || after.starts_with('<') {
+                Token::Function
+            } else {
+                Token::Plain
+            };
+            spans.push((start..i, token));
+            continue;
+        }
+        let start = i;
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
+        spans.push((start..i, Token::Plain));
+    }
+    spans
+}
+
+fn token_color(colors: &Colors, token: Token) -> u32 {
+    // Hues echo the node editor's socket colors; light themes use deeper
+    // tones of the same hues for contrast on light wells.
+    let dark = colors.dark;
+    match token {
+        Token::Plain => colors.text,
+        Token::Comment => colors.text_faint,
+        Token::Annotation => {
+            if dark {
+                0x5fb0a0
+            } else {
+                0x2f7d6f
+            }
+        }
+        Token::Keyword => {
+            if dark {
+                0xf2757a
+            } else {
+                0xc2404a
+            }
+        }
+        Token::Type => {
+            if dark {
+                0x5f9ff5
+            } else {
+                0x2463b8
+            }
+        }
+        Token::Number => {
+            if dark {
+                0xe3c35a
+            } else {
+                0x8a6a00
+            }
+        }
+        Token::Function => colors.text,
+        Token::Library => {
+            if dark {
+                0x6fd39a
+            } else {
+                0x1f7a46
+            }
+        }
+        Token::Contract => {
+            if dark {
+                0xc98b5e
+            } else {
+                0x9a5520
+            }
+        }
+    }
+}
+
 struct CodeElement {
     editor: Entity<CodeEditor>,
 }
 struct CodePaint {
     lines: Vec<(usize, ShapedLine)>,
     numbers: Vec<ShapedLine>,
+    first_row: usize,
 }
 // GPUI 0.3 implements `IntoElement` for every `Element`.
 impl Element for CodeElement {
@@ -421,7 +649,7 @@ impl Element for CodeElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = px(HEIGHT).into();
+        style.size.height = relative(1.).into();
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -433,44 +661,69 @@ impl Element for CodeElement {
         window: &mut Window,
         cx: &mut App,
     ) -> CodePaint {
+        let rows = ((f32::from(bounds.size.height) / ROW).ceil() as usize).max(1);
         let editor = self.editor.read(cx);
         let mut offset = 0;
         let mut lines = Vec::new();
         let mut numbers = Vec::new();
-        let style = window.text_style();
-        let shape = |text: String, color| {
-            let run = TextRun {
-                len: text.len(),
-                font: style.font(),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
+        let font = window.text_style().font();
+        let colors = editor.colors;
+        let errors: Vec<u32> = editor.diagnostics.iter().map(|d| d.line).collect();
+        let shape = |window: &mut Window, text: String, runs: Vec<TextRun>| {
             window
                 .text_system()
-                .shape_line(text.into(), px(13.), &[run], None)
+                .shape_line(text.into(), px(FONT), &runs, None)
+        };
+        let run = |len: usize, color: u32| TextRun {
+            len,
+            font: font.clone(),
+            color: rgb(color).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         };
         let mut scroll_x = editor.scroll_x;
+        let first_row = editor.scroll;
+        let cursor_line = editor.text[..editor.cursor].matches('\n').count();
         for (row, text) in editor.text.split('\n').enumerate() {
-            if row >= editor.scroll && lines.len() < (HEIGHT / ROW) as usize {
-                let line = shape(text.into(), rgb(editor.colors.text).into());
+            if row >= editor.scroll && lines.len() < rows {
+                let runs: Vec<TextRun> = if text.is_empty() {
+                    vec![run(0, colors.text)]
+                } else {
+                    tokenize(text)
+                        .into_iter()
+                        .map(|(range, token)| run(range.len(), token_color(&colors, token)))
+                        .collect()
+                };
+                let line = shape(window, text.into(), runs);
                 if editor.cursor >= offset && editor.cursor <= offset + text.len() {
                     let x = line.x_for_index(editor.cursor - offset);
                     let width = (bounds.size.width - px(GUTTER + 12.)).max(px(20.));
                     scroll_x = scroll_x.min(x).max(x - width).max(px(0.));
                 }
                 lines.push((offset, line));
-                numbers.push(shape(
-                    format!("{:>4}", row + 1),
-                    rgb(editor.colors.text_faint).into(),
-                ));
+                let number = (row + 1) as u32;
+                let ink = if errors.contains(&number) {
+                    colors.danger
+                } else if row == cursor_line {
+                    colors.text_muted
+                } else {
+                    colors.text_faint
+                };
+                let label = format!("{number:>4}");
+                numbers.push(shape(window, label.clone(), vec![run(label.len(), ink)]));
             }
             offset += text.len() + 1;
         }
-        self.editor
-            .update(cx, |editor, _| editor.scroll_x = scroll_x);
-        CodePaint { lines, numbers }
+        self.editor.update(cx, |editor, _| {
+            editor.scroll_x = scroll_x;
+            editor.bounds = Some(bounds);
+        });
+        CodePaint {
+            lines,
+            numbers,
+            first_row,
+        }
     }
     fn paint(
         &mut self,
@@ -484,10 +737,12 @@ impl Element for CodeElement {
     ) {
         let editor = self.editor.read(cx);
         let focus = editor.focus.clone();
+        let focused = focus.is_focused(window);
         let range = editor.range();
         let cursor = editor.cursor;
         let scroll_x = editor.scroll_x;
         let colors = editor.colors;
+        let diagnostics = editor.diagnostics.clone();
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -500,16 +755,37 @@ impl Element for CodeElement {
                 bounds.size.height,
             ),
         );
+        let row_top = |row: usize| bounds.top() + px(row as f32 * ROW);
+        // Current line and problem lines tint the full width.
+        for (row, (start, line)) in paint.lines.iter().enumerate() {
+            let end = start + line.text.len();
+            let number = (paint.first_row + row + 1) as u32;
+            let problem = diagnostics.iter().find(|d| d.line == number);
+            let fill_color = match problem {
+                Some(d) if d.error => Some(crate::ui::tokens::tint(colors.danger, 0.10)),
+                Some(_) => Some(crate::ui::tokens::tint(colors.warning, 0.08)),
+                None if focused && cursor >= *start && cursor <= end && range.is_empty() => {
+                    Some(crate::ui::tokens::tint(colors.text, 0.04))
+                }
+                None => None,
+            };
+            if let Some(fill_color) = fill_color {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left(), row_top(row)),
+                        size(bounds.size.width, px(ROW)),
+                    ),
+                    fill_color,
+                ));
+            }
+        }
         window.with_content_mask(
             Some(ContentMask {
                 bounds: text_bounds,
             }),
             |window| {
                 for (row, (start, line)) in paint.lines.iter().enumerate() {
-                    let origin = point(
-                        text_bounds.left() - scroll_x,
-                        bounds.top() + px(row as f32 * ROW),
-                    );
+                    let origin = point(text_bounds.left() + px(4.) - scroll_x, row_top(row));
                     let end = start + line.text.len();
                     if range.start <= end && range.end > *start {
                         let a = line
@@ -528,11 +804,41 @@ impl Element for CodeElement {
                         ));
                     }
                     let _ = line.paint(origin, px(ROW), TextAlign::Left, None, window, cx);
-                    if focus.is_focused(window) && cursor >= *start && cursor <= end {
+                    // Squiggles under each problem's range on this line.
+                    let number = (paint.first_row + row + 1) as u32;
+                    for problem in diagnostics.iter().filter(|d| d.line == number) {
+                        let len = line.text.len();
+                        let from = (problem.column.max(1) as usize - 1).min(len);
+                        let to = if problem.length == 0 {
+                            len
+                        } else {
+                            (from + problem.length as usize).min(len)
+                        };
+                        let (x0, x1) = if from >= to {
+                            (px(0.), line.width.max(px(12.)))
+                        } else {
+                            (line.x_for_index(from), line.x_for_index(to))
+                        };
+                        squiggle(
+                            window,
+                            origin.x + x0,
+                            origin.x + x1.max(x0 + px(6.)),
+                            origin.y + px(ROW - 3.),
+                            if problem.error {
+                                colors.danger
+                            } else {
+                                colors.warning
+                            },
+                        );
+                    }
+                    if focused && cursor >= *start && cursor <= end {
                         window.paint_quad(fill(
                             Bounds::new(
-                                point(origin.x + line.x_for_index(cursor - start), origin.y),
-                                size(px(1.5), px(ROW)),
+                                point(
+                                    origin.x + line.x_for_index(cursor - start),
+                                    origin.y + px(1.),
+                                ),
+                                size(px(1.5), px(ROW - 2.)),
                             ),
                             rgb(colors.focus),
                         ));
@@ -541,8 +847,25 @@ impl Element for CodeElement {
             },
         );
         for (row, line) in paint.numbers.iter().enumerate() {
+            let number = (paint.first_row + row + 1) as u32;
+            if let Some(problem) = diagnostics.iter().find(|d| d.line == number) {
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(bounds.left() + px(5.), row_top(row) + px(ROW / 2. - 3.)),
+                            size(px(6.), px(6.)),
+                        ),
+                        rgb(if problem.error {
+                            colors.danger
+                        } else {
+                            colors.warning
+                        }),
+                    )
+                    .corner_radii(px(3.)),
+                );
+            }
             let _ = line.paint(
-                point(bounds.left() + px(4.), bounds.top() + px(row as f32 * ROW)),
+                point(bounds.left() + px(8.), row_top(row)),
                 px(ROW),
                 TextAlign::Left,
                 None,
@@ -550,18 +873,40 @@ impl Element for CodeElement {
                 cx,
             );
         }
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.left() + px(GUTTER - 1.), bounds.top()),
+                size(px(1.), bounds.size.height),
+            ),
+            rgb(colors.hairline),
+        ));
         self.editor.update(cx, |editor, _| {
-            editor.bounds = Some(bounds);
             editor.lines = std::mem::take(&mut paint.lines);
         });
     }
 }
+
+/// A wavy underline from `x0` to `x1` with its crest at `y`.
+fn squiggle(window: &mut Window, x0: Pixels, x1: Pixels, y: Pixels, color: u32) {
+    let mut path = PathBuilder::stroke(px(1.));
+    path.move_to(point(x0, y));
+    let mut x = x0;
+    let mut up = true;
+    while x < x1 {
+        x = (x + px(2.)).min(x1);
+        path.line_to(point(x, if up { y + px(2.) } else { y }));
+        up = !up;
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
 impl Render for CodeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("shader-code-input")
-            .w_full()
-            .h(px(HEIGHT))
+            .size_full()
             .overflow_hidden()
             .bg(rgb(self.colors.sunken))
             .font_family(if cfg!(target_os = "macos") {
@@ -571,6 +916,7 @@ impl Render for CodeEditor {
             } else {
                 "DejaVu Sans Mono"
             })
+            .text_size(px(FONT))
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -609,5 +955,32 @@ impl Render for CodeEditor {
             .child(CodeElement {
                 editor: cx.entity(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Token, tokenize};
+
+    #[test]
+    fn tokens_cover_wgsl_classes() {
+        let line = "let n = mm_noise(input.generated, 4.0); // tint";
+        let classes: Vec<_> = tokenize(line)
+            .into_iter()
+            .filter(|(_, token)| *token != Token::Plain)
+            .map(|(range, token)| (&line[range], token))
+            .collect();
+        assert_eq!(
+            classes,
+            vec![
+                ("let", Token::Keyword),
+                ("mm_noise", Token::Library),
+                ("input", Token::Contract),
+                ("4.0", Token::Number),
+                ("// tint", Token::Comment),
+            ]
+        );
+        assert_eq!(tokenize("// @ui float s 0..1 = 1")[0].1, Token::Annotation);
+        assert_eq!(tokenize("vec3<f32>(1e-3)")[0].1, Token::Type);
     }
 }

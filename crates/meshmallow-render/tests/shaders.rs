@@ -136,14 +136,15 @@ fn shader_structs_preserve_native_scene_buffer_layouts() {
         ("Triangle", 192, (0..12).map(|i| i * 16).collect::<Vec<_>>()),
         (
             "GpuMaterial",
-            288,
+            384,
             [0, 16, 32, 48, 64, 80]
                 .into_iter()
-                .chain((0..11).map(|i| 112 + i * 16))
+                .chain((0..13).map(|i| 112 + i * 16))
+                .chain([320])
                 .collect(),
         ),
         ("BvhNode", 48, vec![0, 16, 32]),
-        ("Uniforms", 176, (0..11).map(|i| i * 16).collect()),
+        ("Uniforms", 192, (0..12).map(|i| i * 16).collect()),
     ] {
         let ty = module
             .types
@@ -163,4 +164,106 @@ fn shader_structs_preserve_native_scene_buffer_layouts() {
             "{name}"
         );
     }
+}
+
+/// Graphs that use every node kind with every option choice, a layered
+/// graph, the code presets and the template, all as custom surfaces of one
+/// module, must validate and translate for every native backend.
+#[test]
+fn node_graphs_and_code_presets_compile_for_vulkan_metal_and_dx12() {
+    use meshmallow_core::shader_code::{PRESETS, WGSL_TEMPLATE};
+    use meshmallow_core::shader_graph::{MathOp, NodeKind, ShaderGraph};
+    let mut codes: Vec<String> = Vec::new();
+    for kind in NodeKind::catalog() {
+        if matches!(kind, NodeKind::OpenPbrSurface | NodeKind::MaterialOutput) {
+            continue;
+        }
+        let mut variants = vec![kind.clone()];
+        for (option, (_, choices, _)) in kind.options().iter().enumerate() {
+            for choice in 0..choices.len() {
+                let mut variant = kind.clone();
+                variant.set_option(option, choice);
+                variants.push(variant);
+            }
+        }
+        let mut graph = ShaderGraph::new_default();
+        let surface = graph.surface_node().unwrap();
+        let mut previous: Option<u32> = None;
+        for variant in variants {
+            let outputs: Vec<_> = variant
+                .outputs()
+                .iter()
+                .filter(|output| variant.output_visible(output.name))
+                .map(|output| output.name)
+                .collect();
+            let id = graph.add_node(variant, [0.0; 2]);
+            for output in outputs {
+                let add = graph.add_node(
+                    NodeKind::Math {
+                        op: MathOp::Add,
+                        clamp: false,
+                    },
+                    [0.0; 2],
+                );
+                graph.connect(id, output, add, "a").unwrap();
+                if let Some(previous) = previous {
+                    graph.connect(previous, "value", add, "b").unwrap();
+                }
+                previous = Some(add);
+            }
+        }
+        graph
+            .connect(previous.unwrap(), "value", surface, "base_weight")
+            .unwrap();
+        codes.push(
+            graph
+                .generate_wgsl()
+                .unwrap_or_else(|error| panic!("{}: {error:#}", kind.label())),
+        );
+    }
+    codes.push(layered_graph().generate_wgsl().unwrap());
+    codes.extend(PRESETS.iter().map(|preset| preset.code.to_string()));
+    codes.push(WGSL_TEMPLATE.to_string());
+    codes.push(meshmallow_core::DEFAULT_WGSL_CODE.to_string());
+    let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+    validate_and_translate(
+        &meshmallow_render::wgsl_source(&codes),
+        &["render_main", "bake_bsdf_tables", "preview_main"],
+    );
+}
+
+/// Noise through a color ramp into base color, Voronoi height through Bump
+/// on top of an image Normal Map into the normal, Fresnel into coat weight.
+fn layered_graph() -> meshmallow_core::shader_graph::ShaderGraph {
+    use meshmallow_core::shader_graph::{ImageSlot, NodeKind, ShaderGraph};
+    let kind = |id: &str| {
+        NodeKind::catalog()
+            .into_iter()
+            .find(|kind| kind.id() == id)
+            .unwrap()
+    };
+    let mut graph = ShaderGraph::new_default();
+    let surface = graph.surface_node().unwrap();
+    let noise = graph.add_node(kind("noise"), [0.0; 2]);
+    let ramp = graph.add_node(kind("color_ramp"), [0.0; 2]);
+    graph.connect(noise, "fac", ramp, "fac").unwrap();
+    graph.connect(ramp, "color", surface, "base_color").unwrap();
+    let voronoi = graph.add_node(kind("voronoi"), [0.0; 2]);
+    let bump = graph.add_node(kind("bump"), [0.0; 2]);
+    graph.connect(voronoi, "distance", bump, "height").unwrap();
+    let image = graph.add_node(
+        NodeKind::ImageTexture {
+            slot: ImageSlot::Normal,
+        },
+        [0.0; 2],
+    );
+    let normal_map = graph.add_node(kind("normal_map"), [0.0; 2]);
+    graph.connect(image, "color", normal_map, "color").unwrap();
+    graph.connect(normal_map, "normal", bump, "normal").unwrap();
+    graph.connect(bump, "normal", surface, "normal").unwrap();
+    let fresnel = graph.add_node(kind("fresnel"), [0.0; 2]);
+    graph
+        .connect(fresnel, "fac", surface, "coat_weight")
+        .unwrap();
+    graph
 }

@@ -21,6 +21,7 @@ mod capture_shots;
 mod code_editor;
 mod edit_tools;
 mod exchange;
+mod material_editor;
 mod mesh_commands;
 mod modelling;
 mod platform;

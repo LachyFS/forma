@@ -1,0 +1,211 @@
+//! `--ui-capture` states for the node and code tabs of the dock.
+use crate::app::{Command, Studio};
+use crate::capture::{Scenario, resize, restore_size};
+use crate::ui::dock::{DockCommand, tabs};
+use gpui::{Context, Window};
+use meshmallow_core::shader_graph::{NodeKind, RampInterpolation, RampStop, ShaderGraph, Value};
+use meshmallow_core::{Material, Primitive, Scene, ShaderKind, ShaderLanguage, Vec3, shader_code};
+use meshmallow_render::RenderMode;
+
+thread_local! {
+    static SAVED: std::cell::RefCell<Option<(Scene, Option<u64>)>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// A sphere on a dark floor, selected, in Material Preview.
+fn sphere_scene(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> u64 {
+    SAVED.with(|saved| *saved.borrow_mut() = Some((s.scene.clone(), s.selected)));
+    let mut scene = Scene::empty();
+    let floor = scene.add(Primitive::Plane);
+    if let Some(object) = scene.object_mut(floor) {
+        object.name = "Floor".into();
+        object.transform.scale = Vec3::splat(8.);
+    }
+    if let Some(material) = scene.object_material_mut(floor) {
+        material.base_color = Vec3::splat(0.05);
+        material.specular_roughness = 0.6;
+    }
+    let sphere = scene.add(Primitive::Sphere);
+    if let Some(object) = scene.object_mut(sphere) {
+        object.transform.translation = Vec3::new(0., 1., 0.);
+    }
+    scene.camera.target = Vec3::new(0., 0.95, 0.);
+    scene.camera.yaw = 0.55;
+    scene.camera.pitch = 0.2;
+    scene.camera.distance = 4.2;
+    s.scene = scene;
+    s.select_objects([sphere].into_iter().collect(), Some(sphere));
+    s.execute(Command::SetMode(RenderMode::MaterialPreview), w, cx);
+    s.invalidate(true, cx);
+    sphere
+}
+
+/// Noise through a color ramp into base color, with the noise also bumping
+/// the normal, under a 0.4 coat.
+pub(crate) fn showcase_graph() -> ShaderGraph {
+    let mut graph = ShaderGraph::new_default();
+    let surface = graph.surface_node().unwrap_or(1);
+    let output = graph.output_node().unwrap_or(2);
+    if let Some(node) = graph.node_mut(surface) {
+        node.position = [-40., -150.];
+    }
+    if let Some(node) = graph.node_mut(output) {
+        node.position = [230., -150.];
+    }
+    let coords = graph.add_node(NodeKind::TextureCoordinate, [-1010., -150.]);
+    let mapping = graph.add_node(
+        NodeKind::Mapping {
+            mode: Default::default(),
+        },
+        [-800., -150.],
+    );
+    graph.set_value(mapping, "scale", Value::Vec3([1., 2.4, 1.]));
+    let noise = graph.add_node(NodeKind::Noise, [-560., -150.]);
+    graph.set_value(noise, "scale", Value::Float(4.5));
+    graph.set_value(noise, "detail", Value::Float(7.));
+    graph.set_value(noise, "roughness", Value::Float(0.58));
+    graph.set_value(noise, "distortion", Value::Float(0.9));
+    let ramp = graph.add_node(
+        NodeKind::ColorRamp {
+            interpolation: RampInterpolation::Ease,
+            stops: vec![
+                RampStop {
+                    position: 0.36,
+                    color: [0.012, 0.045, 0.07, 1.],
+                },
+                RampStop {
+                    position: 0.52,
+                    color: [0.6, 0.16, 0.035, 1.],
+                },
+                RampStop {
+                    position: 0.66,
+                    color: [0.86, 0.7, 0.45, 1.],
+                },
+            ],
+        },
+        [-310., -150.],
+    );
+    let bump = graph.add_node(NodeKind::Bump { invert: false }, [-310., 175.]);
+    graph.set_value(bump, "strength", Value::Float(0.3));
+    graph.set_value(bump, "distance", Value::Float(0.15));
+    let links = [
+        (coords, "generated", mapping, "vector"),
+        (mapping, "vector", noise, "vector"),
+        (noise, "fac", ramp, "fac"),
+        (ramp, "color", surface, "base_color"),
+        (noise, "fac", bump, "height"),
+        (bump, "normal", surface, "normal"),
+    ];
+    for (from, out, to, input) in links {
+        let _ = graph.connect(from, out, to, input);
+    }
+    graph
+}
+
+fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    resize(w, 1600., 1000.);
+    let sphere = sphere_scene(s, w, cx);
+    if let Some(material) = s.scene.object_material_mut(sphere) {
+        *material = Material {
+            coat_weight: 0.4,
+            coat_roughness: 0.04,
+            specular_roughness: 0.32,
+            graph: Some(showcase_graph()),
+            ..Material::default()
+        };
+        let _ = material.sync_graph();
+    }
+    s.invalidate(true, cx);
+    s.panels.dock.height = 500.;
+    s.execute(Command::Dock(DockCommand::Show("nodes")), w, cx);
+    let ramp = s.authoring_graph().and_then(|graph| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| matches!(node.kind, NodeKind::ColorRamp { .. }))
+            .map(|node| node.id)
+    });
+    let surface = s.authoring_graph().and_then(|graph| graph.surface_node());
+    let view = &mut s.material_editor.nodes;
+    // Coat open (its weight is 0.4); Base closed, its linked color shown on
+    // the group row.
+    view.toggled_groups.extend(
+        surface
+            .into_iter()
+            .flat_map(|id| [(id, "Coat"), (id, "Base")]),
+    );
+    view.selected = ramp.into_iter().collect();
+    view.ramp_stop.extend(ramp.map(|id| (id, 1)));
+    view.needs_frame = true;
+    s.scene.camera.distance = 3.9;
+}
+
+fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    resize(w, 1600., 1000.);
+    let sphere = sphere_scene(s, w, cx);
+    let marble = shader_code::PRESETS
+        .iter()
+        .find(|preset| preset.name == "Marble")
+        .map_or(shader_code::WGSL_TEMPLATE, |preset| preset.code);
+    if let Some(material) = s.scene.object_material_mut(sphere) {
+        *material = Material {
+            shader: ShaderKind::Custom,
+            custom_language: ShaderLanguage::Wgsl,
+            custom_code: marble.to_owned(),
+            ..Material::default()
+        };
+    }
+    s.invalidate(true, cx);
+    s.panels.dock.height = 450.;
+    s.execute(Command::Dock(DockCommand::Show("code")), w, cx);
+    // Pair the code with the agent's log when that tab exists.
+    s.panels.dock.split = tabs()
+        .into_iter()
+        .map(|tab| tab.id)
+        .find(|id| *id == "agent");
+    // A typo on one line: the check underlines it and lists it in Problems.
+    let broken = marble.replace("let fine = mm_noise(", "let fine = mm_noize(");
+    let line = broken
+        .lines()
+        .position(|line| line.contains("mm_noize"))
+        .unwrap_or(0) as u32
+        + 1;
+    if let Some(editor) = s.shader_editor.clone() {
+        editor.update(cx, |editor, cx| {
+            editor.set_text(&broken, cx);
+            editor.goto(line, 22, cx);
+        });
+    }
+    s.scene.camera.distance = 3.9;
+}
+
+fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    if let Some((scene, selected)) = SAVED.with(|saved| saved.borrow_mut().take()) {
+        s.scene = scene;
+        s.dirty = false;
+        s.select_objects(selected.into_iter().collect(), selected);
+    }
+    s.panels.dock.split = None;
+    s.panels.dock.height = crate::ui::dock::DEFAULT_HEIGHT;
+    if s.panels.dock.open {
+        s.execute(Command::Dock(DockCommand::Toggle), w, cx);
+    }
+    s.invalidate(true, cx);
+    restore_size(s, w, cx);
+}
+
+pub(crate) fn scenarios() -> Vec<Scenario> {
+    vec![
+        Scenario {
+            name: "shot-u3-material-nodes",
+            enter: node_graph,
+            leave,
+        },
+        Scenario {
+            name: "shot-u8-code-agent",
+            enter: code_split,
+            leave,
+        },
+    ]
+}

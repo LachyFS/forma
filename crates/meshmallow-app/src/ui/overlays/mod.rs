@@ -6,7 +6,6 @@ pub(crate) mod palette;
 mod pie;
 mod preview;
 mod reference;
-mod shader;
 mod stl;
 mod theme_picker;
 mod updates;
@@ -190,9 +189,6 @@ pub(super) fn overlays(
     }
     if s.help_open {
         layers.push(reference::overlay(t, cx));
-    }
-    if s.shader_editor.is_some() {
-        layers.push(shader::overlay(t, s, cx));
     }
     if s.shading_pie.is_some() {
         layers.push(pie::overlay(t, s, cx));

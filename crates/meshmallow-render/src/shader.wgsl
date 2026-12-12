@@ -11,6 +11,8 @@ struct Uniforms {
     cam_origin: vec4<f32>, cam_right: vec4<f32>, cam_up: vec4<f32>, cam_forward: vec4<f32>,
     world: vec4<f32>, camera: vec4<f32>, image: vec4<u32>, scene: vec4<u32>,
     settings: vec4<f32>, preview_lighting: vec4<f32>, preview_display: vec4<f32>,
+    // Custom surfaces: animation time in seconds, frame number.
+    shader: vec4<f32>,
 }
 struct Ray { origin: vec3<f32>, direction: vec3<f32> }
 struct Hit { distance: f32, bary: vec2<f32>, triangle: u32 }
@@ -234,7 +236,8 @@ fn default_tangent(n: vec3<f32>) -> vec3<f32> {
 fn read_openpbr(s: ptr<function, Surface>, m: GpuMaterial) {
     (*s).color = m.color.xyz; (*s).emission = m.emission.xyz;
     (*s).metallic = m.params.x; (*s).roughness = m.params.y; (*s).ior = m.params.z;
-    (*s).glass = m.info.x == 1u;
+    // Custom surfaces (kind 2) preview as glass when mostly transmissive.
+    (*s).glass = m.info.x == 1u || (m.info.x == 2u && m.transmission.w >= 0.5);
     (*s).base_weight = m.color.w;
     (*s).specular_color = m.specular.xyz; (*s).specular_weight = m.specular.w;
     (*s).specular_roughness_anisotropy = m.specular_extra.x;
@@ -305,14 +308,60 @@ struct GpuMaterial {
     transmission: vec4<f32>, transmission_medium: vec4<f32>, transmission_extra: vec4<f32>,
     subsurface: vec4<f32>, subsurface_radius: vec4<f32>,
     coat: vec4<f32>, coat_params: vec4<f32>, fuzz: vec4<f32>, thin_film: vec4<f32>,
+    emission_source: vec4<f32>, subsurface_source: vec4<f32>, custom: array<vec4<f32>, 4>,
 }
+// The custom surface contract; docs/MATERIALS.md describes each field.
 struct ShaderInput {
     uv: vec2<f32>, generated: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, view_direction: vec3<f32>,
+    time: f32, frame: u32, object_id: u32, material: u32, ray_depth: u32, random: f32, footprint: f32,
+    smooth_normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>,
+    generated_dt: vec3<f32>, generated_db: vec3<f32>, uv_dt: vec2<f32>, uv_db: vec2<f32>,
+    params: array<vec4<f32>, 4>,
 }
+// Bounces before the current shading point; the integrators set it.
+var<private> mm_ray_depth: u32;
 @group(0) @binding(6) var<storage, read> materials: array<GpuMaterial>;
 @group(0) @binding(7) var<storage, read> texture_pixels: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read> texture_levels: array<vec4<u32>>;
 
+// Bridge from the shader library (shader_library.wgsl) to this renderer.
+fn mm_image(input: ShaderInput, slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return image_texture(materials[input.material].textures[min(slot, 7u)], uv, input.footprint);
+}
+fn mm_default_tangent(n: vec3<f32>) -> vec3<f32> { return default_tangent(n); }
+fn mm_material_emission(input: ShaderInput) -> vec4<f32> { return materials[input.material].emission_source; }
+fn mm_material_subsurface(input: ShaderInput) -> vec4<f32> { return materials[input.material].subsurface_source; }
+// Inputs of a custom surface: coordinates, the UV tangent frame, the change
+// of generated and UV coordinates per world unit along it (for Bump), and
+// per-frame values. e1/e2 are triangle edges, d1/d2 and g1/g2 their UV and
+// generated deltas.
+fn custom_input(ray: Ray, hit: Hit, tri: Triangle, m: GpuMaterial, s: Surface, smooth_normal: vec3<f32>,
+                uv: vec2<f32>, generated: vec3<f32>, footprint: f32, d1: vec2<f32>, d2: vec2<f32>,
+                e1: vec3<f32>, e2: vec3<f32>, g1: vec3<f32>, g2: vec3<f32>) -> ShaderInput {
+    let n = smooth_normal;
+    let fallback = basis(n);
+    var t = fallback.tangent; var b = fallback.bitangent;
+    let det = d1.x * d2.y - d1.y * d2.x;
+    if abs(det) > 1e-8 {
+        let along_u = (e1 * d2.y - e2 * d1.y) / det;
+        t = safe_normalize(along_u - n * dot(along_u, n), fallback.tangent);
+        b = cross(n, t);
+        let dpdv = (e2 * d1.x - e1 * d2.x) / det;
+        if dot(b, dpdv) > 0.0 { b = -b; }
+    }
+    let a1 = dot(e1, t); let b1 = dot(e1, b); let a2 = dot(e2, t); let b2 = dot(e2, b);
+    let jacobian = a1 * b2 - a2 * b1;
+    var gdt = vec3(0.0); var gdb = vec3(0.0); var udt = vec2(0.0); var udb = vec2(0.0);
+    if abs(jacobian) > 1e-12 {
+        gdt = (g1 * b2 - g2 * b1) / jacobian; gdb = (g2 * a1 - g1 * a2) / jacobian;
+        udt = (d1 * b2 - d2 * b1) / jacobian; udb = (d2 * a1 - d1 * a2) / jacobian;
+    }
+    let seed = hash_u32(hit.triangle ^ hash_u32(bitcast<u32>(hit.bary.x) ^ hash_u32(u.image.z * 7919u + mm_ray_depth)));
+    return ShaderInput(uv, generated, s.position, s.normal, -ray.direction,
+        u.shader.x, u32(max(u.shader.y, 0.0)), u32(max(tri.params.z, 1.0)) - 1u, u32(tri.generated0.w),
+        mm_ray_depth, f32(seed >> 8u) * (1.0 / 16777216.0), footprint,
+        smooth_normal, t, b, gdt, gdb, udt, udb, m.custom);
+}
 // MESHMALLOW_CUSTOM_FUNCTIONS
 fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface { return surface; }
 
@@ -380,6 +429,7 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
         if m.textures[2] != NO_HIT { s.metallic = image_texture(m.textures[2], uv, footprint).x; }
         if m.textures[1] != NO_HIT { s.roughness = image_texture(m.textures[1], uv, footprint).x; }
         let determinant = d1.x * d2.y - d1.y * d2.x;
+        let smooth_normal = s.normal;
         if m.textures[3] != NO_HIT && abs(determinant) > 1e-8 {
             var t = (e1 * d2.y - e2 * d1.y) / determinant;
             t = safe_normalize(t - s.normal * dot(t, s.normal), vec3(1.0, 0.0, 0.0));
@@ -393,7 +443,10 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
             s.tangent = radial * cos(rotation) + cross(s.normal, radial) * sin(rotation);
         }
         before = s;
-        if m.info.x == 2u { s = meshmallow_custom(m.info.z, s, ShaderInput(uv, generated, s.position, s.normal, -ray.direction)); }
+        if m.info.x == 2u {
+            let input = custom_input(ray, hit, tri, m, s, smooth_normal, uv, generated, footprint, d1, d2, e1, e2, q1 - q0, q2 - q0);
+            s = meshmallow_custom(m.info.z, s, input);
+        }
     }
     // Protect geometry and film from malformed numerical output.
     s.position = before.position; s.geometric_normal = before.geometric_normal; s.front_face = before.front_face;
