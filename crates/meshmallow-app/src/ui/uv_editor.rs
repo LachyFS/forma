@@ -14,8 +14,7 @@ use crate::theme::Colors;
 use glam::Vec2;
 use gpui::{
     Bounds, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, canvas, div, fill, point, prelude::*,
-    px, rgb, size,
+    MouseUpEvent, Pixels, Point, ScrollEvent, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use meshmallow_core::{Mesh, Scene};
 use std::cell::Cell;
@@ -884,11 +883,6 @@ pub(crate) fn split_width(s: &Studio, available: f32) -> f32 {
     (available * s.model.uv.split)
         .round()
         .clamp(240., (available - 360.).max(240.))
-}
-
-#[allow(dead_code)]
-fn _id(id: &'static str) -> SharedString {
-    SharedString::from(id)
 }
 
 #[cfg(test)]
