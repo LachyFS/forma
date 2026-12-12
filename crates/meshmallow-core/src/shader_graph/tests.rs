@@ -46,8 +46,16 @@ fn noise_ramp_generates_ordered_bindings_and_one_assignment() {
     assert!(g.is_active());
     let code = g.generate_wgsl().unwrap();
     let noise_at = code
-        .find(&format!("let n{noise}_fac = mm_noise(input.generated, 8.0,"))
+        .find(&format!(
+            "let n{noise}_fac = mm_noise(input.generated, n{noise}_in_scale,"
+        ))
         .expect(&code);
+    assert!(code.contains(&format!("let n{noise}_in_scale = 8.0;")), "{code}");
+    // Each node's comment heads its own bindings.
+    assert!(
+        code.find(&format!("// Noise texture {noise}")).unwrap()
+            < code.find(&format!("// Color ramp {ramp}")).unwrap()
+    );
     let ramp_at = code.find(&format!("let n{ramp}_t = clamp(n{noise}_fac")).expect(&code);
     let assign = code
         .find(&format!("surface.color = n{ramp}_color;"))
@@ -311,9 +319,10 @@ fn convert_material_wires_texture_slots_like_the_renderer() {
     }
     let code = g.generate_wgsl().unwrap();
     assert!(code.contains("mm_image(input, 0u"));
-    assert!(code.contains("mm_blend(2u, 1.0, vec3<f32>(0.5, 0.25, 1.0)"));
+    assert!(code.contains("mm_blend(2u, "), "{code}");
+    assert!(code.contains(" = vec3<f32>(0.5, 0.25, 1.0);"), "{code}");
     assert!(code.contains("mm_normal_map(input.smooth_normal"));
-    assert!(code.contains(", 0.7);"));
+    assert!(code.contains(" = 0.7;"), "{code}");
     // Untextured materials convert to the two default nodes.
     let plain = ShaderGraph::from_material(&Material::default());
     assert_eq!(plain.nodes.len(), 2);

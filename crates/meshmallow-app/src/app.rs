@@ -434,6 +434,7 @@ impl Studio {
                 preview: PreviewSettings::default(),
                 denoise: Default::default(),
                 path_tracing: Default::default(),
+                ..Default::default()
             },
             samples: 0,
             denoised_generation: None,

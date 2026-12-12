@@ -21,6 +21,8 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "metal", "dx12"] }
 pollster = "0.4"
 libloading = "0.8"
+# Parses custom WGSL for editor diagnostics; wgpu already builds it.
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 
 # Browser: WebGPU only. Device creation and buffer mapping are asynchronous;
 # see `Renderer::new_async` and `Renderer::read_linear_pixels_async`.

@@ -110,11 +110,20 @@ impl Gen<'_> {
         let i = &ctx.input;
         match def.fallback {
             Fallback::Value(default) => {
-                let value = node.value(name).unwrap_or(default);
-                match def.ty {
-                    SocketType::Float => float_literal(value.float()),
-                    _ => vec3_literal(value.vec3()),
+                // A `let` keeps the value a runtime expression: WGSL
+                // evaluates expressions of literals while compiling, and a
+                // Divide or Power of two literals that overflows would then
+                // fail to compile instead of producing a value.
+                let binding = format!("n{}{}_in_{name}", node.id, ctx.suffix);
+                if self.done.insert((node.id, format!("{}:in:{name}", ctx.suffix))) {
+                    let value = node.value(name).unwrap_or(default);
+                    let literal = match def.ty {
+                        SocketType::Float => float_literal(value.float()),
+                        _ => vec3_literal(value.vec3()),
+                    };
+                    self.push(format!("let {binding} = {literal};"));
                 }
+                binding
             }
             Fallback::Coord(Coord::Generated) => format!("{i}.generated"),
             Fallback::Coord(Coord::Uv) => format!("vec3<f32>({i}.uv, 0.0)"),
@@ -198,6 +207,16 @@ impl Gen<'_> {
     fn emit(&mut self, node: &Node, ctx: &Ctx) {
         if !self.done.insert((node.id, ctx.suffix.clone())) {
             return;
+        }
+        // Upstream nodes first, so each node's comment heads its own lines.
+        let graph = self.graph;
+        for def in node.kind.inputs() {
+            if node.kind.input_visible(def.name)
+                && let Some(link) = graph.link_into(node.id, def.name)
+                && let Some(from) = graph.node(link.from)
+            {
+                self.emit(from, ctx);
+            }
         }
         let id = node.id;
         let v = |output: &str| var(id, ctx, output);

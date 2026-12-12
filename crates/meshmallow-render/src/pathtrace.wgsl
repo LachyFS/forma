@@ -1147,6 +1147,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
                 radiance += clamp_indirect(throughput * light, max(depth, 1u) - 1u);
                 break;
             }
+            mm_ray_depth = depth;
             s = evaluate_surface(ray, hit);
             if s.opacity < 1.0 && random_float(rng) >= s.opacity {
                 transparent += 1u;

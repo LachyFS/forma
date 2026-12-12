@@ -111,6 +111,13 @@ pub(crate) struct GpuOpenPbr {
     pub fuzz: [f32; 4],
     /// thin_film_weight, thin_film_thickness (micrometres), thin_film_ior, unused
     pub thin_film: [f32; 4],
+    /// emission_color.rgb, emission_luminance: the two factors of `emission`,
+    /// for node graphs that link only one of them.
+    pub emission_source: [f32; 4],
+    /// subsurface_radius_scale.rgb, subsurface_radius.
+    pub subsurface_source: [f32; 4],
+    /// The WGSL custom code's `@ui` parameter values (`input.params`).
+    pub custom: [[f32; 4]; 4],
 }
 
 pub(crate) const THIN_WALLED_FLAG: u32 = 1;
@@ -188,6 +195,13 @@ pub(crate) fn openpbr_parameters(m: &Material) -> GpuOpenPbr {
             m.thin_film_ior,
             0.0,
         ],
+        emission_source: v4(m.emission_color, m.emission_luminance),
+        subsurface_source: v4(m.subsurface_radius_scale, m.subsurface_radius),
+        custom: if m.shader == ShaderKind::Custom && m.custom_language == ShaderLanguage::Wgsl {
+            meshmallow_core::shader_code::param_lanes(&m.custom_code, &m.custom_params)
+        } else {
+            [[0.0; 4]; 4]
+        },
     }
 }
 
@@ -369,10 +383,31 @@ pub(crate) fn validate_language(scene: &Scene, language: ShaderLanguage) -> Resu
     Ok(())
 }
 
-pub(crate) fn wgsl_source(codes: &[&str]) -> String {
+/// One custom WGSL function. The body starts on the line after the returned
+/// header (see `custom_check`); `@ui` parameters bind on the header's line.
+pub(crate) fn wgsl_custom_function(index: usize, code: &str) -> (String, String) {
+    let params = meshmallow_core::shader_code::parse_params(code).0;
+    let prelude = meshmallow_core::shader_code::param_prelude(&params);
+    (
+        format!("// custom_{index}.wgsl\nfn meshmallow_custom_{index}(initial: Surface, input: ShaderInput) -> Surface {{\nvar surface = initial; {prelude}\n"),
+        "\nreturn surface;\n}\n".to_string(),
+    )
+}
+
+/// The complete portable renderer module with `codes` as its custom
+/// surface functions, in dispatch order.
+pub fn wgsl_source(codes: &[&str]) -> String {
+    // The mm_ library only serves custom surfaces; the plain module skips it.
     let mut functions = String::new();
+    if !codes.is_empty() {
+        functions.push_str(meshmallow_core::shader_code::WGSL_LIBRARY);
+        functions.push('\n');
+    }
     for (index, code) in codes.iter().enumerate() {
-        functions.push_str(&format!("// custom_{index}.wgsl\nfn meshmallow_custom_{index}(initial: Surface, input: ShaderInput) -> Surface {{\nvar surface = initial;\n{code}\nreturn surface;\n}}\n"));
+        let (header, footer) = wgsl_custom_function(index, code);
+        functions.push_str(&header);
+        functions.push_str(code);
+        functions.push_str(&footer);
     }
     functions.push_str("fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface {\nswitch index {\n");
     for index in 0..codes.len() {
@@ -437,7 +472,7 @@ mod tests {
         let data = resources.levels[m.textures[1] as usize];
         assert!((resources.pixels[data[0] as usize][0] - 128.0 / 255.0).abs() < 0.0001);
         assert_eq!(std::mem::size_of::<GpuMaterial>(), 7 * 16);
-        assert_eq!(std::mem::size_of::<GpuOpenPbr>(), 18 * 16);
+        assert_eq!(std::mem::size_of::<GpuOpenPbr>(), 24 * 16);
     }
     #[test]
     fn non_power_of_two_mips_include_last_row_and_column() {

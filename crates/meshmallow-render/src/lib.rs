@@ -9,6 +9,8 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 mod bvh;
+mod custom_check;
+pub use custom_check::{ShaderDiagnostic, check_custom_wgsl};
 mod denoise;
 pub use denoise::{DenoiseInput, Denoiser};
 pub use meshmallow_core::{DenoiseQuality, DenoiseSettings};
@@ -16,6 +18,9 @@ mod environment;
 mod lights;
 mod material;
 pub use material::load_texture;
+/// For shader tests: the portable module with the given custom surfaces.
+#[doc(hidden)]
+pub use material::wgsl_source;
 #[cfg(target_os = "macos")]
 mod native;
 mod portable;
@@ -181,6 +186,10 @@ pub struct RenderSettings {
     pub preview: PreviewSettings,
     pub denoise: DenoiseSettings,
     pub path_tracing: PathTracingSettings,
+    /// Animation time in seconds and frame number seen by custom surfaces
+    /// as `input.time` and `input.frame`.
+    pub shader_time: f32,
+    pub shader_frame: u32,
 }
 
 impl Default for RenderSettings {
@@ -203,6 +212,8 @@ impl Default for RenderSettings {
             preview: PreviewSettings::default(),
             denoise: DenoiseSettings::default(),
             path_tracing: PathTracingSettings::default(),
+            shader_time: 0.0,
+            shader_frame: 0,
         }
     }
 }
