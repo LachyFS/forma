@@ -151,11 +151,7 @@ struct MeshBuilder {
 impl MeshBuilder {
     fn new(metres_per_unit: f32) -> Self {
         Self {
-            mesh: Mesh {
-                positions: Vec::new(),
-                faces: Vec::new(),
-                groups: Vec::new(),
-            },
+            mesh: Mesh::default(),
             vertices: HashMap::new(),
             metres_per_unit: f64::from(metres_per_unit),
         }

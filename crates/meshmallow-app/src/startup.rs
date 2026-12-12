@@ -182,6 +182,7 @@ pub(crate) fn rounded_box(radius: f32, round_segments: u32, flat_segments: u32) 
         positions: Vec::new(),
         faces: Vec::new(),
         groups: Vec::new(),
+        ..Default::default()
     };
     let mut index = HashMap::new();
     let mut vertex = |lattice: [usize; 3], mesh: &mut Mesh| -> u32 {

@@ -91,6 +91,7 @@ fn concave_polygon_triangulation_preserves_area_and_winding() {
         ],
         faces: vec![vec![0, 1, 2, 3, 4]],
         groups: Vec::new(),
+        ..Default::default()
     };
     for sign in [1.0, -1.0] {
         mesh.validate().unwrap();
@@ -400,6 +401,7 @@ fn crossing_polygon_with_nonzero_signed_area_is_rejected() {
         ],
         faces: vec![vec![0, 1, 2, 3]],
         groups: Vec::new(),
+        ..Default::default()
     };
     assert!(mesh.validate().is_err());
 }
@@ -416,6 +418,7 @@ fn collinear_polygon_corner_can_be_triangulated_without_zero_area_triangles() {
         ],
         faces: vec![vec![0, 1, 2, 3, 4]],
         groups: Vec::new(),
+        ..Default::default()
     };
     mesh.validate().unwrap();
     assert_eq!(mesh.triangles().len(), 3);

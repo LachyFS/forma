@@ -246,6 +246,7 @@ fn invalid_rays_empty_mesh_and_nonfinite_unused_vertices_match_exhaustive() {
         positions: vec![],
         faces: vec![],
         groups: Vec::new(),
+        ..Default::default()
     };
     assert_same(&scene, ray);
 }
@@ -253,7 +254,8 @@ fn invalid_rays_empty_mesh_and_nonfinite_unused_vertices_match_exhaustive() {
 #[test]
 fn bundled_engine_camera_rays_match_exhaustive() {
     let scene = Scene::load(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/scenes/v8-engine.mallow"),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/scenes/v8-engine.mallow"),
     )
     .unwrap();
     for y in 0..5 {
@@ -293,6 +295,7 @@ fn grazing_and_skinny_triangle_rays_match_exhaustive_across_scales() {
             positions: shape.into_iter().map(|point| point * size).collect(),
             faces: vec![vec![0, 1, 2]],
             groups: Vec::new(),
+            ..Default::default()
         };
         scene.object_mut(id).unwrap().transform = Transform {
             translation: Vec3::new(random() - 0.5, random() - 0.5, random() - 0.5) * size,
@@ -388,6 +391,7 @@ fn loose_vertices_and_large_polygons_match_exhaustive() {
             .collect(),
         faces: vec![(0..64).collect()],
         groups: Vec::new(),
+        ..Default::default()
     };
     for x in [0.0, 0.5, 2.0] {
         assert_same(

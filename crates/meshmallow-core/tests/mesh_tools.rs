@@ -33,16 +33,9 @@ fn assert_closed_outward(mesh: &Mesh) {
 }
 
 fn append_mesh(target: &mut Mesh, source: &Mesh, offset: Vec3) {
-    let first = target.positions.len() as u32;
     target
-        .positions
-        .extend(source.positions.iter().map(|&p| p + offset));
-    target.faces.extend(
-        source
-            .faces
-            .iter()
-            .map(|face| face.iter().map(|i| i + first).collect()),
-    );
+        .append(source, meshmallow_core::Mat4::from_translation(offset))
+        .unwrap();
 }
 
 #[test]
@@ -62,6 +55,7 @@ fn selected_triangulation_preserves_concave_winding_area_and_selection() {
             ],
             faces: vec![vec![5, 6, 7, 8], vec![0, 1, 2, 3, 4], vec![5, 6, 7]],
             groups: Vec::new(),
+            ..Default::default()
         };
         if reversed {
             mesh.faces[1].reverse();
@@ -145,6 +139,7 @@ fn normals_orient_closed_components_independently_and_preserve_open_seed() {
                 positions: mesh.positions.clone(),
                 faces: mesh.faces[start..start + 6].to_vec(),
                 groups: Vec::new(),
+                ..Default::default()
             }) > 0.
         );
     }
@@ -185,7 +180,9 @@ fn normals_preserve_thin_solids_at_arbitrary_orientations() {
 
 #[test]
 fn bevel_checks_thin_dimensions_when_rejecting_elongated_concave_parts() {
+    // Raw face edits below: start from geometry without attributes.
     let mut mesh = Mesh::primitive(Primitive::Cube);
+    mesh.clear_attributes();
     for p in &mut mesh.positions {
         *p *= Vec3::new(10_000., 1., 0.001);
     }
@@ -211,6 +208,7 @@ fn bevel_rejects_excessive_convexity_work_before_changing_geometry() {
         positions: vec![Vec3::Y, -Vec3::Y],
         faces: Vec::new(),
         groups: Vec::new(),
+        ..Default::default()
     };
     for i in 0..segments {
         let angle = std::f32::consts::TAU * i as f32 / segments as f32;
@@ -229,7 +227,9 @@ fn bevel_rejects_excessive_convexity_work_before_changing_geometry() {
 
 #[test]
 fn normals_reject_nonmanifold_edges_pinched_vertices_and_zero_volume_atomically() {
+    // Raw face edits below: start from geometry without attributes.
     let mut edge = Mesh::primitive(Primitive::Cube);
+    edge.clear_attributes();
     edge.faces.push(edge.faces[0].clone());
     let mut pinched = Mesh::primitive(Primitive::Cube);
     append_mesh(
@@ -247,6 +247,7 @@ fn normals_reject_nonmanifold_edges_pinched_vertices_and_zero_volume_atomically(
         }
     }
     let mut flat = Mesh::primitive(Primitive::Plane);
+    flat.clear_attributes();
     flat.faces
         .push(flat.faces[0].iter().rev().copied().collect());
     for mut mesh in [edge, pinched, flat] {
@@ -264,6 +265,7 @@ fn normals_reject_a_nonorientable_mobius_strip_atomically() {
         positions: Vec::new(),
         faces: Vec::new(),
         groups: Vec::new(),
+        ..Default::default()
     };
     for i in 0..segments {
         let angle = std::f32::consts::TAU * i as f32 / segments as f32;

@@ -629,6 +629,7 @@ mod tests {
             positions: Vec::new(),
             faces: Vec::new(),
             groups: Vec::new(),
+            ..Default::default()
         };
         for (group, face) in faces.iter().enumerate() {
             let base = mesh.positions.len() as u32;

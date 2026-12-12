@@ -1,6 +1,8 @@
 //! Geometry and scene data shared by the native editor and renderer.
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
 
+pub mod attributes;
+mod builder;
 mod camera;
 mod edit;
 mod history;
@@ -11,9 +13,14 @@ mod obj;
 mod object_ops;
 mod part;
 mod scene;
+mod selection;
 mod sketch;
 mod stl;
 mod surface_query;
+mod topology;
+mod weld;
+pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
+pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
@@ -22,11 +29,14 @@ pub use part::{
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
 };
+pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
     SketchCurve, SketchEntity, SketchPlane, TrimPiece,
 };
 pub use surface_query::SurfaceQuery;
+pub use topology::{FxHashMap, FxHasher, MeshTopology};
+pub use weld::WeldMap;
 
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;

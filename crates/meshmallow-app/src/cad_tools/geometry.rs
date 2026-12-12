@@ -1344,6 +1344,7 @@ mod tests {
             positions,
             faces,
             groups,
+            ..Default::default()
         };
         let edges = brep_edges(&mesh);
         // Two rims (top and bottom), each one curved edge; no seams.
