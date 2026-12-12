@@ -23,6 +23,7 @@ mod surface_query;
 mod topology;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
+pub use boolean::{BooleanOperation, BooleanOptions};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use decimate::{DecimateAxis, DecimateOptions};
 pub use part::{
