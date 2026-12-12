@@ -115,7 +115,10 @@ impl Gen<'_> {
                 // Divide or Power of two literals that overflows would then
                 // fail to compile instead of producing a value.
                 let binding = format!("n{}{}_in_{name}", node.id, ctx.suffix);
-                if self.done.insert((node.id, format!("{}:in:{name}", ctx.suffix))) {
+                if self
+                    .done
+                    .insert((node.id, format!("{}:in:{name}", ctx.suffix)))
+                {
                     let value = node.value(name).unwrap_or(default);
                     let literal = match def.ty {
                         SocketType::Float => float_literal(value.float()),
@@ -244,8 +247,12 @@ impl Gen<'_> {
                 }
             }
             NodeKind::Mapping { mode } => {
-                let (vector, location, rotation, scale) =
-                    (inp!("vector"), inp!("location"), inp!("rotation"), inp!("scale"));
+                let (vector, location, rotation, scale) = (
+                    inp!("vector"),
+                    inp!("location"),
+                    inp!("rotation"),
+                    inp!("scale"),
+                );
                 let s = v("s");
                 self.push(format!(
                     "let {s} = select({scale}, vec3<f32>(1.0), {scale} == vec3<f32>(0.0));"
@@ -257,7 +264,9 @@ impl Gen<'_> {
                     MappingMode::Texture => {
                         format!("mm_rotate_euler_inverse({vector} - {location}, {rotation}) / {s}")
                     }
-                    MappingMode::Vector => format!("mm_rotate_euler({vector} * {scale}, {rotation})"),
+                    MappingMode::Vector => {
+                        format!("mm_rotate_euler({vector} * {scale}, {rotation})")
+                    }
                     MappingMode::Normal => {
                         format!("normalize(mm_rotate_euler({vector} / {s}, {rotation}))")
                     }
@@ -283,7 +292,11 @@ impl Gen<'_> {
                         "let {} = mm_voronoi_edge({p}, {scale}, {randomness});",
                         v("distance")
                     ));
-                    self.push(format!("let {} = vec3<f32>({});", v("color"), v("distance")));
+                    self.push(format!(
+                        "let {} = vec3<f32>({});",
+                        v("color"),
+                        v("distance")
+                    ));
                     self.push(format!("let {} = {p};", v("position")));
                 } else {
                     let cell = v("cell");
@@ -318,10 +331,18 @@ impl Gen<'_> {
                 self.push(format!("let {} = vec3<f32>({});", v("color"), v("fac")));
             }
             NodeKind::Checker => {
-                let (p, c1, c2, scale) =
-                    (inp!("vector"), inp!("color1"), inp!("color2"), inp!("scale"));
+                let (p, c1, c2, scale) = (
+                    inp!("vector"),
+                    inp!("color1"),
+                    inp!("color2"),
+                    inp!("scale"),
+                );
                 self.push(format!("let {} = mm_checker({p}, {scale});", v("fac")));
-                self.push(format!("let {} = mix({c2}, {c1}, {});", v("color"), v("fac")));
+                self.push(format!(
+                    "let {} = mix({c2}, {c1}, {});",
+                    v("color"),
+                    v("fac")
+                ));
             }
             NodeKind::Gradient { gradient } => {
                 let p = inp!("vector");
@@ -369,7 +390,10 @@ impl Gen<'_> {
             NodeKind::ImageTexture { slot } => {
                 let p = inp!("vector");
                 let t = v("t");
-                self.push(format!("let {t} = mm_image({i}, {}u, ({p}).xy);", slot.index()));
+                self.push(format!(
+                    "let {t} = mm_image({i}, {}u, ({p}).xy);",
+                    slot.index()
+                ));
                 self.push(format!("let {} = {t}.xyz;", v("color")));
                 self.push(format!("let {} = {t}.w;", v("alpha")));
             }
@@ -430,8 +454,16 @@ impl Gen<'_> {
             }
             NodeKind::Math { op, clamp } => {
                 let a = inp!("a");
-                let b = if op.arity() >= 2 { inp!("b") } else { "0.0".into() };
-                let c = if op.arity() >= 3 { inp!("c") } else { "0.0".into() };
+                let b = if op.arity() >= 2 {
+                    inp!("b")
+                } else {
+                    "0.0".into()
+                };
+                let c = if op.arity() >= 3 {
+                    inp!("c")
+                } else {
+                    "0.0".into()
+                };
                 let mut expr = math_expr(*op, &a, &b, &c);
                 if *clamp {
                     expr = format!("clamp({expr}, 0.0, 1.0)");
@@ -445,7 +477,11 @@ impl Gen<'_> {
                 } else {
                     "vec3<f32>(0.0)".into()
                 };
-                let s = if *op == VectorOp::Scale { inp!("scale") } else { "1.0".into() };
+                let s = if *op == VectorOp::Scale {
+                    inp!("scale")
+                } else {
+                    "1.0".into()
+                };
                 let expr = vector_expr(*op, &a, &b, &s);
                 if op.scalar_result() {
                     self.push(format!("let {} = {expr};", v("value")));
@@ -637,12 +673,10 @@ fn vector_expr(op: VectorOp, a: &str, b: &str, s: &str) -> String {
         Length => format!("length({a})"),
         Distance => format!("distance({a}, {b})"),
         Normalize => format!("select({zero}, normalize({a}), dot({a}, {a}) > 0.0)"),
-        Reflect => format!(
-            "select({a}, reflect({a}, normalize({b})), dot({b}, {b}) > 0.0)"
-        ),
-        Project => format!(
-            "select({zero}, {b} * (dot({a}, {b}) / dot({b}, {b})), dot({b}, {b}) > 0.0)"
-        ),
+        Reflect => format!("select({a}, reflect({a}, normalize({b})), dot({b}, {b}) > 0.0)"),
+        Project => {
+            format!("select({zero}, {b} * (dot({a}, {b}) / dot({b}, {b})), dot({b}, {b}) > 0.0)")
+        }
         Minimum => format!("min({a}, {b})"),
         Maximum => format!("max({a}, {b})"),
         Absolute => format!("abs({a})"),

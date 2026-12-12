@@ -141,7 +141,9 @@ mod tests {
     #[test]
     fn valid_code_has_no_diagnostics() {
         assert_eq!(
-            check_custom_wgsl("surface.color = vec3(mm_noise(input.generated, 4.0, 3.0, 0.5, 0.0));"),
+            check_custom_wgsl(
+                "surface.color = vec3(mm_noise(input.generated, 4.0, 3.0, 0.5, 0.0));"
+            ),
             Vec::new()
         );
     }
@@ -168,7 +170,8 @@ mod tests {
 
     #[test]
     fn annotation_problems_are_warnings() {
-        let diagnostics = check_custom_wgsl("// @ui float scale 20..1 = 8\nsurface.color = vec3(0.5);\n");
+        let diagnostics =
+            check_custom_wgsl("// @ui float scale 20..1 = 8\nsurface.color = vec3(0.5);\n");
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(!diagnostics[0].error);
         assert_eq!(diagnostics[0].line, 1);

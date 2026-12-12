@@ -960,7 +960,7 @@ impl Render for CodeEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Token, tokenize};
 
     #[test]
     fn tokens_cover_wgsl_classes() {

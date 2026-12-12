@@ -313,7 +313,11 @@ fn node_graphs_parameters_and_time_reach_the_gpu() {
             .into();
         renderer.render(&scene, &settings, 2).unwrap();
         let red = pixels(&mut renderer);
-        assert!(red[center] > red[center + 1] + 50, "{:?}", &red[center..center + 3]);
+        assert!(
+            red[center] > red[center + 1] + 50,
+            "{:?}",
+            &red[center..center + 3]
+        );
         scene
             .object_material_mut(id)
             .unwrap()

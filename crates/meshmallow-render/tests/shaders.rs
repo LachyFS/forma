@@ -262,6 +262,8 @@ fn layered_graph() -> meshmallow_core::shader_graph::ShaderGraph {
     graph.connect(normal_map, "normal", bump, "normal").unwrap();
     graph.connect(bump, "normal", surface, "normal").unwrap();
     let fresnel = graph.add_node(kind("fresnel"), [0.0; 2]);
-    graph.connect(fresnel, "fac", surface, "coat_weight").unwrap();
+    graph
+        .connect(fresnel, "fac", surface, "coat_weight")
+        .unwrap();
     graph
 }

@@ -2749,7 +2749,7 @@ fn option_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{NodeKind, RampInterpolation, RampStop, ramp_color, search_results};
 
     #[test]
     fn search_ranks_label_prefixes_first() {

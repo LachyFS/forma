@@ -193,41 +193,125 @@ pub const OPENPBR_INPUTS: &[SocketDef] = &[
     pbr("base_weight", "Weight", F, "Base", 0.0, 1.0),
     pbr("base_color", "Color", C, "Base", 0.0, 1.0),
     pbr("base_metalness", "Metalness", F, "Base", 0.0, 1.0),
-    pbr("base_diffuse_roughness", "Diffuse rough.", F, "Base", 0.0, 1.0),
+    pbr(
+        "base_diffuse_roughness",
+        "Diffuse rough.",
+        F,
+        "Base",
+        0.0,
+        1.0,
+    ),
     pbr("specular_weight", "Weight", F, "Specular", 0.0, 1.0),
     pbr("specular_color", "Color", C, "Specular", 0.0, 1.0),
     pbr("specular_roughness", "Roughness", F, "Specular", 0.0, 1.0),
-    pbr("specular_roughness_anisotropy", "Anisotropy", F, "Specular", 0.0, 1.0),
+    pbr(
+        "specular_roughness_anisotropy",
+        "Anisotropy",
+        F,
+        "Specular",
+        0.0,
+        1.0,
+    ),
     pbr("specular_ior", "IOR", F, "Specular", 1.01, 3.0),
     pbr("transmission_weight", "Weight", F, "Transmission", 0.0, 1.0),
     pbr("transmission_color", "Color", C, "Transmission", 0.0, 1.0),
     pbr("transmission_depth", "Depth", F, "Transmission", 0.0, 10.0),
-    pbr("transmission_scatter", "Scatter", C, "Transmission", 0.0, 1.0),
-    pbr("transmission_scatter_anisotropy", "Scatter aniso.", F, "Transmission", -1.0, 1.0),
-    pbr("transmission_dispersion_scale", "Dispersion", F, "Transmission", 0.0, 1.0),
-    pbr("transmission_dispersion_abbe_number", "Abbe number", F, "Transmission", 1.0, 100.0),
+    pbr(
+        "transmission_scatter",
+        "Scatter",
+        C,
+        "Transmission",
+        0.0,
+        1.0,
+    ),
+    pbr(
+        "transmission_scatter_anisotropy",
+        "Scatter aniso.",
+        F,
+        "Transmission",
+        -1.0,
+        1.0,
+    ),
+    pbr(
+        "transmission_dispersion_scale",
+        "Dispersion",
+        F,
+        "Transmission",
+        0.0,
+        1.0,
+    ),
+    pbr(
+        "transmission_dispersion_abbe_number",
+        "Abbe number",
+        F,
+        "Transmission",
+        1.0,
+        100.0,
+    ),
     pbr("subsurface_weight", "Weight", F, "Subsurface", 0.0, 1.0),
     pbr("subsurface_color", "Color", C, "Subsurface", 0.0, 1.0),
     pbr("subsurface_radius", "Radius", F, "Subsurface", 0.0, 10.0),
-    pbr("subsurface_radius_scale", "Radius scale", C, "Subsurface", 0.0, 1.0),
-    pbr("subsurface_scatter_anisotropy", "Anisotropy", F, "Subsurface", -1.0, 1.0),
+    pbr(
+        "subsurface_radius_scale",
+        "Radius scale",
+        C,
+        "Subsurface",
+        0.0,
+        1.0,
+    ),
+    pbr(
+        "subsurface_scatter_anisotropy",
+        "Anisotropy",
+        F,
+        "Subsurface",
+        -1.0,
+        1.0,
+    ),
     pbr("coat_weight", "Weight", F, "Coat", 0.0, 1.0),
     pbr("coat_color", "Color", C, "Coat", 0.0, 1.0),
     pbr("coat_roughness", "Roughness", F, "Coat", 0.0, 1.0),
-    pbr("coat_roughness_anisotropy", "Anisotropy", F, "Coat", 0.0, 1.0),
+    pbr(
+        "coat_roughness_anisotropy",
+        "Anisotropy",
+        F,
+        "Coat",
+        0.0,
+        1.0,
+    ),
     pbr("coat_ior", "IOR", F, "Coat", 1.01, 3.0),
     pbr("coat_darkening", "Darkening", F, "Coat", 0.0, 1.0),
     pbr("fuzz_weight", "Weight", F, "Fuzz", 0.0, 1.0),
     pbr("fuzz_color", "Color", C, "Fuzz", 0.0, 1.0),
     pbr("fuzz_roughness", "Roughness", F, "Fuzz", 0.0, 1.0),
     pbr("thin_film_weight", "Weight", F, "Thin film", 0.0, 1.0),
-    pbr("thin_film_thickness", "Thickness µm", F, "Thin film", 0.0, 5.0),
+    pbr(
+        "thin_film_thickness",
+        "Thickness µm",
+        F,
+        "Thin film",
+        0.0,
+        5.0,
+    ),
     pbr("thin_film_ior", "IOR", F, "Thin film", 1.0, 3.0),
     pbr("emission_luminance", "Luminance", F, "Emission", 0.0, 100.0),
     pbr("emission_color", "Color", C, "Emission", 0.0, 1.0),
     pbr("geometry_opacity", "Opacity", F, "Geometry", 0.0, 1.0),
-    pbr("geometry_thin_walled", "Thin walled", F, "Geometry", 0.0, 1.0),
-    pbr("geometry_tangent_rotation", "Tangent rot.", F, "Geometry", -6.2832, 6.2832),
+    pbr(
+        "geometry_thin_walled",
+        "Thin walled",
+        F,
+        "Geometry",
+        0.0,
+        1.0,
+    ),
+    pbr(
+        "geometry_tangent_rotation",
+        "Tangent rot.",
+        F,
+        "Geometry",
+        -std::f32::consts::TAU,
+        std::f32::consts::TAU,
+    ),
     SocketDef {
         name: "normal",
         label: "Normal",
@@ -485,8 +569,8 @@ impl MathOp {
     pub fn arity(self) -> usize {
         use MathOp::*;
         match self {
-            Sqrt | Absolute | Exponent | Sign | Round | Floor | Ceil | Fraction | Sine
-            | Cosine | Tangent => 1,
+            Sqrt | Absolute | Exponent | Sign | Round | Floor | Ceil | Fraction | Sine | Cosine
+            | Tangent => 1,
             MultiplyAdd | SmoothMin | SmoothMax | Wrap | Smoothstep => 3,
             _ => 2,
         }
@@ -752,7 +836,11 @@ const COMBINE_XYZ_IN: &[SocketDef] = &[
     float("z", "Z", 0.0, -1.0e4, 1.0e4),
 ];
 const SEPARATE_COLOR_IN: &[SocketDef] = &[color("color", "Color", [0.8, 0.8, 0.8])];
-const RGB_OUT: &[SocketDef] = &[out("r", "Red", F), out("g", "Green", F), out("b", "Blue", F)];
+const RGB_OUT: &[SocketDef] = &[
+    out("r", "Red", F),
+    out("g", "Green", F),
+    out("b", "Blue", F),
+];
 const HSV_OUT: &[SocketDef] = &[
     out("r", "Hue", F),
     out("g", "Saturation", F),
@@ -1169,7 +1257,11 @@ impl NodeKind {
                 interpolation.index(),
             )],
             Self::Mix { blend, clamp } => vec![
-                ("Blend", list(BlendMode::ALL, BlendMode::label), blend.index()),
+                (
+                    "Blend",
+                    list(BlendMode::ALL, BlendMode::label),
+                    blend.index(),
+                ),
                 ("Clamp", vec!["Off", "On"], usize::from(*clamp)),
             ],
             Self::Math { op, clamp } => vec![
@@ -1190,7 +1282,11 @@ impl NodeKind {
                 ("Clamp", vec!["Off", "On"], usize::from(*clamp)),
             ],
             Self::SeparateColor { model } | Self::CombineColor { model } => {
-                vec![("Mode", list(ColorModel::ALL, ColorModel::label), model.index())]
+                vec![(
+                    "Mode",
+                    list(ColorModel::ALL, ColorModel::label),
+                    model.index(),
+                )]
             }
             Self::Bump { invert } => vec![("Invert", vec!["Off", "On"], usize::from(*invert))],
             _ => Vec::new(),
@@ -1211,9 +1307,7 @@ impl NodeKind {
             (Self::Wave { direction, .. }, 1) => {
                 *direction = pick(WaveDirection::ALL, choice, *direction)
             }
-            (Self::Wave { profile, .. }, 2) => {
-                *profile = pick(WaveProfile::ALL, choice, *profile)
-            }
+            (Self::Wave { profile, .. }, 2) => *profile = pick(WaveProfile::ALL, choice, *profile),
             (Self::Gradient { gradient }, 0) => {
                 *gradient = pick(GradientKind::ALL, choice, *gradient)
             }
@@ -1371,7 +1465,9 @@ impl ShaderGraph {
             ),
             (TextureSlot::Metallic, "base_metalness", ImageSlot::Metallic),
         ] {
-            if has(slot) && !(slot == TextureSlot::Metallic && material.shader == crate::ShaderKind::Glass) {
+            if has(slot)
+                && !(slot == TextureSlot::Metallic && material.shader == crate::ShaderKind::Glass)
+            {
                 let id = image(&mut graph, image_slot);
                 let at = graph.node(id).map_or([0.0; 2], |n| n.position);
                 let split = graph.add_node(
@@ -1513,7 +1609,10 @@ impl ShaderGraph {
     pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<()> {
         self.can_connect(from, output, to, input)?;
         self.links.retain(|l| !(l.to == to && l.input == input));
-        ensure!(self.links.len() < MAX_LINKS, "Graphs hold at most {MAX_LINKS} links");
+        ensure!(
+            self.links.len() < MAX_LINKS,
+            "Graphs hold at most {MAX_LINKS} links"
+        );
         self.links.push(Link {
             from,
             output: output.to_string(),
@@ -1568,9 +1667,8 @@ impl ShaderGraph {
     /// Every problem, for the editor. Empty when the graph compiles.
     pub fn issues(&self) -> Vec<GraphIssue> {
         let mut issues = Vec::new();
-        let mut issue = |node: Option<u32>, message: String| {
-            issues.push(GraphIssue { node, message })
-        };
+        let mut issue =
+            |node: Option<u32>, message: String| issues.push(GraphIssue { node, message });
         if self.nodes.len() > MAX_NODES {
             issue(None, format!("Graphs hold at most {MAX_NODES} nodes"));
         }
@@ -1582,7 +1680,11 @@ impl ShaderGraph {
             if !ids.insert(node.id) {
                 issue(Some(node.id), format!("Node id {} is used twice", node.id));
             }
-            if !node.position.iter().all(|v| v.is_finite() && v.abs() < 1.0e6) {
+            if !node
+                .position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() < 1.0e6)
+            {
                 issue(Some(node.id), "Node position is not finite".into());
             }
             for (name, value) in &node.values {
@@ -1591,10 +1693,9 @@ impl ShaderGraph {
                         Some(node.id),
                         format!("{} has no input '{name}'", node.kind.label()),
                     ),
-                    Some(def) if !value.is_finite() || def.ty == SocketType::Shader => issue(
-                        Some(node.id),
-                        format!("{} has an invalid value", def.label),
-                    ),
+                    Some(def) if !value.is_finite() || def.ty == SocketType::Shader => {
+                        issue(Some(node.id), format!("{} has an invalid value", def.label))
+                    }
                     _ => {}
                 }
             }
@@ -1620,7 +1721,10 @@ impl ShaderGraph {
             issue(None, "A graph needs exactly one Material output".into());
         }
         if count(&NodeKind::OpenPbrSurface) > 1 {
-            issue(None, "A graph holds one OpenPBR Surface; it is the material".into());
+            issue(
+                None,
+                "A graph holds one OpenPBR Surface; it is the material".into(),
+            );
         }
         let mut inputs = HashSet::new();
         for link in &self.links {
@@ -1629,7 +1733,10 @@ impl ShaderGraph {
                 continue;
             };
             if !inputs.insert((link.to, link.input.as_str())) {
-                issue(Some(link.to), format!("Input '{}' has two links", link.input));
+                issue(
+                    Some(link.to),
+                    format!("Input '{}' has two links", link.input),
+                );
             }
             match (a.kind.output(&link.output), b.kind.input(&link.input)) {
                 (Some(o), Some(i)) if o.ty.connects_to(i.ty) => {}
@@ -1646,13 +1753,21 @@ impl ShaderGraph {
             }
         }
         if let Some(node) = self.cycle() {
-            issue(Some(node), "The graph has a loop; nodes must flow one way".into());
+            issue(
+                Some(node),
+                "The graph has a loop; nodes must flow one way".into(),
+            );
         }
         if let Some(output) = self.output_node()
             && let Some(link) = self.link_into(output, "surface")
-            && self.node(link.from).is_some_and(|n| n.kind != NodeKind::OpenPbrSurface)
+            && self
+                .node(link.from)
+                .is_some_and(|n| n.kind != NodeKind::OpenPbrSurface)
         {
-            issue(Some(output), "Material output takes an OpenPBR Surface".into());
+            issue(
+                Some(output),
+                "Material output takes an OpenPBR Surface".into(),
+            );
         }
         issues
     }

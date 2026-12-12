@@ -389,7 +389,9 @@ pub(crate) fn wgsl_custom_function(index: usize, code: &str) -> (String, String)
     let params = meshmallow_core::shader_code::parse_params(code).0;
     let prelude = meshmallow_core::shader_code::param_prelude(&params);
     (
-        format!("// custom_{index}.wgsl\nfn meshmallow_custom_{index}(initial: Surface, input: ShaderInput) -> Surface {{\nvar surface = initial; {prelude}\n"),
+        format!(
+            "// custom_{index}.wgsl\nfn meshmallow_custom_{index}(initial: Surface, input: ShaderInput) -> Surface {{\nvar surface = initial; {prelude}\n"
+        ),
         "\nreturn surface;\n}\n".to_string(),
     )
 }

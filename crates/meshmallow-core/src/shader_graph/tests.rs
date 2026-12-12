@@ -50,13 +50,18 @@ fn noise_ramp_generates_ordered_bindings_and_one_assignment() {
             "let n{noise}_fac = mm_noise(input.generated, n{noise}_in_scale,"
         ))
         .expect(&code);
-    assert!(code.contains(&format!("let n{noise}_in_scale = 8.0;")), "{code}");
+    assert!(
+        code.contains(&format!("let n{noise}_in_scale = 8.0;")),
+        "{code}"
+    );
     // Each node's comment heads its own bindings.
     assert!(
         code.find(&format!("// Noise texture {noise}")).unwrap()
             < code.find(&format!("// Color ramp {ramp}")).unwrap()
     );
-    let ramp_at = code.find(&format!("let n{ramp}_t = clamp(n{noise}_fac")).expect(&code);
+    let ramp_at = code
+        .find(&format!("let n{ramp}_t = clamp(n{noise}_fac"))
+        .expect(&code);
     let assign = code
         .find(&format!("surface.color = n{ramp}_color;"))
         .expect(&code);
@@ -71,13 +76,19 @@ fn conversions_follow_socket_types() {
     let checker = g.add_node(NodeKind::Checker, [0.0; 2]);
     let value = g.add_node(NodeKind::Value, [0.0; 2]);
     let coords = g.add_node(NodeKind::TextureCoordinate, [0.0; 2]);
-    g.connect(checker, "color", surface, "specular_roughness").unwrap();
+    g.connect(checker, "color", surface, "specular_roughness")
+        .unwrap();
     g.connect(value, "value", surface, "coat_color").unwrap();
-    g.connect(coords, "object", surface, "base_metalness").unwrap();
+    g.connect(coords, "object", surface, "base_metalness")
+        .unwrap();
     let code = g.generate_wgsl().unwrap();
-    assert!(code.contains(&format!("surface.roughness = mm_luminance(n{checker}_color);")));
+    assert!(code.contains(&format!(
+        "surface.roughness = mm_luminance(n{checker}_color);"
+    )));
     assert!(code.contains(&format!("surface.coat_color = vec3<f32>(n{value}_value);")));
-    assert!(code.contains(&format!("surface.metallic = dot(n{coords}_object, vec3<f32>(1.0 / 3.0));")));
+    assert!(code.contains(&format!(
+        "surface.metallic = dot(n{coords}_object, vec3<f32>(1.0 / 3.0));"
+    )));
 }
 
 #[test]
@@ -95,7 +106,11 @@ fn shader_sockets_only_link_to_shaders() {
         to: output,
         input: "surface".into(),
     });
-    assert!(g.issues().iter().any(|i| i.message.contains("cannot drive")));
+    assert!(
+        g.issues()
+            .iter()
+            .any(|i| i.message.contains("cannot drive"))
+    );
     assert!(g.generate_wgsl().is_err());
 }
 
@@ -244,7 +259,8 @@ fn emission_and_subsurface_products_keep_the_unlinked_half() {
     let rgb = g.add_node(NodeKind::Rgb, [0.0; 2]);
     let value = g.add_node(NodeKind::Value, [0.0; 2]);
     g.connect(rgb, "color", surface, "emission_color").unwrap();
-    g.connect(value, "value", surface, "subsurface_radius").unwrap();
+    g.connect(value, "value", surface, "subsurface_radius")
+        .unwrap();
     let code = g.generate_wgsl().unwrap();
     assert!(code.contains(&format!(
         "surface.emission = (n{rgb}_color) * (mm_material_emission(input).w);"
@@ -333,7 +349,10 @@ fn duplicate_copies_internal_links_only() {
     let (mut g, noise, ramp) = noise_ramp();
     let copies = g.duplicate(&[noise, ramp, g.surface_node().unwrap()], [10.0, 10.0]);
     assert_eq!(copies.len(), 2);
-    assert!(g.link_into(copies[1], "fac").is_some_and(|l| l.from == copies[0]));
+    assert!(
+        g.link_into(copies[1], "fac")
+            .is_some_and(|l| l.from == copies[0])
+    );
     assert_eq!(g.nodes.len(), 6);
     g.remove_nodes(&copies);
     assert_eq!(g.nodes.len(), 4);
@@ -369,7 +388,7 @@ fn cpu_library_matches_expected_ranges() {
         high = high.max(n);
         assert!((0.0..=1.0).contains(&n));
         let (d, c, _) = eval::voronoi(p, 4.0, 1.0, false);
-        assert!(d >= 0.0 && d < 1.8 && c.max_element() <= 1.0);
+        assert!((0.0..1.8).contains(&d) && c.max_element() <= 1.0);
         assert!(eval::voronoi_edge(p, 4.0, 1.0) >= -1e-4);
     }
     assert!(high - low > 0.3, "noise has contrast: {low}..{high}");
@@ -378,7 +397,12 @@ fn cpu_library_matches_expected_ranges() {
     assert_eq!(eval::checker(Vec3::new(0.05, 0.05, 0.0), 5.0), 1.0);
     assert_eq!(eval::checker(Vec3::new(0.25, 0.05, 0.0), 5.0), 0.0);
     let hsv = eval::rgb_to_hsv(Vec3::new(0.2, 0.6, 0.4));
-    assert!((eval::hsv_to_rgb(hsv) - Vec3::new(0.2, 0.6, 0.4)).abs().max_element() < 1e-5);
+    assert!(
+        (eval::hsv_to_rgb(hsv) - Vec3::new(0.2, 0.6, 0.4))
+            .abs()
+            .max_element()
+            < 1e-5
+    );
     assert_eq!(eval::hash_u32(0), 0);
     assert_ne!(eval::hash_u32(1), eval::hash_u32(2));
 }
@@ -393,7 +417,10 @@ fn ramp_and_previews_evaluate_the_graph() {
     };
     let mid = eval::ramp(RampInterpolation::Linear, &stops, 0.5);
     assert!((mid.x - 0.275).abs() < 1e-5);
-    assert_eq!(eval::ramp(RampInterpolation::Constant, &stops, 0.69).x, 0.05);
+    assert_eq!(
+        eval::ramp(RampInterpolation::Constant, &stops, 0.69).x,
+        0.05
+    );
     let preview = eval::preview(&g, &m, ramp, 24, 16).unwrap();
     assert_eq!(preview.rgba.len(), 24 * 16 * 4);
     let distinct: HashSet<_> = preview.rgba.chunks(4).map(|p| p[1]).collect();

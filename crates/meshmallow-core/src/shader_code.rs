@@ -97,9 +97,9 @@ pub struct ParamIssue {
 
 const RESERVED: &[&str] = &[
     "surface", "input", "initial", "let", "var", "const", "fn", "if", "else", "for", "loop",
-    "while", "return", "true", "false", "struct", "switch", "case", "default", "break",
-    "continue", "discard", "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "mat2x2",
-    "mat3x3", "mat4x4", "array", "ptr", "alias", "override", "enable", "requires",
+    "while", "return", "true", "false", "struct", "switch", "case", "default", "break", "continue",
+    "discard", "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4",
+    "array", "ptr", "alias", "override", "enable", "requires",
 ];
 
 fn valid_name(name: &str) -> bool {
@@ -229,7 +229,10 @@ fn parse_one(text: &str) -> Result<UiParam, String> {
         (_, None) => vec![min],
     };
     if matches!(kind, ParamKind::Float | ParamKind::Int) && !(min..=max).contains(&default[0]) {
-        return Err(format!("The default {} is outside {min}..{max}", default[0]));
+        return Err(format!(
+            "The default {} is outside {min}..{max}",
+            default[0]
+        ));
     }
     Ok(UiParam {
         kind,
@@ -270,7 +273,11 @@ fn parse_color(text: &str) -> Result<[f32; 3], String> {
 }
 
 fn lane(index: usize) -> String {
-    format!("input.params[{}].{}", index / 4, ["x", "y", "z", "w"][index % 4])
+    format!(
+        "input.params[{}].{}",
+        index / 4,
+        ["x", "y", "z", "w"][index % 4]
+    )
 }
 
 /// WGSL `let` bindings for the parameters, on one line, so the body's own line
@@ -483,7 +490,10 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(params.len(), 4);
         assert_eq!(params[0].name, "scale");
-        assert_eq!((params[0].min, params[0].max, params[0].default[0]), (1.0, 20.0, 8.0));
+        assert_eq!(
+            (params[0].min, params[0].max, params[0].default[0]),
+            (1.0, 20.0, 8.0)
+        );
         assert_eq!(params[0].lane, Some(0));
         assert_eq!(params[1].lane, Some(1));
         assert_eq!(params[1].default, vec![0.8, 0.2, 0.1]);
@@ -491,14 +501,20 @@ mod tests {
         assert_eq!(params[3].line, 4);
         let prelude = param_prelude(&params);
         assert!(prelude.contains("let scale = input.params[0].x;"));
-        assert!(prelude.contains("let tint = vec3<f32>(input.params[0].y, input.params[0].z, input.params[0].w);"));
+        assert!(prelude.contains(
+            "let tint = vec3<f32>(input.params[0].y, input.params[0].z, input.params[0].w);"
+        ));
         assert!(prelude.contains("let on = (input.params[1].x > 0.5);"));
         assert!(!prelude.contains('\n'));
         let mut stored = BTreeMap::new();
         stored.insert("scale".to_string(), vec![50.0]);
         stored.insert("tint".to_string(), vec![0.1, 0.2]);
         let lanes = param_lanes(code, &stored);
-        assert_eq!(lanes[0], [20.0, 0.8, 0.2, 0.1], "clamped scale, default tint");
+        assert_eq!(
+            lanes[0],
+            [20.0, 0.8, 0.2, 0.1],
+            "clamped scale, default tint"
+        );
         assert_eq!(lanes[1][0], 1.0);
         assert_eq!(lanes[1][1], 3.0);
     }

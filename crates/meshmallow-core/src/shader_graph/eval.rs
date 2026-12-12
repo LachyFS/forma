@@ -144,7 +144,7 @@ pub fn ridged(
         q *= lacunarity;
         let weight = (signal * gain).clamp(0.0, 1.0);
         signal = offset - perlin(q).abs();
-        signal *= signal * weight;
+        signal = signal * signal * weight;
         value += signal * weight_scale;
         weight_scale *= falloff;
     }
