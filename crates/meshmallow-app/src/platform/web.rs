@@ -1,0 +1,418 @@
+//! Browser implementations. The page has no file system, so files the user
+//! picks are read into memory under their names ([`read_file`]), and files
+//! the Studio writes go to a file handle chosen with the File System Access
+//! API (Chrome, Edge) or, failing that, to a download ([`write_file`]).
+//! Preferences live in `localStorage` and the autosave in IndexedDB.
+use anyhow::{Context as _, Result};
+use futures::channel::oneshot;
+use gpui::{App, PathPromptOptions, Task};
+use js_sys::{Promise, Reflect, Uint8Array};
+use meshmallow_core::Scene;
+use meshmallow_render::Backend;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+pub(crate) use web_time::Instant;
+
+#[wasm_bindgen(inline_js = r#"
+// File handles chosen with the File System Access API, by file name, so a
+// later Save writes back to the same file.
+const handles = new Map();
+const files = (globalThis.meshmallowFiles ??= { written: [] });
+// Pages (and tests) can set meshmallowFiles.download = true to skip the
+// File System Access pickers and use a file input and downloads instead.
+const fsAccess = (name) => !files.download && typeof globalThis[name] === "function";
+
+export async function mm_pick_file(accept) {
+  if (fsAccess("showOpenFilePicker")) {
+    const extensions = accept.split(",").filter((item) => item.startsWith("."));
+    try {
+      const [handle] = await showOpenFilePicker(extensions.length
+        ? { types: [{ description: "Supported files", accept: { "application/octet-stream": extensions } }] }
+        : {});
+      const file = await handle.getFile();
+      handles.set(file.name, handle);
+      return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+    } catch (error) {
+      if (error.name === "AbortError") return null;
+      console.warn("Meshmallow: the file picker failed, using a file input instead:", error);
+    }
+  }
+  return new Promise((resolve, reject) => {
+    let input = document.getElementById("meshmallow-file-input");
+    if (!input) {
+      input = document.createElement("input");
+      input.type = "file";
+      input.id = "meshmallow-file-input";
+      input.style.display = "none";
+      document.body.append(input);
+    }
+    input.accept = accept;
+    input.value = "";
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return resolve(null);
+      try {
+        resolve({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+      } catch (error) {
+        reject(error);
+      }
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+export async function mm_choose_save(suggested) {
+  if (fsAccess("showSaveFilePicker")) {
+    const dot = suggested.lastIndexOf(".");
+    const extension = dot > 0 ? suggested.slice(dot) : "";
+    try {
+      const handle = await showSaveFilePicker({
+        suggestedName: suggested,
+        ...(extension ? { types: [{ description: extension.slice(1).toUpperCase() + " file", accept: { "application/octet-stream": [extension] } }] } : {}),
+      });
+      handles.set(handle.name, handle);
+      return handle.name;
+    } catch (error) {
+      if (error.name === "AbortError") return null;
+      console.warn("Meshmallow: the save picker failed, downloading instead:", error);
+    }
+  }
+  return suggested;
+}
+
+export async function mm_write_file(name, view, mime) {
+  // `view` looks into WebAssembly memory: copy before the first await.
+  const bytes = new Uint8Array(view);
+  const handle = handles.get(name);
+  if (handle) {
+    try {
+      if (handle.queryPermission && (await handle.queryPermission({ mode: "readwrite" })) !== "granted" &&
+          (await handle.requestPermission({ mode: "readwrite" })) !== "granted") {
+        throw new Error("write permission was not granted");
+      }
+      const writable = await handle.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+      files.written.push({ name, bytes: bytes.length, how: "file" });
+      return "file";
+    } catch (error) {
+      console.warn(`Meshmallow could not write ${name} in place, downloading it instead:`, error);
+    }
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.style.display = "none";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  files.written.push({ name, bytes: bytes.length, how: "download" });
+  return "download";
+}
+
+function database() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("meshmallow", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("autosave");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function mm_idb_get(key) {
+  const db = await database();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction("autosave").objectStore("autosave").get(key);
+      request.onsuccess = () => resolve(request.result ?? null);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function mm_idb_put(key, view, name) {
+  const value = { bytes: new Uint8Array(view), name, saved: Date.now() };
+  const db = await database();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction("autosave", "readwrite");
+      transaction.objectStore("autosave").put(value, key);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+"#)]
+extern "C" {
+    fn mm_pick_file(accept: &str) -> Promise;
+    fn mm_choose_save(suggested: &str) -> Promise;
+    fn mm_write_file(name: &str, bytes: &[u8], mime: &str) -> Promise;
+    fn mm_idb_get(key: &str) -> Promise;
+    fn mm_idb_put(key: &str, bytes: &[u8], name: &str) -> Promise;
+}
+
+thread_local! {
+    /// Files the user picked, by the name the Studio knows them under.
+    static FILES: RefCell<HashMap<PathBuf, Vec<u8>>> = RefCell::new(HashMap::new());
+}
+
+/// The browser has no smoke harness.
+pub(crate) fn smoke_session() -> bool {
+    false
+}
+
+/// There is no process id in a page; nothing relies on its value.
+pub(crate) fn process_id() -> u32 {
+    0
+}
+
+fn js_message(error: &JsValue) -> String {
+    Reflect::get(error, &"message".into())
+        .ok()
+        .and_then(|message| message.as_string())
+        .or_else(|| error.as_string())
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
+/// What a file input should accept, from the prompt the Studio shows.
+fn accept_for(prompt: &str) -> &'static str {
+    let prompt = prompt.to_ascii_lowercase();
+    if prompt.contains("step") {
+        ".step,.stp"
+    } else if prompt.contains("stl") {
+        ".stl"
+    } else if prompt.contains("obj") {
+        ".obj"
+    } else if prompt.contains("hdr") {
+        ".hdr"
+    } else if prompt.contains("texture") {
+        ".png,.jpg,.jpeg"
+    } else if prompt.contains("project") {
+        ".mallow,.json"
+    } else {
+        ""
+    }
+}
+
+/// Open the browser's file picker. The chosen file is read into memory and
+/// reported as a path made of its name, which [`read_file`] then serves.
+pub(crate) fn prompt_for_paths(
+    _cx: &mut App,
+    options: PathPromptOptions,
+) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+    let (sender, receiver) = oneshot::channel();
+    let accept = accept_for(options.prompt.as_deref().unwrap_or_default());
+    let promise = mm_pick_file(accept);
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = match JsFuture::from(promise).await {
+            Ok(value) if value.is_null() || value.is_undefined() => Ok(None),
+            Ok(value) => (|| {
+                let name = Reflect::get(&value, &"name".into())
+                    .ok()
+                    .and_then(|name| name.as_string())
+                    .context("the browser returned a file without a name")?;
+                let bytes = Reflect::get(&value, &"bytes".into())
+                    .map_err(|_| anyhow::anyhow!("the browser returned no file contents"))?;
+                let bytes = Uint8Array::new(&bytes).to_vec();
+                let path = PathBuf::from(name);
+                FILES.with(|files| files.borrow_mut().insert(path.clone(), bytes));
+                Ok(Some(vec![path]))
+            })(),
+            Err(error) => Err(anyhow::anyhow!(js_message(&error))),
+        };
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
+/// Choose where a file will be saved: a file handle from the save picker
+/// where the browser has one, otherwise a download under the suggested name.
+pub(crate) fn prompt_for_new_path(
+    _cx: &mut App,
+    _directory: &Path,
+    suggested_name: Option<&str>,
+) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+    let (sender, receiver) = oneshot::channel();
+    let promise = mm_choose_save(suggested_name.unwrap_or("Untitled"));
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = match JsFuture::from(promise).await {
+            Ok(value) => Ok(value.as_string().map(PathBuf::from)),
+            Err(error) => Err(anyhow::anyhow!(js_message(&error))),
+        };
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
+fn not_found(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!(
+            "{} was not opened in this tab; choose it with a file picker",
+            path.display()
+        ),
+    )
+}
+
+/// A file the user picked in this tab.
+pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    FILES
+        .with(|files| files.borrow().get(path).cloned())
+        .ok_or_else(|| not_found(path))
+}
+
+pub(crate) fn file_len(path: &Path) -> std::io::Result<u64> {
+    FILES
+        .with(|files| files.borrow().get(path).map(|bytes| bytes.len() as u64))
+        .ok_or_else(|| not_found(path))
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("obj") | Some("step") | Some("stp") => "text/plain",
+        Some("stl") => "model/stl",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Save `bytes` to the handle chosen for `path`, or download them. The write
+/// finishes asynchronously; failures are logged to the console.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Untitled");
+    let promise = mm_write_file(name, bytes, mime_for(path));
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(error) = JsFuture::from(promise).await {
+            web_sys::console::error_2(&"Meshmallow could not save a file:".into(), &error);
+        }
+    });
+    Ok(())
+}
+
+/// Scene file I/O by path, for the browser: the same calls the Studio makes
+/// natively, answered with `meshmallow-core`'s byte APIs and the files above.
+pub(crate) trait SceneFiles: Sized {
+    fn load(path: &Path) -> Result<Self>;
+    fn save(&self, path: &Path) -> Result<()>;
+    fn import_obj(&mut self, path: &Path) -> Result<u64>;
+    fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64>;
+    fn export_obj(&self, path: &Path) -> Result<()>;
+    fn export_stl(
+        &self,
+        path: &Path,
+        metres_per_unit: f32,
+        selection: Option<&BTreeSet<u64>>,
+    ) -> Result<()>;
+}
+
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Imported")
+}
+
+impl SceneFiles for Scene {
+    fn load(path: &Path) -> Result<Self> {
+        Scene::from_bytes(&read_file(path)?)
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        write_file(path, &self.to_bytes()?)?;
+        Ok(())
+    }
+
+    fn import_obj(&mut self, path: &Path) -> Result<u64> {
+        self.import_obj_bytes(file_name(path), &read_file(path)?)
+    }
+
+    fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64> {
+        self.import_stl_bytes(file_name(path), &read_file(path)?, metres_per_unit)
+    }
+
+    fn export_obj(&self, path: &Path) -> Result<()> {
+        write_file(path, &self.export_obj_bytes()?)?;
+        Ok(())
+    }
+
+    fn export_stl(
+        &self,
+        path: &Path,
+        metres_per_unit: f32,
+        selection: Option<&BTreeSet<u64>>,
+    ) -> Result<()> {
+        write_file(path, &self.export_stl_bytes(metres_per_unit, selection)?)?;
+        Ok(())
+    }
+}
+
+/// Compile a scene's custom shaders on WebGPU. The browser cannot block, so
+/// this runs as a task on the page's event loop.
+pub(crate) fn validate_custom_shaders(
+    cx: &mut App,
+    backend: Backend,
+    scene: Scene,
+) -> Task<Result<()>> {
+    cx.foreground_executor()
+        .spawn(async move { backend.validate_custom_shaders_async(&scene).await })
+}
+
+fn local_storage() -> std::io::Result<web_sys::Storage> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .ok_or_else(|| std::io::Error::other("this browser has no localStorage"))
+}
+
+/// A preference saved in `localStorage` under `key`.
+pub(crate) fn load_preference(key: &Path) -> std::io::Result<Option<String>> {
+    local_storage()?
+        .get_item(&key.to_string_lossy())
+        .map_err(|error| std::io::Error::other(js_message(&error)))
+}
+
+pub(crate) fn save_preference(key: &Path, value: &str) -> std::io::Result<()> {
+    local_storage()?
+        .set_item(&key.to_string_lossy(), value)
+        .map_err(|error| std::io::Error::other(js_message(&error)))
+}
+
+/// The IndexedDB key of the autosaved scene.
+const AUTOSAVE: &str = "scene";
+
+/// The autosaved scene and its project name, if there is one.
+pub(crate) async fn autosave_load() -> Result<Option<(String, Vec<u8>)>> {
+    let value = JsFuture::from(mm_idb_get(AUTOSAVE))
+        .await
+        .map_err(|error| anyhow::anyhow!(js_message(&error)))?;
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+    let name = Reflect::get(&value, &"name".into())
+        .ok()
+        .and_then(|name| name.as_string())
+        .unwrap_or_else(|| "Untitled".into());
+    let bytes = Reflect::get(&value, &"bytes".into())
+        .map_err(|_| anyhow::anyhow!("the autosave has no scene"))?;
+    Ok(Some((name, Uint8Array::new(&bytes).to_vec())))
+}
+
+/// Replace the autosave. Resolves when IndexedDB has committed it.
+pub(crate) async fn autosave_store(name: &str, bytes: &[u8]) -> Result<()> {
+    JsFuture::from(mm_idb_put(AUTOSAVE, bytes, name))
+        .await
+        .map(|_| ())
+        .map_err(|error| anyhow::anyhow!(js_message(&error)))
+}

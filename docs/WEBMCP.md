@@ -11,7 +11,7 @@ borrows the tool model.
 Meshmallow in the browser (`crates/meshmallow-web`) registers its tools with
 WebMCP where the browser has it and does nothing where it does not. This
 document records the API as of 12 December 2026, how it got there, how to
-test it, and the plan for Meshmallow's tool set.
+test it, and how Meshmallow implements it.
 
 ## Status
 
@@ -21,7 +21,7 @@ test it, and the plan for Meshmallow's tool set.
 | Chrome | Dev trial since M146 behind a flag. Origin trial "WebMCP" from M149, extended to M162; an extension to M166 was requested on 11 December 2026 and is not confirmed. Stable is 160. ChromeStatus says Chrome plans to ship WebMCP based on the new (version 2) API before M166. |
 | Edge | Its own origin trial from Edge 150. |
 | Firefox, Safari | No implementation found. |
-| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Meshmallow's tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain all reach them. |
+| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Meshmallow's 24 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
 
 Sources: the spec and its repository (`index.bs`, `README.md`,
 `implementation-status.md`, `generalized-tool-calling.md`), Chromium's
@@ -228,76 +228,116 @@ Polyfills, for browsers without the API:
 
 | File | Role |
 | --- | --- |
-| `crates/meshmallow-web/src/tools.rs` | The tool table and dispatcher: JSON in, JSON out, no browser code, tested natively. |
-| `crates/meshmallow-web/src/webmcp.rs` | The bridge: finds the API, registers each tool with a wasm-bindgen closure as `execute`, and announces the result. |
-| `web/webmcp-shim.js` | A dependency-free `document.modelContext` for browsers without one, following the draft above. Installs nothing where the API is native. |
-| `web/webmcp-harness.js` | Calls every tool the way an agent would and logs the results, through the native API or the shim. |
-| `scripts/verify-web.mjs` | Runs the harness in Chrome, and with `--native-webmcp` also calls a tool through the DevTools `WebMCP` domain. |
+| `crates/meshmallow-web/src/tools.rs` | The tool table and dispatcher: names, descriptions, JSON Schemas, annotations, and `call(host, name, input)`. No browser code; tested natively against a plain scene. |
+| `crates/meshmallow-web/src/host.rs` | Implements the table's `ToolHost` over the live Studio (`meshmallow::StudioHandle`), answers `render_viewport_png`, and records each call in the Studio's agent log. |
+| `crates/meshmallow-web/src/webmcp.rs` | The bridge: finds the API, registers each tool with a wasm-bindgen closure as `execute`, exposes `window.meshmallow.callTool`, and forwards agent-log entries to the page. |
+| `web/webmcp-shim.js` | A dependency-free `document.modelContext` for browsers without one, following the draft above. Loaded only with `?webmcp=shim` or `?webmcp=harness`, and installs nothing where the API is native. |
+| `web/webmcp-harness.js` | Calls the tools the way an agent would and shows the results (`?webmcp=harness`). |
+| `scripts/verify-web.mjs` | Runs an agent session in Chrome through `document.modelContext` (the shim, or Chrome's own with `--native-webmcp`, which also lists and calls tools through the DevTools `WebMCP` domain). |
 
 The bridge, step by step:
 
-1. After the window opens, `webmcp::register` looks for
+1. Once the Studio window is open, `webmcp::register` looks for
    `document.modelContext`, then the early-2026 `navigator.modelContext`. If
-   neither exists it returns `None` and nothing else happens.
-2. For each tool in `tools::TOOLS` it builds the descriptor (`name`, `title`,
-   `description`, `inputSchema`, `outputSchema`, `annotations.readOnlyHint`)
-   from JSON and adds an `execute` closure, then calls
-   `registerTool(descriptor, { signal })`. A rejection is logged as a
-   warning. On the legacy surface it calls `registerTool(descriptor)` and
-   later `unregisterTool(name)`.
-3. `execute` returns a promise and does its work in a microtask, so an agent
-   calling from inside another callback never re-enters Rust that is already
-   running. It reads the input as JSON (an object, or a JSON string as early
-   Chrome builds passed), calls the app's handler, and resolves to a plain
-   object or rejects with an `Error` whose message is meant for the agent.
-4. The handler reaches the GPUI view through a `WeakEntity` and `AsyncApp`,
-   so tools see live state: `get_scene_info` reports the bracket as up to
-   date only once the in-browser CAD host has delivered it.
-5. The `Registration` lives in the view. Dropping it aborts the signal and
-   the browser removes the tools.
-6. `window.meshmallowWebMcp` and a `meshmallow:webmcp` event on `window`
-   tell the page what was registered and where.
+   neither exists it registers nothing (the direct calls below still work).
+2. For each tool it builds the descriptor (`name`, `title`, `description`,
+   `inputSchema`, `outputSchema`, and `annotations` with `readOnlyHint`,
+   `consequentialHint` and `untrustedContentHint`) and adds an `execute`
+   closure, then calls `registerTool(descriptor, { signal })` with one
+   shared `AbortController`. A rejection is logged as a warning. The tools
+   stay registered for the page's lifetime.
+3. `execute` returns a promise and runs the call in a microtask, so an agent
+   calling from inside another callback never re-enters Rust that is
+   already running. It reads the input (an object, or a JSON string as
+   early Chrome builds passed), runs the tool against the Studio, and
+   resolves to a plain object or rejects with an `Error` whose message is
+   meant for the agent.
+4. Edits run through the Studio's own path: `meshmallow_core::ops` applies
+   them as one transaction, the Studio records one undo step, marks the
+   document dirty, invalidates CAD and redraws. A failing op leaves the
+   scene untouched.
+5. `render_viewport_png` waits, polling every 50 ms, until the viewport has
+   drawn the current scene (in Rendered mode, the requested samples) and
+   CAD is idle, or until `timeout_ms`, then returns the viewport scaled to
+   `max_size` as a PNG data URL.
+6. Every call is recorded with `StudioHandle::record_agent_call` (tool, a
+   one-line summary of the input and of the result or error, and whether it
+   changed the scene). Rust code can `subscribe_agent_calls` for a channel
+   of them. The page gets each one as a `meshmallow:agent-call` event on
+   `window`, and the last 200 in `window.meshmallowAgentLog`. The Studio has
+   no UI for this feed yet.
+7. `window.meshmallowWebMcp` and a `meshmallow:webmcp` event tell the page
+   what was registered and on which surface. `window.meshmallow` offers
+   `tools` (the descriptors) and `callTool(name, input)`, which runs the
+   same code without WebMCP, for scripts and tests.
 
-Current tools:
+What the agent sees when a call fails depends on how it calls:
 
-| Tool | Input | Output |
+| Caller | Error it gets |
+| --- | --- |
+| The shim, or `window.meshmallow.callTool` | The tool's message, for example `op 1 (set): No object named ...` |
+| Chrome's `document.modelContext.executeTool` (158) | Only `OperationError: Tool execution failed.`; Chrome logs the message to the console as `WebMCP tool execution failed: ...` |
+| DevTools `WebMCP.invokeTool` (158) | `toolResponded` with `status: "Error"`, an empty `errorText`, and the tool's `Error` in `exception.description` |
+
+The tools:
+
+| Tool | Annotations | Does |
 | --- | --- | --- |
-| `ping` | `{ message?: string }` (at most 1000 characters) | `{ ok, reply: "pong", echo, app, version }` |
-| `get_scene_info` | `{ include_objects?: boolean }` (default true) | `counts` (objects, meshes, materials, parts, collections, vertices, faces), `parts` (id, name, feature count, `up_to_date`, issues), `bounds` of visible meshes, and `objects` (id, name, kind, visibility, parent, translation) |
+| `add` | | Add a primitive, CAD part, light, camera or empty (`AddOp` of `meshmallow_core::ops`). |
+| `set` | | Write dotted fields on an object or `@scene` (`SetOp`). |
+| `remove` | | Delete an object (`RemoveOp`). |
+| `duplicate` | | Copy an object (`DuplicateOp`). |
+| `rename` | | Rename an object (`RenameOp`). |
+| `parent` | | Parent or unparent an object (`ParentOp`). |
+| `material` | | Apply a preset and fields to an object's first material (`MaterialOp`). |
+| `view` | | Move the view camera (`ViewOp`). |
+| `get_scene_info` | read-only, untrusted | The scene as `mallow info --json` describes it, plus project, selection and viewport state. |
+| `get_object` | read-only, untrusted | One object in full. |
+| `list_materials` | read-only, untrusted | Scene materials and the preset names. |
+| `get_selection` | read-only, untrusted | Selected objects and the edit mode. |
+| `render_viewport_png` | read-only | The viewport as a PNG data URL, after it settles. |
+| `select` | | Select objects (not an undo step). |
+| `set_mode` | | Object mode, or face, edge or vertex edit mode. |
+| `undo`, `redo` | | Step the Studio's history. |
+| `frame_all` | | Fit the view to every visible object. |
+| `set_view` | | Fixed view, projection and shading mode (not an undo step). |
+| `run_batch` | | Several ops as one transaction and one undo step, with `dry_run`. |
+| `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
+| `load_scene_json` | consequential | Replace the scene with a `.mallow` document (validated, undoable). |
+| `save_scene_json` | read-only, untrusted | The scene as a `.mallow` document. |
+| `ping` | read-only | Check the page answers. |
 
-Both are read-only (`readOnlyHint: true`).
+The eight scene-op tools take the op's JSON without its `op` tag, exactly
+as `mallow exec` does, and their input schemas are generated from the op
+types with `schemars`, with every `$ref` inlined so agents that do not
+resolve references still see every field. All inputs reject unknown
+fields. The `meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`)
+explains how an agent connects, with examples and pitfalls.
 
 Trying it:
 
 ```sh
 scripts/build-web.sh
 scripts/serve-web.sh            # then open http://127.0.0.1:8080/?webmcp=harness
-node scripts/verify-web.mjs --harness          # shim, any Chrome
-node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP
+node scripts/verify-web.mjs                    # shim, any Chrome
+node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP and the DevTools domain
 ```
 
-## Plan
+## Not done yet
 
-1. **Mirror the command-line ops.** When the shared op vocabulary lands in
-   `meshmallow-core/src/ops.rs`, every exec op becomes one tool: the op name
-   as the tool name, its documentation as the description, its argument
-   schema as `inputSchema`, and its result schema as `outputSchema`.
-   `tools::call` dispatches to the op instead of a hand-written handler, so
-   the command line and agents share one behaviour and one test suite.
-2. **Edit through the Studio.** Mutating tools run through the same path as
-   the UI (an undo checkpoint, the dirty flag, CAD invalidation), so an
-   agent's edit can be undone like a user's. The handler holds the Studio
-   entity instead of the proof view.
-3. **Annotate honestly.** `readOnlyHint` on queries; `consequentialHint` on
-   anything that leaves the document (export, download, overwrite);
-   `untrustedContentHint` on results that carry imported names or file
-   content.
-4. **Long operations.** Tools that wait for CAD or a render resolve when the
-   result is installed and honour `options.signal` to cancel. If tools are
-   registered after an asynchronous load, wrap it in `waitForToolsUntil`.
-5. **Version 2.** When Chrome ships the `toolManager` API, add it as a third
-   surface in `webmcp.rs`, preferred when present, and keep
-   `document.modelContext` until browsers drop it. The tool table does not
-   change.
-6. **Shipping.** Serve over HTTPS and add the origin trial token to
-   `index.html` at deploy time while the API is in trial.
+- **Cancellation.** `execute` ignores the `signal` in its options, so an
+  agent cannot cancel a call; `render_viewport_png`'s `timeout_ms` is the
+  only bound on a long call.
+- **`waitForToolsUntil`.** The tools register about 3 seconds after load,
+  once the Studio is up. Agents that list tools earlier see none; announcing
+  the wait with `waitForToolsUntil` (Chrome 160) would fix that.
+- **Files.** No tool opens, saves, imports or exports files; those stay
+  with the user (the Studio's File commands) and the `mallow` CLI.
+- **An agent panel.** The agent-call feed exists in Rust and in the page,
+  but the Studio does not show it.
+- **Version 2.** When Chrome ships the `toolManager` API, add it as a third
+  surface in `webmcp.rs`, preferred when present, and keep
+  `document.modelContext` until browsers drop it. The tool table does not
+  change.
+- **Shipping.** Serve over HTTPS and add the origin trial token to
+  `index.html` at deploy time while the API is in trial.

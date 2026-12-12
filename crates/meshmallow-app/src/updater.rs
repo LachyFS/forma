@@ -36,6 +36,15 @@ fn installed() -> anyhow::Result<()> {
     anyhow::bail!("Updates are not available in the browser.")
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use meshmallow_update::may_restart;
+
+/// The browser never restarts into an update.
+#[cfg(target_family = "wasm")]
+pub(crate) fn may_restart(_: bool, _: bool, _: bool, _: (u64, u64), _: (u64, u64)) -> bool {
+    false
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum State {
     Disabled(String),

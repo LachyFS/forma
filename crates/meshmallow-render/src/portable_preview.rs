@@ -203,6 +203,9 @@ impl PreviewResources {
                     );
                 }
                 queue.submit([encoder.finish()]);
+                // WebGPU cannot block on the queue; its submission order
+                // already runs the bake before any pass that samples it.
+                #[cfg(not(target_family = "wasm"))]
                 device
                     .poll(wgpu::PollType::wait_indefinitely())
                     .context("Material Preview bake completion failed")?;

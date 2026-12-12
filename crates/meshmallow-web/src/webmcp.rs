@@ -1,5 +1,7 @@
 //! Registers [`crate::tools`] with the browser's WebMCP API so in-browser
-//! agents can call them, and does nothing where the API is missing.
+//! agents can call them, and does nothing where the API is missing. The same
+//! calls are also reachable as `window.meshmallow.callTool(name, input)` for
+//! pages and tests without WebMCP.
 //!
 //! The current draft (W3C Web Machine Learning CG, December 2026) puts the
 //! API on `document.modelContext`:
@@ -7,7 +9,8 @@
 //! ```text
 //! registerTool(tool, { signal }) -> Promise<undefined>
 //! tool = { name, title, description, inputSchema, outputSchema,
-//!          annotations: { readOnlyHint }, execute(input, { signal }) -> Promise<any> }
+//!          annotations: { readOnlyHint, untrustedContentHint, consequentialHint },
+//!          execute(input, { signal }) -> Promise<any> }
 //! ```
 //!
 //! Chrome's first dev trial (early 2026) put it on `navigator.modelContext`
@@ -15,15 +18,17 @@
 //! that shape is used when it is the only one present. See
 //! `docs/WEBMCP.md` for the API and its history.
 use crate::tools::{TOOLS, Tool};
+use futures::future::LocalBoxFuture;
 use js_sys::{Function, JSON, Object, Promise, Reflect};
 use serde_json::Value;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 /// Answers a tool call: the tool name and its JSON input, to a JSON result
-/// or a message for the agent. Called from a microtask, outside any other
+/// or a message for the agent. Polled from a microtask, outside any other
 /// Rust code, so it may borrow the app.
-pub type Handler = Rc<dyn Fn(&str, Value) -> Result<Value, String>>;
+pub type Handler =
+    Rc<dyn Fn(&'static str, Value) -> LocalBoxFuture<'static, Result<Value, String>>>;
 
 /// Where the tools were registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +172,9 @@ fn execute_closure(
         // already running (an agent may call from inside another callback).
         wasm_bindgen_futures::future_to_promise(async move {
             let input = to_json(&input).map_err(|message| js_error(&message))?;
-            let output = handler(name, input).map_err(|message| js_error(&message))?;
+            let output = handler(name, input)
+                .await
+                .map_err(|message| js_error(&message))?;
             JSON::parse(&output.to_string())
         })
     })
@@ -213,6 +220,69 @@ pub fn announce(registration: Option<&Registration>) {
     let init = web_sys::CustomEventInit::new();
     init.set_detail(&detail);
     if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict("meshmallow:webmcp", &init) {
+        let _ = window.dispatch_event(&event);
+    }
+}
+
+/// `window.meshmallow = { tools, callTool(name, input) }`: the same tools
+/// without WebMCP, for the page itself and for tests. `tools` holds the
+/// descriptors WebMCP receives (without `execute`).
+pub fn expose_direct_calls(handler: Handler) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let api = Object::new();
+    let descriptors: Vec<Value> = TOOLS.iter().map(Tool::descriptor).collect();
+    if let Ok(tools) = JSON::parse(&Value::Array(descriptors).to_string()) {
+        let _ = Reflect::set(&api, &"tools".into(), &tools);
+    }
+    let call = Closure::<dyn FnMut(JsValue, JsValue) -> Promise>::new(
+        move |name: JsValue, input: JsValue| -> Promise {
+            let handler = handler.clone();
+            wasm_bindgen_futures::future_to_promise(async move {
+                let name = name.as_string().unwrap_or_default();
+                let tool = crate::tools::tool(&name)
+                    .ok_or_else(|| js_error(&format!("Unknown tool {name}")))?;
+                let input = to_json(&input).map_err(|message| js_error(&message))?;
+                let output = handler(tool.name, input)
+                    .await
+                    .map_err(|message| js_error(&message))?;
+                JSON::parse(&output.to_string())
+            })
+        },
+    );
+    let _ = Reflect::set(&api, &"callTool".into(), call.as_ref());
+    call.forget();
+    let _ = Reflect::set(&window, &"meshmallow".into(), &api);
+}
+
+/// Announce one recorded agent call as a `meshmallow:agent-call` event on
+/// `window`, and keep the last 200 in `window.meshmallowAgentLog`.
+pub fn dispatch_agent_call(call: &Value) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(detail) = JSON::parse(&call.to_string()) else {
+        return;
+    };
+    let log = Reflect::get(&window, &"meshmallowAgentLog".into())
+        .ok()
+        .filter(js_sys::Array::is_array)
+        .map(|log| log.unchecked_into::<js_sys::Array>())
+        .unwrap_or_else(|| {
+            let log = js_sys::Array::new();
+            let _ = Reflect::set(&window, &"meshmallowAgentLog".into(), &log);
+            log
+        });
+    log.push(&detail);
+    if log.length() > 200 {
+        log.shift();
+    }
+    let init = web_sys::CustomEventInit::new();
+    init.set_detail(&detail);
+    if let Ok(event) =
+        web_sys::CustomEvent::new_with_event_init_dict("meshmallow:agent-call", &init)
+    {
         let _ = window.dispatch_event(&event);
     }
 }

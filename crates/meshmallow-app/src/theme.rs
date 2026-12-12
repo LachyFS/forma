@@ -313,7 +313,13 @@ impl Theme {
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        match std::fs::read_to_string(path) {
+        // The browser keeps the theme in localStorage, with the path as key.
+        #[cfg(target_family = "wasm")]
+        let read = crate::platform::load_preference(path)?
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
+        #[cfg(not(target_family = "wasm"))]
+        let read = std::fs::read_to_string(path);
+        match read {
             Ok(id) => Ok(Self::ALL
                 .into_iter()
                 .find(|theme| theme.id() == id.trim())
@@ -324,6 +330,14 @@ impl Theme {
     }
 
     pub fn save(self, path: &Path) -> std::io::Result<()> {
+        #[cfg(target_family = "wasm")]
+        return crate::platform::save_preference(path, self.id());
+        #[cfg(not(target_family = "wasm"))]
+        self.save_file(path)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_file(self, path: &Path) -> std::io::Result<()> {
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
@@ -354,6 +368,10 @@ impl Theme {
 
 /// Resolve platform conventions without changing process environment in tests.
 pub(crate) fn preference_path() -> Option<PathBuf> {
+    // A localStorage key in the browser; see `Theme::load`.
+    #[cfg(target_family = "wasm")]
+    return Some(PathBuf::from("meshmallow/color-theme"));
+    #[cfg(not(target_family = "wasm"))]
     preference_path_for(std::env::consts::OS, |key| {
         std::env::var_os(key)
             .filter(|value| !value.is_empty())
@@ -361,6 +379,7 @@ pub(crate) fn preference_path() -> Option<PathBuf> {
     })
 }
 
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 fn preference_path_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let root = match os {
         "windows" => env("APPDATA")?,

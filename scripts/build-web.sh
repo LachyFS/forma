@@ -10,6 +10,7 @@
 #                             PATH and in the wasm-pack cache, skip if absent)
 #   WASM_OPT_LEVEL            wasm-opt level (default -O2; -Oz trades speed for size)
 #   JOBS                      cargo -j (default 4)
+#   CARGO_TARGET_DIR          cargo's target directory (default target)
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,6 +20,7 @@ toolchain="${MESHMALLOW_WEB_TOOLCHAIN:-1.100.0}"
 target=wasm32-unknown-unknown
 jobs="${JOBS:-4}"
 out=web/dist
+target_dir="${CARGO_TARGET_DIR:-target}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 
 if ! grep -qx "$target" <<<"$(rustup "+$toolchain" target list --installed)"; then
@@ -28,7 +30,7 @@ fi
 
 echo "Building meshmallow-web (release, $target, Rust $toolchain)"
 cargo "+$toolchain" build -j "$jobs" --release -p meshmallow-web --target "$target"
-wasm="target/$target/release/meshmallow_web.wasm"
+wasm="$target_dir/$target/release/meshmallow_web.wasm"
 
 # The wasm-bindgen CLI must match the wasm-bindgen crate in Cargo.lock
 # exactly. Use a matching one on PATH, or install that version under target/.
@@ -37,7 +39,7 @@ bindgen=""
 if command -v wasm-bindgen >/dev/null && [ "$(wasm-bindgen --version | awk '{print $2}')" = "$bindgen_version" ]; then
   bindgen="$(command -v wasm-bindgen)"
 else
-  bindgen_root="target/wasm-bindgen-$bindgen_version"
+  bindgen_root="$target_dir/wasm-bindgen-$bindgen_version"
   bindgen="$bindgen_root/bin/wasm-bindgen"
   if [ ! -x "$bindgen" ]; then
     echo "Installing wasm-bindgen-cli $bindgen_version into $bindgen_root"
