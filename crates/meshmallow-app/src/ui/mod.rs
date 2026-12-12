@@ -7,21 +7,21 @@
 //! - `timeline`, `feature_inspector`: the part history dock and its inspector.
 //! - `overlays`: menus, palette, dialogs and popovers.
 pub(crate) mod assets;
+pub(crate) mod color_picker;
 pub(crate) mod commands;
 pub(crate) mod components;
 mod feature_inspector;
 mod hud;
-pub(crate) mod color_picker;
 mod inspector;
 pub(crate) mod light_inspector;
 mod material_preview;
 pub(crate) mod material_tab;
-mod prop_section;
-pub(crate) mod render_tab;
 pub(crate) mod modes;
 pub(crate) mod modifiers;
 mod outliner;
 mod overlays;
+mod prop_section;
+pub(crate) mod render_tab;
 mod sketch_inspector;
 pub(crate) mod slots;
 mod statusbar;

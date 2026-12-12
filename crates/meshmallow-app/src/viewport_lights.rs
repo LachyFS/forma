@@ -104,6 +104,16 @@ fn area_outline(shape: AreaShape, width: f32, height: f32) -> Vec<Vec3> {
 }
 
 /// Camera-space depth of `point`, or the orthographic distance.
+/// How far an area or spot light's direction line runs: down to the ground
+/// plane it points at, as Blender draws it, so the aim reads even when the
+/// light itself is out of frame. `None` when it points level or up.
+fn aim_reach(position: Vec3, direction: Vec3) -> Option<f32> {
+    if position.y <= 0. || direction.y > -0.05 {
+        return None;
+    }
+    Some((position.y / -direction.y).min(100.))
+}
+
 fn depth(camera: &Camera, view: Mat4, point: Vec3) -> f32 {
     if camera.orthographic {
         camera.distance
@@ -258,7 +268,7 @@ pub(crate) fn paint(
             let reach = if glyph.kind == LightKind::Sun {
                 length * 1.6
             } else {
-                length
+                aim_reach(glyph.position, glyph.direction).unwrap_or(length)
             };
             if let Some(end) = project(glyph.position + glyph.direction * reach, matrix, bounds) {
                 // Start at the ring, so the line never crosses the icon.
@@ -340,6 +350,15 @@ pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aimed_lines_reach_the_ground_they_point_at() {
+        use glam::Vec3;
+        let reach = super::aim_reach(Vec3::new(3., 6., 4.), Vec3::new(0., -1., 0.));
+        assert_eq!(reach, Some(6.));
+        assert_eq!(super::aim_reach(Vec3::new(0., 2., 0.), Vec3::X), None);
+        assert_eq!(super::aim_reach(Vec3::new(0., -1., 0.), Vec3::NEG_Y), None);
+    }
+
     use super::{frame, glyphs, nearest, pick};
     use glam::{Mat4, Vec2, Vec3};
     use gpui::{Bounds, point, px, size};

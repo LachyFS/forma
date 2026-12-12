@@ -170,9 +170,33 @@ pub fn three_point_rig(center: Vec3, radius: f32, view: Vec3) -> [RigLight; 3] {
         }
     };
     [
-        place("Key light", 45.0, 40.0, radius * 3.0, radius * 1.2, 3.0, 4800.0),
-        place("Fill light", -50.0, 15.0, radius * 3.5, radius * 1.8, 1.0, 6500.0),
-        place("Rim light", 160.0, 45.0, radius * 3.0, radius * 0.8, 2.5, 5600.0),
+        place(
+            "Key light",
+            45.0,
+            40.0,
+            radius * 3.0,
+            radius * 1.2,
+            3.0,
+            4800.0,
+        ),
+        place(
+            "Fill light",
+            -50.0,
+            15.0,
+            radius * 3.5,
+            radius * 1.8,
+            1.0,
+            6500.0,
+        ),
+        place(
+            "Rim light",
+            160.0,
+            45.0,
+            radius * 3.0,
+            radius * 0.8,
+            2.5,
+            5600.0,
+        ),
     ]
 }
 
@@ -188,7 +212,10 @@ mod tests {
         assert!(candle.x > candle.y && candle.y > candle.z);
         assert!(sky.z > sky.x);
         // D65 is the sRGB white point, so 6500 K is close to neutral.
-        assert!((daylight - Vec3::ONE).abs().max_element() < 0.08, "{daylight}");
+        assert!(
+            (daylight - Vec3::ONE).abs().max_element() < 0.08,
+            "{daylight}"
+        );
         for k in [MIN_KELVIN, 3200.0, 5600.0, MAX_KELVIN] {
             let c = kelvin_to_rgb(k);
             assert!((c.max_element() - 1.0).abs() < 1e-5 && c.min_element() >= 0.0);
@@ -233,7 +260,10 @@ mod tests {
     fn the_rig_surrounds_and_faces_the_subject() {
         let center = Vec3::new(1.0, 0.5, -2.0);
         let rig = three_point_rig(center, 1.0, Vec3::Z);
-        assert_eq!(rig.each_ref().map(|l| l.name), ["Key light", "Fill light", "Rim light"]);
+        assert_eq!(
+            rig.each_ref().map(|l| l.name),
+            ["Key light", "Fill light", "Rim light"]
+        );
         for light in &rig {
             let to_center = (center - light.transform.translation).normalize();
             assert!(shine_direction(&light.transform).dot(to_center) > 0.999);

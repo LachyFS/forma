@@ -85,14 +85,9 @@ impl RenderProp {
                 Some(0.)
             }
             RenderProp::Exposure => parse_with_units(text, &["EV"]),
-            RenderProp::WorldRotation => {
-                parse_with_units(text, &["°"]).or_else(|| {
-                    crate::transform::angle_value(text).map(f32::to_degrees)
-                })
-            }
-            RenderProp::OutputWidth | RenderProp::OutputHeight => {
-                parse_with_units(text, &["px"])
-            }
+            RenderProp::WorldRotation => parse_with_units(text, &["°"])
+                .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees)),
+            RenderProp::OutputWidth | RenderProp::OutputHeight => parse_with_units(text, &["px"]),
             _ => parse_with_units(text, &[]),
         }
     }
@@ -249,9 +244,7 @@ impl RenderCommand {
                 },
                 cx,
             ),
-            RenderCommand::SetWorldSource(WorldSource::Hdri)
-                if s.scene.world.hdri.is_none() =>
-            {
+            RenderCommand::SetWorldSource(WorldSource::Hdri) if s.scene.world.hdri.is_none() => {
                 choose_hdri(s, cx)
             }
             RenderCommand::SetWorldSource(source) => s.edit_scene(
@@ -418,22 +411,24 @@ fn choices<T: Copy + PartialEq + 'static>(
     to_command: impl Fn(T) -> Command,
     cx: &mut Context<Studio>,
 ) -> Div {
-    segmented(t).flex_1().children(options.iter().enumerate().map(|(index, option)| {
-        let command = to_command(*option);
-        on_command(
-            segment(
-                t,
-                SharedString::from(format!("{id}-{index}")),
-                current == Some(*option),
-                22.,
+    segmented(t)
+        .flex_1()
+        .children(options.iter().enumerate().map(|(index, option)| {
+            let command = to_command(*option);
+            on_command(
+                segment(
+                    t,
+                    SharedString::from(format!("{id}-{index}")),
+                    current == Some(*option),
+                    22.,
+                )
+                .flex_1()
+                .child(label(*option))
+                .tooltip(command_tip(t, command)),
+                command,
+                cx,
             )
-            .flex_1()
-            .child(label(*option))
-            .tooltip(command_tip(t, command)),
-            command,
-            cx,
-        )
-    }))
+        }))
 }
 
 /// The primary action: render the image at the output size.
@@ -513,7 +508,14 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         |cx| {
             let progress = (s.samples as f32 / render.max_samples.max(1) as f32).clamp(0., 1.);
             col()
-                .child(field_row(t, s, "render-samples", "Max samples", RenderProp::Samples, cx))
+                .child(field_row(
+                    t,
+                    s,
+                    "render-samples",
+                    "Max samples",
+                    RenderProp::Samples,
+                    cx,
+                ))
                 .child(field_row(
                     t,
                     s,
@@ -522,7 +524,14 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     RenderProp::NoiseThreshold,
                     cx,
                 ))
-                .child(field_row(t, s, "render-bounces", "Bounces", RenderProp::Bounces, cx))
+                .child(field_row(
+                    t,
+                    s,
+                    "render-bounces",
+                    "Bounces",
+                    RenderProp::Bounces,
+                    cx,
+                ))
                 .child(field_row(
                     t,
                     s,
@@ -533,13 +542,18 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                 ))
                 .when(rendered, |d| {
                     d.child(
-                        div().mt(px(SP_1_5)).h(px(3.)).rounded_full().bg(rgb(t.field)).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .w(relative(progress))
-                                .bg(rgb(t.accent)),
-                        ),
+                        div()
+                            .mt(px(SP_1_5))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgb(t.field))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(progress))
+                                    .bg(rgb(t.accent)),
+                            ),
                     )
                 })
         },
@@ -606,7 +620,11 @@ fn world(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         choices(
                             t,
                             "world-studio",
-                            &[WorldSource::Studio, WorldSource::Courtyard, WorldSource::Sunset],
+                            &[
+                                WorldSource::Studio,
+                                WorldSource::Courtyard,
+                                WorldSource::Sunset,
+                            ],
                             Some(source),
                             WorldSource::label,
                             |source| command(RenderCommand::SetWorldSource(source)),
@@ -690,7 +708,14 @@ fn color(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         .text_color(rgb(t.text_faint))
                         .child(transform.note()),
                 ))
-                .child(field_row(t, s, "render-exposure", "Exposure", RenderProp::Exposure, cx))
+                .child(field_row(
+                    t,
+                    s,
+                    "render-exposure",
+                    "Exposure",
+                    RenderProp::Exposure,
+                    cx,
+                ))
         },
         cx,
     )
@@ -725,8 +750,22 @@ fn output(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         Some(format!("{} × {}", render.output_width, render.output_height).into()),
         |cx| {
             col()
-                .child(field_row(t, s, "output-width", "Width", RenderProp::OutputWidth, cx))
-                .child(field_row(t, s, "output-height", "Height", RenderProp::OutputHeight, cx))
+                .child(field_row(
+                    t,
+                    s,
+                    "output-width",
+                    "Width",
+                    RenderProp::OutputWidth,
+                    cx,
+                ))
+                .child(field_row(
+                    t,
+                    s,
+                    "output-height",
+                    "Height",
+                    RenderProp::OutputHeight,
+                    cx,
+                ))
         },
         cx,
     )

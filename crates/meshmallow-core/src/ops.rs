@@ -1700,7 +1700,8 @@ pub fn material_presets() -> Vec<MaterialPreset> {
                 "metallic": 0.0,
                 "roughness": 0.5,
                 "ior": 1.5,
-                "emission": [10.0, 10.0, 10.0],
+                "emission_luminance": 10.0,
+                "emission_color": [1.0, 1.0, 1.0],
             }),
         },
     ]
@@ -2745,7 +2746,7 @@ mod tests {
         let fields = describe_fields::<Material>();
         let find = |path: &str| fields.iter().find(|field| field["path"] == path).cloned();
         assert_eq!(find("base_color").unwrap()["type"], "vec3");
-        assert_eq!(find("roughness").unwrap()["type"], "number");
+        assert_eq!(find("specular_roughness").unwrap()["type"], "number");
         let shader = find("shader").unwrap();
         assert_eq!(shader["type"], "enum");
         assert_eq!(shader["values"], json!(["pbr", "glass", "custom"]));

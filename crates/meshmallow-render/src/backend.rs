@@ -400,7 +400,7 @@ impl Renderer {
     /// accumulation restarts. The caller stops requesting samples.
     async fn adaptive_sampling(&mut self, settings: &RenderSettings, samples: u32) -> Result<bool> {
         let threshold = settings.path_tracing.noise_threshold;
-        if settings.mode != RenderMode::Rendered || !(threshold > 0.0) {
+        if settings.mode != RenderMode::Rendered || threshold.is_nan() || threshold <= 0.0 {
             self.adaptive = None;
             return Ok(false);
         }

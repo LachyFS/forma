@@ -55,7 +55,9 @@ fn sphere(scene: &mut Scene, name: &str, x: f32, material: Material) {
     object.name = name.into();
     object.transform.translation = from_blender(Vec3::new(x, 0., 0.7));
     object.transform.scale = Vec3::splat(0.7);
-    *scene.object_material_mut(id).expect("a mesh has a material") = material;
+    *scene
+        .object_material_mut(id)
+        .expect("a mesh has a material") = material;
 }
 
 /// The five-sphere scene of `build_spheres` in cook/refs/blender_capture.py.
@@ -66,7 +68,12 @@ pub(crate) fn spheres() -> Scene {
         specular_roughness: roughness,
         ..Material::default()
     };
-    sphere(&mut scene, "Red plastic", -3.2, pbr(Vec3::new(0.65, 0.05, 0.04), 0.3));
+    sphere(
+        &mut scene,
+        "Red plastic",
+        -3.2,
+        pbr(Vec3::new(0.65, 0.05, 0.04), 0.3),
+    );
     sphere(
         &mut scene,
         "Gold",
@@ -110,8 +117,9 @@ pub(crate) fn spheres() -> Scene {
         object.name = "Floor".into();
         object.transform.scale = Vec3::new(12., 1., 12.);
     }
-    *scene.object_material_mut(floor).expect("a mesh has a material") =
-        pbr(Vec3::splat(0.55), 0.6);
+    *scene
+        .object_material_mut(floor)
+        .expect("a mesh has a material") = pbr(Vec3::splat(0.55), 0.6);
     let key = scene
         .add_light(
             "Key",
