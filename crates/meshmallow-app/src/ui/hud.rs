@@ -878,6 +878,9 @@ pub(super) fn viewport_area(
         .bg(rgb(t.sunken))
         .child(viewport)
         .children(super::timeline_dock::recording_overlay(t, s, cx))
+        .children(crate::material_editor::code::stale_build_pill(
+            t, s, HUD_INSET, cx,
+        ))
         .child(
             div()
                 .absolute()

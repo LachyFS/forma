@@ -171,10 +171,15 @@ fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         .position(|line| line.contains("mm_noize"))
         .unwrap_or(0) as u32
         + 1;
+    // Live off, so Apply is the commit; the caret sits just inside the
+    // next line's `mix(` so its brackets show as a matched pair.
+    s.material_editor.code.live = false;
+    let next = broken.lines().nth(line as usize).unwrap_or_default();
+    let column = next.find("mix(").map_or(1, |at| at + 5) as u32;
     if let Some(editor) = s.shader_editor.clone() {
         editor.update(cx, |editor, cx| {
             editor.set_text(&broken, cx);
-            editor.goto(line, 22, cx);
+            editor.goto(line + 1, column, cx);
         });
     }
     s.scene.camera.distance = 3.9;

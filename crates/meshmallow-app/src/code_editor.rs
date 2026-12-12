@@ -9,6 +9,9 @@ use std::ops::Range;
 const ROW: f32 = 18.0;
 const FONT: f32 = 12.0;
 const GUTTER: f32 = 46.0;
+/// The code overview on the right edge: width, and pixels per line.
+const MINIMAP: f32 = 72.0;
+const MINIMAP_ROW: f32 = 3.0;
 #[derive(Clone)]
 struct Snapshot {
     text: String,
@@ -487,56 +490,124 @@ impl EntityInputHandler for CodeEditor {
 enum Token {
     Plain,
     Comment,
+    /// The `@ui` marker of a parameter directive.
     Annotation,
     Keyword,
     Type,
     Number,
     Function,
+    /// WGSL built-in functions such as `mix` and `normalize`.
+    Builtin,
     Library,
     Contract,
 }
 
 const KEYWORDS: &[&str] = &[
     "let", "var", "const", "fn", "if", "else", "for", "loop", "while", "return", "break",
-    "continue", "switch", "case", "default", "true", "false", "struct", "discard", "select",
+    "continue", "switch", "case", "default", "true", "false", "struct", "discard",
 ];
 const TYPES: &[&str] = &[
     "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "vec2f", "vec3f", "vec4f", "vec2i",
     "vec3i", "vec4i", "vec2u", "vec3u", "vec4u", "mat2x2", "mat3x3", "mat4x4", "array",
 ];
+/// Kinds a `// @ui` directive declares.
+const DIRECTIVE_TYPES: &[&str] = &["float", "int", "bool", "color"];
+const BUILTINS: &[&str] = &[
+    "abs",
+    "acos",
+    "all",
+    "any",
+    "asin",
+    "atan",
+    "atan2",
+    "ceil",
+    "clamp",
+    "cos",
+    "cosh",
+    "cross",
+    "degrees",
+    "determinant",
+    "distance",
+    "dot",
+    "dpdx",
+    "dpdy",
+    "exp",
+    "exp2",
+    "faceForward",
+    "floor",
+    "fma",
+    "fract",
+    "fwidth",
+    "inverseSqrt",
+    "length",
+    "log",
+    "log2",
+    "max",
+    "min",
+    "mix",
+    "modf",
+    "normalize",
+    "pow",
+    "radians",
+    "reflect",
+    "refract",
+    "round",
+    "saturate",
+    "select",
+    "sign",
+    "sin",
+    "sinh",
+    "smoothstep",
+    "sqrt",
+    "step",
+    "tan",
+    "tanh",
+    "transpose",
+    "trunc",
+];
 
 /// Split one line into colored spans. Block comments are not tracked across
-/// lines; custom surface bodies use line comments.
+/// lines; custom surface bodies use line comments. A `// @ui` directive is
+/// colored like code after its marker, so its kind, name and range read.
 fn tokenize(line: &str) -> Vec<(Range<usize>, Token)> {
-    let bytes = line.as_bytes();
     let mut spans = Vec::new();
+    tokenize_into(line, 0, false, &mut spans);
+    spans
+}
+
+fn tokenize_into(line: &str, base: usize, directive: bool, spans: &mut Vec<(Range<usize>, Token)>) {
+    let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
-        if c == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            let token = if line[i..]
-                .trim_start_matches('/')
-                .trim_start()
-                .starts_with("@ui")
-            {
-                Token::Annotation
+        if !directive && c == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let rest = &line[i..];
+            let body = rest.trim_start_matches('/').trim_start();
+            if let Some(after) = body.strip_prefix("@ui") {
+                let marker = i + (rest.len() - body.len());
+                spans.push((base + i..base + marker, Token::Comment));
+                spans.push((base + marker..base + marker + 3, Token::Annotation));
+                let tail = marker + 3;
+                debug_assert_eq!(line.len() - tail, after.len());
+                tokenize_into(&line[tail..], base + tail, true, spans);
             } else {
-                Token::Comment
-            };
-            spans.push((i..bytes.len(), token));
+                spans.push((base + i..base + bytes.len(), Token::Comment));
+            }
             break;
         }
-        if c.is_ascii_digit() || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+        let leading_dot =
+            !directive && c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+        if c.is_ascii_digit() || leading_dot {
             let start = i;
             while i < bytes.len()
                 && (bytes[i].is_ascii_alphanumeric()
-                    || bytes[i] == b'.'
+                    || (bytes[i] == b'.' && !(directive && bytes.get(i + 1) == Some(&b'.')))
                     || ((bytes[i] == b'-' || bytes[i] == b'+')
                         && matches!(bytes[i - 1], b'e' | b'E')))
             {
                 i += 1;
             }
-            spans.push((start..i, Token::Number));
+            spans.push((base + start..base + i, Token::Number));
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {
@@ -546,7 +617,13 @@ fn tokenize(line: &str) -> Vec<(Range<usize>, Token)> {
             }
             let word = &line[start..i];
             let after = line[i..].trim_start();
-            let token = if KEYWORDS.contains(&word) {
+            let token = if directive {
+                if DIRECTIVE_TYPES.contains(&word) {
+                    Token::Type
+                } else {
+                    Token::Plain
+                }
+            } else if KEYWORDS.contains(&word) {
                 Token::Keyword
             } else if TYPES.contains(&word) {
                 Token::Type
@@ -554,72 +631,95 @@ fn tokenize(line: &str) -> Vec<(Range<usize>, Token)> {
                 Token::Contract
             } else if word.starts_with("mm_") {
                 Token::Library
+            } else if BUILTINS.contains(&word) && after.starts_with('(') {
+                Token::Builtin
             } else if after.starts_with('(') || after.starts_with('<') {
                 Token::Function
             } else {
                 Token::Plain
             };
-            spans.push((start..i, token));
+            spans.push((base + start..base + i, token));
             continue;
         }
         let start = i;
         i += line[i..].chars().next().map_or(1, char::len_utf8);
-        spans.push((start..i, Token::Plain));
+        spans.push((base + start..base + i, Token::Plain));
     }
-    spans
 }
 
 fn token_color(colors: &Colors, token: Token) -> u32 {
-    // Hues echo the node editor's socket colors; light themes use deeper
-    // tones of the same hues for contrast on light wells.
-    let dark = colors.dark;
+    // One hue per class, none of them the danger red the error line uses;
+    // light themes use deeper tones of the same hues for contrast.
+    let pick = |dark: u32, light: u32| if colors.dark { dark } else { light };
     match token {
-        Token::Plain => colors.text,
+        Token::Plain | Token::Function => colors.text,
         Token::Comment => colors.text_faint,
-        Token::Annotation => {
-            if dark {
-                0x5fb0a0
-            } else {
-                0x2f7d6f
-            }
+        Token::Annotation => pick(0x6ccfb2, 0x17785c),
+        Token::Keyword => pick(0xf59e6b, 0xb4531a),
+        Token::Type => pick(0x6aa8ff, 0x2463b8),
+        Token::Number => pick(0xe3c35a, 0x8a6a00),
+        Token::Builtin => pick(0x56c8e6, 0x0f7891),
+        Token::Library => pick(0x7fd69e, 0x1f7a46),
+        Token::Contract => pick(0xd7b48a, 0x8a5a26),
+    }
+}
+
+/// The bracket pair at the caret: the bracket just before or just after it
+/// and its partner, as byte offsets. Line comments are skipped.
+fn bracket_pair(text: &str, cursor: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    // Which bytes sit in a line comment, worked out once.
+    let mut comment = vec![false; bytes.len()];
+    let mut offset = 0;
+    for line in text.split('\n') {
+        if let Some(at) = line.find("//") {
+            comment[offset + at..offset + line.len()].fill(true);
         }
-        Token::Keyword => {
-            if dark {
-                0xf2757a
-            } else {
-                0xc2404a
-            }
+        offset += line.len() + 1;
+    }
+    let in_comment = |at: usize| comment.get(at).copied().unwrap_or(false);
+    let candidates = [cursor.checked_sub(1), Some(cursor)];
+    for at in candidates.into_iter().flatten() {
+        let Some(&c) = bytes.get(at) else {
+            continue;
+        };
+        let (open, close, forward) = match c {
+            b'(' => (b'(', b')', true),
+            b'[' => (b'[', b']', true),
+            b'{' => (b'{', b'}', true),
+            b')' => (b'(', b')', false),
+            b']' => (b'[', b']', false),
+            b'}' => (b'{', b'}', false),
+            _ => continue,
+        };
+        if in_comment(at) {
+            continue;
         }
-        Token::Type => {
-            if dark {
-                0x5f9ff5
-            } else {
-                0x2463b8
-            }
-        }
-        Token::Number => {
-            if dark {
-                0xe3c35a
-            } else {
-                0x8a6a00
-            }
-        }
-        Token::Function => colors.text,
-        Token::Library => {
-            if dark {
-                0x6fd39a
-            } else {
-                0x1f7a46
-            }
-        }
-        Token::Contract => {
-            if dark {
-                0xc98b5e
-            } else {
-                0x9a5520
-            }
+        let mut depth = 0i32;
+        let found = if forward {
+            (at..bytes.len()).find(|&i| {
+                if bytes[i] == open && !in_comment(i) {
+                    depth += 1;
+                } else if bytes[i] == close && !in_comment(i) {
+                    depth -= 1;
+                }
+                depth == 0
+            })
+        } else {
+            (0..=at).rev().find(|&i| {
+                if bytes[i] == close && !in_comment(i) {
+                    depth += 1;
+                } else if bytes[i] == open && !in_comment(i) {
+                    depth -= 1;
+                }
+                depth == 0
+            })
+        };
+        if let Some(other) = found {
+            return Some((at.min(other), at.max(other)));
         }
     }
+    None
 }
 
 struct CodeElement {
@@ -629,6 +729,14 @@ struct CodePaint {
     lines: Vec<(usize, ShapedLine)>,
     numbers: Vec<ShapedLine>,
     first_row: usize,
+    /// Inline problem messages, by visible row.
+    notes: Vec<(usize, ShapedLine, bool)>,
+    /// The bracket pair at the caret, as byte offsets.
+    brackets: Option<(usize, usize)>,
+    /// Every line's spans for the minimap: (row, column, length, color).
+    overview: Vec<(usize, usize, usize, u32)>,
+    total_rows: usize,
+    visible_rows: usize,
 }
 // GPUI 0.3 implements `IntoElement` for every `Element`.
 impl Element for CodeElement {
@@ -685,8 +793,36 @@ impl Element for CodeElement {
         let mut scroll_x = editor.scroll_x;
         let first_row = editor.scroll;
         let cursor_line = editor.text[..editor.cursor].matches('\n').count();
+        let mut overview = Vec::new();
+        let mut notes = Vec::new();
+        let mut total_rows = 0;
         for (row, text) in editor.text.split('\n').enumerate() {
+            total_rows = row + 1;
+            for (range, token) in tokenize(text) {
+                if token != Token::Plain || !text[range.clone()].trim().is_empty() {
+                    overview.push((row, range.start, range.len(), token_color(&colors, token)));
+                }
+            }
             if row >= editor.scroll && lines.len() < rows {
+                let number = (row + 1) as u32;
+                if let Some(problem) = editor.diagnostics.iter().find(|d| d.line == number) {
+                    let message = problem
+                        .message
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let ink = if problem.error {
+                        colors.danger
+                    } else {
+                        colors.warning
+                    };
+                    notes.push((
+                        lines.len(),
+                        shape(window, message.clone(), vec![run(message.len(), ink)]),
+                        problem.error,
+                    ));
+                }
                 let runs: Vec<TextRun> = if text.is_empty() {
                     vec![run(0, colors.text)]
                 } else {
@@ -698,7 +834,7 @@ impl Element for CodeElement {
                 let line = shape(window, text.into(), runs);
                 if editor.cursor >= offset && editor.cursor <= offset + text.len() {
                     let x = line.x_for_index(editor.cursor - offset);
-                    let width = (bounds.size.width - px(GUTTER + 12.)).max(px(20.));
+                    let width = (bounds.size.width - px(GUTTER + MINIMAP + 12.)).max(px(20.));
                     scroll_x = scroll_x.min(x).max(x - width).max(px(0.));
                 }
                 lines.push((offset, line));
@@ -706,7 +842,7 @@ impl Element for CodeElement {
                 let ink = if errors.contains(&number) {
                     colors.danger
                 } else if row == cursor_line {
-                    colors.text_muted
+                    colors.text
                 } else {
                     colors.text_faint
                 };
@@ -715,6 +851,7 @@ impl Element for CodeElement {
             }
             offset += text.len() + 1;
         }
+        let brackets = bracket_pair(&editor.text, editor.cursor);
         self.editor.update(cx, |editor, _| {
             editor.scroll_x = scroll_x;
             editor.bounds = Some(bounds);
@@ -723,6 +860,11 @@ impl Element for CodeElement {
             lines,
             numbers,
             first_row,
+            notes,
+            brackets,
+            overview,
+            total_rows,
+            visible_rows: rows,
         }
     }
     fn paint(
@@ -751,7 +893,7 @@ impl Element for CodeElement {
         let text_bounds = Bounds::new(
             point(bounds.left() + px(GUTTER), bounds.top()),
             size(
-                (bounds.size.width - px(GUTTER)).max(px(0.)),
+                (bounds.size.width - px(GUTTER + MINIMAP)).max(px(0.)),
                 bounds.size.height,
             ),
         );
@@ -764,9 +906,11 @@ impl Element for CodeElement {
             let fill_color = match problem {
                 Some(d) if d.error => Some(crate::ui::tokens::tint(colors.danger, 0.10)),
                 Some(_) => Some(crate::ui::tokens::tint(colors.warning, 0.08)),
-                None if focused && cursor >= *start && cursor <= end && range.is_empty() => {
-                    Some(crate::ui::tokens::tint(colors.text, 0.04))
-                }
+                // The caret's line, a little quieter while the editor is
+                // not focused.
+                None if cursor >= *start && cursor <= end && range.is_empty() => Some(
+                    crate::ui::tokens::tint(colors.text, if focused { 0.06 } else { 0.035 }),
+                ),
                 None => None,
             };
             if let Some(fill_color) = fill_color {
@@ -803,7 +947,40 @@ impl Element for CodeElement {
                             rgb(colors.accent_soft),
                         ));
                     }
+                    // Matching brackets: a soft box around both.
+                    if let Some((a, b)) = paint.brackets {
+                        for at in [a, b] {
+                            if at >= *start && at < end {
+                                let x0 = line.x_for_index(at - start);
+                                let x1 = line.x_for_index(at - start + 1);
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(origin.x + x0 - px(1.), origin.y + px(1.)),
+                                            size(x1 - x0 + px(2.), px(ROW - 2.)),
+                                        ),
+                                        crate::ui::tokens::tint(colors.text, 0.12),
+                                    )
+                                    .border_widths(px(1.))
+                                    .border_color(rgb(colors.border_strong))
+                                    .corner_radii(px(2.)),
+                                );
+                            }
+                        }
+                    }
                     let _ = line.paint(origin, px(ROW), TextAlign::Left, None, window, cx);
+                    // The problem's message after the code, so the cause
+                    // reads where the squiggle is.
+                    for (_, note, _) in paint.notes.iter().filter(|(r, _, _)| *r == row) {
+                        let _ = note.paint(
+                            point(origin.x + line.width + px(28.), origin.y),
+                            px(ROW),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
                     // Squiggles under each problem's range on this line.
                     let number = (paint.first_row + row + 1) as u32;
                     for problem in diagnostics.iter().filter(|d| d.line == number) {
@@ -880,11 +1057,88 @@ impl Element for CodeElement {
             ),
             rgb(colors.hairline),
         ));
+        paint_minimap(paint, &diagnostics, colors, bounds, window);
         self.editor.update(cx, |editor, _| {
             editor.lines = std::mem::take(&mut paint.lines);
         });
     }
 }
+
+/// The code overview on the right edge: every line as thin colored dashes,
+/// the visible rows as a lighter window, problem lines marked on the edge.
+fn paint_minimap(
+    paint: &CodePaint,
+    diagnostics: &[ShaderDiagnostic],
+    colors: Colors,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let left = bounds.right() - px(MINIMAP);
+    let area = Bounds::new(
+        point(left, bounds.top()),
+        size(px(MINIMAP), bounds.size.height),
+    );
+    window.paint_quad(fill(area, rgb(colors.surface)));
+    window.paint_quad(fill(
+        Bounds::new(area.origin, size(px(1.), area.size.height)),
+        rgb(colors.hairline),
+    ));
+    let top = bounds.top() + px(SP_TOP);
+    let char_w = 1.2;
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        // The visible window.
+        let first = paint.first_row as f32;
+        let shown = (paint.visible_rows.min(paint.total_rows.max(1))) as f32;
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(left + px(3.), top + px(first * MINIMAP_ROW - 2.)),
+                    size(px(MINIMAP - 6.), px(shown * MINIMAP_ROW + 4.)),
+                ),
+                crate::ui::tokens::tint(colors.text, 0.05),
+            )
+            .border_widths(px(1.))
+            .border_color(rgb(colors.border))
+            .corner_radii(px(3.)),
+        );
+        for &(row, column, len, color) in &paint.overview {
+            let y = top + px(row as f32 * MINIMAP_ROW);
+            let x = left + px(8. + column as f32 * char_w);
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(x, y),
+                    size(px((len as f32 * char_w).max(1.)), px(MINIMAP_ROW - 1.)),
+                ),
+                crate::ui::tokens::tint(color, 0.7),
+            ));
+        }
+        for problem in diagnostics {
+            let y = top + px((problem.line.max(1) - 1) as f32 * MINIMAP_ROW);
+            let ink = if problem.error {
+                colors.danger
+            } else {
+                colors.warning
+            };
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(left + px(3.), y - px(1.)),
+                    size(px(MINIMAP - 6.), px(MINIMAP_ROW + 1.)),
+                ),
+                crate::ui::tokens::tint(ink, 0.22),
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(area.right() - px(4.), y - px(1.)),
+                    size(px(3.), px(MINIMAP_ROW + 1.)),
+                ),
+                rgb(ink),
+            ));
+        }
+    });
+}
+
+/// Space above the first minimap line.
+const SP_TOP: f32 = 6.0;
 
 /// A wavy underline from `x0` to `x1` with its crest at `y`.
 fn squiggle(window: &mut Window, x0: Pixels, x1: Pixels, y: Pixels, color: u32) {
@@ -924,6 +1178,18 @@ impl Render for CodeEditor {
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.focus, cx);
+                    // A press on the overview scrolls there.
+                    if let Some(bounds) = s.bounds
+                        && e.position.x >= bounds.right() - px(MINIMAP)
+                    {
+                        let y: f32 = (e.position.y - bounds.top() - px(SP_TOP)).into();
+                        let line = (y / MINIMAP_ROW).max(0.) as usize;
+                        let max = s.text.lines().count().saturating_sub(1);
+                        s.scroll = line.saturating_sub(s.visible_rows() / 2).min(max);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     let index = s.mouse_index(e.position);
                     s.move_to(index, e.modifiers.shift, cx);
                     s.selecting = true;
@@ -980,7 +1246,35 @@ mod tests {
                 ("// tint", Token::Comment),
             ]
         );
-        assert_eq!(tokenize("// @ui float s 0..1 = 1")[0].1, Token::Annotation);
+        let directive = "// @ui float s 0..1 = 1";
+        let classes: Vec<_> = tokenize(directive)
+            .into_iter()
+            .filter(|(_, token)| *token != Token::Plain)
+            .map(|(range, token)| (&directive[range], token))
+            .collect();
+        assert_eq!(
+            classes,
+            vec![
+                ("// ", Token::Comment),
+                ("@ui", Token::Annotation),
+                ("float", Token::Type),
+                ("0", Token::Number),
+                ("1", Token::Number),
+                ("1", Token::Number),
+            ]
+        );
         assert_eq!(tokenize("vec3<f32>(1e-3)")[0].1, Token::Type);
+        assert_eq!(tokenize("mix(a, b, t)")[0].1, Token::Builtin);
+    }
+
+    #[test]
+    fn brackets_match_across_nesting_and_skip_comments() {
+        use super::bracket_pair;
+        let text = "f(a, (b), c) // (";
+        assert_eq!(bracket_pair(text, 2), Some((1, 11)));
+        assert_eq!(bracket_pair(text, 12), Some((1, 11)));
+        assert_eq!(bracket_pair(text, 6), Some((5, 7)));
+        assert_eq!(bracket_pair(text, 17), None);
+        assert_eq!(bracket_pair("let x = 1;", 3), None);
     }
 }

@@ -351,7 +351,7 @@ pub const PRESETS: &[ShaderPreset] = &[
         code: r#"// Marble: sine bands bent by fBm turbulence, with darker veins.
 // @ui float scale 0.5..12 = 3
 // @ui float turbulence 0..12 = 5
-// @ui color stone = 0.92, 0.9, 0.86
+// @ui color stone = 0.86, 0.89, 0.92
 // @ui color vein = 0.18, 0.2, 0.24
 let p = input.generated * scale;
 let warp = mm_fbm(p, 6.0, 0.55, 2.0) * 2.0 - 1.0;
