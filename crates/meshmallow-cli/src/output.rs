@@ -79,10 +79,11 @@ impl Output {
     }
 
     pub fn parts(&mut self, parts: &[PartReport]) {
+        // Called after regeneration: no part is left pending.
+        self.regenerated = true;
         if parts.is_empty() {
             return;
         }
-        self.regenerated = true;
         for part in parts {
             if !part.failed {
                 self.line(format!(
@@ -268,8 +269,10 @@ impl Output {
 
     pub fn finish(mut self) {
         if self.regenerated {
-            self.notes
-                .retain(|note| !note.starts_with("Part needs regeneration"));
+            self.notes.retain(|note| !stale(note));
+            for value in self.fields.values_mut() {
+                drop_stale_notes(value);
+            }
         }
         if let Some(raw) = self.raw {
             println!(
@@ -316,6 +319,28 @@ impl Output {
         } else {
             eprintln!("error: {error:#}");
         }
+    }
+}
+
+/// Core ops note that new parts need regeneration; `mallow` regenerates
+/// them before saving, so the note no longer applies.
+fn stale(note: &str) -> bool {
+    note.contains("Part needs regeneration")
+}
+
+fn drop_stale_notes(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::Array(notes)) = map.get_mut("notes") {
+                notes.retain(|note| !note.as_str().is_some_and(stale));
+                if notes.is_empty() {
+                    map.remove("notes");
+                }
+            }
+            map.values_mut().for_each(drop_stale_notes);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_stale_notes),
+        _ => {}
     }
 }
 
