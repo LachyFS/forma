@@ -1,7 +1,7 @@
 //! Open Image Denoise 2.4+ through its stable C API. Loading is optional so a
 //! missing runtime never prevents editing or raw rendering. All device memory
 //! is owned by OIDN; explicit copies work on CPU, Metal, CUDA, HIP and SYCL.
-use crate::{DenoiseQuality, Frame};
+use crate::{DenoiseQuality, Frame, ViewTransform, view_transform};
 #[cfg_attr(target_family = "wasm", allow(unused_imports))]
 use anyhow::{Context, Result, bail, ensure};
 #[cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -47,6 +47,8 @@ pub struct DenoiseInput {
     pub selection: Vec<f32>,
     /// Outline color, as `RenderSettings::selection_rgb`.
     pub outline_rgb: u32,
+    /// View transform of the film, as `RenderSettings::view_transform`.
+    pub view_transform: ViewTransform,
 }
 
 impl DenoiseInput {
@@ -385,7 +387,7 @@ impl Denoiser {
         ensure!(exposure.is_finite(), "Exposure must be finite");
         let started = Instant::now();
         let pixels = self.denoise(input, quality, prefilter)?;
-        let mut rgba = display_pixels(&pixels, exposure);
+        let mut rgba = display_pixels(&pixels, exposure, input.view_transform);
         composite_selection(&mut rgba, &input.selection, input.outline_rgb);
         Ok(Frame::from_denoised(
             input,
@@ -498,8 +500,9 @@ impl Denoiser {
     }
 }
 
-// Same ACES fit and sRGB OETF as both shaders. Use f64 intermediates to avoid
-// overflow for bright, valid HDR values. Denoising always precedes this transform.
+// Same view transforms as both shaders (view_transform.rs). Use f64
+// intermediates to avoid overflow for bright, valid HDR values. Denoising
+// always precedes this transform.
 // Both shaders composite the selection outline over the tone mapped image at a
 // fixed exposure; a denoised frame replaces every displayed pixel and so has to
 // redraw the same overlay, from the same scene-linear color, to match them.
@@ -517,26 +520,23 @@ fn composite_selection(rgba: &mut [u8], coverage: &[f32], outline_rgb: u32) {
 /// through the same transform as the shaders.
 fn outline_display(outline_rgb: u32) -> Vec<u8> {
     if outline_rgb == 0 {
-        return display_pixels(&[[0.055, 0.40, 0.95, 1.0]], 0.0);
+        return display_pixels(&[[0.055, 0.40, 0.95, 1.0]], 0.0, ViewTransform::Aces);
     }
     let [_, r, g, b] = outline_rgb.to_be_bytes();
     vec![r, g, b, 255]
 }
 
-fn display_pixels(pixels: &[[f32; 4]], exposure: f32) -> Vec<u8> {
+fn display_pixels(pixels: &[[f32; 4]], exposure: f32, transform: ViewTransform) -> Vec<u8> {
     let scale = 2.0_f64.powf(exposure.clamp(-20.0, 20.0) as f64);
     let mut rgba = Vec::with_capacity(pixels.len() * 4);
     for pixel in pixels {
-        for value in &pixel[..3] {
-            let x = f64::from(value.max(0.0)) * scale;
-            let mapped = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
-            let srgb = if mapped <= 0.0031308 {
-                12.92 * mapped
-            } else {
-                1.055 * mapped.powf(1.0 / 2.4) - 0.055
-            };
-            rgba.push((srgb * 255.0).round() as u8);
-        }
+        let linear = [0, 1, 2].map(|c| f64::from(pixel[c].max(0.0)) * scale);
+        let display = match transform {
+            ViewTransform::Aces => view_transform::aces(linear),
+            ViewTransform::Standard => view_transform::standard(linear),
+            ViewTransform::Agx => view_transform::agx(linear),
+        };
+        rgba.extend(display.map(|v| (v * 255.0).round() as u8));
         rgba.push(255);
     }
     rgba
@@ -557,6 +557,7 @@ mod tests {
             normal: vec![[-1.0, 0.0, 0.0, 1.0]],
             selection: vec![0.5],
             outline_rgb: 0,
+            view_transform: ViewTransform::Aces,
         };
         input.validate().unwrap();
         input.selection[0] = 1.5;
@@ -570,16 +571,86 @@ mod tests {
         input.normal.clear();
         assert!(input.validate().is_err());
         assert_eq!(
-            display_pixels(&[[0.0, 1.0, f32::MAX, 1.0]], 0.0),
+            display_pixels(&[[0.0, 1.0, f32::MAX, 1.0]], 0.0, ViewTransform::Aces),
             [0, 232, 255, 255]
         );
+        // AgX keeps black black and whites short of clipping; Standard clips.
+        assert_eq!(
+            display_pixels(&[[0.0, 0.18, f32::MAX, 1.0]], 0.0, ViewTransform::Standard),
+            [0, 118, 255, 255]
+        );
+        assert_eq!(
+            display_pixels(&[[0.0, 0.0, 0.0, 1.0]], 0.0, ViewTransform::Agx),
+            [0, 0, 0, 255]
+        );
+        assert_eq!(
+            display_pixels(&[[0.18, 0.18, 0.18, 1.0]], 0.0, ViewTransform::Agx),
+            [118, 118, 118, 255]
+        );
+    }
+
+    /// Denoised frames and exports go through this CPU transform; the viewport
+    /// shows the WGSL one. Both must agree for every view transform.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn cpu_and_gpu_view_transforms_agree() {
+        use crate::{Backend, RenderMode, RenderSettings, Renderer};
+        use meshmallow_core::{Primitive, Scene};
+        let mut scene = Scene::empty();
+        for (i, color) in [[0.9, 0.1, 0.05], [0.05, 0.6, 0.9], [0.8, 0.8, 0.2]]
+            .iter()
+            .enumerate()
+        {
+            let id = scene.add(Primitive::Sphere);
+            scene.object_mut(id).unwrap().transform.translation =
+                glam::Vec3::new(i as f32 * 1.2 - 1.2, 0.0, 0.0);
+            scene.object_material_mut(id).unwrap().base_color = glam::Vec3::from_array(*color);
+        }
+        // Bright enough that every transform reaches its shoulder.
+        scene.world.strength = 6.0;
+        let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+        for (revision, transform) in [
+            ViewTransform::Agx,
+            ViewTransform::Standard,
+            ViewTransform::Aces,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let settings = RenderSettings {
+                width: 48,
+                height: 32,
+                mode: RenderMode::Rendered,
+                max_samples: 1,
+                max_bounces: 2,
+                exposure: 0.5,
+                show_grid: false,
+                view_transform: transform,
+                ..Default::default()
+            };
+            let frame = renderer
+                .render(&scene, &settings, revision as u64 + 1)
+                .unwrap();
+            let gpu = frame.rgba().unwrap().to_vec();
+            let cpu = display_pixels(&renderer.read_linear_pixels().unwrap(), 0.5, transform);
+            let worst = gpu
+                .iter()
+                .zip(&cpu)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                worst <= 1,
+                "{transform:?}: GPU and CPU differ by {worst} levels"
+            );
+        }
     }
 
     /// The outline is opaque enough to read over any image, and pixels outside
     /// it keep the denoised result exactly.
     #[test]
     fn overlay_composites_only_where_the_outline_covers() {
-        let outline = display_pixels(&[[0.055, 0.40, 0.95, 1.0]], 0.0);
+        let outline = display_pixels(&[[0.055, 0.40, 0.95, 1.0]], 0.0, ViewTransform::Aces);
         let mut rgba = vec![10, 20, 30, 255, 10, 20, 30, 255];
         composite_selection(&mut rgba, &[0.0, 1.0], 0);
         assert_eq!(rgba[..4], [10, 20, 30, 255]);

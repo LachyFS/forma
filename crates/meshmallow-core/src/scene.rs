@@ -1,5 +1,8 @@
 use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
-use crate::{Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, Sketch};
+use crate::{
+    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, Sketch, ViewTransform,
+    WorldSource,
+};
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -240,6 +243,10 @@ pub struct Light {
     /// Angular diameter of the sun disk, in radians.
     #[serde(default = "default_sun_angle")]
     pub sun_angle: f32,
+    /// Black-body temperature in kelvin when the color was chosen as one.
+    /// `color` always holds the resulting RGB, which is what renders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
 }
 
 fn default_spot_blend() -> f32 {
@@ -268,6 +275,7 @@ impl Default for Light {
             width: default_area_size(),
             height: default_area_size(),
             sun_angle: default_sun_angle(),
+            temperature: None,
         }
     }
 }
@@ -380,6 +388,16 @@ impl Deref for MeshInstance<'_> {
 pub struct World {
     pub color: Vec3,
     pub strength: f32,
+    /// Where Rendered takes the world's light from: the constant `color`,
+    /// a built-in studio, or the `hdri` panorama, each scaled by `strength`.
+    #[serde(default)]
+    pub source: WorldSource,
+    /// Radiance `.hdr` panorama for [`WorldSource::Hdri`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdri: Option<std::path::PathBuf>,
+    /// Rotation of an environment about +Y, in radians.
+    #[serde(default)]
+    pub rotation: f32,
 }
 
 impl Default for World {
@@ -387,6 +405,9 @@ impl Default for World {
         Self {
             color: Vec3::new(0.48, 0.58, 0.72),
             strength: 0.35,
+            source: WorldSource::Color,
+            hdri: None,
+            rotation: 0.0,
         }
     }
 }
@@ -400,6 +421,21 @@ pub struct RenderPreferences {
     pub max_bounces: u32,
     #[serde(default)]
     pub denoise: DenoiseSettings,
+    /// Adaptive sampling: pixels stop once their estimated noise falls
+    /// below this, as Cycles' noise threshold. 0 renders every sample.
+    #[serde(default)]
+    pub noise_threshold: f32,
+    /// Largest contribution of bounced light per sample, as Cycles' Clamp
+    /// Indirect. 0 disables clamping.
+    #[serde(default = "crate::render_settings::default_indirect_clamp")]
+    pub indirect_clamp: f32,
+    #[serde(default = "ViewTransform::legacy")]
+    pub view_transform: ViewTransform,
+    /// Image render size in pixels.
+    #[serde(default = "crate::render_settings::default_output_width")]
+    pub output_width: u32,
+    #[serde(default = "crate::render_settings::default_output_height")]
+    pub output_height: u32,
 }
 
 impl Default for RenderPreferences {
@@ -409,6 +445,11 @@ impl Default for RenderPreferences {
             max_samples: 128,
             max_bounces: 8,
             denoise: DenoiseSettings::default(),
+            noise_threshold: 0.03,
+            indirect_clamp: crate::render_settings::default_indirect_clamp(),
+            view_transform: ViewTransform::default(),
+            output_width: crate::render_settings::default_output_width(),
+            output_height: crate::render_settings::default_output_height(),
         }
     }
 }
@@ -2027,8 +2068,19 @@ impl Scene {
                 && (-10.0..=10.0).contains(&render.exposure)
                 && (1..=4096).contains(&render.max_samples)
                 && (1..=32).contains(&render.max_bounces)
-                && (1..=4096).contains(&render.denoise.start_sample),
+                && (1..=4096).contains(&render.denoise.start_sample)
+                && render.noise_threshold.is_finite()
+                && (0.0..=1.0).contains(&render.noise_threshold)
+                && render.indirect_clamp.is_finite()
+                && (0.0..=1.0e6).contains(&render.indirect_clamp)
+                && (16..=8192).contains(&render.output_width)
+                && (16..=8192).contains(&render.output_height),
             "Invalid render preferences"
+        );
+        ensure!(
+            self.world.rotation.is_finite()
+                && self.world.rotation.abs() <= 4.0 * std::f32::consts::PI,
+            "Invalid world rotation"
         );
         Ok(())
     }
@@ -2240,6 +2292,12 @@ pub(crate) fn validate_light(light: &Light) -> Result<()> {
             && light.sun_angle.is_finite()
             && (0.0..=std::f32::consts::PI).contains(&light.sun_angle),
         "Invalid light shape values"
+    );
+    ensure!(
+        light
+            .temperature
+            .is_none_or(|k| k.is_finite() && (100.0..=1.0e5).contains(&k)),
+        "Invalid light temperature"
     );
     Ok(())
 }

@@ -89,6 +89,8 @@ pub enum Field {
     CadAdjust(crate::cad_tools::AdjustParam),
     /// A value of the feature selected in the part timeline.
     Feature(crate::timeline::FeatureField),
+    /// A material, light or render property (see `crate::props`).
+    Prop(crate::props::Prop),
     /// Edit tool, modifier and proportional editing values.
     Model(crate::edit_tools::ModelField),
 }
@@ -99,7 +101,7 @@ impl Field {
         matches!(
             self,
             Field::Name | Field::Feature(crate::timeline::FeatureField::Name)
-        )
+        ) || matches!(self, Field::Prop(prop) if prop.is_text())
     }
 }
 
@@ -155,7 +157,6 @@ pub enum Command {
     ToggleViewportDenoise,
     ToggleRenderDenoise,
     SetDenoiseQuality(DenoiseQuality),
-    MaterialPreset(usize),
     SetShader(ShaderKind),
     SetTextureMapping(TextureMapping),
     LoadTexture(TextureSlot),
@@ -184,6 +185,8 @@ pub enum Command {
     CadTool(crate::cad_tools::ToolCommand),
     Timeline(crate::timeline::TimelineCommand),
     Anim(crate::anim::AnimCommand),
+    /// A material, light or render action (see `crate::props`).
+    Prop(crate::props::PropCommand),
     Model(crate::edit_tools::ModelCommand),
 }
 
@@ -443,9 +446,13 @@ impl Studio {
                 exposure: 0.,
                 show_grid: true,
                 selected,
-                preview: PreviewSettings::default(),
+                preview: PreviewSettings {
+                    scene_lights: true,
+                    ..Default::default()
+                },
                 denoise: Default::default(),
                 path_tracing: Default::default(),
+                view_transform: meshmallow_render::ViewTransform::Agx,
             },
             samples: 0,
             denoised_generation: None,
@@ -524,6 +531,7 @@ impl Studio {
         };
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
+        studio.restore_render_preferences();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STARTUP_HOLD).await;
             let _ = this.update(cx, |s, cx| {
@@ -705,7 +713,6 @@ impl Studio {
     }
 
     pub(crate) fn selection_center(&self) -> Option<Vec3> {
-        let object = self.selected_object()?;
         if !self.edit_mode.is_component() {
             let centers: Vec<_> = self
                 .selected_ids()
@@ -716,6 +723,7 @@ impl Studio {
             return (!centers.is_empty())
                 .then(|| centers.iter().sum::<Vec3>() / centers.len() as f32);
         }
+        let object = self.selected_object()?;
         let vertices = self.component_vertices();
         if vertices.is_empty() {
             return None;
@@ -1581,22 +1589,6 @@ impl Studio {
                 self.shader_compiling = false;
                 self.shader_message = None;
             }
-            Command::MaterialPreset(preset) => {
-                let (color, metallic, roughness, emission) = match preset {
-                    1 => (Vec3::new(0.73, 0.76, 0.73), 0., 0.28, Vec3::ZERO),
-                    2 => (Vec3::new(0.76, 0.32, 0.13), 1., 0.23, Vec3::ZERO),
-                    3 => (Vec3::splat(0.055), 0.72, 0.3, Vec3::ZERO),
-                    4 => (Vec3::new(0.9, 0.83, 0.66), 0., 0.5, Vec3::new(8., 7.4, 6.)),
-                    _ => (Vec3::new(0.045, 0.42, 0.32), 0.45, 0.24, Vec3::ZERO),
-                };
-                self.edit_material(cx, |m| {
-                    m.shader = ShaderKind::Pbr;
-                    m.base_color = color;
-                    m.base_metalness = metallic;
-                    m.specular_roughness = roughness;
-                    m.set_emission(emission);
-                });
-            }
             Command::TogglePalette => {
                 self.palette_open = !self.palette_open;
                 self.palette_exports_only = false;
@@ -1644,7 +1636,10 @@ impl Studio {
             Command::ResetPreview => {
                 self.preview_load_id += 1;
                 self.preview_loading = false;
-                self.settings.preview = PreviewSettings::default();
+                self.settings.preview = PreviewSettings {
+                    scene_lights: true,
+                    ..Default::default()
+                };
                 self.status = "Preview lighting reset".into();
                 self.invalidate(false, cx);
             }
@@ -1654,6 +1649,7 @@ impl Studio {
             Command::CadTool(_) => {}
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
             Command::Anim(command) => self.execute_anim(command, window, cx),
+            Command::Prop(command) => self.execute_prop(command, window, cx),
             Command::Model(_) => {}
         }
         cx.notify();
@@ -2210,6 +2206,11 @@ impl Studio {
                 .feature_field_text(crate::timeline::FeatureField::Name)
                 .unwrap_or_default();
         }
+        if let Field::Prop(prop) = field
+            && let Some(text) = prop.text(self)
+        {
+            return text;
+        }
         if let Field::Model(model) = field {
             return self.model_field_text(model).unwrap_or_else(|| "—".into());
         }
@@ -2226,6 +2227,7 @@ impl Studio {
                 | Field::PreviewOpacity
                 | Field::PreviewBlur => crate::transform::format_precision_value(value),
                 Field::Samples | Field::Bounces | Field::DenoiseStart => value.to_string(),
+                Field::Prop(prop) => prop.format(value),
                 _ => format!("{value:.2}"),
             })
             .unwrap_or_else(|| "—".into())
@@ -2238,8 +2240,15 @@ impl Studio {
         match field {
             Field::Name => None,
             Field::Color(axis) => object.map(|o| linear_to_srgb(o.material.base_color[axis])),
-            Field::Translation(axis) => object.map(|o| o.transform.translation[axis]),
-            Field::Rotation(axis) => object.map(|o| o.transform.rotation[axis].to_degrees()),
+            // Location and rotation apply to every object kind, lights too.
+            Field::Translation(axis) => self
+                .selected
+                .and_then(|id| self.scene.object(id))
+                .map(|o| o.transform.translation[axis]),
+            Field::Rotation(axis) => self
+                .selected
+                .and_then(|id| self.scene.object(id))
+                .map(|o| o.transform.rotation[axis].to_degrees()),
             Field::Scale(axis) => object.map(|o| o.transform.scale[axis]),
             Field::Dimensions(axis) => object.and_then(|object| {
                 let mut cached = self.local_dimension_cache.borrow_mut();
@@ -2274,6 +2283,7 @@ impl Studio {
             Field::DenoiseStart => Some(self.settings.denoise.start_sample as f32),
             Field::CadAdjust(param) => self.adjust_value(param),
             Field::Feature(field) => self.feature_field_value(field),
+            Field::Prop(prop) => prop.value(self),
             Field::Model(field) => self.model_field_value(field),
         }
     }
@@ -2289,6 +2299,11 @@ impl Studio {
     pub(crate) fn field_edit_text(&self, field: Field) -> String {
         if let Field::Feature(field) = field {
             return self.feature_field_text(field).unwrap_or_default();
+        }
+        if let Field::Prop(prop) = field
+            && let Some(text) = prop.text(self)
+        {
+            return text;
         }
         if field == Field::Name {
             self.selected
@@ -2330,6 +2345,7 @@ impl Studio {
             Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
             Field::Name => "Object name · Enter apply · Esc cancel",
             Field::Feature(field) => field.entry_hint(),
+            Field::Prop(prop) => prop.hint(),
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }.into();
         cx.notify();
@@ -2414,6 +2430,7 @@ impl Studio {
                 self.settings.mode.progressive() && self.settings.denoise.viewport
             }
             Field::Feature(field) => self.feature_field_available(field),
+            Field::Prop(prop) => prop.available(self),
             Field::WorldStrength => {
                 self.settings.mode.progressive()
                     || (self.settings.mode == RenderMode::MaterialPreview
@@ -2446,6 +2463,10 @@ impl Studio {
         }
         if let Field::Feature(field) = field {
             self.commit_feature_field(field, &text, cx);
+            return;
+        }
+        if let Field::Prop(prop) = field {
+            self.commit_prop(prop, &text, cx);
             return;
         }
         if let Field::Model(field) = field {
@@ -2563,7 +2584,11 @@ impl Studio {
                 | Field::Bounces
                 | Field::DenoiseStart
         );
-        if geometry && self.selected_object().is_none() {
+        let placed = matches!(field, Field::Translation(_) | Field::Rotation(_))
+            && self
+                .selected
+                .is_some_and(|id| self.scene.object(id).is_some());
+        if geometry && !placed && self.selected_object().is_none() {
             self.status = "Select a mesh object first".into();
             cx.notify();
             return;
@@ -2654,11 +2679,12 @@ impl Studio {
         self.invalidate(geometry, cx);
     }
 
-    fn restore_render_preferences(&mut self) {
+    pub(crate) fn restore_render_preferences(&mut self) {
         self.settings.exposure = self.scene.render.exposure;
         self.settings.max_samples = self.scene.render.max_samples;
         self.settings.max_bounces = self.scene.render.max_bounces;
         self.settings.denoise = self.scene.render.denoise;
+        crate::ui::render_tab::sync_settings(&self.scene, &mut self.settings);
     }
 
     pub(crate) fn open_shading_pie(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
@@ -3216,6 +3242,31 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Add cylinder mesh", "", Command::Add(Primitive::Cylinder)),
         ("Add torus mesh", "", Command::Add(Primitive::Torus)),
         ("Add plane mesh", "", Command::Add(Primitive::Plane)),
+        (
+            "Add point light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Point),
+        ),
+        (
+            "Add spot light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Spot),
+        ),
+        (
+            "Add sun light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Sun),
+        ),
+        (
+            "Add area light",
+            "",
+            crate::ui::light_inspector::add_command(meshmallow_core::LightKind::Area),
+        ),
+        (
+            "Add three-point light rig",
+            "",
+            crate::ui::light_inspector::rig_command(),
+        ),
         // Draw
         (
             "New sketch",

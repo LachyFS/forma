@@ -51,6 +51,27 @@ pub enum Environment {
     Sunset,
 }
 
+/// Display transform from scene-linear light to the PNG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum View {
+    /// Blender's default filmic look: bright colours fade softly to white.
+    Agx,
+    /// The punchier filmic curve of earlier Meshmallow versions.
+    Aces,
+    /// Plain sRGB; bright light clips.
+    Standard,
+}
+
+impl From<View> for meshmallow_core::ViewTransform {
+    fn from(view: View) -> Self {
+        match view {
+            View::Agx => Self::Agx,
+            View::Aces => Self::Aces,
+            View::Standard => Self::Standard,
+        }
+    }
+}
+
 #[derive(Args, Clone, Debug)]
 pub struct Options {
     #[arg(long, default_value_t = 1280)]
@@ -96,6 +117,13 @@ pub struct Options {
     /// Alias of --world for Material Preview (older scripts).
     #[arg(long, value_enum, hide = true)]
     pub environment: Option<Environment>,
+    /// View transform (default: the scene's render.view_transform).
+    #[arg(long, value_enum)]
+    pub view_transform: Option<View>,
+    /// Stop sampling once the image's noise is below this (default: the
+    /// scene's render.noise_threshold); 0 always takes every sample.
+    #[arg(long)]
+    pub noise_threshold: Option<f32>,
 }
 
 impl Default for Options {
@@ -116,6 +144,8 @@ impl Default for Options {
             grid: false,
             edges: false,
             environment: None,
+            view_transform: None,
+            noise_threshold: None,
         }
     }
 }
@@ -203,6 +233,12 @@ pub fn check(scene: &Scene, output: &Path, options: &Options) -> Result<()> {
     ensure!(
         options.indirect_clamp.is_finite() && options.indirect_clamp >= 0.0,
         "--indirect-clamp must be 0 (off) or more"
+    );
+    ensure!(
+        options
+            .noise_threshold
+            .is_none_or(|threshold| (0.0..=1.0).contains(&threshold)),
+        "--noise-threshold must be 0 (off) to 1"
     );
     options.world.validate()
 }
@@ -336,9 +372,15 @@ fn sample(
         show_edges: options.edges,
         preview: options.world.preview(&world),
         denoise: scene.render.denoise,
+        view_transform: options
+            .view_transform
+            .map_or(scene.render.view_transform, Into::into),
         path_tracing: PathTracingSettings {
             environment: options.world.environment(&world),
             indirect_clamp: options.indirect_clamp,
+            noise_threshold: options
+                .noise_threshold
+                .unwrap_or(scene.render.noise_threshold),
         },
         ..RenderSettings::default()
     };
@@ -349,7 +391,10 @@ fn sample(
     let frame = loop {
         let frame = renderer.render(&scene, &settings, revision)?;
         gpu_ms += frame.elapsed_ms;
-        if frame.samples >= target || time_limit.is_some_and(|limit| sampling.elapsed() >= limit) {
+        if frame.samples >= target
+            || frame.converged
+            || time_limit.is_some_and(|limit| sampling.elapsed() >= limit)
+        {
             break frame;
         }
     };

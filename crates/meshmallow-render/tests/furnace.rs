@@ -227,6 +227,7 @@ impl Furnace {
             path_tracing: PathTracingSettings {
                 environment: None,
                 indirect_clamp: 0.0,
+                noise_threshold: 0.0,
             },
             ..Default::default()
         };

@@ -491,7 +491,10 @@ impl Renderer {
             revision.hash(&mut hasher);
         }
         environment_key.hash(&mut hasher);
-        if settings.mode == RenderMode::Rendered {
+        // Material Preview redraws when a light it shows changes.
+        if settings.mode == RenderMode::Rendered
+            || (settings.mode == RenderMode::MaterialPreview && settings.preview.scene_lights)
+        {
             light_key.hash(&mut hasher);
         }
         let key = hasher.finish();

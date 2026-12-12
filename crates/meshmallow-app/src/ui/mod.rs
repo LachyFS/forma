@@ -7,15 +7,21 @@
 //! - `timeline`, `feature_inspector`: the part history dock and its inspector.
 //! - `overlays`: menus, palette, dialogs and popovers.
 pub(crate) mod assets;
+pub(crate) mod color_picker;
 pub(crate) mod commands;
 pub(crate) mod components;
 mod feature_inspector;
 mod hud;
 mod inspector;
+pub(crate) mod light_inspector;
+mod material_preview;
+pub(crate) mod material_tab;
 pub(crate) mod modes;
 pub(crate) mod modifiers;
 mod outliner;
 mod overlays;
+mod prop_section;
+pub(crate) mod render_tab;
 mod sketch_inspector;
 pub(crate) mod slots;
 mod statusbar;
@@ -73,12 +79,8 @@ impl PanelSection {
 
     fn tab(self) -> InspectorTab {
         match self {
-            Self::Transform
-            | Self::Surface
-            | Self::Geometry
-            | Self::Textures
-            | Self::Sketch
-            | Self::Part => InspectorTab::Object,
+            Self::Transform | Self::Geometry | Self::Sketch | Self::Part => InspectorTab::Object,
+            Self::Surface | Self::Textures => InspectorTab::Material,
             Self::Render | Self::Denoise | Self::Lighting | Self::Display => InspectorTab::Render,
         }
     }
@@ -93,10 +95,12 @@ impl PanelSection {
     ];
 }
 
-/// Inspector pages: the selection's properties, and viewport/render settings.
+/// Inspector pages: the selection's properties, its material, and the
+/// scene's render settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum InspectorTab {
     Object,
+    Material,
     Render,
 }
 
@@ -190,6 +194,8 @@ pub(crate) struct PanelState {
     /// (`Studio::transform_yields`). It lasts until that work ends; the
     /// user's own open or closed choice is never touched meanwhile.
     transform_peek: Cell<bool>,
+    /// Material, light and render page state (open sections, colour picker).
+    pub(crate) props: crate::props::PropsUi,
 }
 
 impl Default for PanelState {
@@ -226,15 +232,17 @@ impl Default for PanelState {
             timeline: Default::default(),
             laid_out_sidebar: Cell::new(SIDEBAR_DEFAULT_WIDTH),
             transform_peek: Cell::new(false),
+            props: Default::default(),
         }
     }
 }
 
 impl PanelState {
     pub(crate) fn is_inspector_field(field: Field) -> bool {
-        PanelSection::FIELD_SECTIONS
-            .into_iter()
-            .any(|section| section.contains_field(field))
+        matches!(field, Field::Prop(_))
+            || PanelSection::FIELD_SECTIONS
+                .into_iter()
+                .any(|section| section.contains_field(field))
     }
 
     pub(crate) fn is_open(&self, section: PanelSection) -> bool {
@@ -332,6 +340,9 @@ impl PanelState {
         if let Field::Feature(_) = field {
             self.tab = InspectorTab::Object;
             self.open[PanelSection::Part as usize] = true;
+        }
+        if let Field::Prop(prop) = field {
+            self.tab = prop.tab();
         }
     }
 
@@ -492,6 +503,7 @@ fn scrub_step(field: Field) -> (f32, usize) {
         Field::Feature(field) => field.scrub_step(),
         Field::Name => (0., 0),
         Field::CadAdjust(param) => param.scrub_step(),
+        Field::Prop(prop) => prop.scrub_step(),
         Field::Model(field) => field.scrub_step(),
     }
 }
@@ -563,7 +575,7 @@ mod panel_tests {
         panels.open[PanelSection::Textures as usize] = false;
         panels.reveal_field(Field::TextureScale(1));
         assert!(panels.is_open(PanelSection::Textures));
-        assert_eq!(panels.tab, InspectorTab::Object);
+        assert_eq!(panels.tab, InspectorTab::Material);
         panels.reveal_field(Field::Samples);
         assert_eq!(panels.tab, InspectorTab::Render);
         panels.reveal_field(Field::Translation(0));

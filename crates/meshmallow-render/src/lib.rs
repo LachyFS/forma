@@ -11,7 +11,7 @@
 mod bvh;
 mod denoise;
 pub use denoise::{DenoiseInput, Denoiser};
-pub use meshmallow_core::{DenoiseQuality, DenoiseSettings};
+pub use meshmallow_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
 mod lights;
 mod material;
@@ -23,6 +23,7 @@ mod portable_preview;
 #[cfg(target_os = "macos")]
 mod preview;
 mod render_data;
+mod view_transform;
 
 mod backend;
 #[cfg(not(target_family = "wasm"))]
@@ -93,6 +94,9 @@ pub struct PreviewSettings {
     pub ambient_occlusion: bool,
     pub use_scene_world: bool,
     pub hdri_path: Option<std::path::PathBuf>,
+    /// Add the scene's Light objects to the studio lighting, approximately,
+    /// so key lights read in Material Preview as they will when rendered.
+    pub scene_lights: bool,
 }
 
 impl Default for PreviewSettings {
@@ -106,6 +110,7 @@ impl Default for PreviewSettings {
             ambient_occlusion: true,
             use_scene_world: false,
             hdri_path: None,
+            scene_lights: false,
         }
     }
 }
@@ -141,6 +146,9 @@ pub struct PathTracingSettings {
     /// Largest contribution, per sample and channel, of light that bounced
     /// at least once, as Cycles' Clamp Indirect. 0 disables clamping.
     pub indirect_clamp: f32,
+    /// Adaptive sampling: stop refining once the estimated relative noise
+    /// falls below this, as Cycles' Noise Threshold. 0 samples to the limit.
+    pub noise_threshold: f32,
 }
 
 impl Default for PathTracingSettings {
@@ -149,6 +157,7 @@ impl Default for PathTracingSettings {
             environment: None,
             // Cycles' default.
             indirect_clamp: 10.0,
+            noise_threshold: 0.0,
         }
     }
 }
@@ -181,6 +190,9 @@ pub struct RenderSettings {
     pub preview: PreviewSettings,
     pub denoise: DenoiseSettings,
     pub path_tracing: PathTracingSettings,
+    /// Display transform from scene-linear to sRGB for Material Preview and
+    /// Rendered. ACES keeps the renderer's historical look by default.
+    pub view_transform: ViewTransform,
 }
 
 impl Default for RenderSettings {
@@ -203,6 +215,7 @@ impl Default for RenderSettings {
             preview: PreviewSettings::default(),
             denoise: DenoiseSettings::default(),
             path_tracing: PathTracingSettings::default(),
+            view_transform: ViewTransform::Aces,
         }
     }
 }

@@ -160,7 +160,6 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::SetDenoiseQuality(_) => {
             explained("Viewport denoise quality", "Exports always use High")
         }
-        Command::MaterialPreset(_) => info("Apply surface preset"),
         Command::SetShader(_) => info("Surface shader"),
         Command::SetTextureMapping(_) => info("Generated image coordinates"),
         Command::LoadTexture(_) => info("Choose a PNG or JPEG image"),
@@ -191,6 +190,7 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
             shortcut: Some(command.shortcut()).filter(|shortcut| !shortcut.is_empty()),
             detail: None,
         },
+        Command::Prop(command) => command.info(),
     }
 }
 
@@ -506,6 +506,7 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         }
         Command::CadTool(ToolCommand::Flip | ToolCommand::AdjustFlip) => Icon::FlipDirection,
         Command::Timeline(command) => return timeline_icon(command),
+        Command::Prop(command) => return command.icon(),
         _ => return None,
     })
 }
@@ -586,6 +587,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
         Command::Anim(_) => "Animation",
+        Command::Prop(command) => command.group(),
         Command::Duplicate
         | Command::Delete
         | Command::ApplyScale
@@ -646,6 +648,7 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::ExportImage => "render screenshot",
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
+        Command::Prop(command) => command.keywords(),
         _ => "",
     }
 }

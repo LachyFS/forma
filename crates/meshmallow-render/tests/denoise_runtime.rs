@@ -1,6 +1,6 @@
 //! Explicit runtime tests: python3 scripts/setup-denoiser.py, then
 //! cargo test -p meshmallow-render --test denoise_runtime -- --ignored
-use meshmallow_render::{DenoiseInput, DenoiseQuality, Denoiser};
+use meshmallow_render::{DenoiseInput, DenoiseQuality, Denoiser, ViewTransform};
 
 #[test]
 #[ignore = "requires the official Open Image Denoise 2.4+ runtime"]
@@ -22,6 +22,7 @@ fn neural_filter_reduces_noise_preserves_edges_and_reuses_resized_buffers() {
             normal: Vec::new(),
             selection: Vec::new(),
             outline_rgb: 0,
+            view_transform: ViewTransform::Aces,
         };
         let mut reference = Vec::new();
         let mut rng = 17_u32;
@@ -115,6 +116,7 @@ fn neural_filter_reduces_noise_preserves_edges_and_reuses_resized_buffers() {
         normal: vec![[0.0, 1.0, 0.0, 1.0]; 1024],
         selection: Vec::new(),
         outline_rgb: 0,
+        view_transform: ViewTransform::Aces,
     };
     let output = denoiser
         .denoise(&black, DenoiseQuality::High, true)

@@ -16,12 +16,15 @@ mod cad;
 mod cad_tools;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
+#[cfg(not(target_family = "wasm"))]
+mod capture_shots;
 mod code_editor;
 mod edit_tools;
 mod exchange;
 mod mesh_commands;
 mod modelling;
 mod platform;
+mod props;
 // The browser has no threads to block: its worker is a task on the page's
 // event loop with the same API.
 #[cfg_attr(target_family = "wasm", path = "platform/render_worker_web.rs")]
@@ -40,6 +43,7 @@ mod transform;
 mod ui;
 mod updater;
 mod viewport;
+mod viewport_lights;
 
 pub use meshmallow_render::Backend;
 pub use ui::assets::Assets;

@@ -153,6 +153,7 @@ pub(super) fn animate_in(
     id: &'static str,
 ) -> AnimationElement<Stateful<Div>> {
     element.with_animation(id, enter(), |element, delta| {
+        let delta = motion(delta);
         element.opacity(delta).mt(px((1. - delta) * 6.))
     })
 }
@@ -163,6 +164,7 @@ pub(super) fn pop_in(
     id: impl Into<ElementId>,
 ) -> AnimationElement<Stateful<Div>> {
     element.with_animation(id, enter_fast(), |element, delta| {
+        let delta = motion(delta);
         element.opacity(delta).mt(px((1. - delta) * -3.))
     })
 }

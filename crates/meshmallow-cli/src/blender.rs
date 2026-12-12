@@ -290,7 +290,7 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
                 Device::Gpu => "gpu",
                 Device::Cpu => "cpu",
             },
-            "view_transform": options.view_transform,
+            "view_transform": bridge_view(&options.view_transform, scene.render.view_transform),
             "show_lights": options.show_lights,
         },
         "render": {
@@ -335,6 +335,21 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
         command,
         notes,
     })
+}
+
+/// The Blender view for `--view-transform`. The default, `meshmallow`,
+/// follows the scene: AgX and Standard use Blender's own views (Meshmallow's
+/// match them), and ACES gets Meshmallow's exact curve in NumPy.
+fn bridge_view(requested: &str, scene: meshmallow_core::ViewTransform) -> String {
+    if requested != "meshmallow" {
+        return requested.to_owned();
+    }
+    match scene {
+        meshmallow_core::ViewTransform::Agx => "AgX",
+        meshmallow_core::ViewTransform::Standard => "Standard",
+        meshmallow_core::ViewTransform::Aces => "meshmallow",
+    }
+    .to_owned()
 }
 
 fn absolute(path: &Path) -> String {

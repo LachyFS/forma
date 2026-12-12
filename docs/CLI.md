@@ -31,7 +31,7 @@ op vocabulary and the Blender bridge.
 | `view <file> [--from --to --yaw --pitch --fov --ortho --frame]` | Move the view camera |
 | `import <file> <obj\|stl\|step>` | Add geometry from a file |
 | `export <file> <out.obj\|.stl\|.step> [--selected a,b]` | Write visible geometry |
-| `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --backend --denoise]` | Render a PNG and report timing |
+| `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --view-transform --noise-threshold --backend --denoise]` | Render a PNG and report timing |
 | `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
 | `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |
 | `exec <file> <script.json\|-> [--dry-run]` | Apply a JSON batch as one transaction |
@@ -268,6 +268,11 @@ Not mapped, each reported as a note: coat anisotropy, image textures
 see `--post`), thin-walled subsurface.
 
 ### View transform
+
+By default (`--view-transform meshmallow`) the script follows the scene's
+`render.view_transform`. New scenes use AgX, which Blender's own AgX view
+matches (mean error 0.30 of 255 over 3,598 test colours), and Standard maps
+to Blender's Standard. Older scenes keep the ACES-style curve below.
 
 Meshmallow's display transform is exposure, then
 `x(2.51x + 0.03) / (x(2.43x + 0.59) + 0.14)` (Narkowicz's ACES fit,

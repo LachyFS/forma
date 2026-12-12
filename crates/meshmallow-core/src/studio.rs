@@ -15,14 +15,17 @@
 //! part arrives without a tessellation; a CAD host regenerates it like any
 //! part loaded from a file.
 use crate::{
-    ChamferFeature, EdgeRef, ExtrudeExtent, ExtrudeFeature, FeatureKind, FeatureOperation,
-    Material, Mesh, PartData, Primitive, Scene, Sketch, SketchCurve, SketchEntity, SketchPlane,
-    Vec2, Vec3,
+    AreaShape, ChamferFeature, EdgeRef, ExtrudeExtent, ExtrudeFeature, FeatureKind,
+    FeatureOperation, Light, LightKind, Material, Mesh, PartData, Primitive, Scene, Sketch,
+    SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3,
 };
 use std::collections::HashMap;
 
 /// Name of the part selected on launch, so its timeline shows immediately.
 pub const HERO_PART: &str = "Bracket";
+
+/// Name of the studio's area light.
+pub const KEY_LIGHT: &str = "Key light";
 
 /// Base flange depth (world Z), upright height, and plate thickness, in metres.
 const DEPTH: f32 = 1.5;
@@ -308,16 +311,25 @@ pub fn studio_scene() -> Scene {
         material.specular_roughness = 0.28;
     }
 
-    let light = scene.add(Primitive::Plane);
-    if let Some(object) = scene.object_mut(light) {
-        object.name = "Key · area light".into();
+    // A warm 3.2 x 2.5 m softbox overhead. It replaces an emissive plane of
+    // radiance (12, 10.5, 9): an area light of power P and area A has
+    // radiance P / (pi A), so 300 W over 8 m² keeps the same look.
+    let key = scene
+        .add_light(
+            KEY_LIGHT,
+            Light {
+                kind: LightKind::Area,
+                color: Vec3::new(1.0, 0.875, 0.75),
+                energy: 300.0,
+                shape: AreaShape::Rectangle,
+                width: 3.2,
+                height: 2.5,
+                ..Light::default()
+            },
+        )
+        .expect("the startup key light is valid");
+    if let Some(object) = scene.object_mut(key) {
         object.transform.translation = Vec3::new(-2.0, 5.0, 2.0);
-        object.transform.rotation.x = std::f32::consts::PI;
-        object.transform.scale = Vec3::new(1.6, 1.0, 1.25);
-    }
-    if let Some(material) = scene.object_material_mut(light) {
-        material.base_color = Vec3::ONE;
-        material.set_emission(Vec3::new(12.0, 10.5, 9.0));
     }
     // A neutral studio world, so renders keep the materials' own colors.
     scene.world.color = Vec3::new(0.6, 0.61, 0.63);
@@ -361,6 +373,30 @@ mod tests {
             .filter(|f| matches!(f.kind, FeatureKind::Extrude(_) | FeatureKind::Revolve(_)))
             .count();
         assert!(sketched >= 4);
+    }
+
+    #[test]
+    fn the_studio_is_lit_by_a_real_area_light() {
+        let scene = studio_scene();
+        let key = scene
+            .objects
+            .iter()
+            .find(|object| object.name == KEY_LIGHT)
+            .expect("the studio has a key light");
+        let crate::ObjectData::Light { light } = &key.data else {
+            panic!("the key light is a light object, not an emissive mesh");
+        };
+        assert_eq!(light.kind, LightKind::Area);
+        // Same radiance as the emissive plane it replaced: P / (pi A) = 12.
+        let radiance = light.energy / (std::f32::consts::PI * light.width * light.height);
+        assert!((radiance - 12.0).abs() < 0.1, "{radiance}");
+        // Nothing in the studio emits light from its material any more.
+        assert!(
+            scene
+                .materials
+                .iter()
+                .all(|data| data.material.emission_luminance == 0.0)
+        );
     }
 
     #[test]

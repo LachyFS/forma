@@ -160,7 +160,8 @@ impl RenderWorker {
                     match rendered {
                         Ok((frame, image)) => {
                             complete = !request.settings.mode.progressive()
-                                || frame.samples >= request.settings.max_samples;
+                                || frame.samples >= request.settings.max_samples
+                                || frame.converged;
                             let samples = frame.samples;
                             worker_output.publish(|output| {
                                 output.frame = Some((request.generation, frame, image));
@@ -256,6 +257,7 @@ impl RenderWorker {
                         let frame = renderer.render(&scene, &request.settings, request.revision)?;
                         if !request.settings.mode.progressive()
                             || frame.samples >= request.settings.max_samples
+                            || frame.converged
                         {
                             break;
                         }
@@ -441,7 +443,11 @@ impl DenoiseQueue {
     }
 }
 
-fn presentation_image(width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+pub(crate) fn presentation_image(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> anyhow::Result<Arc<RenderImage>> {
     let expected = u64::from(width) * u64::from(height) * 4;
     anyhow::ensure!(
         width > 0 && height > 0 && expected == rgba.len() as u64,
@@ -509,6 +515,7 @@ mod tests {
                 normal: vec![],
                 selection: vec![],
                 outline_rgb: 0,
+                view_transform: meshmallow_render::ViewTransform::Aces,
             },
         };
         queue.submit(job(1, 8));

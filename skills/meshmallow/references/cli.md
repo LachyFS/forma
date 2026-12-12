@@ -151,6 +151,11 @@ Renders through Meshmallow's renderer and prints timing.
   seen by the camera. `--world-rotation` turns them about +Y.
 - `--indirect-clamp` (default 10, 0 off) limits light that bounced at
   least once, per sample, as Cycles' Clamp Indirect.
+- `--view-transform agx|aces|standard` (default: the scene's
+  render.view_transform; new scenes use AgX, older files ACES).
+- `--noise-threshold T` stops sampling once the image's noise is below T
+  (default: the scene's render.noise_threshold, 0.03 for new scenes); 0
+  always takes every sample, as the shot harness does.
 - `--camera NAME` renders through a camera object: its focal length,
   sensor width (fit to the image's larger side), projection and clipping.
   Camera roll is not supported by the view camera and is reported.

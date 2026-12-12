@@ -75,7 +75,7 @@ def world_args(shot):
 def render_ours(mallow, manifest, shot, out, samples=None, time_limit=None):
     command = [mallow, "--json", "render", os.path.join(SHOTS, shot["id"] + ".mallow"),
                "-o", out, "--width", str(manifest["width"]), "--height", str(manifest["height"]),
-               "--camera", manifest["camera"]] + world_args(shot)
+               "--camera", manifest["camera"], "--noise-threshold", "0"] + world_args(shot)
     if time_limit is not None:
         command += ["--time-limit", f"{time_limit:.3f}"]
     else:
