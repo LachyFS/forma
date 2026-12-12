@@ -169,8 +169,7 @@ fn circle(center: Point<Pixels>, radius: f32) -> Vec<Point<Pixels>> {
         .collect()
 }
 
-/// Paint what sits under the selection highlight: the cage wire, seams and
-/// sharp edges.
+/// Paint what sits under the selection highlight: the cage wire.
 pub(crate) fn paint_under(
     overlay: &ModelOverlay,
     matrix: Mat4,
@@ -204,18 +203,6 @@ pub(crate) fn paint_under(
                 ));
             }
         }
-        let seams: Vec<Vec<Point<Pixels>>> = overlay
-            .seams
-            .iter()
-            .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
-            .collect();
-        stroke_runs(window, &seams, 2., ink(t.danger, 1.));
-        let sharp: Vec<Vec<Point<Pixels>>> = overlay
-            .sharp
-            .iter()
-            .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
-            .collect();
-        stroke_runs(window, &sharp, 2., ink(t.axis[2], 0.9));
     });
 }
 
@@ -232,6 +219,20 @@ pub(crate) fn paint_over(
     };
     let projector = Projector { matrix, bounds };
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        // Seams and sharp edges sit over the selection highlight, as marks
+        // on the mesh rather than part of the selection.
+        let seams: Vec<Vec<Point<Pixels>>> = overlay
+            .seams
+            .iter()
+            .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
+            .collect();
+        stroke_runs(window, &seams, 2., ink(t.danger, 1.));
+        let sharp: Vec<Vec<Point<Pixels>>> = overlay
+            .sharp
+            .iter()
+            .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
+            .collect();
+        stroke_runs(window, &sharp, 2., ink(t.axis[2], 0.9));
         // Loop cut: dashed accent loops; amber stubs where a loop stops.
         for line in &overlay.loops {
             for run in projector.polyline(line) {

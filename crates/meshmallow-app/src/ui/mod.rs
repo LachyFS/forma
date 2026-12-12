@@ -304,6 +304,11 @@ impl PanelState {
         self.inspector_scroll.offset()
     }
 
+    /// The inspector's visible scroll area, in window coordinates.
+    pub(crate) fn inspector_viewport(&self) -> Bounds<Pixels> {
+        self.inspector_scroll.bounds()
+    }
+
     /// Scroll the inspector to `y` pixels from the top (clamped by layout).
     pub(crate) fn scroll_inspector_to(&self, y: f32) {
         self.inspector_scroll.set_offset(point(px(0.), px(-y)));

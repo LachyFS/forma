@@ -79,6 +79,7 @@ fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         s.history = Default::default();
     }
     s.status.clear();
+    s.panels.scroll_inspector_to(0.);
     select_hero(s, cx);
     s.invalidate(true, cx);
 }
@@ -108,6 +109,7 @@ fn u2(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     b02_stack(s, id);
     s.model.modifiers.expanded.insert((id, 2));
     s.execute(Command::SetEditMode(EditMode::Edge), w, cx);
+    s.reveal_modifier(0, w, cx);
     s.model.params.cuts = 2;
     s.invalidate(true, cx);
     s.execute(Command::Model(ModelCommand::Tool(ToolKind::LoopCut)), w, cx);
@@ -204,6 +206,25 @@ fn bevel_tool(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.model_command(ModelCommand::ToolDone, w, cx);
     s.status.clear();
     cx.notify();
+}
+
+/// Save one capture. With `--features offscreen-capture` GPUI renders its last
+/// scene into a texture, which works while the screen is locked; otherwise
+/// `compositor` reads the window as the user sees it.
+pub(crate) fn save_window(
+    s: &Studio,
+    window: &Window,
+    path: &std::path::Path,
+    compositor: fn(&Studio, &Window, &std::path::Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    #[cfg(feature = "offscreen-capture")]
+    {
+        let _ = (s, compositor);
+        window.render_to_image()?.save(path)?;
+        Ok(())
+    }
+    #[cfg(not(feature = "offscreen-capture"))]
+    compositor(s, window, path)
 }
 
 pub(crate) fn scenarios() -> Vec<Scenario> {

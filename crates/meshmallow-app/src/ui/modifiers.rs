@@ -1133,11 +1133,12 @@ impl Studio {
         true
     }
 
-    pub(crate) fn add_modifier(&mut self, kind: ModifierType, cx: &mut Context<Self>) {
+    /// Add `kind` to the end of the stack, expanded. Returns its index.
+    pub(crate) fn add_modifier(&mut self, kind: ModifierType, cx: &mut Context<Self>) -> Option<usize> {
         let Some(id) = self.modifier_target() else {
             self.status = "Select a mesh object to add a modifier".into();
             cx.notify();
-            return;
+            return None;
         };
         let mut modifier = Modifier::new(kind.default_kind());
         if let ModifierKind::Boolean(boolean) = &mut modifier.kind {
@@ -1171,6 +1172,39 @@ impl Studio {
                 self.status = "Added Boolean · choose the object to combine with".into();
             }
         }
+        added.filter(|_| ok)
+    }
+
+    /// Scroll the inspector so modifier `index` shows with the start of its
+    /// settings, once layout has placed it. A row already in view stays put.
+    pub(crate) fn reveal_modifier(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        const ABOVE: f32 = 44.;
+        const BELOW: f32 = 160.;
+        let rows = self.model.modifiers.rows.clone();
+        let studio = cx.weak_entity();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let row = rows.borrow().iter().find(|(i, _)| *i == index).map(|(_, b)| *b);
+                let (Some(row), Some(studio)) = (row, studio.upgrade()) else {
+                    return;
+                };
+                let moved = studio.update(cx, |s, _| {
+                    let viewport = s.panels.inspector_viewport();
+                    let visible = row.top() >= viewport.top()
+                        && row.bottom() + px(BELOW) <= viewport.bottom();
+                    if visible || viewport.size.height <= px(0.) {
+                        return false;
+                    }
+                    let scrolled = -f32::from(s.panels.inspector_scroll_offset().y);
+                    let y = scrolled + f32::from(row.top() - viewport.top()) - ABOVE;
+                    s.panels.scroll_inspector_to(y.max(0.));
+                    true
+                });
+                if moved {
+                    window.refresh();
+                }
+            });
+        });
     }
 
     /// ⌘B in Object mode: add a Bevel modifier and drag its width.
@@ -1193,6 +1227,7 @@ impl Studio {
         self.model.modifiers.remember(ModifierType::Bevel);
         self.model.modifiers.folded = false;
         self.model.modifiers.expanded.insert((id, index));
+        self.reveal_modifier(index, window, cx);
         let pointer = window.mouse_position();
         let pointer = Vec2::new(pointer.x.into(), pointer.y.into());
         let (center, pixel) = self.object_screen_scale(id);
@@ -1365,15 +1400,18 @@ impl Studio {
         self.edit_stack(status, cx, |scene, id| scene.set_modifier(id, index, modifier));
     }
 
-    pub(crate) fn expand_modifier(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Show or hide a row's settings. Returns whether it is now expanded.
+    pub(crate) fn expand_modifier(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.modifier_target() else {
-            return;
+            return false;
         };
         let key = (id, index);
-        if !self.model.modifiers.expanded.remove(&key) {
+        let expanded = !self.model.modifiers.expanded.remove(&key);
+        if expanded {
             self.model.modifiers.expanded.insert(key);
         }
         cx.notify();
+        expanded
     }
 
     pub(crate) fn apply_modifier(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2040,7 +2078,7 @@ fn modifier_body(
         t,
         "mod-enabled",
         "Enabled",
-        Some("Off skips it everywhere and keeps its settings"),
+        None,
         modifier.enabled,
         Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Enabled)),
         cx,
@@ -2070,15 +2108,7 @@ fn modifier_body(
                 cx,
             ))
             .child(
-                command_button(
-                    t,
-                    "mod-apply",
-                    "Apply",
-                    Some(Icon::Check),
-                    Command::Model(ModelCommand::ApplyModifier(i)),
-                    Tone::Secondary,
-                    cx,
-                )
+                on_command(button(t, "mod-apply", "Apply", Some(Icon::Check), Tone::Secondary), Command::Model(ModelCommand::ApplyModifier(i)), cx)
                 .tooltip(tip_detail(t, "Apply", "Bake this modifier into the mesh", None)),
             ),
     )

@@ -485,28 +485,12 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                 .child("UV"),
         )
         .child(
-            command_button(
-                t,
-                "uv-unwrap",
-                "Unwrap",
-                None,
-                Command::Model(ModelCommand::Unwrap(false)),
-                Tone::Ghost,
-                cx,
-            )
+            on_command(button(t, "uv-unwrap", "Unwrap", None, Tone::Ghost), Command::Model(ModelCommand::Unwrap(false)), cx)
             .child(keycaps(t, "U"))
             .tooltip(command_tip(t, Command::Model(ModelCommand::Unwrap(false)))),
         )
         .child(
-            command_button(
-                t,
-                "uv-pack",
-                "Pack",
-                None,
-                Command::Model(ModelCommand::PackIslands),
-                Tone::Ghost,
-                cx,
-            )
+            on_command(button(t, "uv-pack", "Pack", None, Tone::Ghost), Command::Model(ModelCommand::PackIslands), cx)
             .tooltip(command_tip(t, Command::Model(ModelCommand::PackIslands))),
         )
         .child(vrule(t, 16.))
@@ -641,7 +625,18 @@ pub(crate) fn uv_editor(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                 .text_color(rgb(t.text_muted))
                 .tabular()
                 .child(icon(Icon::Grid, ICON_SM, t.text_faint))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(stats)),
+                .child(div().flex_1().min_w(px(0.)).truncate().child(stats))
+                .when(!picture.seams.is_empty(), |d| {
+                    // The key for the red edges, so they read as seams and
+                    // never as errors.
+                    d.child(
+                        row()
+                            .flex_shrink_0()
+                            .gap(px(SP_1_5))
+                            .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(rgb(t.danger)))
+                            .child("Seam"),
+                    )
+                }),
         )
         .child(
             // The divider: a hairline with a wider grip.

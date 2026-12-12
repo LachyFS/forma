@@ -95,7 +95,7 @@ impl ToolKind {
             Self::Inset => Icon::Inset,
             Self::ExtrudeIndividual => Icon::Extrude,
             Self::Spin => Icon::Revolve,
-            Self::Screw => Icon::Revolve,
+            Self::Screw => Icon::CurveArc,
         }
     }
 

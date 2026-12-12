@@ -454,11 +454,19 @@ impl Studio {
                 self.model.uv.sync = !self.model.uv.sync;
                 cx.notify();
             }
-            M::AddModifier(kind) => self.add_modifier(kind, cx),
+            M::AddModifier(kind) => {
+                if let Some(index) = self.add_modifier(kind, cx) {
+                    self.reveal_modifier(index, window, cx);
+                }
+            }
             M::AddBevelModifier => self.add_bevel_modifier(window, cx),
             M::ModifierToggle(index, toggle) => self.toggle_modifier(index as usize, toggle, cx),
             M::ModifierChoice(index, choice) => self.choose_modifier(index as usize, choice, cx),
-            M::ExpandModifier(index) => self.expand_modifier(index as usize, cx),
+            M::ExpandModifier(index) => {
+                if self.expand_modifier(index as usize, cx) {
+                    self.reveal_modifier(index as usize, window, cx);
+                }
+            }
             M::CollapseModifiers => {
                 self.model.modifiers.expanded.clear();
                 cx.notify();
@@ -1036,7 +1044,8 @@ pub(crate) fn command_icon(command: ModelCommand) -> Option<Icon> {
         M::SelectLoop | M::SelectRing | M::SelectMore | M::SelectLess | M::SelectShortestPath => {
             Icon::Select
         }
-        M::Seam(_) | M::Sharp(_) => Icon::DrawTrim,
+        M::Seam(_) => Icon::DrawConstruction,
+        M::Sharp(_) => Icon::DrawLine,
         M::ToggleProportional | M::ToggleConnected | M::SetFalloff(_) => Icon::Settings,
         M::Unwrap(_) | M::Project(_) | M::PackIslands | M::SeamsFromIslands | M::Menu(menus::EditMenu::Uv) => {
             Icon::Grid

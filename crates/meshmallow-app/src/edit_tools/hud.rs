@@ -307,8 +307,9 @@ impl Studio {
     }
 
     /// Edit sub-toolbar chips beside the select-mode control: proportional
-    /// editing with its falloff, and the UV editor.
-    pub(crate) fn edit_chips(&self, t: Colors, cx: &mut Context<Self>) -> Option<Div> {
+    /// editing with its falloff, and the UV editor. `compact` drops the labels
+    /// when the viewport is narrow.
+    pub(crate) fn edit_chips(&self, t: Colors, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
         if !self.mesh_editing() {
             return None;
         }
@@ -323,11 +324,13 @@ impl Studio {
             .px(px(SP_2))
             .gap(px(SP_1_5))
             .child(falloff_glyph(t, p.falloff, p.enabled))
-            .child(
-                div()
-                    .text_color(rgb(if p.enabled { t.text } else { t.text_muted }))
-                    .child("Proportional"),
-            )
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(if p.enabled { t.text } else { t.text_muted }))
+                        .child("Proportional"),
+                )
+            })
             .tooltip(tip_detail(
                 t,
                 "Proportional editing",
@@ -378,7 +381,7 @@ impl Studio {
                 ICON_MD,
                 if uv_open { t.accent_text } else { t.text_muted },
             ))
-            .child("UV")
+            .when(!compact, |d| d.child("UV"))
             .tooltip(command_tip(t, Command::Model(ModelCommand::ToggleUvEditor))),
             Command::Model(ModelCommand::ToggleUvEditor),
             cx,
@@ -402,15 +405,7 @@ impl Studio {
         let tool = |kind: ToolKind, cx: &mut Context<Self>| -> AnyElement {
             let command = Command::Model(ModelCommand::Tool(kind));
             let info = kind.info();
-            command_button(
-                t,
-                SharedString::from(format!("edit-tool-{kind:?}")),
-                info.label,
-                Some(kind.icon()),
-                command,
-                Tone::Secondary,
-                cx,
-            )
+            on_command(button(t, SharedString::from(format!("edit-tool-{kind:?}")), info.label, Some(kind.icon()), Tone::Secondary), command, cx)
             .min_w(px(0.))
             .justify_start()
             .px(px(SP_2))
@@ -420,7 +415,7 @@ impl Studio {
         };
         let menu = |id: &'static str, label: &'static str, glyph: Icon, menu: EditMenu, key: &'static str, cx: &mut Context<Self>| -> AnyElement {
             let command = Command::Model(ModelCommand::Menu(menu));
-            command_button(t, id, label, Some(glyph), command, Tone::Secondary, cx)
+            on_command(button(t, id, label, Some(glyph), Tone::Secondary), command, cx)
                 .min_w(px(0.))
                 .justify_start()
                 .px(px(SP_2))
@@ -429,9 +424,23 @@ impl Studio {
                 .child(keycaps(t, key))
                 .into_any_element()
         };
+        let mark = |id: &'static str,
+                    label: &'static str,
+                    command: ModelCommand,
+                    cx: &mut Context<Self>|
+         -> AnyElement {
+            let glyph = command_icon(command);
+            let command = Command::Model(command);
+            on_command(button(t, id, label, glyph, Tone::Secondary), command, cx)
+                .min_w(px(0.))
+                .justify_start()
+                .px(px(SP_2))
+                .tooltip(command_tip(t, command))
+                .into_any_element()
+        };
         let select = |id: &'static str, label: &'static str, command: ModelCommand, cx: &mut Context<Self>| {
             let command = Command::Model(command);
-            command_button(t, id, label, None, command, Tone::Secondary, cx)
+            on_command(button(t, id, label, None, Tone::Secondary), command, cx)
                 .flex_1()
                 .min_w(px(0.))
                 .px(px(SP_1_5))
@@ -451,25 +460,11 @@ impl Studio {
                     .child(menu("edit-merge", "Merge", Icon::Join, EditMenu::Merge, "M", cx))
                     .child(menu("edit-delete", "Delete", Icon::Delete, EditMenu::Delete, "X", cx))
                     .child(tool(ToolKind::ExtrudeIndividual, cx))
-                    .child(tool(ToolKind::Inset, cx))
                     .child(tool(ToolKind::Spin, cx))
                     .child(tool(ToolKind::Screw, cx))
                     .child(menu("edit-uv", "UV", Icon::Grid, EditMenu::Uv, "U", cx))
-                    .child(
-                        command_button(
-                            t,
-                            "edit-seam",
-                            "Mark seam",
-                            Some(Icon::DrawTrim),
-                            Command::Model(ModelCommand::Seam(true)),
-                            Tone::Secondary,
-                            cx,
-                        )
-                        .min_w(px(0.))
-                        .justify_start()
-                        .px(px(SP_2))
-                        .tooltip(command_tip(t, Command::Model(ModelCommand::Seam(true)))),
-                    ),
+                    .child(mark("edit-seam", "Mark seam", ModelCommand::Seam(true), cx))
+                    .child(mark("edit-sharp", "Mark sharp", ModelCommand::Sharp(true), cx)),
             )
             .child(property_row(
                 t,
@@ -556,6 +551,16 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                 .child(caption(t, "Backspace to edit, Esc to close")),
         );
     }
+    // A menu whose every row would repeat one glyph shows none: the title
+    // already says what the rows do.
+    let glyphs: Vec<Option<Icon>> = items
+        .iter()
+        .filter_map(|item| match item {
+            MenuItem::Action { command, .. } => Some(command_icon(*command)),
+            _ => None,
+        })
+        .collect();
+    let show_glyphs = glyphs.windows(2).any(|pair| pair[0] != pair[1]);
     let mut number = 0;
     for (index, item) in items.into_iter().enumerate() {
         list = match item {
@@ -606,7 +611,7 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                                     .bg(rgb(t.accent)),
                             )
                         })
-                        .child(match command_icon(command) {
+                        .children(show_glyphs.then(|| match command_icon(command) {
                             Some(glyph) => icon(
                                 glyph,
                                 ICON_MD,
@@ -620,7 +625,7 @@ pub(crate) fn floating(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Optio
                             )
                             .into_any_element(),
                             None => div().w(px(ICON_MD)).flex_shrink_0().into_any_element(),
-                        })
+                        }))
                         .child(
                             col()
                                 .flex_1()
