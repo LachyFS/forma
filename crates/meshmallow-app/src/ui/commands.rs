@@ -49,6 +49,7 @@ pub(crate) const SKETCH_DETAIL: &str = "Profiles to extrude";
 
 pub(crate) fn command_info(command: Command) -> CommandInfo {
     match command {
+        Command::Model(command) => crate::edit_tools::shell_info(command),
         Command::CheckForUpdates => info("Check for updates"),
         Command::ToggleUpdates => info("Updates and download preferences"),
         Command::DownloadUpdate => info("Download the available update"),
@@ -406,6 +407,9 @@ const fn explained_keyed(
 
 /// Icon shown beside a command in menus and the palette.
 pub(crate) fn command_icon(command: Command) -> Option<Icon> {
+    if let Command::Model(command) = command {
+        return crate::edit_tools::command_icon(command);
+    }
     Some(match command {
         Command::New => Icon::Plus,
         Command::Open => Icon::Open,
@@ -568,6 +572,7 @@ pub(crate) fn group_rank(group: &str) -> usize {
 /// result.
 pub(crate) fn command_group(command: Command) -> &'static str {
     match command {
+        Command::Model(command) => crate::edit_tools::command_group(command),
         Command::New | Command::Open | Command::Save | Command::SaveAs => "File",
         Command::ImportObj | Command::ImportStl | Command::Cad(CadCommand::ImportStep) => "Import",
         Command::ExportObj
@@ -624,6 +629,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
 /// other modellers ("boolean", "union") and the kind of object it makes.
 pub(crate) fn command_keywords(command: Command) -> &'static str {
     match command {
+        Command::Model(command) => crate::edit_tools::command_keywords(command),
         Command::Add(_) => "mesh primitive polygon",
         Command::Cad(CadCommand::AddPart(_)) => "solid primitive parametric brep cad",
         Command::Cad(CadCommand::Combine(FeatureOperation::Join)) => "combine union merge",

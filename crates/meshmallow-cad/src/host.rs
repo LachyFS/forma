@@ -270,6 +270,10 @@ enum Failure {
 }
 
 /// What the reader thread passes on from the worker's output.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each message crosses the channel once; boxing would allocate per reply"
+)]
 enum Incoming {
     Response(Response),
     /// A frame that could not be decoded: the worker is out of step.

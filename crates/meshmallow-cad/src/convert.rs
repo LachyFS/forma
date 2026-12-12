@@ -1,9 +1,9 @@
 //! Conversions that need no kernel: checks the application can run on its own
 //! thread before handing work to the worker, and face references from picks.
+use glam::Vec3;
 use meshmallow_core::{
     BaseBody, BaseBodyFeature, FaceRef, FeatureKind, FeatureOperation, Mesh, PartData,
 };
-use glam::Vec3;
 use std::collections::HashMap;
 
 /// Whether a mesh bounds a solid: every edge is shared by exactly two faces

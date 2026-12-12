@@ -6,8 +6,8 @@
 //! interior points to pick regions robustly across sketch edits. Adjacent
 //! picked regions are merged in 2D before extrusion, so a rectangle split by
 //! a line still becomes one solid instead of two lumps touching face to face.
-use meshmallow_core::{Profile, ProfileLoop, Sketch, SketchCurve};
 use glam::{DVec2, Vec2};
+use meshmallow_core::{Profile, ProfileLoop, Sketch, SketchCurve};
 use std::f64::consts::TAU;
 
 /// A point strictly inside `profile` (inside its outer loop, outside holes).

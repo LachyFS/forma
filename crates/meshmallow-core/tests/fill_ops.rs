@@ -183,8 +183,7 @@ fn grid_fill_span_and_offset() {
     let filled = mesh.grid_fill(&hole, &GridFillOptions::default()).unwrap();
     assert_eq!(filled.faces.len(), 8);
     assert_eq!(mesh.positions.len(), 35 + 3);
-    for v in 35..38 {
-        let p = mesh.positions[v];
+    for &p in &mesh.positions[35..38] {
         assert!((p.z + 2.0).abs() < 1e-6 && (p.x - p.x.round()).abs() < 1e-6);
     }
     assert_consistent(&mesh);

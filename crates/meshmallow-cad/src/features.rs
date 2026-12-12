@@ -15,11 +15,11 @@ use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
 use crate::tessellate::tessellate;
+use glam::DVec3;
 use meshmallow_core::{
     BaseBody, ChamferFeature, EdgeRef, ExtrudeExtent, FaceRef, Feature, FeatureIssue, FeatureKind,
     FeatureOperation, PartData, PushPullFeature,
 };
-use glam::DVec3;
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::Instant;
@@ -903,11 +903,11 @@ fn chamfer_wedge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::{Mat4, Vec2, Vec3};
     use meshmallow_core::{
         CombineFeature, ExtrudeFeature, Placement, PrimitiveFeature, PrimitiveShape, Sketch,
         SketchCurve, SketchPlane, ToolBody,
     };
-    use glam::{Mat4, Vec2, Vec3};
     use std::f64::consts::PI;
 
     fn box_kind(size: Vec3, origin: Vec3, operation: FeatureOperation) -> FeatureKind {

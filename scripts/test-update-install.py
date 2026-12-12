@@ -45,7 +45,7 @@ def run(platform, vpk, preview=False):
                 resources.mkdir()
                 shutil.copy2("assets/Meshmallow.icns", resources / "Meshmallow.icns")
                 with (source / "Contents/Info.plist").open("wb") as stream:
-                    plistlib.dump({"CFBundleName": "Meshmallow", "CFBundleIdentifier": "studio.mallow.update-fixture", "CFBundleExecutable": executable,
+                    plistlib.dump({"CFBundleName": "Meshmallow", "CFBundleIdentifier": "studio.meshmallow.update-fixture", "CFBundleExecutable": executable,
                                   "CFBundleVersion": version, "CFBundleShortVersionString": version, "CFBundlePackageType": "APPL"}, stream)
             else:
                 binary_dir = source

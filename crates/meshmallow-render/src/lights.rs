@@ -192,7 +192,7 @@ fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
         let color = light.color.max(Vec3::ZERO);
         let energy = light.energy.max(0.0);
         let flux = luminance(color) * energy;
-        if !(flux > 0.0) || !flux.is_finite() {
+        if flux <= 0.0 || !flux.is_finite() {
             continue;
         }
         let position = transform.transform_point3(Vec3::ZERO);
@@ -208,7 +208,6 @@ fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
         let mut axis_u = Vec3::ZERO;
         let mut axis_v = Vec3::ZERO;
         let mut spot_scale = 0.0;
-        let power;
         match light.kind {
             LightKind::Point | LightKind::Spot => {
                 let r = light.radius.max(0.0);
@@ -225,10 +224,6 @@ fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
                     let smooth = (1.0 - cos_angle) * light.spot_blend.clamp(0.0, 1.0);
                     spot_scale = if smooth > 1e-6 { 1.0 / smooth } else { 1.0e6 };
                 }
-                // A spot shines as brightly as a point light of the same
-                // power inside its cone, so it is selected like one: weighting
-                // by the emitted (cone) power starves narrow spots.
-                power = flux;
             }
             LightKind::Sun => {
                 kind = KIND_SUN;
@@ -241,7 +236,6 @@ fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
                 } else {
                     radius_word = 0.0;
                 }
-                power = flux;
             }
             LightKind::Area => {
                 kind = if light.shape == AreaShape::Disk {
@@ -257,19 +251,21 @@ fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
                 } else {
                     4.0 * extent
                 };
-                if !(area > 1e-12) {
+                if area.is_nan() || area <= 1e-12 {
                     continue;
                 }
                 direction = axis_u.cross(axis_v).try_normalize().unwrap_or(down);
                 radiance /= PI * area;
-                power = flux;
             }
             _ => continue,
         }
-        if !(power > 0.0) || !power.is_finite() || !radiance.is_finite() {
+        if !radiance.is_finite() {
             continue;
         }
         let mut words = [0.0; LIGHT_STRIDE];
+        // Every kind is selected by its flux: a spot shines as brightly as a
+        // point light of the same power inside its cone.
+        let power = flux;
         words[0..3].copy_from_slice(&position.to_array());
         words[3] = kind;
         words[4..7].copy_from_slice(&radiance.to_array());

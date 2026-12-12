@@ -6,7 +6,7 @@ repository="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/scripts" "$fixture/assets" "$fixture/target/debug" "$fixture/tools"
-cp "$repository/Cargo.toml" "$fixture/"
+cp "$repository/Cargo.toml" "$repository/THIRD_PARTY_NOTICES.md" "$fixture/"
 cp "$repository/scripts/bundle-macos.sh" "$repository/scripts/setup-denoiser.py" "$repository/scripts/generate-icon.swift" "$fixture/scripts/"
 cp "$repository/assets/Meshmallow.icns" "$fixture/assets/"
 printf 'int main(void) { return 0; }\n' | cc -x c -o "$fixture/target/debug/meshmallow" -

@@ -29,9 +29,9 @@ mod step;
 mod tessellate;
 pub mod worker;
 
+pub use backend::{CadBackend, InProcessHost, default_backend};
 pub use convert::{check_closed_manifold, face_ref_from_pick, part_from_mesh};
 pub use features::{RegenCache, regenerate};
-pub use backend::{CadBackend, InProcessHost, default_backend};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use host::CadHost;
 pub use host::{HostConfig, HostEvent, Job, WorkerMode};

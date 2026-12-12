@@ -82,12 +82,7 @@ mod tests {
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
             |(min, max), &p| (min.min(p), max.max(p)),
         );
-        assert!(
-            (max - min - BRACKET_SIZE)
-                .abs()
-                .max_element()
-                < 1.0e-3
-        );
+        assert!((max - min - BRACKET_SIZE).abs().max_element() < 1.0e-3);
         assert!(min.y.abs() < 1.0e-4, "the bracket rests on the plinth");
         // Every feature changed the body: the L prism's 8 faces, the
         // gusset's 3, a wall per hole and a face per chamfered edge.
