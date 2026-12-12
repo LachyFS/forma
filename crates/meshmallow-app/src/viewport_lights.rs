@@ -452,14 +452,20 @@ pub(crate) fn paint(
         if glyph.selected
             && let Some((anchor, toward)) = edge_anchor(c, bounds, 24.)
         {
+            // Rendered keeps the frame clean: an out-of-frame light says so
+            // in the outliner and inspector only.
+            if rendered {
+                continue;
+            }
             // Out of frame: a pill at the edge, its arrow toward the light.
             let tip = anchor + toward * 10.;
             arrow(window, anchor - toward * 6., tip, color);
             let label = format!("{} out of view", glyph.label);
             let width = 12. + label.len() as f32 * 6.2;
-            let left = to_vec(bounds.origin).x + 8.;
+            // Clear of the tool rail and the top bars.
+            let left = to_vec(bounds.origin).x + 64.;
             let right = to_vec(bounds.bottom_right()).x - width - 8.;
-            let top = to_vec(bounds.origin).y + 8.;
+            let top = to_vec(bounds.origin).y + 60.;
             let bottom = to_vec(bounds.bottom_right()).y - 28.;
             let origin = Vec2::new(
                 (anchor.x - width * 0.5 - toward.x * (width * 0.5 + 14.))
