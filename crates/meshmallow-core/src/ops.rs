@@ -226,7 +226,8 @@ impl LightType {
     }
 
     /// Sensible starting values. Point, spot and area energies are watts and
-    /// sun energy is irradiance in W/m², as in Blender.
+    /// sun energy is irradiance in W/m², as in Blender. Areas start as a
+    /// 1 m square and suns with Blender's 0.526 degree disk.
     pub fn default_light(self) -> Light {
         let base = Light {
             kind: self.kind(),
@@ -240,13 +241,12 @@ impl LightType {
             },
             Self::Area => Light {
                 energy: 500.0,
-                radius: 0.5,
+                width: 1.0,
+                height: 1.0,
                 ..base
             },
             Self::Sun => Light {
                 energy: 3.0,
-                // Angular diameter in radians: the real sun's 0.53 degrees.
-                radius: 0.0093,
                 ..base
             },
         }
@@ -272,7 +272,8 @@ pub struct AddOp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Extent>,
     /// Bounding size in metres. Meshes bake it into their vertices; parts
-    /// turn it into feature parameters; lights use half of it as radius.
+    /// turn it into feature parameters; point and spot lights use half of
+    /// it as radius; area lights take it as width (x) and height (z).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Extent>,
     /// Aim a camera (local -Z) or light (local -Y) at this world point.
@@ -364,8 +365,10 @@ impl Default for ParentOp {
 }
 
 /// Edit an object's first material: apply a preset, then `values` (keys
-/// relative to the material, such as `roughness`). `single_user` first gives
-/// the object a private copy when the material is shared.
+/// relative to the material, such as `specular_roughness`). A preset
+/// replaces the whole surface response and keeps image textures, mapping
+/// and custom code. `single_user` first gives the object a private copy
+/// when the material is shared.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -613,11 +616,24 @@ fn add(scene: &mut Scene, op: &AddOp) -> Result<Outcome> {
         AddKind::Light => {
             let mut light = op.light.unwrap_or_default().default_light();
             if let Some(size) = op.size {
-                ensure!(
-                    light.kind != LightKind::Sun,
-                    "A sun has no size · set `light.radius`, its angular diameter in radians"
-                );
-                light.radius = largest(size)? * 0.5;
+                match light.kind {
+                    LightKind::Sun => bail!(
+                        "A sun has no size · set `light.sun_angle`, its angular diameter in radians"
+                    ),
+                    LightKind::Area => {
+                        let [x, _, z] = match size {
+                            Extent::Uniform(s) => [s; 3],
+                            Extent::Axes(axes) => axes,
+                        };
+                        ensure!(
+                            x.is_finite() && z.is_finite() && x > 0.0 && z > 0.0,
+                            "An area light needs a positive width (x) and height (z)"
+                        );
+                        light.width = x;
+                        light.height = z;
+                    }
+                    _ => light.radius = largest(size)? * 0.5,
+                }
             }
             scene.add_light(&name, light)?
         }
@@ -919,6 +935,15 @@ fn set(scene: &mut Scene, target: &str, values: &Values) -> Result<Outcome> {
                 sections.entry(section).or_insert(json)
             }
         };
+        if let Some(writes) = split_emission(json, section, &path, &value)
+            .with_context(|| format!("Invalid value for `{key}`"))?
+        {
+            for (path, value) in writes {
+                write_path(json, &path, value.clone())?;
+                written.push((section, path, value, true, key.clone()));
+            }
+            continue;
+        }
         let path = resolve_alias(json, section, path);
         let existed = lookup(json, &path).is_some();
         let value = coerce(lookup(json, &path), value)
@@ -1204,34 +1229,93 @@ fn write_section(
     }
 }
 
-/// OpenPBR names and the classic names for the same parameters, so presets
-/// and scripts keep working whichever naming the material model uses.
-const MATERIAL_ALIASES: [(&str, &str); 4] = [
+/// Pre-OpenPBR material names, accepted as input for the OpenPBR fields so
+/// older scripts keep working. Output always uses the OpenPBR names. The
+/// classic RGB `emission` radiance is handled by [`split_emission`].
+pub const MATERIAL_ALIASES: [(&str, &str); 3] = [
     ("metallic", "base_metalness"),
     ("roughness", "specular_roughness"),
     ("ior", "specular_ior"),
-    ("emission", "emission_color"),
 ];
 
 fn resolve_alias(json: &Value, section: Section, path: Vec<String>) -> Vec<String> {
     if section != Section::Material || path.is_empty() || lookup(json, &path[..1]).is_some() {
         return path;
     }
-    for (a, b) in MATERIAL_ALIASES {
-        let other = if path[0] == a {
-            b
-        } else if path[0] == b {
-            a
-        } else {
-            continue;
-        };
-        if json.get(other).is_some() {
+    for (classic, openpbr) in MATERIAL_ALIASES {
+        if path[0] == classic && json.get(openpbr).is_some() {
             let mut path = path;
-            path[0] = other.into();
+            path[0] = openpbr.into();
             return path;
         }
     }
     path
+}
+
+/// The classic `material.emission` (an RGB radiance, or one component of it
+/// as `emission.x`) written as OpenPBR `emission_luminance` (the largest
+/// component) and `emission_color` (normalized), whose product is exact.
+/// Returns the two paths and values to write, or `None` when the key is not
+/// the classic emission.
+fn split_emission(
+    json: &Value,
+    section: Section,
+    path: &[String],
+    value: &Value,
+) -> Result<Option<[(Vec<String>, Value); 2]>> {
+    if section != Section::Material
+        || path.first().map(String::as_str) != Some("emission")
+        || json.get("emission").is_some()
+        || path.len() > 2
+    {
+        return Ok(None);
+    }
+    let number = |key: &str| json.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let luminance = number("emission_luminance");
+    let mut radiance: Vec<f64> = (0..3)
+        .map(|i| {
+            json.get("emission_color")
+                .and_then(|color| color.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+                * luminance
+        })
+        .collect();
+    let invalid = || anyhow!("`material.emission` is linear RGB radiance, 0 or more per channel");
+    if let Some(component) = path.get(1) {
+        let index = index_of(component)
+            .filter(|index| *index < 3)
+            .with_context(|| format!("`emission.{component}` is not a color component"))?;
+        let value = coerce(Some(&json!(0.0)), value.clone())?;
+        radiance[index] = value.as_f64().ok_or_else(invalid)?;
+    } else {
+        let value = coerce(Some(&json!([0.0, 0.0, 0.0])), value.clone())?;
+        radiance = value
+            .as_array()
+            .filter(|items| items.len() == 3)
+            .and_then(|items| items.iter().map(Value::as_f64).collect())
+            .ok_or_else(invalid)?;
+    }
+    ensure!(
+        radiance.iter().all(|v| v.is_finite() && *v >= 0.0),
+        invalid()
+    );
+    let mut material = Material::default();
+    material.set_emission(Vec3::new(
+        radiance[0] as f32,
+        radiance[1] as f32,
+        radiance[2] as f32,
+    ));
+    Ok(Some([
+        (
+            vec!["emission_luminance".into()],
+            json!(material.emission_luminance),
+        ),
+        (
+            vec!["emission_color".into()],
+            json!(material.emission_color.to_array()),
+        ),
+    ]))
 }
 
 fn field_names(json: &Value) -> Vec<String> {
@@ -1573,137 +1657,333 @@ fn parent(scene: &mut Scene, op: &ParentOp) -> Result<Outcome> {
 
 // ---------------------------------------------------------------- materials
 
-/// A named starting point for a material, as a patch of material fields.
-#[derive(Clone, Debug, Serialize)]
-pub struct MaterialPreset {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub values: Value,
+/// Where a preset's surface comes from.
+#[derive(Clone, Debug)]
+enum PresetSource {
+    /// One of the OpenPBR presets of [`crate::MaterialPreset`].
+    Core(crate::MaterialPreset),
+    /// An everyday surface defined here, also a complete OpenPBR material.
+    Library(Box<Material>),
 }
 
-/// Built-in presets with measured linear base colors for metals (the F0
-/// reflectance at normal incidence) and typical roughness values.
-pub fn material_presets() -> Vec<MaterialPreset> {
-    let pbr = |name, description, color: [f32; 3], metallic: f32, roughness: f32| MaterialPreset {
-        name,
-        description,
-        values: json!({
-            "shader": "pbr",
-            "base_color": color,
-            "metallic": metallic,
-            "roughness": roughness,
-            "ior": 1.5,
-            "emission": [0.0, 0.0, 0.0],
-        }),
-    };
-    let glass = |name, description, ior: f32, roughness: f32| MaterialPreset {
-        name,
-        description,
-        values: json!({
-            "shader": "glass",
-            "base_color": [1.0, 1.0, 1.0],
-            "metallic": 0.0,
-            "roughness": roughness,
-            "ior": ior,
-            "emission": [0.0, 0.0, 0.0],
-        }),
-    };
-    vec![
-        pbr(
-            "default",
-            "Meshmallow's neutral blue-grey default",
-            [0.48, 0.53, 0.59],
-            0.0,
-            0.36,
-        ),
-        pbr(
-            "matte-white",
-            "Diffuse white paint or paper",
-            [0.8, 0.8, 0.8],
-            0.0,
-            0.9,
-        ),
-        pbr(
-            "white-plastic",
-            "Glossy white plastic",
-            [0.8, 0.8, 0.8],
-            0.0,
-            0.3,
-        ),
-        pbr(
-            "red-plastic",
-            "Glossy red plastic",
-            [0.6, 0.04, 0.03],
-            0.0,
-            0.3,
-        ),
-        pbr(
-            "black-plastic",
-            "Satin black plastic",
-            [0.02, 0.02, 0.02],
-            0.0,
-            0.4,
-        ),
-        pbr("rubber", "Black rubber", [0.02, 0.02, 0.02], 0.0, 0.85),
-        pbr(
-            "clay",
-            "Unglazed terracotta clay",
-            [0.5, 0.25, 0.15],
-            0.0,
-            0.95,
-        ),
-        pbr(
-            "ceramic",
-            "Glazed white ceramic",
-            [0.85, 0.85, 0.82],
-            0.0,
-            0.1,
-        ),
-        pbr("concrete", "Grey concrete", [0.42, 0.41, 0.39], 0.0, 0.9),
-        pbr(
-            "wood",
-            "Untextured mid-tone oak",
-            [0.36, 0.2, 0.09],
-            0.0,
-            0.6,
-        ),
-        pbr("gold", "Polished gold", [1.0, 0.766, 0.336], 1.0, 0.2),
-        pbr("silver", "Polished silver", [0.972, 0.96, 0.915], 1.0, 0.15),
-        pbr(
+/// A named starting point for a material. Applying it replaces the whole
+/// surface response (every OpenPBR field) and keeps image textures, mapping,
+/// normal strength and custom shader code, as the app's presets do.
+#[derive(Clone, Debug, Serialize)]
+pub struct PresetInfo {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// The OpenPBR fields where the preset differs from the default material.
+    pub values: Value,
+    #[serde(skip)]
+    source: PresetSource,
+}
+
+impl PresetInfo {
+    /// The preset's complete material.
+    pub fn material(&self) -> Material {
+        match &self.source {
+            PresetSource::Core(preset) => preset.material(),
+            PresetSource::Library(material) => (**material).clone(),
+        }
+    }
+
+    /// Replace `material`'s surface response with this preset's.
+    pub fn apply(&self, material: &mut Material) {
+        match &self.source {
+            PresetSource::Core(preset) => material.apply_preset(*preset),
+            PresetSource::Library(preset) => {
+                let keep = std::mem::take(material);
+                *material = Material {
+                    shader: if keep.shader == ShaderKind::Custom {
+                        ShaderKind::Custom
+                    } else {
+                        preset.shader
+                    },
+                    normal_strength: keep.normal_strength,
+                    mapping: keep.mapping,
+                    texture_scale: keep.texture_scale,
+                    texture_offset: keep.texture_offset,
+                    textures: keep.textures,
+                    custom_code: keep.custom_code,
+                    custom_language: keep.custom_language,
+                    ..(**preset).clone()
+                };
+            }
+        }
+    }
+}
+
+/// Preset names from before the OpenPBR model that now resolve to another
+/// preset.
+pub const PRESET_ALIASES: [(&str, &str); 5] = [
+    ("glass", "clear-glass"),
+    ("crystal", "dispersive-crystal"),
+    ("aluminum", "aluminium"),
+    ("brushed-aluminium", "brushed-aluminum"),
+    ("paint", "car-paint"),
+];
+
+fn preset_slug(label: &str) -> String {
+    label.to_lowercase().replace(' ', "-")
+}
+
+/// The name and description of a core preset. Names are the label in
+/// lowercase with hyphens (checked by a test).
+fn core_info(preset: crate::MaterialPreset) -> (&'static str, &'static str) {
+    use crate::MaterialPreset as P;
+    match preset {
+        P::Gold => ("gold", "Polished gold; F0 and F82 tint from measured n, k"),
+        P::Copper => (
             "copper",
-            "Polished copper",
-            [0.955, 0.638, 0.538],
-            1.0,
-            0.25,
+            "Polished copper; F0 and F82 tint from measured n, k",
         ),
-        pbr("brass", "Brass", [0.91, 0.778, 0.423], 1.0, 0.3),
-        pbr(
+        P::BrushedAluminum => (
+            "brushed-aluminum",
+            "Brushed aluminium: anisotropic metal (anisotropy 0.85)",
+        ),
+        P::CarPaint => ("car-paint", "Red metallic base under a smooth clear coat"),
+        P::ClearGlass => ("clear-glass", "Smooth clear glass, IOR 1.5"),
+        P::DispersiveCrystal => (
+            "dispersive-crystal",
+            "Lead crystal: IOR 1.75, Abbe number 20 (dispersion)",
+        ),
+        P::Jade => ("jade", "Green stone with subsurface scattering"),
+        P::Wax => ("wax", "Candle wax with subsurface scattering"),
+        P::Skin => ("skin", "Skin: short, red-weighted subsurface scattering"),
+        P::Velvet => ("velvet", "Deep red cloth under a fuzz (sheen) layer"),
+        P::SoapBubble => (
+            "soap-bubble",
+            "Thin-walled water film with thin-film iridescence",
+        ),
+        P::OilSlick => (
+            "oil-slick",
+            "Dark glossy base with an iridescent thin film",
+        ),
+        P::Rubber => ("rubber", "Black rubber: rough Oren-Nayar diffuse"),
+        P::Ceramic => (
+            "ceramic",
+            "Glazed ceramic: rough diffuse under a smooth coat",
+        ),
+    }
+}
+
+/// Fields of `material` that differ from the default material.
+fn preset_values(material: &Material) -> Value {
+    let value = serde_json::to_value(material).unwrap_or_default();
+    let default = serde_json::to_value(Material::default()).unwrap_or_default();
+    let mut out = Map::new();
+    if let (Value::Object(fields), Value::Object(defaults)) = (value, default) {
+        for (key, field) in fields {
+            if matches!(key.as_str(), "textures" | "custom_code" | "custom_language") {
+                continue;
+            }
+            if !defaults.get(&key).is_some_and(|d| approx_eq(d, &field)) {
+                out.insert(key, field);
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// The presets: the 14 OpenPBR presets of [`crate::MaterialPreset`] (gold,
+/// copper, brushed-aluminum, car-paint, clear-glass, dispersive-crystal,
+/// jade, wax, skin, velvet, soap-bubble, oil-slick, rubber, ceramic), then
+/// a library of everyday surfaces. Metal colors are linear F0 reflectances.
+pub fn material_presets() -> Vec<PresetInfo> {
+    let mut presets: Vec<PresetInfo> = crate::MaterialPreset::ALL
+        .iter()
+        .map(|preset| {
+            let (name, description) = core_info(*preset);
+            PresetInfo {
+                name,
+                label: preset.label(),
+                description,
+                values: preset_values(&preset.material()),
+                source: PresetSource::Core(*preset),
+            }
+        })
+        .collect();
+    let base = Material::default;
+    let dielectric = |color: [f32; 3], roughness: f32| Material {
+        base_color: Vec3::from_array(color),
+        specular_roughness: roughness,
+        ..base()
+    };
+    let metal = |color: [f32; 3], roughness: f32| Material {
+        base_color: Vec3::from_array(color),
+        base_metalness: 1.0,
+        specular_roughness: roughness,
+        ..base()
+    };
+    let glass = |ior: f32, roughness: f32| Material {
+        base_color: Vec3::ONE,
+        specular_ior: ior,
+        specular_roughness: roughness,
+        transmission_weight: 1.0,
+        ..base()
+    };
+    let library: Vec<(&'static str, &'static str, &'static str, Material)> = vec![
+        (
+            "default",
+            "Default",
+            "Meshmallow's neutral blue-grey default",
+            base(),
+        ),
+        (
+            "matte-white",
+            "Matte white",
+            "Diffuse white paint or paper",
+            dielectric([0.8, 0.8, 0.8], 0.9),
+        ),
+        (
+            "white-plastic",
+            "White plastic",
+            "Glossy white plastic",
+            dielectric([0.8, 0.8, 0.8], 0.3),
+        ),
+        (
+            "red-plastic",
+            "Red plastic",
+            "Glossy red plastic",
+            dielectric([0.6, 0.04, 0.03], 0.3),
+        ),
+        (
+            "black-plastic",
+            "Black plastic",
+            "Satin black plastic",
+            dielectric([0.02, 0.02, 0.02], 0.4),
+        ),
+        (
+            "clay",
+            "Clay",
+            "Unglazed terracotta clay",
+            Material {
+                base_diffuse_roughness: 0.5,
+                ..dielectric([0.5, 0.25, 0.15], 0.95)
+            },
+        ),
+        (
+            "concrete",
+            "Concrete",
+            "Grey concrete",
+            Material {
+                base_diffuse_roughness: 0.5,
+                ..dielectric([0.42, 0.41, 0.39], 0.9)
+            },
+        ),
+        (
+            "wood",
+            "Wood",
+            "Untextured mid-tone oak",
+            dielectric([0.36, 0.2, 0.09], 0.6),
+        ),
+        (
+            "silver",
+            "Silver",
+            "Polished silver",
+            metal([0.972, 0.96, 0.915], 0.15),
+        ),
+        ("brass", "Brass", "Brass", metal([0.91, 0.778, 0.423], 0.3)),
+        (
             "aluminium",
+            "Aluminium",
             "Machined aluminium",
-            [0.913, 0.922, 0.924],
-            1.0,
-            0.3,
+            metal([0.913, 0.922, 0.924], 0.3),
         ),
-        pbr("steel", "Brushed steel", [0.56, 0.57, 0.58], 1.0, 0.35),
-        pbr("chrome", "Mirror chrome", [0.55, 0.556, 0.554], 1.0, 0.05),
-        pbr("titanium", "Titanium", [0.542, 0.497, 0.449], 1.0, 0.3),
-        glass("glass", "Clear window glass (IOR 1.5)", 1.5, 0.0),
-        glass("frosted-glass", "Frosted glass", 1.5, 0.35),
-        glass("water", "Water (IOR 1.33)", 1.33, 0.0),
-        glass("diamond", "Diamond (IOR 2.42)", 2.42, 0.0),
-        MaterialPreset {
-            name: "emitter",
-            description: "A white light panel: emission is linear radiance",
-            values: json!({
-                "shader": "pbr",
-                "base_color": [1.0, 1.0, 1.0],
-                "metallic": 0.0,
-                "roughness": 0.5,
-                "ior": 1.5,
-                "emission": [10.0, 10.0, 10.0],
-            }),
-        },
-    ]
+        (
+            "steel",
+            "Steel",
+            "Satin steel",
+            metal([0.56, 0.57, 0.58], 0.35),
+        ),
+        (
+            "chrome",
+            "Chrome",
+            "Mirror chrome",
+            metal([0.55, 0.556, 0.554], 0.05),
+        ),
+        (
+            "titanium",
+            "Titanium",
+            "Titanium",
+            metal([0.542, 0.497, 0.449], 0.3),
+        ),
+        (
+            "frosted-glass",
+            "Frosted glass",
+            "Rough clear glass",
+            glass(1.5, 0.35),
+        ),
+        ("water", "Water", "Water (IOR 1.33)", glass(1.33, 0.0)),
+        (
+            "diamond",
+            "Diamond",
+            "Diamond: IOR 2.42, Abbe number 55",
+            Material {
+                transmission_dispersion_scale: 1.0,
+                transmission_dispersion_abbe_number: 55.0,
+                ..glass(2.42, 0.0)
+            },
+        ),
+        (
+            "emitter",
+            "Emitter",
+            "A white light panel: emission is linear radiance (10)",
+            Material {
+                base_color: Vec3::ONE,
+                specular_roughness: 0.5,
+                emission_luminance: 10.0,
+                ..base()
+            },
+        ),
+    ];
+    for (name, label, description, material) in library {
+        presets.push(PresetInfo {
+            name,
+            label,
+            description,
+            values: preset_values(&material),
+            source: PresetSource::Library(Box::new(material)),
+        });
+    }
+    presets
+}
+
+/// Look a preset up by name, label or old alias, case-insensitively.
+pub fn find_preset(name: &str) -> Result<PresetInfo> {
+    let wanted = preset_slug(name.trim());
+    let wanted = PRESET_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == wanted)
+        .map_or(wanted.as_str(), |(_, target)| target)
+        .to_owned();
+    let presets = material_presets();
+    presets
+        .iter()
+        .find(|preset| preset.name == wanted)
+        .cloned()
+        .ok_or_else(|| {
+            anyhow!(
+                "Unknown preset `{name}` · presets: {}",
+                presets
+                    .iter()
+                    .map(|preset| preset.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
+fn shared_note(scene: &Scene, material_id: u64) -> Option<String> {
+    let users = scene.material_users(material_id);
+    (users > 1).then(|| {
+        format!(
+            "Material `{}` is shared by {users} objects; all of them changed",
+            scene.material(material_id).map_or("", |m| m.name.as_str())
+        )
+    })
 }
 
 fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
@@ -1715,6 +1995,10 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
         "`{}` has no material",
         op.target
     );
+    ensure!(
+        op.preset.is_some() || !op.values.is_empty(),
+        "Give a preset or key=value pairs for the material"
+    );
     let mut notes = Vec::new();
     if op.single_user {
         let before = scene.object(id).unwrap().data.material_ids()[0];
@@ -1723,49 +2007,41 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
             notes.push("Gave the object its own copy of the material".into());
         }
     }
-    let mut values = Values::new();
-    if let Some(preset) = &op.preset {
-        let presets = material_presets();
-        let preset = presets
-            .iter()
-            .find(|candidate| candidate.name == preset.trim().to_lowercase())
-            .ok_or_else(|| {
-                anyhow!(
-                    "Unknown preset `{preset}` · presets: {}",
-                    presets
-                        .iter()
-                        .map(|preset| preset.name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?;
-        let current = serde_json::to_value(scene.object_material(id).context("No material")?)?;
-        for (key, value) in preset.values.as_object().into_iter().flatten() {
-            let path = resolve_alias(&current, Section::Material, vec![key.clone()]);
-            if current.get(&path[0]).is_some() {
-                values.insert(format!("material.{}", path[0]), value.clone());
+    let mut changed = Vec::new();
+    if let Some(name) = &op.preset {
+        let preset = find_preset(name)?;
+        let material_id = scene.object(id).unwrap().data.material_ids()[0];
+        notes.extend(shared_note(scene, material_id));
+        let data = scene
+            .material_mut(material_id)
+            .context("Material data does not exist")?;
+        preset.apply(&mut data.material);
+        data.material.validate()?;
+        changed.push(format!("preset {}", preset.name));
+    }
+    let mut outcome = if op.values.is_empty() {
+        Outcome::object("material", scene, id)
+    } else {
+        let mut values = Values::new();
+        for (key, value) in &op.values {
+            let key = if key.starts_with("material.") {
+                key.clone()
             } else {
-                notes.push(format!(
-                    "Preset field `{key}` is not in this material model"
-                ));
-            }
+                format!("material.{key}")
+            };
+            values.insert(key, value.clone());
+        }
+        set(scene, &id.to_string(), &values)?
+    };
+    outcome.op = "material".into();
+    changed.append(&mut outcome.changed);
+    outcome.changed = changed;
+    for note in std::mem::take(&mut outcome.notes) {
+        if !notes.contains(&note) {
+            notes.push(note);
         }
     }
-    for (key, value) in &op.values {
-        let key = if key.starts_with("material.") {
-            key.clone()
-        } else {
-            format!("material.{key}")
-        };
-        values.insert(key, value.clone());
-    }
-    ensure!(
-        !values.is_empty(),
-        "Give a preset or key=value pairs for the material"
-    );
-    let mut outcome = set(scene, &id.to_string(), &values)?;
-    outcome.op = "material".into();
-    outcome.notes.splice(0..0, notes);
+    outcome.notes = notes;
     Ok(outcome)
 }
 
@@ -2561,6 +2837,104 @@ mod tests {
     }
 
     #[test]
+    fn presets_are_the_openpbr_presets_and_replace_the_whole_surface() {
+        let presets = material_presets();
+        for core in crate::MaterialPreset::ALL {
+            let preset = presets
+                .iter()
+                .find(|preset| preset.label == core.label())
+                .unwrap_or_else(|| panic!("{} is listed", core.label()));
+            assert_eq!(preset.name, preset_slug(core.label()));
+            assert_eq!(preset.material(), core.material());
+        }
+        let mut names: Vec<_> = presets.iter().map(|preset| preset.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), presets.len(), "preset names are unique");
+
+        let mut scene = scene_with(json!([
+            {"op": "add", "kind": "sphere", "name": "S", "preset": "glass"}
+        ]));
+        let id = resolve(&scene, "S").unwrap();
+        let glass = scene.object_material(id).unwrap().clone();
+        assert_eq!(glass, crate::MaterialPreset::ClearGlass.material());
+        // A metal after glass must not keep the glass's transmission.
+        apply(
+            &mut scene,
+            &op(json!({"op": "material", "target": "S", "preset": "Gold"})),
+        )
+        .unwrap();
+        let gold = scene.object_material(id).unwrap();
+        assert_eq!(gold.transmission_weight, 0.0);
+        assert_eq!(*gold, crate::MaterialPreset::Gold.material());
+        assert_eq!(find_preset("aluminum").unwrap().name, "aluminium");
+        let velvet = find_preset("velvet").unwrap();
+        assert_eq!(velvet.values["fuzz_weight"], json!(1.0));
+        assert!(velvet.values.get("base_metalness").is_none());
+    }
+
+    #[test]
+    fn classic_material_names_are_input_aliases() {
+        let mut scene = scene_with(json!([{"op": "add", "kind": "plane", "name": "Panel"}]));
+        apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "Panel", "values": {
+                "material.metallic": 0.5,
+                "material.ior": 1.33,
+                "material.emission": [12.0, 6.0, 3.0],
+            }})),
+        )
+        .unwrap();
+        let id = resolve(&scene, "Panel").unwrap();
+        let material = scene.object_material(id).unwrap();
+        assert_eq!(material.base_metalness, 0.5);
+        assert_eq!(material.specular_ior, 1.33);
+        assert_eq!(material.emission_luminance, 12.0);
+        assert_eq!(material.emission_color, Vec3::new(1.0, 0.5, 0.25));
+        apply(
+            &mut scene,
+            &op(json!({"op": "material", "target": "Panel", "values": {"emission.z": 24}})),
+        )
+        .unwrap();
+        let material = scene.object_material(id).unwrap();
+        assert!(material.emission().abs_diff_eq(Vec3::new(12.0, 6.0, 24.0), 1e-4));
+        assert!(
+            apply(
+                &mut scene,
+                &op(json!({"op": "set", "target": "Panel",
+                           "values": {"material.emission": [-1, 0, 0]}}))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn light_sizes_follow_the_light_type() {
+        let scene = scene_with(json!([
+            {"op": "add", "kind": "light", "light": "area", "name": "Soft",
+             "size": [2.0, 0.0, 0.5]},
+            {"op": "add", "kind": "light", "light": "spot", "name": "Spot", "size": 0.3},
+            {"op": "add", "kind": "light", "light": "sun", "name": "Sun"}
+        ]));
+        let light = |name: &str| match &scene.object(resolve(&scene, name).unwrap()).unwrap().data {
+            ObjectData::Light { light } => light.clone(),
+            _ => panic!("not a light"),
+        };
+        let soft = light("Soft");
+        assert_eq!((soft.width, soft.height), (2.0, 0.5));
+        assert!((light("Spot").radius - 0.15).abs() < 1e-6);
+        assert_eq!(light("Sun").sun_angle, Light::default().sun_angle);
+        let mut scene = scene;
+        assert!(
+            apply(
+                &mut scene,
+                &op(json!({"op": "add", "kind": "light", "light": "sun", "size": 1}))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn shared_materials_are_reported_and_can_be_split() {
         let mut scene = scene_with(json!([
             {"op": "add", "kind": "cube", "name": "A"},
@@ -2745,7 +3119,9 @@ mod tests {
         let fields = describe_fields::<Material>();
         let find = |path: &str| fields.iter().find(|field| field["path"] == path).cloned();
         assert_eq!(find("base_color").unwrap()["type"], "vec3");
-        assert_eq!(find("roughness").unwrap()["type"], "number");
+        assert_eq!(find("specular_roughness").unwrap()["type"], "number");
+        assert_eq!(find("geometry_thin_walled").unwrap()["type"], "boolean");
+        assert!(find("roughness").is_none(), "classic names are input aliases only");
         let shader = find("shader").unwrap();
         assert_eq!(shader["type"], "enum");
         assert_eq!(shader["values"], json!(["pbr", "glass", "custom"]));
