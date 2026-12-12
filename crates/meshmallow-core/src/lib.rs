@@ -5,7 +5,9 @@ pub mod attributes;
 mod builder;
 mod camera;
 mod edit;
+mod fill_ops;
 mod history;
+mod loop_ops;
 mod material;
 mod mesh;
 mod mesh_tools;
@@ -15,6 +17,7 @@ mod object_ops;
 mod part;
 mod scene;
 mod scene_modifiers;
+mod select_ops;
 mod selection;
 mod sketch;
 mod stl;
@@ -23,6 +26,8 @@ mod topology;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use fill_ops::{FillHolesOptions, GridFillOptions};
+pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
@@ -30,6 +35,10 @@ pub use part::{
     MAX_PART_STEP_BYTES, MAX_TOOL_DEPTH, MIN_PART_LENGTH, PartData, PartEvaluation, Placement,
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
+};
+pub use select_ops::{
+    PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
+    ShortestPathOptions, SimilarCompare, SimilarKind,
 };
 pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
