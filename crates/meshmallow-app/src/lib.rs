@@ -15,6 +15,7 @@ mod cad_tools;
 mod capture;
 mod code_editor;
 mod exchange;
+mod material_editor;
 mod mesh_commands;
 mod modelling;
 mod render_worker;

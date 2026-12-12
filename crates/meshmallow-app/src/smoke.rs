@@ -2064,8 +2064,11 @@ async fn check_shader_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) 
         cx,
     )
     .await?;
-    window.update(cx, |s, _, _| -> Result<()> {
-        ensure!(s.shader_editor.is_none(), "Shader editor did not close");
+    window.update(cx, |s, w, cx| -> Result<()> {
+        ensure!(
+            !s.code_editor_focused(w, cx),
+            "Escape did not leave the shader editor"
+        );
         ensure!(
             s.scene == before,
             "Applying shader code was not one undo transaction"

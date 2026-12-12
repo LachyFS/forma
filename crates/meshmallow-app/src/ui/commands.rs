@@ -8,6 +8,7 @@ use crate::cad_tools::{Operation, ToolCommand};
 use crate::platform_shortcut;
 use crate::sketch::{DrawCommand, DrawTool};
 use crate::timeline::TimelineCommand;
+use crate::ui::dock::DockCommand;
 use meshmallow_core::FeatureOperation;
 use meshmallow_core::Primitive;
 use meshmallow_render::RenderMode;
@@ -185,6 +186,7 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::Cad(command) => cad_info(command),
         Command::CadTool(command) => tool_info(command),
         Command::Timeline(command) => timeline_info(command),
+        Command::Dock(command) => crate::ui::dock::command_info(command),
     }
 }
 
@@ -460,7 +462,9 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         Command::ToggleMeasurements => Icon::Measure,
         Command::ToggleViewportDenoise | Command::ToggleRenderDenoise => Icon::Denoise,
         Command::SetShader(_) => Icon::Material,
-        Command::EditShader => Icon::Code,
+        Command::EditShader | Command::Dock(DockCommand::Show("code")) => Icon::Code,
+        Command::Dock(DockCommand::Show("nodes")) => Icon::Material,
+        Command::Dock(_) => Icon::Views,
         Command::ToggleHelp => Icon::Keyboard,
         Command::TogglePreviewSettings => Icon::Lighting,
         Command::CheckForUpdates => Icon::Update,
@@ -574,6 +578,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         Command::Draw(_) => "Draw",
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
+        Command::Dock(_) => "View",
         Command::Duplicate
         | Command::Delete
         | Command::ApplyScale
@@ -633,6 +638,9 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::ExportImage => "render screenshot",
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
+        Command::Dock(DockCommand::Show("nodes")) => "shader graph material nodes",
+        Command::Dock(DockCommand::Show("code")) => "shader wgsl script material code",
+        Command::Dock(_) => "panel bottom",
         _ => "",
     }
 }

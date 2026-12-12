@@ -1,4 +1,4 @@
-use crate::code_editor::{CodeEditor, EditorEvent};
+use crate::code_editor::CodeEditor;
 mod update_flow;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
@@ -176,6 +176,7 @@ pub enum Command {
     Cad(crate::cad::CadCommand),
     CadTool(crate::cad_tools::ToolCommand),
     Timeline(crate::timeline::TimelineCommand),
+    Dock(crate::ui::dock::DockCommand),
 }
 
 pub(crate) struct TransformDrag {
@@ -242,8 +243,10 @@ pub struct Studio {
     pub shader_message: Option<String>,
     pub shader_compiling: bool,
     pub texture_loading: bool,
-    shader_target: Option<u64>,
-    shader_request_id: u64,
+    pub(crate) shader_target: Option<u64>,
+    pub(crate) shader_request_id: u64,
+    /// The dock's node graph and code tabs.
+    pub(crate) material_editor: crate::material_editor::MaterialEditor,
     texture_request_id: u64,
     pub(crate) panels: crate::ui::PanelState,
     pub(crate) shading_pie: Option<ShadingPie>,
@@ -462,6 +465,7 @@ impl Studio {
             preview_open: false,
             preview_loading: false,
             shader_editor: None,
+            material_editor: crate::material_editor::MaterialEditor::new(cx),
             renderer_backend: backend,
             shader_message: None,
             shader_compiling: false,
@@ -948,16 +952,23 @@ impl Studio {
         if self.updates.open {
             return;
         }
-        if let Some(editor) = &self.shader_editor {
-            if matches!(command, Command::Undo | Command::Redo) {
-                editor.update(cx, |editor, cx| editor.undo(command == Command::Redo, cx));
-                return;
-            }
-            if !matches!(command, Command::ApplyShader | Command::CloseShader) {
-                return;
-            }
+        if let Command::Dock(command) = command {
+            self.execute_dock(command, window, cx);
+            return;
         }
-        window.focus(&self.focus, cx);
+        if let Some(editor) = &self.shader_editor
+            && matches!(command, Command::Undo | Command::Redo)
+            && editor.read(cx).focus.is_focused(window)
+        {
+            editor.update(cx, |editor, cx| editor.undo(command == Command::Redo, cx));
+            return;
+        }
+        // Undo from the node canvas keeps the canvas focused.
+        if !(matches!(command, Command::Undo | Command::Redo)
+            && self.material_editor.nodes.focus.is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         self.stl_dialog = None;
         self.shading_pie = None;
         self.panels.close_menu();
@@ -1515,7 +1526,7 @@ impl Studio {
                 .into();
             }
             Command::SetShader(ShaderKind::Custom) | Command::EditShader => {
-                self.open_shader_editor(window, cx)
+                self.open_code_tab(window, cx)
             }
             Command::SetShader(kind) => {
                 self.edit_material(cx, |m| {
@@ -1536,7 +1547,7 @@ impl Studio {
                 self.edit_material(cx, |m| m.textures[slot as usize] = None);
             }
             Command::ApplyShader => {
-                self.apply_shader(cx);
+                self.apply_code(false, cx);
                 if let Some(editor) = &self.shader_editor {
                     let focus = editor.read(cx).focus.clone();
                     window.focus(&focus, cx);
@@ -1550,13 +1561,7 @@ impl Studio {
                 };
                 self.navigation = None;
             }
-            Command::CloseShader => {
-                self.shader_request_id += 1;
-                self.shader_editor = None;
-                self.shader_target = None;
-                self.shader_compiling = false;
-                self.shader_message = None;
-            }
+            Command::CloseShader => self.close_code_tab(window, cx),
             Command::MaterialPreset(preset) => {
                 let (color, metallic, roughness, emission) = match preset {
                     1 => (Vec3::new(0.73, 0.76, 0.73), 0., 0.28, Vec3::ZERO),
@@ -1629,6 +1634,7 @@ impl Studio {
             Command::Cad(command) => self.execute_cad(command, cx),
             Command::CadTool(_) => {}
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
+            Command::Dock(command) => self.execute_dock(command, window, cx),
         }
         cx.notify();
     }
@@ -2670,6 +2676,10 @@ impl Studio {
         }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        if crate::ui::dock::key(self, event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_menu_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -2746,7 +2756,7 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        if self.shader_editor.is_some() {
+        if self.code_editor_focused(window, cx) {
             return;
         }
         if self.help_open {
@@ -3072,6 +3082,7 @@ impl Render for Studio {
             self.settings.ghost_scene = ghost;
             self.invalidate(false, cx);
         }
+        self.sync_material_editor(window, cx);
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()
@@ -3394,6 +3405,21 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ),
         ("Custom surface shader", "", Command::EditShader),
         (
+            "Node editor",
+            "",
+            Command::Dock(crate::ui::dock::DockCommand::Show("nodes")),
+        ),
+        (
+            "Shader code",
+            "",
+            Command::Dock(crate::ui::dock::DockCommand::Show("code")),
+        ),
+        (
+            "Show or hide the bottom dock",
+            "",
+            Command::Dock(crate::ui::dock::DockCommand::Toggle),
+        ),
+        (
             "Toggle viewport AI denoising",
             "",
             Command::ToggleViewportDenoise,
@@ -3498,136 +3524,6 @@ impl Studio {
         self.dirty = true;
         self.status = "Material updated".into();
         self.invalidate(true, cx);
-    }
-    fn open_shader_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_material_id() else {
-            return;
-        };
-        let material = &self.scene.material(id).unwrap().material;
-        let language = self.renderer_backend.shader_language();
-        let mismatch = material.custom_language != language;
-        let code = if mismatch && material.custom_code == material.custom_language.default_code() {
-            language.default_code().to_owned()
-        } else {
-            material.custom_code.clone()
-        };
-        let language_message = mismatch.then(|| format!(
-            "This renderer uses {}. Applying replaces the saved {} body; adapt any existing code before applying.",
-            language.label(), material.custom_language.label()));
-        let editor = cx.new(|cx| CodeEditor::new(code, self.theme_colors(), cx));
-        cx.subscribe_in(&editor, window, |s, _, event, w, cx| {
-            s.execute(
-                match event {
-                    EditorEvent::Apply => Command::ApplyShader,
-                    EditorEvent::Cancel => Command::CloseShader,
-                },
-                w,
-                cx,
-            );
-        })
-        .detach();
-        let focus = editor.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        self.shader_editor = Some(editor);
-        self.shader_target = Some(id);
-        self.shader_message = self
-            .frame
-            .as_ref()
-            .and_then(|frame| frame.shader_error.clone())
-            .or(language_message);
-        self.shader_compiling = false;
-        self.shader_request_id += 1;
-        self.preview_open = false;
-        cx.notify();
-    }
-    fn apply_shader(&mut self, cx: &mut Context<Self>) {
-        if self.shader_compiling {
-            return;
-        }
-        let (Some(editor), Some(id)) = (&self.shader_editor, self.shader_target) else {
-            return;
-        };
-        let code = editor.read(cx).text.clone();
-        let Some(data) = self.scene.material(id) else {
-            return;
-        };
-        let original = data.material.clone();
-        let mut scene = self.scene.clone();
-        let material = &mut scene.material_mut(id).unwrap().material;
-        let backend = self.renderer_backend;
-        let language = backend.shader_language();
-        material.custom_code = code.clone();
-        material.custom_language = language;
-        material.shader = ShaderKind::Custom;
-        if let Err(error) = scene.validate() {
-            self.shader_message = Some(format!("{error:#}"));
-            cx.notify();
-            return;
-        }
-        self.shader_compiling = true;
-        self.shader_message = Some("Compiling Preview and Rendered shaders…".into());
-        self.shader_request_id += 1;
-        let request = self.shader_request_id;
-        let epoch = self.project_epoch;
-        let compile = cx
-            .background_executor()
-            .spawn(async move { backend.validate_custom_shaders(&scene) });
-        cx.spawn(async move |this, cx| {
-            let result = compile.await;
-            let _ = this.update(cx, |s, cx| {
-                if s.shader_request_id != request || s.project_epoch != epoch {
-                    return;
-                }
-                s.shader_compiling = false;
-                if s.shader_editor
-                    .as_ref()
-                    .is_none_or(|editor| editor.read(cx).text != code)
-                {
-                    s.shader_message = Some(
-                        "Code changed during compilation. Apply again to compile this draft."
-                            .into(),
-                    );
-                    cx.notify();
-                    return;
-                }
-                if s.scene
-                    .material(id)
-                    .is_none_or(|data| data.material != original)
-                {
-                    s.shader_message =
-                        Some("The material changed during compilation. Apply again.".into());
-                    cx.notify();
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        if original.shader != ShaderKind::Custom
-                            || original.custom_code != code
-                            || original.custom_language != language
-                        {
-                            s.history.checkpoint(&s.scene);
-                            let material = &mut s.scene.material_mut(id).unwrap().material;
-                            material.custom_code = code;
-                            material.custom_language = language;
-                            material.shader = ShaderKind::Custom;
-                            s.dirty = true;
-                            s.invalidate(true, cx);
-                        }
-                        s.shader_message =
-                            Some("Compiled and applied · Save the project to keep changes".into());
-                        s.status = "Custom shader applied".into();
-                    }
-                    Err(error) => {
-                        s.shader_message = Some(format!(
-                            "Compilation failed — current material retained.\n{error:#}"
-                        ))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
     fn choose_texture(&mut self, slot: TextureSlot, cx: &mut Context<Self>) {
         if self.texture_loading {

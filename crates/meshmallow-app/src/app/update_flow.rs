@@ -55,7 +55,7 @@ impl Studio {
             self.status = "Finish the current save, import or export before restarting".into();
             return;
         }
-        if self.transform_drag.is_some() || self.shader_editor.is_some() {
+        if self.transform_drag.is_some() || self.code_draft_pending(cx) {
             self.status = "Finish the current edit before restarting".into();
             return;
         }

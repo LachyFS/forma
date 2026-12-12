@@ -9,6 +9,7 @@
 pub(crate) mod assets;
 pub(crate) mod commands;
 pub(crate) mod components;
+pub(crate) mod dock;
 mod feature_inspector;
 mod hud;
 mod inspector;
@@ -181,6 +182,8 @@ pub(crate) struct PanelState {
     pub(crate) dismissed_update: Option<String>,
     /// Feature timeline selection, context menu and marker drag.
     pub(crate) timeline: crate::timeline::TimelineState,
+    /// The bottom dock: node graph, shader code and other tabs.
+    pub(crate) dock: dock::DockState,
     /// The sidebar width at the last layout, for text fitted ahead of layout.
     laid_out_sidebar: Cell<f32>,
     /// Transform opened by hand while it has stepped aside for live work
@@ -221,6 +224,7 @@ impl Default for PanelState {
             rename_in_outliner: false,
             dismissed_update: None,
             timeline: Default::default(),
+            dock: Default::default(),
             laid_out_sidebar: Cell::new(SIDEBAR_DEFAULT_WIDTH),
             transform_peek: Cell::new(false),
         }
@@ -1047,11 +1051,18 @@ pub fn render(
                 .min_h(px(0.))
                 .w_full()
                 .overflow_hidden()
-                .child(hud::viewport_area(
+                .child(dock::with_dock(
                     t,
                     studio,
-                    viewport,
-                    width - sidebar_width - DIVIDER_WIDTH,
+                    hud::viewport_area(
+                        t,
+                        studio,
+                        viewport,
+                        width - sidebar_width - DIVIDER_WIDTH,
+                        cx,
+                    )
+                    .into_any_element(),
+                    window,
                     cx,
                 ))
                 .child(sidebar_divider(t, studio, cx))
