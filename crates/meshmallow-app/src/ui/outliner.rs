@@ -502,8 +502,7 @@ impl Studio {
                 "Locked"
             },
             object.name
-        )
-        .into();
+        );
         self.dirty = true;
         self.invalidate(false, cx);
     }

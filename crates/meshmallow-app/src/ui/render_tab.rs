@@ -162,12 +162,50 @@ impl RenderProp {
     }
 }
 
+/// Common image sizes for the Output section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputSize {
+    Hd,
+    FullHd,
+    Uhd,
+    Square,
+}
+
+impl OutputSize {
+    pub(crate) const ALL: [Self; 4] = [Self::Hd, Self::FullHd, Self::Uhd, Self::Square];
+
+    pub(crate) fn size(self) -> (u32, u32) {
+        match self {
+            Self::Hd => (1280, 720),
+            Self::FullHd => (1920, 1080),
+            Self::Uhd => (3840, 2160),
+            Self::Square => (2048, 2048),
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Hd => "720p",
+            Self::FullHd => "1080p",
+            Self::Uhd => "4K",
+            Self::Square => "Square",
+        }
+    }
+
+    fn of(width: u32, height: u32) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|size| size.size() == (width, height))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RenderCommand {
     SetQuality(RenderQuality),
     SetViewTransform(ViewTransform),
     SetWorldSource(WorldSource),
     LoadHdri,
+    SetOutputSize(OutputSize),
 }
 
 impl RenderCommand {
@@ -203,6 +241,16 @@ impl RenderCommand {
                 "Load HDRI…",
                 "Choose a Radiance .hdr panorama to light the scene",
             ),
+            RenderCommand::SetOutputSize(size) => CommandInfo {
+                label: size.label(),
+                shortcut: None,
+                detail: Some(match size {
+                    OutputSize::Hd => "Render at 1280 × 720 px",
+                    OutputSize::FullHd => "Render at 1920 × 1080 px",
+                    OutputSize::Uhd => "Render at 3840 × 2160 px",
+                    OutputSize::Square => "Render at 2048 × 2048 px",
+                }),
+            },
         }
     }
 
@@ -211,6 +259,7 @@ impl RenderCommand {
             RenderCommand::SetQuality(_) => Icon::ShadingRendered,
             RenderCommand::SetViewTransform(_) => Icon::ShadingRendered,
             RenderCommand::SetWorldSource(_) | RenderCommand::LoadHdri => Icon::Lighting,
+            RenderCommand::SetOutputSize(_) => Icon::ExportImage,
         })
     }
 
@@ -225,6 +274,7 @@ impl RenderCommand {
             RenderCommand::SetWorldSource(_) | RenderCommand::LoadHdri => {
                 "world environment hdri sky background"
             }
+            RenderCommand::SetOutputSize(_) => "output resolution size image width height",
         }
     }
 
@@ -255,6 +305,15 @@ impl RenderCommand {
                 cx,
             ),
             RenderCommand::LoadHdri => choose_hdri(s, cx),
+            RenderCommand::SetOutputSize(size) => s.edit_scene(
+                |scene| {
+                    let (width, height) = size.size();
+                    scene.render.output_width = width;
+                    scene.render.output_height = height;
+                    Ok(format!("Output {width} × {height} px"))
+                },
+                cx,
+            ),
         }
     }
 }
@@ -746,7 +805,21 @@ fn output(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         "Output",
         Some(format!("{} × {}", render.output_width, render.output_height).into()),
         |cx| {
+            let current = OutputSize::of(render.output_width, render.output_height);
             col()
+                .child(row_of(
+                    t,
+                    "Size",
+                    choices(
+                        t,
+                        "output-size",
+                        &OutputSize::ALL,
+                        current,
+                        OutputSize::label,
+                        |size| command(RenderCommand::SetOutputSize(size)),
+                        cx,
+                    ),
+                ))
                 .child(field_row(
                     t,
                     s,
@@ -762,6 +835,16 @@ fn output(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     "Height",
                     RenderProp::OutputHeight,
                     cx,
+                ))
+                .child(row_of(
+                    t,
+                    "Format",
+                    caption(t, "PNG · 8-bit sRGB").text_color(rgb(t.text_muted)),
+                ))
+                .child(row_of(
+                    t,
+                    "Saves to",
+                    caption(t, "Chosen when you render").text_color(rgb(t.text_muted)),
                 ))
         },
         cx,
