@@ -13,6 +13,7 @@ mod obj;
 mod object_ops;
 mod part;
 mod scene;
+mod select_ops;
 mod selection;
 mod sketch;
 mod stl;
@@ -28,6 +29,10 @@ pub use part::{
     MAX_PART_STEP_BYTES, MAX_TOOL_DEPTH, MIN_PART_LENGTH, PartData, PartEvaluation, Placement,
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
+};
+pub use select_ops::{
+    PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
+    ShortestPathOptions, SimilarCompare, SimilarKind,
 };
 pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
