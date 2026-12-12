@@ -431,9 +431,13 @@ impl Studio {
                 exposure: 0.,
                 show_grid: true,
                 selected,
-                preview: PreviewSettings::default(),
+                preview: PreviewSettings {
+                    scene_lights: true,
+                    ..Default::default()
+                },
                 denoise: Default::default(),
                 path_tracing: Default::default(),
+                view_transform: meshmallow_render::ViewTransform::Agx,
             },
             samples: 0,
             denoised_generation: None,
@@ -2613,6 +2617,9 @@ impl Studio {
         self.settings.max_samples = self.scene.render.max_samples;
         self.settings.max_bounces = self.scene.render.max_bounces;
         self.settings.denoise = self.scene.render.denoise;
+        self.settings.view_transform = self.scene.render.view_transform;
+        self.settings.path_tracing.indirect_clamp = self.scene.render.indirect_clamp;
+        self.settings.path_tracing.noise_threshold = self.scene.render.noise_threshold;
     }
 
     pub(crate) fn open_shading_pie(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
