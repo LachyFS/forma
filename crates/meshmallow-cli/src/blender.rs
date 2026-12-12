@@ -606,6 +606,20 @@ fn weighted_ior(ior: f64, weight: f64) -> f64 {
     (1.0 + r) / (1.0 - r)
 }
 
+/// Principled Subsurface Radius (to be multiplied by Subsurface Scale =
+/// `subsurface_radius`) giving Meshmallow's random-walk mean free path.
+/// Meshmallow walks with extinction 1 / (r s(a)), s(a) = 1.9 - a +
+/// 3.5 (a - 0.8)^2 per channel of the subsurface color (Chiang et al. 2016);
+/// Cycles' Random Walk scales the radius by 1 / (4 pi) and uses it as the
+/// mean free path. So each channel's radius is 4 pi s(a) times its scale.
+fn subsurface_radius(radius_scale: [f64; 3], color: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| {
+        let a = color[i].clamp(0.0, 1.0);
+        let s = 1.9 - a + 3.5 * (a - 0.8) * (a - 0.8);
+        4.0 * std::f64::consts::PI * s * radius_scale[i].max(0.0)
+    })
+}
+
 fn dielectric_fresnel_average(eta: f64) -> f64 {
     (eta - 1.0) / (4.08567 + 1.00071 * eta)
 }
@@ -793,13 +807,18 @@ pub fn principled(material: &Material) -> Principled {
         set(
             &mut out,
             "Subsurface Radius",
-            json!(rgb(m.subsurface_radius_scale)),
+            json!(subsurface_radius(
+                rgb(m.subsurface_radius_scale),
+                rgb(m.subsurface_color)
+            )),
         );
-        set(
-            &mut out,
-            "Subsurface Anisotropy",
-            json!(f(m.subsurface_scatter_anisotropy)),
-        );
+        let anisotropy = f(m.subsurface_scatter_anisotropy);
+        set(&mut out, "Subsurface Anisotropy", json!(anisotropy));
+        if anisotropy < 0.0 {
+            out.notes.push(format!(
+                "subsurface_scatter_anisotropy {anisotropy} is clamped to 0 by Cycles"
+            ));
+        }
         if m.geometry_thin_walled {
             out.notes.push(
                 "thin-walled subsurface is diffuse transmission in Meshmallow; Cycles scatters inside"
@@ -984,6 +1003,31 @@ mod tests {
         assert!(!inputs.contains_key("Subsurface Weight"));
         assert!(!inputs.contains_key("Coat Weight"));
         assert!(!mapped.emissive);
+    }
+
+    #[test]
+    fn subsurface_radius_keeps_meshmallows_mean_free_path() {
+        let m = Material {
+            subsurface_weight: 1.0,
+            subsurface_color: Vec3::new(0.8, 0.2, 1.0),
+            subsurface_radius: 0.1,
+            subsurface_radius_scale: Vec3::new(1.0, 0.5, 0.25),
+            ..Material::default()
+        };
+        let inputs = principled(&m).inputs;
+        let radius: Vec<f64> = serde_json::from_value(inputs["Subsurface Radius"].clone()).unwrap();
+        let scale = inputs["Subsurface Scale"].as_f64().unwrap();
+        // Meshmallow's mean free path: r * scale * s(a).
+        let s = |a: f64| 1.9 - a + 3.5 * (a - 0.8) * (a - 0.8);
+        let meshmallow = [0.1 * s(0.8), 0.05 * s(0.2), 0.025 * s(1.0)];
+        for (channel, (radius, expected)) in radius.iter().zip(meshmallow).enumerate() {
+            // Cycles' Random Walk uses radius * scale / (4 pi).
+            let cycles = radius * scale / (4.0 * std::f64::consts::PI);
+            assert!(
+                (cycles - expected).abs() < 1e-6,
+                "channel {channel}: {cycles}"
+            );
+        }
     }
 
     #[test]
