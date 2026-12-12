@@ -9,6 +9,7 @@ mod mesh;
 mod mesh_tools;
 mod obj;
 mod object_ops;
+pub mod ops;
 mod part;
 mod scene;
 mod sketch;
