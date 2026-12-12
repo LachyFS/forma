@@ -265,6 +265,17 @@ impl MaterialProp {
         material(s).map(|m| self.read(m))
     }
 
+    /// The range the field's fill spans, for bounded values.
+    pub(crate) fn fill_range(self) -> Option<(f32, f32)> {
+        match self.kind() {
+            Kind::Unit => Some((0., 1.)),
+            Kind::Signed => Some((-1., 1.)),
+            Kind::Percent => Some((0., 100.)),
+            Kind::Ior => Some((1., 3.)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn format(self, value: f32) -> String {
         match self.kind() {
             Kind::Unit | Kind::Signed | Kind::Ior => with_unit(value, 3, ""),
