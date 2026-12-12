@@ -20,6 +20,7 @@ mod extrude_ops;
 mod fill_ops;
 mod history;
 mod knife;
+pub mod lighting;
 mod loop_ops;
 mod material;
 mod merge_ops;
@@ -34,6 +35,7 @@ pub mod ops;
 mod part;
 mod proportional;
 mod remesh;
+mod render_settings;
 mod scene;
 mod scene_modifiers;
 mod select_ops;
@@ -102,6 +104,7 @@ pub use modifiers::{
     StackEvaluation, evaluate_modifier_stack, evaluate_modifiers, evaluate_modifiers_with,
 };
 pub use object_ops::ApplyTransform;
+pub use render_settings::{RenderQuality, ViewTransform, WorldSource};
 pub use scene::{
     AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,
     Light, LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,
