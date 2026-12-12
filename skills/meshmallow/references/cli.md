@@ -59,8 +59,11 @@ part-sphere light camera empty`.
 - `--rotate` is degrees, XYZ Euler.
 - `--parent` keeps the world placement given by `--at`.
 - Lights: point and spot default to 1000 W with radius 0.1 m, area to 500 W
-  with radius 0.5 m, sun to 3 W/m² with radius 0.0093 rad (the sun's
-  angular diameter). Set others with `light.*` values.
+  at 1 x 1 m, sun to 3 W/m² with `sun_angle` 0.526 degrees. `--size` sets
+  a point or spot radius (half the size) or an area light's width (x) and
+  height (z); a sun has no size. Set others with `light.*` values
+  (`spot_angle`, `spot_blend`, `shape` rectangle or disk, `width`,
+  `height`, `sun_angle`).
 - Trailing `key=value` pairs are applied like `set`.
 JSON: `outcome {op, id, name, changed, notes}`, `regenerated` for parts.
 
@@ -132,21 +135,30 @@ Exports effectively visible objects, or only `--selected`. STEP contains
 parts and closed-manifold meshes; open meshes are skipped with a note.
 
 ### render
-`mallow render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--no-light-proxies] [--grid] [--edges] [--environment studio|courtyard|sunset]`
+`mallow render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--time-limit SECONDS] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--world constant|studio|courtyard|sunset|hdri:PATH] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--grid] [--edges]`
 
 Renders through Meshmallow's renderer and prints timing.
 
 - `rendered` path traces until `--samples` (default: the scene's
-  `render.max_samples`). `preview` is one frame of Material Preview
-  image-based lighting. `solid` and `wireframe` are the modelling views.
+  `render.max_samples`) or `--time-limit` seconds of sampling. `preview`
+  is one frame of Material Preview image-based lighting. `solid` and
+  `wireframe` are the modelling views.
+- Light objects light `rendered` mode natively and are invisible to the
+  camera, as in Blender.
+- `--world` (default `constant` for rendered, `studio` for preview):
+  `constant` is the scene's world colour × strength; the built-in
+  environments and `hdri:PATH` (Radiance .hdr) are importance sampled and
+  seen by the camera. `--world-rotation` turns them about +Y.
+- `--indirect-clamp` (default 10, 0 off) limits light that bounced at
+  least once, per sample, as Cycles' Clamp Indirect.
 - `--camera NAME` renders through a camera object: its focal length,
   sensor width (fit to the image's larger side), projection and clipping.
   Camera roll is not supported by the view camera and is reported.
-- Light objects become emissive stand-ins in `rendered` mode (see
-  SKILL.md pitfalls). Spot lights are skipped with a note.
-- On native Metal, odd sizes may be rounded up to an even size.
+- Native Metal (`--backend native-metal`) ignores light objects,
+  environments and OpenPBR lobes, with a note; the default uses wgpu.
 JSON: `render {output, width, height, mode, samples, seconds,
-setup_seconds, gpu_ms_per_sample, backend, device, camera, denoised}`.
+setup_seconds, gpu_ms_per_sample, backend, device, camera, world,
+indirect_clamp, time_limit, denoised}`.
 
 ### exec
 `mallow exec <file> <script.json|-> [--dry-run]`
@@ -156,17 +168,21 @@ JSON: `file`, `dry_run`, `saved`, `steps` (one per op), `outputs` (exports
 and renders written after saving).
 
 ### blender
-`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world scene|studio] [--view-transform meshmallow|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
+`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world ...] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--post FILE.py] [--view-transform meshmallow|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
 
 Writes a self-contained Blender 5 script. Run it with
-`blender -b -P scene.py -- --out ref.png --samples 128`. Script arguments
-after `--`: `--out`, `--samples`, `--width`, `--height`,
-`--denoise/--no-denoise`, `--device`, `--view-transform`,
-`--view-exposure STOPS`, `--show-lights/--no-show-lights`, `--blend FILE`
-(also save a .blend), `--seed`, `--keep-exr`. Without `--out` the script
+`blender -b -P scene.py -- --out ref.png --samples 128`. Pass the same
+`--camera`, `--world*` and `--indirect-clamp` as to `render` so both
+renderers see the same scene. `--post FILE.py` embeds Python that runs
+after the scene is built (with `bpy` in scope), for node setups such as
+custom-shader approximations. Script arguments after `--`: `--out`,
+`--samples`, `--width`, `--height`, `--denoise/--no-denoise`, `--device`,
+`--view-transform`, `--view-exposure STOPS`,
+`--show-lights/--no-show-lights`, `--blend FILE` (also save a .blend),
+`--seed`, `--time-limit SECONDS`, `--keep-exr`. Without `--out` the script
 only builds the scene (useful with `--blend`). It prints a
-`MALLOW_RESULT {json}` line with timing. Mapping details and caveats are in
-`docs/CLI.md`.
+`MALLOW_RESULT {json}` line with timing. Every OpenPBR field is mapped;
+the table and caveats are in `docs/CLI.md`.
 
 ### schema
 `mallow schema [all|ops|material|light|camera|transform|world|render|view|presets]`

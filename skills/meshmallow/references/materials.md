@@ -5,73 +5,79 @@ A mesh or part object uses one material (its first slot). Edit it with
 `mallow set <file> <obj> material.key=value`. Several objects can share a
 material; `--single-user` gives one object its own copy first.
 
-The field list below is the current model. It is changing (an OpenPBR
-Surface model is in progress), so always check what your build supports:
+The material is an OpenPBR Surface 1.1. `mallow schema material` prints
+every field with its type, default and enum values, from the code. `set`
+writes any field the schema lists and rejects anything else with the list
+of known fields.
 
-```sh
-mallow schema material     # path, type, default, enum values, from the code
-```
+## Fields
 
-`set` writes any field the schema lists, including fields added later, and
-rejects anything else with the list of known fields.
-
-## Fields today
-
-| Field | Type | Meaning |
+| Field | Default | Meaning |
 | --- | --- | --- |
-| `shader` | `pbr`, `glass`, `custom` | Surface model. `glass` is a rough dielectric that transmits; `custom` runs the material's shader code, written in the app. |
-| `base_color` | linear RGB 0..1 | Diffuse albedo for dielectrics; F0 reflectance for metals; tint for glass. |
-| `metallic` | 0..1 | 0 dielectric, 1 metal. Use 0 or 1 for real materials (see below). |
-| `roughness` | 0..1 | GGX roughness (alpha = roughness²). The renderer clamps to at least 0.025. |
-| `ior` | 1.01..3 | Index of refraction: dielectric reflectance and glass refraction. |
-| `emission` | linear RGB, ≥ 0 | Emitted radiance. The surface lights the scene in Rendered mode. |
-| `normal_strength` | number | Strength of the normal map texture, if any. |
-| `mapping`, `texture_scale`, `texture_offset`, `textures` | | Image textures and their generated coordinates. Images are loaded in the app; the CLI cannot add them. |
+| `shader` | `pbr` | `pbr` (OpenPBR), `glass` (same as `transmission_weight` 1) or `custom` (runs `custom_code`). |
+| `base_weight`, `base_color` | 1, (0.48, 0.53, 0.59) | Diffuse albedo for dielectrics; F0 for metals. |
+| `base_metalness` | 0 | 0 dielectric, 1 metal (F82-tint Schlick). |
+| `base_diffuse_roughness` | 0 | 0 Lambert, up to 1 for flat, dusty Oren-Nayar diffuse. |
+| `specular_weight`, `specular_color` | 1, white | Dielectric reflectance scale; edge tint (F82) for metals. |
+| `specular_roughness` | 0.36 | GGX roughness (alpha = roughness²). |
+| `specular_roughness_anisotropy` | 0 | 0 to 1; stretches the highlight along the tangent. |
+| `specular_ior` | 1.5 | Dielectric reflectance and refraction. |
+| `transmission_weight`, `transmission_color` | 0, white | Glass. The colour is reached at `transmission_depth`, or tints each crossing when the depth is 0. |
+| `transmission_depth` | 0 | Metres. Above 0, the interior is a medium. |
+| `transmission_scatter`, `transmission_scatter_anisotropy` | black, 0 | Scattering colour of the medium (fog, milky glass) and its Henyey-Greenstein g. |
+| `transmission_dispersion_scale`, `transmission_dispersion_abbe_number` | 0, 20 | Dispersion: scale 1 uses the Abbe number as given. |
+| `subsurface_weight`, `subsurface_color` | 0, 0.8 | Subsurface scattering (random walk). |
+| `subsurface_radius`, `subsurface_radius_scale` | 1, (1, 0.5, 0.25) | Mean free path in metres and its per-channel scale. |
+| `subsurface_scatter_anisotropy` | 0 | Henyey-Greenstein g inside. |
+| `coat_weight`, `coat_color` | 0, white | Clear coat on top of everything; the colour tints what is under it. |
+| `coat_roughness`, `coat_roughness_anisotropy`, `coat_ior` | 0, 0, 1.6 | |
+| `coat_darkening` | 1 | Darkening of the base by light trapped under the coat. |
+| `fuzz_weight`, `fuzz_color`, `fuzz_roughness` | 0, white, 0.5 | Sheen (velvet, dust). |
+| `thin_film_weight`, `thin_film_thickness`, `thin_film_ior` | 0, 0.5 µm, 1.4 | Iridescence (soap, oil). |
+| `emission_luminance`, `emission_color` | 0, white | Emitted radiance is luminance × colour, linear. |
+| `geometry_opacity` | 1 | Cut-out transparency. |
+| `geometry_thin_walled` | false | A thin shell with no interior (bubbles, leaves, paper). |
+| `geometry_tangent_rotation` | 0 | Radians; turns the anisotropy direction. |
+| `normal_strength`, `mapping`, `texture_scale`, `texture_offset`, `textures` | | Image textures and their generated coordinates. Images are loaded in the app; the CLI cannot add them. |
 | `custom_code`, `custom_language` | | The custom shader source (Metal or WGSL). |
 
 Colour input: a JSON array is linear RGB; a `"#rrggbb"` string is sRGB and
 is converted to linear (so `#808080` becomes about 0.216). One number fills
 all three channels.
 
-Aliases: `base_metalness`, `specular_roughness`, `specular_ior` and
-`emission_color` are accepted for `metallic`, `roughness`, `ior` and
-`emission` (and the reverse once the model uses the OpenPBR names), so
-scripts written for either naming keep working.
-
-If your build has OpenPBR fields (`coat_*`, `fuzz_*`, `thin_film_*`,
-`subsurface_*`, `transmission_*`, `specular_*`, `emission_luminance`,
-`geometry_opacity`), `set` works on them unchanged and `mallow blender` maps
-them to the matching Principled BSDF inputs.
+Input aliases: `metallic`, `roughness` and `ior` write `base_metalness`,
+`specular_roughness` and `specular_ior`; `emission` (an RGB radiance) writes
+`emission_luminance` (its largest channel) and `emission_color` (the
+normalized colour). Output always uses the OpenPBR names.
 
 ## Presets
 
-`mallow presets` lists them. Metal colours are measured F0 reflectances.
+`mallow presets` lists them with descriptions; `mallow presets --json`
+lists their values. A preset resets the material to the defaults above and
+then applies its values, except that a `custom` shader keeps its code. Old
+names still work: `glass` is `clear-glass`, `crystal` is
+`dispersive-crystal`, `paint` is `car-paint`.
 
-| Preset | Shader | base_color | metallic | roughness | ior | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| `default` | pbr | 0.48, 0.53, 0.59 | 0 | 0.36 | 1.5 | Meshmallow's blue-grey |
-| `matte-white` | pbr | 0.8, 0.8, 0.8 | 0 | 0.9 | 1.5 | paint, paper |
-| `white-plastic` | pbr | 0.8, 0.8, 0.8 | 0 | 0.3 | 1.5 | |
-| `red-plastic` | pbr | 0.6, 0.04, 0.03 | 0 | 0.3 | 1.5 | |
-| `black-plastic` | pbr | 0.02, 0.02, 0.02 | 0 | 0.4 | 1.5 | |
-| `rubber` | pbr | 0.02, 0.02, 0.02 | 0 | 0.85 | 1.5 | |
-| `clay` | pbr | 0.5, 0.25, 0.15 | 0 | 0.95 | 1.5 | terracotta |
-| `ceramic` | pbr | 0.85, 0.85, 0.82 | 0 | 0.1 | 1.5 | glazed |
-| `concrete` | pbr | 0.42, 0.41, 0.39 | 0 | 0.9 | 1.5 | |
-| `wood` | pbr | 0.36, 0.2, 0.09 | 0 | 0.6 | 1.5 | untextured oak tone |
-| `gold` | pbr | 1.0, 0.766, 0.336 | 1 | 0.2 | | |
-| `silver` | pbr | 0.972, 0.96, 0.915 | 1 | 0.15 | | |
-| `copper` | pbr | 0.955, 0.638, 0.538 | 1 | 0.25 | | |
-| `brass` | pbr | 0.91, 0.778, 0.423 | 1 | 0.3 | | |
-| `aluminium` | pbr | 0.913, 0.922, 0.924 | 1 | 0.3 | | machined |
-| `steel` | pbr | 0.56, 0.57, 0.58 | 1 | 0.35 | | brushed |
-| `chrome` | pbr | 0.55, 0.556, 0.554 | 1 | 0.05 | | mirror |
-| `titanium` | pbr | 0.542, 0.497, 0.449 | 1 | 0.3 | | |
-| `glass` | glass | 1, 1, 1 | 0 | 0 | 1.5 | window glass |
-| `frosted-glass` | glass | 1, 1, 1 | 0 | 0.35 | 1.5 | |
-| `water` | glass | 1, 1, 1 | 0 | 0 | 1.33 | |
-| `diamond` | glass | 1, 1, 1 | 0 | 0 | 2.42 | |
-| `emitter` | pbr | 1, 1, 1 | 0 | 0.5 | 1.5 | emission 10, 10, 10 |
+The 14 OpenPBR presets:
+
+| Preset | Key values |
+| --- | --- |
+| `gold`, `copper` | metal; F0 `base_color` and F82 `specular_color` from measured n, k; roughness 0.18, 0.22 |
+| `brushed-aluminum` | metal, roughness 0.35, anisotropy 0.85 |
+| `car-paint` | red base, metalness 0.75, under a coat (roughness 0.03, IOR 1.5) |
+| `clear-glass` | transmission 1, roughness 0, IOR 1.5 |
+| `dispersive-crystal` | transmission 1, IOR 1.75, dispersion scale 1, Abbe 20 |
+| `jade`, `wax`, `skin` | subsurface 1 with radii 0.25, 0.15, 0.05 m |
+| `velvet` | dark red base, fuzz 1 (pink), specular weight 0.2 |
+| `soap-bubble` | thin-walled transmission, thin film 380 nm at IOR 1.33 |
+| `oil-slick` | near-black base, thin film 420 nm at IOR 1.5 |
+| `rubber` | 0.035 base, diffuse roughness 0.5, specular roughness 0.62 |
+| `ceramic` | warm white base, diffuse roughness 0.3, under a coat (roughness 0.04) |
+
+The classic presets: `default`, `matte-white`, `white-plastic`,
+`red-plastic`, `black-plastic`, `clay`, `concrete`, `wood`, `silver`,
+`brass`, `aluminium`, `steel`, `chrome`, `titanium`, `frosted-glass`,
+`water`, `diamond` (Abbe 55) and `emitter` (emission 10).
 
 ## Real-world values
 
@@ -89,7 +95,7 @@ them to the matching Principled BSDF inputs.
 | White paint, paper | 0.70 to 0.85 |
 | Fresh snow | 0.80 to 0.90 |
 
-**Metals** use `metallic: 1` and their F0 as `base_color` (linear):
+**Metals** use `base_metalness: 1` and their F0 as `base_color` (linear):
 
 | Metal | base_color |
 | --- | --- |
@@ -104,20 +110,21 @@ them to the matching Principled BSDF inputs.
 | Chromium | 0.550, 0.556, 0.554 |
 | Titanium | 0.542, 0.497, 0.449 |
 
-Values between 0 and 1 for `metallic` are for blends (dust on metal, edge
+Values between 0 and 1 for `base_metalness` are for blends (dust on metal, edge
 wear). Renderers disagree on them: Meshmallow darkens the diffuse part of a
 partly metallic surface more than Cycles does (about 5% darker at 0.5).
 
 **IOR**: water 1.33, ice 1.31, acrylic 1.49, glass 1.5 to 1.52,
 polycarbonate 1.58, sapphire 1.77, diamond 2.42. Most plastics and paints
-are about 1.45 to 1.5; leave `ior` at 1.5 for opaque dielectrics.
+are about 1.45 to 1.5; leave `specular_ior` at 1.5 for opaque dielectrics.
 
 **Roughness**: mirror chrome 0.02 to 0.05, polished metal 0.1 to 0.2,
 glazed ceramic and glossy paint 0.1 to 0.25, brushed or machined metal 0.25
 to 0.45, satin plastic 0.35 to 0.5, matte plastic 0.5 to 0.7, rubber 0.8 to
 0.9, chalk, clay and unglazed stone 0.9 to 1.
 
-**Emission** is linear radiance, added to the image directly. At exposure 0
+**Emission** (`emission_luminance` × `emission_color`) is linear radiance,
+added to the image directly. At exposure 0
 the tone curve maps 0.2 to about mid grey, 1 to near white (about 90% on
 screen), and 3 or more to white. Emitters also light other surfaces, so a
 panel at 10 or more is a useful light even though it reads as plain white. How much
@@ -127,7 +134,15 @@ light object instead (`--light area` with `light.energy` in watts).
 
 ## Glass
 
-`shader: glass` (or the `glass`, `frosted-glass`, `water`, `diamond`
-presets). Use closed meshes; the tint (`base_color`) applies at each
-interface the ray crosses, so keep it close to white. Roughness above 0 gives
-frosted glass. Glass needs many samples to converge (512 and up).
+`transmission_weight: 1` (or the `clear-glass`, `frosted-glass`, `water`,
+`diamond`, `dispersive-crystal` presets). Use closed meshes. With
+`transmission_depth` 0, `transmission_color` tints each interface the ray
+crosses, so keep it close to white; with a depth, it is the colour reached
+after that distance inside (Beer-Lambert), which is the better way to make
+coloured glass. Roughness above 0 gives frosted glass. Glass needs many
+samples to converge (512 and up).
+
+A box with `transmission_weight` 1, `specular_ior` 1.01, a
+`transmission_depth` and a `transmission_scatter` colour is a fog or smoke
+volume. Volumes are noisy in Meshmallow: it does not sample lights at
+scatter events, so beams from small lights take many samples.

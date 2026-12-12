@@ -55,7 +55,7 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 | `view` | | `from`, `to`, `yaw`, `pitch`, `fov`, `orthographic`, `frame` (bool), `objects`, `aspect` |
 | `import` | `path` | `name`, `unit` (`mm`, `cm`, `m`, `in`) |
 | `export` | `path` | `selected` (names), `unit` |
-| `render` | `out` | `width`, `height`, `samples`, `mode`, `camera`, `backend`, `denoise`, `exposure`, `light_proxies` (bool) |
+| `render` | `out` | `width`, `height`, `samples`, `mode`, `camera`, `backend`, `denoise`, `exposure`, `time_limit` (seconds), `indirect_clamp`, `world`, `world_rotation` (degrees), `world_strength` |
 
 - `kind`: `cube sphere cylinder torus plane cone part-box part-cylinder
   part-sphere light camera empty`.
@@ -111,7 +111,7 @@ Build, look, adjust:
   {"op": "material", "target": "Floor", "preset": "concrete"},
   {"op": "add", "kind": "sphere", "name": "Ball", "at": [0, 0.5, 0], "size": 1, "preset": "copper"},
   {"op": "add", "kind": "light", "light": "area", "name": "Key", "at": [-3, 4, 3],
-   "look_at": [0, 0.5, 0], "values": {"light.energy": 1200, "light.radius": 0.75}},
+   "look_at": [0, 0.5, 0], "values": {"light.energy": 1200, "light.width": 1.5, "light.height": 1.5}},
   {"op": "set", "target": "@scene", "values": {"world.color": "#9fb4d0", "world.strength": 0.3}},
   {"op": "view", "from": [0, 2.5, 7], "to": [0, 0.5, 0], "fov": 35},
   {"op": "render", "out": "look.png", "width": 640, "height": 360, "samples": 64}
