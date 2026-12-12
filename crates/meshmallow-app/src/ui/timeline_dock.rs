@@ -774,15 +774,18 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                     H_SM - 6.,
                 )),
         )
-        .when(recording, |d| {
-            d.child(
-                div()
-                    .text_size(px(TEXT_SM))
-                    .font_weight(WEIGHT_SEMIBOLD)
-                    .text_color(rgb(0xffffff))
-                    .child("Recording"),
-            )
-        })
+        .child(
+            div()
+                .text_size(px(TEXT_SM))
+                .when(recording, |d| {
+                    d.font_weight(WEIGHT_SEMIBOLD)
+                        .text_color(rgb(0xffffff))
+                        .child("Recording")
+                })
+                .when(!recording, |d| {
+                    d.text_color(rgb(t.text_muted)).child("Record")
+                }),
+        )
         .tooltip(tip_detail(
             t,
             if recording {
@@ -848,6 +851,7 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
         (_, None) => "Custom".into(),
     };
     let menu_open = s.anim.dock.menu;
+    let animated = animation.has_keys();
     row()
         .h(px(HEADER_H))
         .flex_shrink_0()
@@ -911,7 +915,11 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
             div()
                 .text_size(px(TEXT_SM))
                 .text_color(rgb(t.text_muted))
-                .child(format!("{} fps", short_number(animation.fps))),
+                .child(if animation.fps.fract() == 0. {
+                    format!("{:.0} fps", animation.fps)
+                } else {
+                    format!("{:.2} fps", animation.fps)
+                }),
         )
         .child(spacer())
         .when(count > 0, |d| {
@@ -925,57 +933,62 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                     )),
             )
         })
-        .child(
-            button_base(
-                t,
-                "timeline-ease",
-                if menu_open {
-                    Tone::Selected
-                } else {
-                    Tone::Secondary
-                },
-                H_SM,
+        // Interpolation and curves act on keys: hidden until there are some.
+        .when(animated, |d| {
+            d.child(
+                button_base(
+                    t,
+                    "timeline-ease",
+                    if menu_open {
+                        Tone::Selected
+                    } else {
+                        Tone::Secondary
+                    },
+                    H_SM,
+                )
+                .px(px(SP_2))
+                .text_size(px(TEXT_MD))
+                .when_some(selection_preset, |d, preset| {
+                    d.child(ease_thumb(preset, t.text_muted, 22., 16.))
+                })
+                .child(ease_label)
+                .child(super::components::keycap(t, "T"))
+                .tooltip(tip_detail(
+                    t,
+                    "Interpolation",
+                    "Easing and handles of the selected keys",
+                    Some("T"),
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.anim.dock.menu = !s.anim.dock.menu;
+                    cx.notify();
+                })),
             )
-            .px(px(SP_2))
-            .text_size(px(TEXT_MD))
-            .when_some(selection_preset, |d, preset| {
-                d.child(ease_thumb(preset, t.text_muted, 22., 16.))
-            })
-            .child(ease_label)
-            .child(super::components::keycap(t, "T"))
-            .tooltip(tip_detail(
-                t,
-                "Interpolation",
-                "Easing and handles of the selected keys",
-                Some("T"),
-            ))
-            .on_click(cx.listener(|s, _, _, cx| {
-                cx.stop_propagation();
-                s.anim.dock.menu = !s.anim.dock.menu;
-                cx.notify();
-            })),
-        )
-        .child(
-            button_base(
-                t,
-                "timeline-curves",
-                if s.anim.dock.curves_hidden {
-                    Tone::Ghost
-                } else {
-                    Tone::Selected
-                },
-                H_SM,
+        })
+        .when(animated, |d| {
+            d.child(
+                button_base(
+                    t,
+                    "timeline-curves",
+                    if s.anim.dock.curves_hidden {
+                        Tone::Ghost
+                    } else {
+                        Tone::Selected
+                    },
+                    H_SM,
+                )
+                .px(px(SP_2))
+                .text_size(px(TEXT_MD))
+                .child("Curves")
+                .tooltip(tip(t, "Show the curve of the selected channel", None))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.anim.dock.curves_hidden = !s.anim.dock.curves_hidden;
+                    cx.notify();
+                })),
             )
-            .px(px(SP_2))
-            .text_size(px(TEXT_MD))
-            .child("Curves")
-            .tooltip(tip(t, "Show the curve of the selected channel", None))
-            .on_click(cx.listener(|s, _, _, cx| {
-                cx.stop_propagation();
-                s.anim.dock.curves_hidden = !s.anim.dock.curves_hidden;
-                cx.notify();
-            })),
-        )
+        })
         .child(
             button_base(t, "timeline-hide", Tone::Ghost, H_SM)
                 .w(px(H_SM))
@@ -1587,9 +1600,10 @@ fn paint_curve(
     path: &str,
     recording: bool,
 ) {
+    // A gutter on the left keeps the value labels clear of the curve.
     let inner = Bounds::new(
-        bounds.origin + point(px(0.), px(12.)),
-        size(bounds.size.width, bounds.size.height - px(24.)),
+        bounds.origin + point(px(28.), px(12.)),
+        size(bounds.size.width - px(32.), bounds.size.height - px(24.)),
     );
     let map = Map::new(inner, timing);
     let samples: Vec<(f32, f32)> = (0..=((map.width / 2.) as usize).max(2))
@@ -1774,8 +1788,10 @@ fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElemen
     col()
         .id("timeline-ease-menu")
         .absolute()
-        .right(px(SP_2 + 2. * H_SM + 70.))
-        .bottom(px(DOCK_HEIGHT - HEADER_H + 4.))
+        // Above the strip, its right edge over the interpolation button's
+        // (after the close button and Curves).
+        .right(px(SP_2 + H_SM + SP_2 + 60. + SP_2))
+        .bottom(px(DOCK_HEIGHT + SP_1))
         .p(px(SP_2))
         .gap(px(SP_2))
         .rounded(px(R_MD))
@@ -1844,7 +1860,10 @@ pub(crate) fn recording_overlay(
     if !s.anim.autokey {
         return None;
     }
-    let frame = s.scene.animation.frame;
+    // In line with the top HUD bars, or below them where the viewport is
+    // too narrow for the pill to sit between them.
+    let narrow = f32::from(s.bounds.get().size.width) < 1080.;
+    let top = super::hud::HUD_INSET + if narrow { H_LG + SP_2 } else { 0. };
     Some(
         div()
             .absolute()
@@ -1854,7 +1873,7 @@ pub(crate) fn recording_overlay(
             .child(
                 row()
                     .absolute()
-                    .top(px(SP_2))
+                    .top(px(top))
                     .left_0()
                     .right_0()
                     .justify_center()
@@ -1872,7 +1891,7 @@ pub(crate) fn recording_overlay(
                             .font_weight(WEIGHT_MEDIUM)
                             .text_color(rgb(0xffffff))
                             .child(glyph(Glyph::Record, 0xffffff, 14.))
-                            .child(format!("Recording keys at frame {frame:.0}"))
+                            .child("Recording keys")
                             .child(
                                 div()
                                     .text_color(tint(0xffffff, 0.75))

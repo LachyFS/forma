@@ -771,60 +771,88 @@ thread_local! {
     };
 }
 
+/// The startup scene's rounded cube hopping across frames 1 to 48 (location
+/// and rotation keys, smooth), selected, with its rows open and its keys at
+/// frame 24 selected.
+fn capture_keyed_cube(s: &mut Studio) -> Option<u64> {
+    CAPTURE_SCENE.with(|saved| *saved.borrow_mut() = Some(s.scene.clone()));
+    crate::capture::select_named(s, "Rounded cube");
+    let id = s.selected?;
+    let scene = &mut s.scene;
+    scene.animation.frame_start = 1;
+    scene.animation.frame_end = 48;
+    scene.animation.fps = 24.0;
+    let keys = [
+        (1.0, [-2.45, 0.59, 0.75], [0.0, 12.0, 0.0]),
+        (24.0, [-2.05, 1.85, 1.35], [0.0, 102.0, 30.0]),
+        (48.0, [-1.6, 0.59, 1.9], [0.0, 192.0, 0.0]),
+    ];
+    for (frame, at, degrees) in keys {
+        for ((axis, location), angle) in ["x", "y", "z"].into_iter().zip(at).zip(degrees) {
+            for (path, value) in [
+                (format!("transform.translation.{axis}"), location),
+                (format!("transform.rotation.{axis}"), f32::to_radians(angle)),
+            ] {
+                let _ =
+                    animation::insert_key(scene, id, &path, frame, value, KeyOptions::default());
+            }
+        }
+    }
+    s.anim.dock.reveal(&s.scene, id);
+    s.anim.dock.select_frame(&s.scene, id, 24.0);
+    s.anim.shown = Some(true);
+    Some(id)
+}
+
+fn leave_capture(s: &mut Studio, _: &mut Window, cx: &mut Context<Studio>) {
+    if let Some(scene) = CAPTURE_SCENE.with(|saved| saved.borrow_mut().take()) {
+        s.scene = scene;
+    }
+    s.anim = AnimState::default();
+    s.dirty = false;
+    crate::capture::select_hero(s, cx);
+    s.invalidate(true, cx);
+}
+
 /// UI capture states (`meshmallow --ui-capture DIR shot-u5-timeline`).
 pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
-    vec![crate::capture::Scenario {
-        // The startup scene's rounded cube hopping across frames 1 to 48
-        // (location and rotation keys, smooth), recording, at frame 30.
-        name: "shot-u5-timeline",
-        enter: |s, _, cx| {
-            CAPTURE_SCENE.with(|saved| *saved.borrow_mut() = Some(s.scene.clone()));
-            crate::capture::select_named(s, "Rounded cube");
-            let Some(id) = s.selected else {
-                return;
-            };
-            let scene = &mut s.scene;
-            scene.animation.frame_start = 1;
-            scene.animation.frame_end = 48;
-            scene.animation.fps = 24.0;
-            let keys = [
-                (1.0, [-2.45, 0.59, 0.75], [0.0, 12.0, 0.0]),
-                (24.0, [-2.05, 1.85, 1.35], [0.0, 102.0, 30.0]),
-                (48.0, [-1.6, 0.59, 1.9], [0.0, 192.0, 0.0]),
-            ];
-            for (frame, at, degrees) in keys {
-                for ((axis, location), angle) in ["x", "y", "z"].into_iter().zip(at).zip(degrees) {
-                    for (path, value) in [
-                        (format!("transform.translation.{axis}"), location),
-                        (format!("transform.rotation.{axis}"), f32::to_radians(angle)),
-                    ] {
-                        let _ = animation::insert_key(
-                            scene,
-                            id,
-                            &path,
-                            frame,
-                            value,
-                            KeyOptions::default(),
-                        );
-                    }
+    vec![
+        crate::capture::Scenario {
+            // Recording at frame 30.
+            name: "shot-u5-timeline",
+            enter: |s, _, cx| {
+                capture_keyed_cube(s);
+                s.anim.autokey = true;
+                s.go_to_frame(30.0, cx);
+            },
+            leave: leave_capture,
+        },
+        crate::capture::Scenario {
+            // The interpolation popover over linear keys at frame 1.
+            name: "timeline-ease-menu",
+            enter: |s, _, cx| {
+                if let Some(id) = capture_keyed_cube(s) {
+                    let options = KeyOptions {
+                        interpolation: Some(animation::Interpolation::Linear),
+                        ..KeyOptions::default()
+                    };
+                    animation::set_interpolation(&mut s.scene, id, &[], &[1.0], options);
                 }
-            }
-            s.anim.dock.reveal(&s.scene, id);
-            s.anim.dock.select_frame(&s.scene, id, 24.0);
-            s.anim.autokey = true;
-            s.anim.shown = Some(true);
-            s.go_to_frame(30.0, cx);
+                s.anim.dock.menu = true;
+                s.go_to_frame(30.0, cx);
+            },
+            leave: leave_capture,
         },
-        leave: |s, _, cx| {
-            if let Some(scene) = CAPTURE_SCENE.with(|saved| saved.borrow_mut().take()) {
-                s.scene = scene;
-            }
-            s.anim = AnimState::default();
-            s.dirty = false;
-            crate::capture::select_hero(s, cx);
-            s.invalidate(true, cx);
+        crate::capture::Scenario {
+            // Shown with nothing animated.
+            name: "timeline-empty",
+            enter: |s, _, cx| {
+                s.anim.shown = Some(true);
+                cx.notify();
+            },
+            leave: leave_capture,
         },
-    }]
+    ]
 }
 
 #[cfg(test)]
