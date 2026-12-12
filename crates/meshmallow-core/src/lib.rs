@@ -11,6 +11,7 @@ mod material;
 mod merge_ops;
 mod mesh;
 mod mesh_tools;
+mod misc_ops;
 mod obj;
 mod object_ops;
 mod part;
@@ -45,6 +46,7 @@ pub use dissolve::{
     LimitedDissolveOptions,
 };
 pub use merge_ops::MergeMode;
+pub use misc_ops::{Axis, MirrorOptions, PokeCenter, PokeOptions};
 
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;
