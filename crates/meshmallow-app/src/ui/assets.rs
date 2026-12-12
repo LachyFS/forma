@@ -102,6 +102,8 @@ icons! {
     Play => "meshmallow-play",
     Pause => "meshmallow-pause",
     Stop => "meshmallow-stop",
+    Expand => "meshmallow-expand",
+    Collapse => "meshmallow-collapse",
     Camera => "camera",
     Empty => "meshmallow-empty",
     Collection => "folder",
