@@ -3,8 +3,10 @@
 
 pub mod attributes;
 mod bevel;
+mod boolean;
 mod builder;
 mod camera;
+mod decimate;
 mod dissolve;
 mod edit;
 mod extrude_ops;
@@ -23,6 +25,7 @@ mod object_mesh_ops;
 mod object_ops;
 mod part;
 mod proportional;
+mod remesh;
 mod scene;
 mod scene_modifiers;
 mod select_ops;
@@ -38,6 +41,7 @@ mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use decimate::{DecimateAxis, DecimateOptions};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
 pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
@@ -50,6 +54,7 @@ pub use part::{
     ToolBody, all_features,
 };
 pub use proportional::ProportionalFalloff;
+pub use remesh::VoxelRemeshOptions;
 pub use select_ops::{
     PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
     ShortestPathOptions, SimilarCompare, SimilarKind,
