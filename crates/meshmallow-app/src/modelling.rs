@@ -441,7 +441,18 @@ impl Studio {
         }
         drag.error = None;
         if self.edit_mode.is_component() {
-            let original_mesh = drag.before.object_mesh(original.id);
+            let proportional = crate::edit_tools::proportional_transform(
+                &self.model.proportional,
+                &drag.before,
+                &mut self.scene,
+                original.id,
+                &drag.vertices,
+                operation,
+            );
+            let original_mesh = drag
+                .before
+                .object_mesh(original.id)
+                .filter(|_| !proportional);
             if let Some(mesh) = original_mesh.filter(|_| !drag.vertices.is_empty()) {
                 let face = &drag.vertices;
                 let matrix = drag.before.world_transform(original.id).unwrap();

@@ -299,7 +299,7 @@ pub(crate) fn solve(
         return None;
     }
     Some(AbfSolution {
-        angles: alpha.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+        angles: alpha.as_chunks::<3>().0.to_vec(),
         iterations,
     })
 }

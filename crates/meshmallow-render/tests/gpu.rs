@@ -384,7 +384,9 @@ fn selection_outline_ignores_occluders_in_every_mode() {
     };
     let outline = |renderer: &mut Renderer| -> Vec<bool> {
         pixels(renderer)
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| p[2] > 180 && p[2] as i32 - p[0] as i32 > 100)
             .collect()
     };

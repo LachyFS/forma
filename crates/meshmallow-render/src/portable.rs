@@ -820,7 +820,9 @@ fn upload<T: Pod>(device: &wgpu::Device, values: &[T], label: &str) -> Result<wg
 }
 
 fn check_storage_size(device: &wgpu::Device, size: u64, label: &str) -> Result<()> {
-    let limit = u64::from(device.limits().max_storage_buffer_binding_size)
+    let limit = device
+        .limits()
+        .max_storage_buffer_binding_size
         .min(device.limits().max_buffer_size);
     ensure!(
         size <= limit,

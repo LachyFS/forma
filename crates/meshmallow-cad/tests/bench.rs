@@ -1,8 +1,8 @@
 //! Regeneration timings (no thresholds). Run:
 //! cargo test --release -p meshmallow-cad --test bench -- --ignored --nocapture
+use glam::{Vec2, Vec3};
 use meshmallow_cad::{RegenCache, RegenRequest, regenerate};
 use meshmallow_core::*;
-use glam::{Vec2, Vec3};
 use std::time::Instant;
 
 fn primitive(shape: PrimitiveShape, operation: FeatureOperation) -> FeatureKind {

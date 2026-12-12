@@ -86,6 +86,8 @@ pub enum Field {
     Feature(crate::timeline::FeatureField),
     /// A material, light or render property (see `crate::props`).
     Prop(crate::props::Prop),
+    /// Edit tool, modifier and proportional editing values.
+    Model(crate::edit_tools::ModelField),
 }
 
 impl Field {
@@ -179,6 +181,7 @@ pub enum Command {
     Timeline(crate::timeline::TimelineCommand),
     /// A material, light or render action (see `crate::props`).
     Prop(crate::props::PropCommand),
+    Model(crate::edit_tools::ModelCommand),
 }
 
 pub(crate) struct TransformDrag {
@@ -286,6 +289,8 @@ pub struct Studio {
     preview_load_id: u64,
     pub(crate) cad: crate::cad::CadState,
     pub(crate) cad_tool: crate::cad_tools::CadToolState,
+    /// Polygon modelling tools, menus, modifier stack and UV editor.
+    pub(crate) model: crate::edit_tools::ModelState,
     /// Set at launch while the startup scene's part regenerates: the first
     /// presented frame waits for it (briefly) so the scene appears complete.
     startup_hold: Option<std::time::Instant>,
@@ -513,6 +518,7 @@ impl Studio {
             preview_load_id: 0,
             cad: crate::cad::CadState::new(cx),
             cad_tool: Default::default(),
+            model: Default::default(),
             startup_hold: Some(std::time::Instant::now()),
         };
         // The startup part has no tessellation yet; regenerate it now.
@@ -728,7 +734,14 @@ impl Studio {
     }
 
     pub fn selected_object(&self) -> Option<MeshInstance<'_>> {
-        self.selected.and_then(|id| self.scene.mesh_instance(id))
+        // Edit mode works on the cage (the base mesh before modifiers).
+        let id = self.selected?;
+        if self.edit_mode.is_component()
+            && crate::edit_tools::cage::has_viewport_modifiers(&self.scene, id)
+        {
+            return self.scene.cage_instance(id);
+        }
+        self.scene.mesh_instance(id)
     }
 
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -789,7 +802,7 @@ impl Studio {
         self.denoised_generation = None;
         self.denoise_error = None;
         self.settings.selected = self.selected;
-        self.settings.edit_wireframe = self.edit_mode.is_component();
+        self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
         self.samples = 0;
         if !self.needs_render {
@@ -999,6 +1012,10 @@ impl Studio {
             return;
         }
         if self.cad_tool_before_command(command, window, cx) {
+            cx.notify();
+            return;
+        }
+        if self.model_before_command(command, window, cx) {
             cx.notify();
             return;
         }
@@ -1624,6 +1641,7 @@ impl Studio {
             Command::CadTool(_) => {}
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
             Command::Prop(command) => self.execute_prop(command, window, cx),
+            Command::Model(_) => {}
         }
         cx.notify();
     }
@@ -2175,6 +2193,9 @@ impl Studio {
         {
             return text;
         }
+        if let Field::Model(model) = field {
+            return self.model_field_text(model).unwrap_or_else(|| "—".into());
+        }
         self.field_numeric_value(field)
             .map(|value| match field {
                 Field::Translation(_)
@@ -2245,6 +2266,7 @@ impl Studio {
             Field::CadAdjust(param) => self.adjust_value(param),
             Field::Feature(field) => self.feature_field_value(field),
             Field::Prop(prop) => prop.value(self),
+            Field::Model(field) => self.model_field_value(field),
         }
     }
 
@@ -2311,7 +2333,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn insert_field_text(&mut self, input: &str, cx: &mut Context<Self>) {
+    pub(crate) fn insert_field_text(&mut self, input: &str, cx: &mut Context<Self>) {
         use crate::text_entry::{EntryKind, InputError};
         let Some((field, text)) = self.active_field.as_mut() else {
             return;
@@ -2427,6 +2449,10 @@ impl Studio {
         }
         if let Field::Prop(prop) = field {
             self.commit_prop(prop, &text, cx);
+            return;
+        }
+        if let Field::Model(field) = field {
+            self.commit_model_field(field, &text, cx);
             return;
         }
         if field == Field::Name {
@@ -2566,8 +2592,10 @@ impl Studio {
                                 srgb_to_linear(value.clamp(0., 1.))
                         }
                         Field::Roughness => {
-                            self.scene.object_material_mut(id).unwrap().specular_roughness =
-                                value.clamp(0.02, 1.)
+                            self.scene
+                                .object_material_mut(id)
+                                .unwrap()
+                                .specular_roughness = value.clamp(0.02, 1.)
                         }
                         Field::Ior => {
                             self.scene.object_material_mut(id).unwrap().specular_ior =
@@ -2589,12 +2617,11 @@ impl Studio {
                             self.scene.object_material_mut(id).unwrap().base_metalness =
                                 value.clamp(0., 1.)
                         }
-                        Field::Emission => {
-                            self.scene
-                                .object_material_mut(id)
-                                .unwrap()
-                                .set_emission(Vec3::splat(value.clamp(0., 1000.)))
-                        }
+                        Field::Emission => self
+                            .scene
+                            .object_material_mut(id)
+                            .unwrap()
+                            .set_emission(Vec3::splat(value.clamp(0., 1000.))),
                         Field::Translation(axis) => {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
@@ -2896,6 +2923,10 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
+        if self.model_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.box_select.is_some() {
             if key == "escape" {
                 self.box_select = None;
@@ -3110,6 +3141,7 @@ impl Render for Studio {
                 cx.listener(|s, event: &MouseUpEvent, _, cx| {
                     s.draw_mouse_up(event, cx);
                     s.cad_tool_mouse_up(event, cx);
+                    s.model_mouse_up(event, cx);
                     if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
                         s.finish_transform(false, cx);
                     }
@@ -3497,6 +3529,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Update preferences…", "", Command::ToggleUpdates),
     ]
     .into_iter()
+    .chain(crate::edit_tools::palette_commands())
     .filter(|(label, _, _)| {
         query
             .split_whitespace()

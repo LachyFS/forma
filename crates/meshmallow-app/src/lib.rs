@@ -16,6 +16,7 @@ mod capture;
 #[cfg(not(target_family = "wasm"))]
 mod capture_shots;
 mod code_editor;
+mod edit_tools;
 mod exchange;
 mod mesh_commands;
 mod modelling;

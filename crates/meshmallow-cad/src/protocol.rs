@@ -4,8 +4,8 @@
 //! Frames are `MAGIC (8 bytes) | length (u32 LE) | JSON`. The reader skips
 //! anything before the magic, so stray text a dependency prints to stdout
 //! (truck-stepio does on malformed files) cannot corrupt the stream.
-use meshmallow_core::{FeatureIssue, Mesh, PartData};
 use glam::{Mat4, Vec3};
+use meshmallow_core::{FeatureIssue, Mesh, PartData};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 

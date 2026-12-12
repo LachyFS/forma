@@ -316,7 +316,7 @@ fn binary_export_bakes_hierarchy_reflection_units_and_geometric_normals() {
     assert_eq!(binary_count(&path), 12);
     let bytes = fs::read(&path).unwrap();
     assert!(!bytes.starts_with(b"solid"));
-    for facet in bytes[84..].chunks_exact(50) {
+    for facet in bytes[84..].as_chunks::<50>().0 {
         let values: [f32; 12] = std::array::from_fn(|i| {
             f32::from_le_bytes(facet[i * 4..i * 4 + 4].try_into().unwrap())
         });

@@ -7,8 +7,8 @@
 use crate::KernelError;
 use crate::body::{Body, face_normal, guard};
 use crate::geom::{dvec, newell, point, project_onto_planes};
-use meshmallow_core::Mesh;
 use glam::DVec3;
+use meshmallow_core::Mesh;
 use std::collections::{BTreeMap, HashMap};
 use truck_modeling::{
     BoundedCurve, Edge, Face, ParametricCurve, Shell, Solid, Vertex, Wire, builder,
