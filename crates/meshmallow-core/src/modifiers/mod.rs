@@ -20,6 +20,7 @@
 mod array;
 mod bevel;
 mod cache;
+mod decimate;
 mod displace;
 mod mirror;
 mod noise;
@@ -35,6 +36,7 @@ mod wireframe;
 pub use array::{ArrayModifier, MAX_ARRAY_COUNT};
 pub use bevel::{BevelLimitMethod, BevelModifier};
 pub use cache::ModifierCache;
+pub use decimate::{DecimateMode, DecimateModifier, MAX_REMESH_VOXELS, RemeshModifier};
 pub use displace::{DisplaceDirection, DisplaceModifier, TextureCoordinates};
 pub use mirror::MirrorModifier;
 pub use noise::{MAX_NOISE_OCTAVES, NoiseKind, NoiseSampler, NoiseTexture};
@@ -114,6 +116,8 @@ pub enum ModifierKind {
     LaplacianSmooth(LaplacianSmoothModifier),
     Screw(ScrewModifier),
     Bevel(BevelModifier),
+    Decimate(DecimateModifier),
+    Remesh(RemeshModifier),
     /// A modifier type written by a newer Meshmallow. It is kept in the
     /// stack as a pass-through and reported; its settings are not preserved
     /// when the scene is saved again.
@@ -280,6 +284,8 @@ impl ModifierKind {
             Self::LaplacianSmooth(_) => "Laplacian Smooth",
             Self::Screw(_) => "Screw",
             Self::Bevel(_) => "Bevel",
+            Self::Decimate(_) => "Decimate",
+            Self::Remesh(_) => "Remesh",
             Self::Unsupported => "Unsupported",
         }
     }
@@ -299,6 +305,8 @@ impl ModifierKind {
             Self::LaplacianSmooth(modifier) => modifier.validate(),
             Self::Screw(modifier) => modifier.validate(),
             Self::Bevel(modifier) => modifier.validate(),
+            Self::Decimate(modifier) => modifier.validate(),
+            Self::Remesh(modifier) => modifier.validate(),
             Self::Unsupported => Ok(()),
         }
     }
@@ -348,6 +356,8 @@ impl ModifierKind {
             Self::LaplacianSmooth(modifier) => modifier.apply(mesh),
             Self::Screw(modifier) => modifier.apply(mesh, context),
             Self::Bevel(modifier) => modifier.apply(mesh),
+            Self::Decimate(modifier) => modifier.apply(mesh),
+            Self::Remesh(modifier) => modifier.apply(mesh),
             Self::Unsupported => {
                 bail!("This modifier type needs a newer version of Meshmallow")
             }

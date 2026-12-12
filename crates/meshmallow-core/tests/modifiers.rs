@@ -298,6 +298,13 @@ fn modifiers_round_trip_through_json_with_defaults_and_unknown_types() {
             axis_object: Some(3),
             ..ScrewModifier::default()
         })),
+        modifier(ModifierKind::Decimate(DecimateModifier {
+            ratio: 0.3,
+            symmetry: Some(DecimateAxis::Z),
+            vertex_group: Some("mask".into()),
+            ..DecimateModifier::default()
+        })),
+        modifier(ModifierKind::Remesh(RemeshModifier::default())),
     ];
     let json = serde_json::to_string(&stack).unwrap();
     let back: Vec<Modifier> = serde_json::from_str(&json).unwrap();
@@ -1632,6 +1639,21 @@ fn modifiers_never_panic_and_only_return_valid_meshes() {
             axis: 2,
             ..ScrewModifier::default()
         }),
+        ModifierKind::Decimate(DecimateModifier {
+            ratio: 0.05,
+            symmetry: Some(DecimateAxis::X),
+            ..DecimateModifier::default()
+        }),
+        ModifierKind::Decimate(DecimateModifier {
+            mode: DecimateMode::Planar,
+            angle_limit: 1.0,
+            ..DecimateModifier::default()
+        }),
+        ModifierKind::Remesh(RemeshModifier {
+            voxel_size: 0.3,
+            adaptivity: 0.5,
+            ..RemeshModifier::default()
+        }),
     ];
     let mut successes = 0;
     for mesh in &meshes {
@@ -1904,4 +1926,89 @@ fn bevel_modifier_limits_by_vertex_group() {
         ..bevel
     };
     assert!(evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(missing))]).is_err());
+}
+
+// ---------------------------------------------------------------- decimate and remesh
+
+#[test]
+fn decimate_modifier_collapses_to_a_ratio_or_dissolves_flat_regions() {
+    let sphere = Mesh::primitive(Primitive::Sphere);
+    let before = sphere.triangles().len();
+    let collapse = DecimateModifier {
+        ratio: 0.5,
+        ..Default::default()
+    };
+    let out = evaluate_modifiers(
+        &sphere,
+        &[modifier(ModifierKind::Decimate(collapse.clone()))],
+    )
+    .unwrap();
+    assert_closed(&out);
+    assert_attributes_aligned(&out);
+    let after = out.triangles().len();
+    assert!(
+        after <= before * 6 / 10 && after >= before * 4 / 10,
+        "{before} -> {after}"
+    );
+    let triangles = DecimateModifier {
+        triangulate: true,
+        ..collapse
+    };
+    let out = evaluate_modifiers(&sphere, &[modifier(ModifierKind::Decimate(triangles))]).unwrap();
+    assert!(out.faces.iter().all(|face| face.len() == 3));
+    // Ratio 1 keeps the mesh.
+    let keep = DecimateModifier::default();
+    let out = evaluate_modifiers(&sphere, &[modifier(ModifierKind::Decimate(keep))]).unwrap();
+    assert_eq!(out, sphere);
+
+    // Planar: a twice subdivided cube dissolves back to six faces.
+    let mut boxy = cube();
+    let subdivide = modifier(ModifierKind::Subdivision(SubdivisionModifier {
+        levels: 2,
+        subdivision_type: SubdivisionType::Simple,
+        ..Default::default()
+    }));
+    boxy = evaluate_modifiers(&boxy, &[subdivide.clone()]).unwrap();
+    assert_eq!(boxy.faces.len(), 96);
+    let planar = modifier(ModifierKind::Decimate(DecimateModifier {
+        mode: DecimateMode::Planar,
+        ..Default::default()
+    }));
+    let out = evaluate_modifiers(&boxy, &[planar.clone()]).unwrap();
+    assert_closed(&out);
+    assert_eq!((out.positions.len(), out.faces.len()), (8, 6));
+    // The same as one stack.
+    let stacked = evaluate_modifiers(&cube(), &[subdivide, planar]).unwrap();
+    assert_eq!(stacked.faces.len(), 6);
+}
+
+#[test]
+fn remesh_modifier_rebuilds_a_closed_quad_surface_within_its_budget() {
+    let remesh = RemeshModifier {
+        voxel_size: 0.25,
+        ..Default::default()
+    };
+    let out =
+        evaluate_modifiers(&cube(), &[modifier(ModifierKind::Remesh(remesh.clone()))]).unwrap();
+    assert_closed(&out);
+    assert!(out.faces.iter().all(|face| face.len() == 4));
+    let (min, max) = bounds(&out);
+    assert!((min + Vec3::ONE).abs().max_element() < 0.1, "{min:?}");
+    assert!((max - Vec3::ONE).abs().max_element() < 0.1, "{max:?}");
+    assert!((volume(&out) - 8.0).abs() < 0.8, "{}", volume(&out));
+
+    // Too fine for the budget, or nothing enclosed: clear errors.
+    let fine = RemeshModifier {
+        voxel_size: 0.001,
+        max_voxels: 1000,
+        ..remesh.clone()
+    };
+    assert!(evaluate_modifiers(&cube(), &[modifier(ModifierKind::Remesh(fine))]).is_err());
+    let plane = Mesh::primitive(Primitive::Plane);
+    assert!(evaluate_modifiers(&plane, &[modifier(ModifierKind::Remesh(remesh))]).is_err());
+    let invalid = RemeshModifier {
+        voxel_size: 0.0,
+        ..Default::default()
+    };
+    assert!(invalid.validate().is_err());
 }
