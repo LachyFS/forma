@@ -13,6 +13,7 @@ mod mesh;
 mod mesh_tools;
 mod misc_ops;
 mod obj;
+mod object_mesh_ops;
 mod object_ops;
 mod part;
 mod scene;

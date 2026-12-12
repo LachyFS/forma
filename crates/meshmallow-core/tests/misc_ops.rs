@@ -1,6 +1,7 @@
 //! Poke Faces, Separate (loose parts and selection) and Mirror geometry.
 use meshmallow_core::{
-    Axis, Mat4, Mesh, MeshSelection, MirrorOptions, PokeCenter, PokeOptions, Primitive, Vec2, Vec3,
+    Axis, Mat4, Mesh, MeshSelection, MirrorOptions, PartData, PokeCenter, PokeOptions, Primitive,
+    Scene, Vec2, Vec3,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -612,4 +613,184 @@ fn misc_options_round_trip_through_serde() {
         assert_eq!(axis.unit()[axis.index()], 1.0);
     }
     assert_eq!(serde_json::to_string(&Axis::Y).unwrap(), "\"y\"");
+}
+
+// ------------------------------------------------------------ scene level
+
+/// A scene with a two-cube mesh object under a parent, in an extra
+/// collection, moved and rotated. Returns the scene, the object and its
+/// parent.
+fn two_cube_scene() -> (Scene, u64, u64) {
+    let mut scene = Scene::empty();
+    let parent = scene.add_empty("Parent").unwrap();
+    scene.object_mut(parent).unwrap().transform.translation = Vec3::new(0.0, 1.0, 0.0);
+    let id = scene.add(Primitive::Cube);
+    *scene.object_mesh_mut(id).unwrap() = two_cubes();
+    let transform = &mut scene.object_mut(id).unwrap().transform;
+    transform.translation = Vec3::new(1.0, 2.0, 3.0);
+    transform.rotation = Vec3::new(0.0, 0.5, 0.0);
+    scene.set_parent(id, Some(parent), true).unwrap();
+    let collection = scene.add_collection("Props", None).unwrap();
+    scene.link_object(id, collection).unwrap();
+    scene.validate().unwrap();
+    (scene, id, parent)
+}
+
+/// World positions of an object's vertices.
+fn world_points(scene: &Scene, id: u64) -> Vec<Vec3> {
+    let world = scene.world_transform(id).unwrap();
+    scene
+        .object_mesh(id)
+        .unwrap()
+        .positions
+        .iter()
+        .map(|&p| world.transform_point3(p))
+        .collect()
+}
+
+#[test]
+fn separating_loose_parts_keeps_placement_hierarchy_and_materials() {
+    let (mut scene, id, parent) = two_cube_scene();
+    let before = world_points(&scene, id);
+    // A linked duplicate keeps the original data.
+    let linked = scene.duplicate_linked(id).unwrap();
+    let created = scene.separate_loose_parts(id).unwrap();
+    scene.validate().unwrap();
+    assert_eq!(created.len(), 1);
+    let new = created[0];
+    let (source, copy) = (scene.object(id).unwrap(), scene.object(new).unwrap());
+    assert_eq!(copy.transform, source.transform);
+    assert_eq!(copy.parent, Some(parent));
+    assert_eq!(copy.parent_inverse, source.parent_inverse);
+    assert_eq!(copy.collections, source.collections);
+    assert_eq!(copy.collections.len(), 2);
+    assert_eq!(copy.data.material_ids(), source.data.material_ids());
+    assert_ne!(copy.name, source.name);
+    assert_eq!(scene.object_mesh(id).unwrap().positions.len(), 8);
+    assert_eq!(scene.object_mesh(new).unwrap().positions.len(), 8);
+    assert_eq!(scene.object_mesh(new).unwrap().attributes.seams.len(), 1);
+    assert_eq!(scene.object_mesh(linked).unwrap().positions.len(), 16);
+    // Geometry stays where it was in the world.
+    let mut after = world_points(&scene, id);
+    after.extend(world_points(&scene, new));
+    assert_eq!(after.len(), before.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!(a.distance(*b) < 1e-5, "{a:?} != {b:?}");
+    }
+    // One part: nothing to do.
+    let snapshot = scene.clone();
+    assert!(scene.separate_loose_parts(id).unwrap().is_empty());
+    assert_eq!(scene, snapshot);
+}
+
+#[test]
+fn separating_selected_faces_makes_a_new_object() {
+    let (mut scene, id, _) = two_cube_scene();
+    let created = scene
+        .separate_selected(id, &[0, 1, 6].into_iter().collect())
+        .unwrap();
+    scene.validate().unwrap();
+    assert_eq!(scene.object_mesh(created).unwrap().faces.len(), 3);
+    assert_eq!(scene.object_mesh(id).unwrap().faces.len(), 9);
+    assert_eq!(
+        scene.object(created).unwrap().transform,
+        scene.object(id).unwrap().transform
+    );
+    let snapshot = scene.clone();
+    for faces in [vec![], vec![99], (0..9).collect()] {
+        let faces: BTreeSet<usize> = faces.into_iter().collect();
+        assert!(scene.separate_selected(id, &faces).is_err());
+        assert_eq!(scene, snapshot);
+    }
+    assert!(
+        scene
+            .separate_selected(12345, &[0].into_iter().collect())
+            .is_err()
+    );
+    assert_eq!(scene, snapshot);
+}
+
+#[test]
+fn joining_keeps_world_geometry_and_removes_the_others() {
+    let mut scene = Scene::empty();
+    let target = scene.add(Primitive::Cube);
+    scene.object_mut(target).unwrap().transform.translation = Vec3::new(-2.0, 0.0, 0.0);
+    scene.object_mut(target).unwrap().transform.scale = Vec3::splat(2.0);
+    let shared = scene.duplicate_linked(target).unwrap();
+    let other = scene.add(Primitive::Sphere);
+    let transform = &mut scene.object_mut(other).unwrap().transform;
+    transform.translation = Vec3::new(4.0, 1.0, 0.0);
+    transform.rotation = Vec3::new(0.3, 0.2, 0.1);
+    let mirrored = scene.add(Primitive::Cube);
+    scene.object_mut(mirrored).unwrap().transform.scale = Vec3::new(-1.0, 1.0, 1.0);
+    scene.object_mut(mirrored).unwrap().transform.translation = Vec3::new(0.0, 5.0, 0.0);
+    let child = scene.add(Primitive::Plane);
+    scene.set_parent(child, Some(other), true).unwrap();
+    let child_world = scene.world_transform(child).unwrap();
+    let mut expected = world_points(&scene, target);
+    expected.extend(world_points(&scene, other));
+    expected.extend(world_points(&scene, mirrored));
+    let meshes_before = scene.meshes.len();
+
+    scene.join_meshes(target, &[other, mirrored]).unwrap();
+    scene.validate().unwrap();
+    assert!(scene.object(other).is_none() && scene.object(mirrored).is_none());
+    let mesh = scene.object_mesh(target).unwrap();
+    mesh.validate().unwrap();
+    let sphere = Mesh::primitive(Primitive::Sphere);
+    assert_eq!(mesh.positions.len(), 8 + sphere.positions.len() + 8);
+    assert_eq!(mesh.faces.len(), 6 + sphere.faces.len() + 6);
+    let joined = world_points(&scene, target);
+    assert_eq!(joined.len(), expected.len());
+    for (a, b) in joined.iter().zip(&expected) {
+        assert!(a.distance(*b) < 1e-4, "{a:?} != {b:?}");
+    }
+    // The reflected cube still faces outward in the target's space.
+    let centre = Vec3::new(1.0, 2.5, 0.0);
+    for f in mesh.faces.len() - 6..mesh.faces.len() {
+        let p = mesh.positions[mesh.faces[f][0] as usize];
+        assert!(mesh.face_normal(f).dot(p - centre) > 0.0);
+    }
+    // The linked duplicate keeps the old cube; orphaned data is gone.
+    assert_eq!(scene.object_mesh(shared).unwrap().positions.len(), 8);
+    assert_eq!(scene.meshes.len(), meshes_before - 2 + 1);
+    // The child of a removed object keeps its world placement.
+    let world = scene.world_transform(child).unwrap();
+    assert!(world.abs_diff_eq(child_world, 1e-5));
+}
+
+#[test]
+fn object_operators_reject_bad_input_atomically() {
+    let mut scene = Scene::empty();
+    let a = scene.add(Primitive::Cube);
+    let b = scene.add(Primitive::Cube);
+    let empty = scene.add_empty("Empty").unwrap();
+    let part = scene.add_part("Part", PartData::new(0, "Part")).unwrap();
+    let snapshot = scene.clone();
+    for (target, others) in [
+        (a, vec![]),
+        (a, vec![a]),
+        (a, vec![b, b]),
+        (a, vec![empty]),
+        (empty, vec![a]),
+        (a, vec![part]),
+        (part, vec![a]),
+        (a, vec![9999]),
+        (9999, vec![a]),
+    ] {
+        assert!(
+            scene.join_meshes(target, &others).is_err(),
+            "{target} {others:?}"
+        );
+        assert_eq!(scene, snapshot);
+    }
+    assert!(scene.separate_loose_parts(empty).is_err());
+    assert!(scene.separate_loose_parts(part).is_err());
+    assert!(scene.separate_loose_parts(9999).is_err());
+    assert!(
+        scene
+            .separate_selected(part, &[0].into_iter().collect())
+            .is_err()
+    );
+    assert_eq!(scene, snapshot);
 }
