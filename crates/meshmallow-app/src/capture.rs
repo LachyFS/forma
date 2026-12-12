@@ -950,6 +950,15 @@ async fn run(
             cx.background_executor().timer(Duration::from_millis(50)).await;
         }
         cx.background_executor().timer(Duration::from_millis(450)).await;
+        // A hidden window (covered, or with its display asleep) gets no display
+        // link frames, so it draws only when `prepare_capture` forces it. Render
+        // settings that follow the chrome, such as the theme's viewport backdrop,
+        // change in that draw, so draw once and wait for the matching frame.
+        prepare_capture(window, cx).await?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while window.update(cx, |s, _, _| s.samples == 0)? && Instant::now() < deadline {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+        }
         // Progressive modes: capture the converged image, as a user would see it
         // after a moment, rather than the first noisy samples.
         let deadline = Instant::now() + Duration::from_secs(30);
