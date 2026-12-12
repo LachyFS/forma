@@ -5,6 +5,7 @@ pub mod attributes;
 mod builder;
 mod camera;
 mod edit;
+mod extrude_ops;
 mod fill_ops;
 mod history;
 mod loop_ops;
@@ -15,17 +16,21 @@ pub mod modifiers;
 mod obj;
 mod object_ops;
 mod part;
+mod proportional;
 mod scene;
 mod scene_modifiers;
 mod select_ops;
 mod selection;
 mod sketch;
+mod smooth;
+mod spin;
 mod stl;
 mod surface_query;
 mod topology;
 mod weld;
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
 pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use part::{
@@ -36,6 +41,7 @@ pub use part::{
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
 };
+pub use proportional::ProportionalFalloff;
 pub use select_ops::{
     PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
     ShortestPathOptions, SimilarCompare, SimilarKind,
@@ -45,6 +51,8 @@ pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
     SketchCurve, SketchEntity, SketchPlane, TrimPiece,
 };
+pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
+pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
 pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use weld::WeldMap;
