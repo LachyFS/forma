@@ -240,6 +240,19 @@ def main():
         timings["shots"][sid] = entry
         with open(timings_path, "w") as f:
             json.dump(timings, f, indent=2)
+    # The round's contact sheets and color check cover every shot that has a
+    # still and a reference, so `--only` re-renders keep the other shots.
+    if pairs or equal_pairs:
+        pairs, equal_pairs = [], []
+        for shot in manifest["shots"]:
+            sid = shot["id"]
+            ref = os.path.join(refs, sid + ".png")
+            still = os.path.join(stills, sid + ".png")
+            equal = os.path.join(stills, sid + "-equal-time.png")
+            if os.path.exists(ref) and os.path.exists(still):
+                pairs.append((sid, ref, still))
+            if os.path.exists(ref) and os.path.exists(equal):
+                equal_pairs.append((ref, equal))
     if pairs:
         side_by_side([(ref, still) for _, ref, still in pairs], os.path.join(compare, "all.jpg"))
         color_report(pairs, os.path.join(compare, "color.txt"))
