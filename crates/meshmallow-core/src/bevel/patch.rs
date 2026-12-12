@@ -8,7 +8,7 @@
 //! at a shared centre vertex along spokes from the side midpoints; odd counts
 //! leave a central polygon. This is Blender's vertex mesh indexing
 //! `(i, j, k)` with `j = a`, `k = b`.
-use super::profile::{Profile, Spacing, center_rise};
+use super::profile::{Profile, Spacing, center_fullness};
 use glam::DVec3;
 
 /// Interior point positions of one corner patch.
@@ -30,7 +30,8 @@ enum Mode {
         apex: DVec3,
     },
     /// A Coons patch per quadrant, bounded by half profiles and spokes from
-    /// the side midpoints to a centre raised by the sides' mean bulge.
+    /// the side midpoints to a centre moved from the corners' centroid
+    /// towards the original vertex (Blender's profile "fullness").
     Coons {
         center: DVec3,
         mids: Vec<DVec3>,
@@ -40,9 +41,9 @@ enum Mode {
 
 impl<'a> Patch<'a> {
     /// The patch over `sides` (side `i` runs from corner `i` to corner
-    /// `i + 1`, counter-clockwise).
-    pub fn new(sides: &'a [Profile], spacing: &'a Spacing, segments: usize) -> Self {
-        let mode = canonical(sides, spacing).unwrap_or_else(|| coons_mode(sides, spacing));
+    /// `i + 1`, counter-clockwise) around the original `vertex`.
+    pub fn new(sides: &'a [Profile], spacing: &'a Spacing, segments: usize, vertex: DVec3) -> Self {
+        let mode = canonical(sides, spacing).unwrap_or_else(|| coons_mode(sides, spacing, vertex));
         Self {
             sides,
             spacing,
@@ -176,33 +177,28 @@ fn canonical(sides: &[Profile], spacing: &Spacing) -> Option<Mode> {
     })
 }
 
-fn coons_mode(sides: &[Profile], spacing: &Spacing) -> Mode {
+fn coons_mode(sides: &[Profile], spacing: &Spacing, vertex: DVec3) -> Mode {
     let n = sides.len() as f64;
     let corners: Vec<DVec3> = sides.iter().map(|side| side.start).collect();
     let mids: Vec<DVec3> = sides.iter().map(|side| side.eval(spacing, 0.5)).collect();
     let centroid = corners.iter().copied().sum::<DVec3>() / n;
-    let bulge = sides
-        .iter()
-        .zip(&mids)
-        .map(|(side, &mid)| mid - 0.5 * (side.start + side.end))
-        .sum::<DVec3>()
-        / n;
-    let center = centroid + bulge * center_rise(spacing);
+    let center = centroid + (vertex - centroid) * center_fullness(spacing);
     let scale = corners
         .iter()
         .map(|c| c.distance(centroid))
         .fold(0.0, f64::max);
-    let controls = if spacing.is_piecewise_linear() || bulge.length() <= 1.0e-9 * scale {
+    let rise = center - centroid;
+    let controls = if spacing.is_piecewise_linear() || rise.length() <= 1.0e-9 * scale {
         None
     } else {
         // Spokes rise from the side midpoints and level off at the centre.
-        let up = bulge.normalize();
+        let up = rise.normalize();
         Some(
             mids.iter()
                 .map(|&mid| {
                     let to_center = center - mid;
-                    let rise = up * to_center.dot(up);
-                    mid + rise + (to_center - rise) * 0.5
+                    let lift = up * to_center.dot(up);
+                    mid + lift + (to_center - lift) * 0.5
                 })
                 .collect(),
         )

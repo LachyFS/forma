@@ -47,8 +47,15 @@
 //!
 //! Only sharp miters are built. A beveled vertex must have one manifold,
 //! consistently oriented fan of faces. Widths that make offsets collide are
-//! clamped (Clamp Overlap) or rejected; results that would still be invalid
-//! are rejected. Output is limited to two million vertices and faces.
+//! clamped (Clamp Overlap, stopping 1% short of the collision) or rejected.
+//! A clamped result that still folds over (possible where several unbeveled
+//! edges separate beveled ones and the width dwarfs the faces) is retried at
+//! half the width, up to six times; anything still invalid is rejected. A
+//! vertex bevel with several segments and a shape near 1 squeezes its corner
+//! faces flat and fails with advice to lower the shape. Corner patches are
+//! exact superellipsoid octants where three beveled edges share one profile
+//! centre (a cube corner); other corners use a Coons patch. Output is
+//! limited to two million vertices and faces.
 use crate::{FxHashMap, Mesh, MeshSelection, MeshTopology};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -64,6 +71,14 @@ mod profile;
 pub const MAX_BEVEL_SEGMENTS: u32 = 64;
 
 const GEOMETRY_LIMIT: usize = 2_000_000;
+/// Widths within this fraction of a collision count as colliding.
+const COLLISION_TOLERANCE: f64 = 1.0e-4;
+/// Clamp Overlap stops this fraction short of the collision, so collapsing
+/// faces keep a visible size instead of becoming degenerate.
+const CLAMP_MARGIN: f64 = 0.01;
+/// How many times Clamp Overlap halves the width when the clamped result
+/// still folds over before giving up.
+const CLAMP_RETRIES: u32 = 6;
 
 /// What a bevel replaces (Blender's "Affect").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +144,8 @@ pub struct BevelOptions {
     /// out towards the original edge (1 rebuilds it), values below curve in.
     pub profile: f32,
     /// Shrink the width (uniformly, like Blender) so offsets never pass a
-    /// neighbouring vertex or each other. Without it such widths fail.
+    /// neighbouring vertex or each other, stopping 1% short of the first
+    /// collision. Without it such widths fail with an error.
     pub clamp_overlap: bool,
     /// Keep new vertices on the unbeveled edge between two beveled edges
     /// (Blender's "Loop Slide") instead of offsetting them evenly.
@@ -360,28 +376,56 @@ fn run(mesh: &Mesh, target: &Target, options: &BevelOptions) -> Result<assemble:
         layouts.push(layout::build(fan, &beveled, options)?);
     }
     let limit = layout::max_scale(&topology, &layouts, &layout_of, &beveled_edges);
-    let scale = if limit >= 1.0 {
+    let scale = if limit * (1.0 - COLLISION_TOLERANCE) > 1.0 {
         1.0
     } else if options.clamp_overlap {
+        let scale = limit * (1.0 - CLAMP_MARGIN);
         ensure!(
-            limit > 1.0e-6,
+            scale > 1.0e-6,
             "Bevel cannot fit here: the neighbouring geometry is too close"
         );
-        limit
+        scale
     } else {
         bail!(
             "Bevel width is too large: the offsets overlap. Reduce the width or enable Clamp Overlap"
         );
     };
     let spacing = profile::Spacing::new(options.profile);
-    assemble::assemble(&assemble::Context {
-        mesh,
-        topology: &topology,
-        layouts: &layouts,
-        layout_of: &layout_of,
-        beveled_edges: &beveled_edges,
-        scale,
-        segments,
-        spacing: &spacing,
-    })
+    // A vertex bevel with a near-square shape squeezes its corner faces
+    // flat whatever the width, so shrinking cannot help there.
+    let flat_corners =
+        options.affect == BevelAffect::Vertices && segments > 1 && options.profile > 0.5;
+    let mut scale = scale;
+    let mut retries = 0;
+    loop {
+        let assembled = assemble::assemble(&assemble::Context {
+            mesh,
+            topology: &topology,
+            layouts: &layouts,
+            layout_of: &layout_of,
+            beveled_edges: &beveled_edges,
+            scale,
+            segments,
+            spacing: &spacing,
+        })?;
+        match assembled {
+            Ok(assembled) => return Ok(assembled),
+            Err(_) if options.clamp_overlap && !flat_corners && retries < CLAMP_RETRIES => {
+                // Some foldovers (a corner shared by several unbeveled
+                // edges) are not linear in the width: keep shrinking.
+                scale *= 0.5;
+                retries += 1;
+            }
+            Err(error) => {
+                let hint = if flat_corners {
+                    "lower the shape: a vertex bevel with a shape near 1 presses the new corners flat against the edges"
+                } else if options.clamp_overlap {
+                    "reduce the width"
+                } else {
+                    "reduce the width or enable Clamp Overlap"
+                };
+                bail!("Bevel would produce invalid geometry ({error}); {hint}");
+            }
+        }
+    }
 }

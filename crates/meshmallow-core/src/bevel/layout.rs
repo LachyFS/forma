@@ -12,8 +12,6 @@ use glam::DVec3;
 /// Cosine of 2 degrees: edges closer than this to a straight line are
 /// treated as collinear when offset lines meet (Blender's `BEVEL_EPSILON_ANG`).
 const STRAIGHT_COS: f64 = 0.999_390_827;
-/// Relative distance kept between colliding offsets.
-const COLLISION_MARGIN: f64 = 1.0e-4;
 
 /// How a boundary vertex is attached to the original geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -612,16 +610,16 @@ fn vertex_offsets(fan: &Fan, options: &BevelOptions) -> Vec<f64> {
         .collect()
 }
 
-/// The largest width scale (at most the requested width is 1) at which no
-/// new vertex slides past the far end of its edge or past the new vertex
-/// sliding the other way, and no strip's two offset points cross.
+/// The width scale (the requested width is 1) at which offsets first
+/// collide: a new vertex reaches the far end of its edge or the new vertex
+/// sliding the other way, or a strip's two offset points on one face meet.
+/// Infinite when nothing can collide.
 pub(super) fn max_scale(
     topology: &MeshTopology,
     layouts: &[Layout],
     layout_of: &FxHashMap<u32, usize>,
     beveled_edges: &[usize],
 ) -> f64 {
-    let margin = 1.0 - COLLISION_MARGIN;
     let mut limit = f64::INFINITY;
     let mut advance: FxHashMap<usize, (f64, f64)> = FxHashMap::default();
     for layout in layouts {
@@ -638,7 +636,7 @@ pub(super) fn max_scale(
     }
     for (along, length) in advance.into_values() {
         if along > 0.0 {
-            limit = limit.min(margin * length / along);
+            limit = limit.min(length / along);
         }
     }
     for &edge in beveled_edges {
@@ -661,7 +659,7 @@ pub(super) fn max_scale(
         ] {
             let closing = (lb.bvs[y].disp - la.bvs[x].disp).dot(dir);
             if closing < 0.0 {
-                limit = limit.min(margin * length / -closing);
+                limit = limit.min(length / -closing);
             }
         }
     }

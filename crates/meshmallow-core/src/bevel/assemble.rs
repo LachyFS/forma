@@ -44,7 +44,10 @@ pub(super) struct Context<'a> {
     pub spacing: &'a Spacing,
 }
 
-pub(super) fn assemble(context: &Context) -> Result<Assembled> {
+/// Build the beveled mesh. The outer error reports a layout the builder
+/// cannot use; the inner one reports a result that fails validation
+/// (offsets folding over), which a smaller width may fix.
+pub(super) fn assemble(context: &Context) -> Result<Result<Assembled>> {
     let mesh = context.mesh;
     let mut builder = MeshBuilder::from_source(mesh);
     let track = builder.tracking();
@@ -64,11 +67,9 @@ pub(super) fn assemble(context: &Context) -> Result<Assembled> {
     let original_faces = mesh.faces.len();
     let mut output = builder.finish_unchecked();
     let remap = output.remove_unused_vertices();
-    output.validate().map_err(|error| {
-        anyhow!(
-            "Bevel would produce invalid geometry ({error}); reduce the width or enable Clamp Overlap"
-        )
-    })?;
+    if let Err(error) = output.validate() {
+        return Ok(Err(error));
+    }
     debug_assert!(new_faces.iter().all(|&f| f >= original_faces));
     let new_vertices: BTreeSet<u32> = remap
         .iter()
@@ -84,10 +85,10 @@ pub(super) fn assemble(context: &Context) -> Result<Assembled> {
         }
     }
     let selection = selection.flush_down(&output);
-    Ok(Assembled {
+    Ok(Ok(Assembled {
         mesh: output,
         selection,
-    })
+    }))
 }
 
 fn make_corner(
@@ -475,7 +476,7 @@ fn fill_patch(
     if sides.len() != n {
         return;
     }
-    let patch = Patch::new(&sides, context.spacing, s);
+    let patch = Patch::new(&sides, context.spacing, s, layout.fan.position);
     let corner_points: Vec<Vec3> = (0..n)
         .map(|i| corner.bv_pos[layout.segments[i].0].as_vec3())
         .collect();

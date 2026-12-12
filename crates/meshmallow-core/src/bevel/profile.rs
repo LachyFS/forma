@@ -204,22 +204,17 @@ impl Profile {
     }
 }
 
-/// How far the centre of a corner patch rises above the centroid of its
-/// corners, as a multiple of the mean bulge of its sides at their middles.
-/// Exact for a cube-like corner, whose patch is a superellipsoid octant.
-pub(super) fn center_rise(spacing: &Spacing) -> f64 {
+/// Where the centre of a corner patch sits between the centroid of its
+/// corners (0) and the original vertex (1): Blender's profile "fullness".
+/// Exact for a cube-like corner, whose patch is a superellipsoid octant
+/// centred `width` inside the corner: `1.5 * 3^(-1/r) - 0.5`.
+pub(super) fn center_fullness(spacing: &Spacing) -> f64 {
     let r = spacing.exponent();
     if r.is_infinite() {
-        return 2.0;
-    }
-    if r <= 1.0e-6 {
         return 1.0;
     }
-    if (r - 1.0).abs() < 1.0e-3 {
-        // Limit of the expression below at r = 1.
-        return 3.0f64.ln() / 3.0 / (std::f64::consts::LN_2 / 3.0);
+    if r <= 1.0e-6 {
+        return -0.5;
     }
-    let corner = 3.0f64.powf(-1.0 / r) - 1.0 / 3.0;
-    let side = (2.0 / 3.0) * (2.0f64.powf(-1.0 / r) - 0.5);
-    corner / side
+    1.5 * 3.0f64.powf(-1.0 / r) - 0.5
 }
