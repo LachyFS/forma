@@ -229,7 +229,7 @@ fn hold_button(
 /// once done or stopped it folds to one quiet line.
 pub(crate) fn strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Stateful<Div>> {
     let progress = s.render_progress()?;
-    let denoised = s.denoised_generation == Some(s.generation);
+    let denoise = super::inspector::denoise_brief(s);
     let counts = format!("{} / {} samples", progress.samples, progress.target);
     let state = match (progress.done, progress.hold) {
         (true, _) => "Rendered",
@@ -281,12 +281,14 @@ pub(crate) fn strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<S
                     .text_color(rgb(t.text_muted))
                     .child(times),
             )
-            .when(denoised, |d| {
+            .when_some(denoise, |d, denoise| {
                 d.child(
-                    div()
+                    row()
+                        .gap(px(SP_1))
                         .text_size(px(TEXT_SM))
                         .text_color(rgb(t.text_muted))
-                        .child("Denoised"),
+                        .child(icon(Icon::Denoise, 12., t.text_faint))
+                        .child(denoise),
                 )
             })
             .when(!progress.done, |d| {

@@ -1950,7 +1950,7 @@ pub(crate) fn decorate_field(
         s.anim.hover_field(f, *hovered);
     }));
     let (ink, shape, wash) = match s.field_key_state(f) {
-        Some(KeyState::Animated) => (t.accent, Fill::Half, Some(mix(t.field, t.accent, 0.1))),
+        Some(KeyState::Animated) => (t.accent, Fill::Half, Some(mix(t.field, t.accent, 0.12))),
         Some(KeyState::Keyed) => (t.accent, Fill::Full, Some(mix(t.field, t.accent, 0.18))),
         Some(KeyState::Changed) => (t.warning, Fill::Full, Some(mix(t.field, t.warning, 0.22))),
         None if s.field_keyable(f) => (t.text_faint, Fill::Hollow, None),

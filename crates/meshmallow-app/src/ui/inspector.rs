@@ -1148,20 +1148,42 @@ fn denoise_state(
     }
 }
 
-pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+fn viewport_denoise_state(s: &Studio) -> DenoiseState {
     let settings = s.settings.denoise;
     let shown = s
         .frame
         .as_ref()
         .filter(|_| s.denoised_generation.is_some() && s.samples > 0);
-    let state = denoise_state(
+    denoise_state(
         settings.viewport,
         s.denoise_error.is_some(),
         shown.map(|frame| frame.samples),
         s.samples,
         s.settings.max_samples,
         settings.start_sample,
-    );
+    )
+}
+
+/// The viewport denoiser in a few words for the render progress bar, or
+/// `None` while it is off.
+pub(crate) fn denoise_brief(s: &Studio) -> Option<String> {
+    Some(match viewport_denoise_state(s) {
+        DenoiseState::Off => return None,
+        DenoiseState::Unavailable => "Denoise unavailable".into(),
+        DenoiseState::Waiting { start } => format!("Denoise at {start}"),
+        DenoiseState::Running | DenoiseState::Shown { due: true, .. } => "Denoising…".into(),
+        DenoiseState::Shown { next: None, .. } => "Denoised".into(),
+        DenoiseState::Shown { at, .. } => format!("Denoised at {at}"),
+    })
+}
+
+pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    let settings = s.settings.denoise;
+    let shown = s
+        .frame
+        .as_ref()
+        .filter(|_| s.denoised_generation.is_some() && s.samples > 0);
+    let state = viewport_denoise_state(s);
     let (status, tone) = match state {
         DenoiseState::Off => ("Showing original samples".to_owned(), t.text_muted),
         DenoiseState::Unavailable => (
