@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 default-run = "meshmallow"
 
+# The package is a library (`meshmallow`, entry point `run_studio`) and the
+# native `meshmallow` executable in src/main.rs, so a browser crate can reuse
+# the studio without the native process code.
 [dependencies]
 meshmallow-core = { path = "../meshmallow-core" }
 meshmallow-cad = { path = "../meshmallow-cad" }
@@ -13,10 +16,18 @@ meshmallow-update = { path = "../meshmallow-update" }
 anyhow.workspace = true
 glam.workspace = true
 image.workspace = true
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-# GPUI's Naga 25 enables codespan-reporting's termcolor formatter. Cargo
-# unifies that dependency with wgpu's Naga 27, which must use the same formatter.
-naga = { version = "27.0.3", features = ["termcolor"] }
+gpui = "0.3.0"
+# Since GPUI 0.3 the platform backends come from gpui_platform. Its defaults
+# are off so a web crate can choose `multithreaded` (nightly only) itself.
+# `font-kit` is the macOS text system: without it GPUI draws no text.
+# `runtime_shaders` compiles GPUI's Metal shaders at launch, so macOS builds
+# need only the Command Line Tools. `wayland` and `x11` select Linux backends.
+gpui_platform = { version = "0.3.0", default-features = false, features = [
+    "font-kit",
+    "runtime_shaders",
+    "wayland",
+    "x11",
+] }
 smallvec = "1"
 async-channel = "2.5"
 
@@ -29,3 +40,13 @@ raw-window-handle = "0.6"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = "0.3"
+# The renderer publishes `core-video` pixel buffers; GPUI 0.3's
+# `Window::paint_surface` takes the same CoreVideo objects as objc2 handles.
+core-foundation = "0.10"
+core-video = "0.4.3"
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+] }

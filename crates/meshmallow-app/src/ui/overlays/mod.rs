@@ -51,7 +51,7 @@ pub(super) fn backdrop(
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 /// The command palette's backdrop: deeper than a dialog's, so the title bar
@@ -93,12 +93,14 @@ pub(super) fn float_shadow(t: Colors) -> Vec<BoxShadow> {
             offset: point(px(0.), px(12.)),
             blur_radius: px(24.),
             spread_radius: px(-2.),
+            inset: false,
         },
         BoxShadow {
             color: near,
             offset: point(px(0.), px(1.)),
             blur_radius: px(3.),
             spread_radius: px(0.),
+            inset: false,
         },
     ]
 }

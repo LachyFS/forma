@@ -569,7 +569,7 @@ impl Studio {
         self.sketch.animation_running = true;
         cx.spawn(async move |this, cx| {
             loop {
-                gpui::Timer::after(Duration::from_millis(12)).await;
+                cx.background_executor().timer(Duration::from_millis(12)).await;
                 let running = this
                     .update(cx, |studio, cx| studio.step_camera_animation(cx))
                     .unwrap_or(false);

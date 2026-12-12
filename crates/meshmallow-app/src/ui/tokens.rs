@@ -54,17 +54,9 @@ static TABULAR: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
 
 pub(crate) trait TypeExt: Styled + Sized {
-    /// Stretch children across the cross axis (GPUI has no shorthand).
-    fn items_stretch(mut self) -> Self {
-        self.style().align_items = Some(gpui::AlignItems::Stretch);
-        self
-    }
-
     /// Tabular numerals for values, counters and measurements.
     fn tabular(mut self) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .font_features = Some(TABULAR.clone());
+        self.text_style().font_features = Some(TABULAR.clone());
         self
     }
 }
@@ -108,6 +100,7 @@ pub(crate) fn elevation(t: Colors, level: u8) -> Vec<BoxShadow> {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(0.),
+        inset: false,
     }];
     if ambient > 0. {
         let mut near = shadow;
@@ -117,6 +110,7 @@ pub(crate) fn elevation(t: Colors, level: u8) -> Vec<BoxShadow> {
             offset: point(px(0.), px(1.)),
             blur_radius: px(2.),
             spread_radius: px(0.),
+            inset: false,
         });
     }
     shadows

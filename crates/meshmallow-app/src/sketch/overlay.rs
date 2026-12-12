@@ -768,6 +768,8 @@ pub(crate) fn label(
     let _ = shaped.paint(
         bounds.origin + point(px(6.0), px(4.5)),
         px(font_size),
+        gpui::TextAlign::Left,
+        None,
         window,
         cx,
     );
@@ -1570,6 +1572,8 @@ fn paint_constraint_chip(
                 ),
         ),
         px(CHIP_TEXT + 3.0),
+        gpui::TextAlign::Left,
+        None,
         window,
         cx,
     );
@@ -1770,7 +1774,14 @@ fn paint_dimension(
         );
         window.paint_quad(fill(highlight, ink(c.accent, 0.22)).corner_radii(px(2.0)));
     }
-    let _ = shaped.paint(to_point(text_origin), px(FIELD_TEXT + 4.0), window, cx);
+    let _ = shaped.paint(
+        to_point(text_origin),
+        px(FIELD_TEXT + 4.0),
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
     if dim.active && typed {
         let x = text_origin.x + text_width + 1.5;
         let caret = Bounds::new(

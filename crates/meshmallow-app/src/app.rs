@@ -309,7 +309,7 @@ impl Studio {
             ),
         };
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let scene = crate::startup::studio_scene();
         let selected = crate::startup::hero(&scene);
         let (worker, notifications) = RenderWorker::new(backend);
@@ -509,7 +509,7 @@ impl Studio {
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
         cx.spawn(async move |this, cx| {
-            Timer::after(STARTUP_HOLD).await;
+            cx.background_executor().timer(STARTUP_HOLD).await;
             let _ = this.update(cx, |s, cx| {
                 if s.startup_hold.take().is_some() {
                     s.invalidate(false, cx);
@@ -950,7 +950,7 @@ impl Studio {
                 return;
             }
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.stl_dialog = None;
         self.shading_pie = None;
         self.panels.close_menu();
@@ -1528,7 +1528,8 @@ impl Studio {
             Command::ApplyShader => {
                 self.apply_shader(cx);
                 if let Some(editor) = &self.shader_editor {
-                    window.focus(&editor.read(cx).focus);
+                    let focus = editor.read(cx).focus.clone();
+                    window.focus(&focus, cx);
                 }
             }
             Command::ToggleTheme => {
@@ -2253,7 +2254,7 @@ impl Studio {
     }
 
     pub fn begin_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self
             .active_field
             .as_ref()
@@ -3512,7 +3513,8 @@ impl Studio {
             );
         })
         .detach();
-        window.focus(&editor.read(cx).focus);
+        let focus = editor.read(cx).focus.clone();
+        window.focus(&focus, cx);
         self.shader_editor = Some(editor);
         self.shader_target = Some(id);
         self.shader_message = self

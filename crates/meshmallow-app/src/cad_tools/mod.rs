@@ -824,7 +824,7 @@ impl Studio {
         self.cad_tool.preview_token += 1;
         let token = self.cad_tool.preview_token;
         cx.spawn(async move |this, cx| {
-            gpui::Timer::after(std::time::Duration::from_millis(220)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(220)).await;
             let _ = this.update(cx, |s, cx| {
                 if s.cad_tool.preview_token == token {
                     s.apply_kernel_preview(cx);

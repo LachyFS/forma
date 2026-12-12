@@ -76,7 +76,7 @@ pub(crate) fn scroll_shadow(t: Colors, bottom: bool) -> Div {
 /// text in content-sized rows (the status bar) is fitted here instead.
 pub(crate) fn fit_text(cx: &App, text: SharedString, size: f32, width: f32) -> SharedString {
     let face = font(FONT_UI);
-    let mut runs = vec![TextRun {
+    let runs = [TextRun {
         len: text.len(),
         font: face.clone(),
         color: Hsla::default(),
@@ -86,7 +86,8 @@ pub(crate) fn fit_text(cx: &App, text: SharedString, size: f32, width: f32) -> S
     }];
     cx.text_system()
         .line_wrapper(face, px(size))
-        .truncate_line(text, px(width), "…", &mut runs)
+        .truncate_line(text, px(width), "…", &runs, TruncateFrom::End)
+        .0
 }
 
 /// Secondary text, for counts and context next to a primary label.
@@ -1308,7 +1309,7 @@ pub(crate) fn toast(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex()
@@ -1359,7 +1360,7 @@ pub(crate) fn hud(t: Colors) -> Div {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 /// Floating card for menus and popovers.

@@ -795,7 +795,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.stop_propagation();
         let Some(object) = self.timeline_object() else {
             return;

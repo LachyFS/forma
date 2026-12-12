@@ -664,7 +664,7 @@ fn draw_on_plane(
     window: &mut Window,
     cx: &mut Context<Studio>,
 ) {
-    window.focus(&s.focus);
+    window.focus(&s.focus, cx);
     s.enter_draw(DrawTarget::Plane(plane, name.to_owned()), cx);
     cx.notify();
 }

@@ -1336,7 +1336,7 @@ fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                 .child(dot(tone, 6.))
                 .child(
                     caption(t, status.clone())
-                        .flex_shrink()
+                        .flex_shrink(1.)
                         .min_w(px(0.))
                         .truncate()
                         .tabular()
@@ -1740,7 +1740,7 @@ pub(super) fn scroll_fades(t: Colors, scroll: &ScrollHandle, editing: bool) -> i
         |_, _, _| (),
         move |bounds, _, window, _| {
             let offset = -f32::from(scroll.offset().y);
-            let maximum = f32::from(scroll.max_offset().height);
+            let maximum = f32::from(scroll.max_offset().y);
             let height = f32::from(bounds.size.height);
             if maximum > 0.5 && height > THUMB_MIN + THUMB_INSET * 2. {
                 let track = height - THUMB_INSET * 2.;

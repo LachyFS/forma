@@ -15,7 +15,7 @@ use crate::theme::Theme;
 use crate::ui::{Anchor, InspectorTab, MenuKind, PanelSection};
 use anyhow::{Result, ensure};
 use meshmallow_render::RenderMode;
-use gpui::{App, AsyncApp, Timer, WindowHandle};
+use gpui::{App, AsyncApp, WindowHandle};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -909,7 +909,7 @@ pub fn start(window: WindowHandle<Studio>, output: PathBuf, filter: Vec<String>,
 async fn settle(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        Timer::after(Duration::from_millis(60)).await;
+        cx.background_executor().timer(Duration::from_millis(60)).await;
         let ready = window.update(cx, |s, _, _| s.samples > 0 && s.frame.is_some())?;
         if ready {
             return Ok(());
@@ -930,7 +930,7 @@ async fn run(
     std::fs::create_dir_all(output)?;
     settle(window, cx).await?;
     // Let progressive modes accumulate enough samples to look representative.
-    Timer::after(Duration::from_millis(1200)).await;
+    cx.background_executor().timer(Duration::from_millis(1200)).await;
     let mut count = 0;
     for scenario in scenarios() {
         if !filter.is_empty() && !filter.iter().any(|name| name == scenario.name) {
@@ -947,9 +947,9 @@ async fn run(
                 Instant::now() < deadline,
                 "CAD parts did not regenerate within 60 seconds"
             );
-            Timer::after(Duration::from_millis(50)).await;
+            cx.background_executor().timer(Duration::from_millis(50)).await;
         }
-        Timer::after(Duration::from_millis(450)).await;
+        cx.background_executor().timer(Duration::from_millis(450)).await;
         // Progressive modes: capture the converged image, as a user would see it
         // after a moment, rather than the first noisy samples.
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -957,7 +957,7 @@ async fn run(
             s.settings.mode.progressive() && s.samples < s.settings.max_samples.min(96)
         })? && Instant::now() < deadline
         {
-            Timer::after(Duration::from_millis(100)).await;
+            cx.background_executor().timer(Duration::from_millis(100)).await;
         }
         prepare_capture(window, cx).await?;
         let path = output.join(format!("{}.png", scenario.name));
@@ -968,7 +968,7 @@ async fn run(
             (scenario.leave)(s, w, cx);
             cx.notify();
         })?;
-        Timer::after(Duration::from_millis(150)).await;
+        cx.background_executor().timer(Duration::from_millis(150)).await;
     }
     ensure!(count > 0, "no capture scenario matched {filter:?}");
     Ok(count)

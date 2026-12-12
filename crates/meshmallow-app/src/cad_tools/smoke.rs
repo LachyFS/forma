@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 use meshmallow_core::{FeatureKind, FeatureOperation, Primitive, Scene, Vec2, Vec3};
 use meshmallow_render::RenderMode;
 use gpui::{
-    AsyncApp, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Timer,
+    AsyncApp, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     WindowHandle, point, px,
 };
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ async fn pointer(
             s.navigation = None;
         }
     })?;
-    Timer::after(Duration::from_millis(16)).await;
+    cx.background_executor().timer(Duration::from_millis(16)).await;
     Ok(())
 }
 
@@ -118,7 +118,7 @@ async fn type_text(window: WindowHandle<Studio>, text: &str, cx: &mut AsyncApp) 
 
 async fn settle_camera(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |s, _, cx| s.complete_camera_animation(cx))?;
-    Timer::after(Duration::from_millis(40)).await;
+    cx.background_executor().timer(Duration::from_millis(40)).await;
     Ok(())
 }
 
