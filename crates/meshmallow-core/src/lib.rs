@@ -4,16 +4,21 @@
 pub mod attributes;
 mod builder;
 mod camera;
+mod dissolve;
 mod edit;
 mod extrude_ops;
 mod fill_ops;
 mod history;
+mod knife;
 mod loop_ops;
 mod material;
+mod merge_ops;
 mod mesh;
 mod mesh_tools;
+mod misc_ops;
 pub mod modifiers;
 mod obj;
+mod object_mesh_ops;
 mod object_ops;
 mod part;
 mod proportional;
@@ -61,6 +66,14 @@ pub use uv::{
     UnwrapMethod, UnwrapOptions, UnwrapReport, WrapProjectOptions,
 };
 pub use weld::WeldMap;
+
+pub use dissolve::{
+    DissolveEdgesOptions, DissolveFacesOptions, DissolveReport, DissolveVerticesOptions,
+    LimitedDissolveOptions,
+};
+pub use knife::{BisectOptions, KnifeOptions};
+pub use merge_ops::MergeMode;
+pub use misc_ops::{Axis, MirrorOptions, PokeCenter, PokeOptions};
 
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;
