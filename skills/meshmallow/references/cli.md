@@ -145,8 +145,43 @@ Renders through Meshmallow's renderer and prints timing.
 - Light objects become emissive stand-ins in `rendered` mode (see
   SKILL.md pitfalls). Spot lights are skipped with a note.
 - On native Metal, odd sizes may be rounded up to an even size.
+- `--frame N` renders the animation at frame N (default: the scene's
+  current frame).
+- `--frames A-B` renders a PNG sequence with one renderer. `--frames scene`
+  uses the playback range; `--frames 24` one frame. `#`s in `-o` become the
+  zero-padded frame number (`out/frame_####.png`); without any, `_####` is
+  added before the extension. Folders are created.
+- `--mp4 out.mp4` (with `--frames`) encodes the sequence as H.264 at the
+  scene's frame rate. It needs `ffmpeg` on the PATH; without it the PNGs are
+  kept and a note says so.
 JSON: `render {output, width, height, mode, samples, seconds,
-setup_seconds, gpu_ms_per_sample, backend, device, camera, denoised}`.
+setup_seconds, gpu_ms_per_sample, backend, device, camera, denoised}`. With
+`--frames`: `sequence {start, end, count, pattern, fps, seconds, files,
+render (the first frame's report), mp4}`.
+
+### key
+Keyframes, the playhead and the playback range. Each subcommand runs one of
+the `exec` keyframe ops and saves the file.
+
+- `mallow key insert <file> <obj> [paths...] [path=value...] [--frame F] [--ease E] [--interpolation I] [--easing in|out|in-out|auto] [--handles H]`
+  keys current values for paths (`location`, `rotation`, `scale`,
+  `transform`, `visible`, `material.base_color`, `light.energy`,
+  `camera.focal_length_mm`...) and sets then keys `path=value` pairs
+  (`transform.translation=0,1,0`, `transform.rotation_deg=0,90,0`). With
+  neither, location, rotation and scale are keyed. Default frame: current.
+- `mallow key delete <file> <obj> [paths...] [--frame F | --all]`
+- `mallow key interpolation <file> <obj> [paths...] [--frames 1,24] [--ease E] [--interpolation I] [--easing ...] [--handles H]`
+  retimes existing keys (default: every key of the object).
+- `mallow key frame <file> F` moves the playhead; animated values are
+  evaluated there and saved.
+- `mallow key range <file> [--start N] [--end N] [--fps F]`
+- `mallow key list <file> [obj]` lists animated objects, channels and key
+  frames.
+
+`--ease`: `smooth linear constant ease-in ease-out ease-in-out back bounce
+elastic`. `--interpolation`: `constant linear bezier sine quad cubic quart
+quint expo circ back bounce elastic`. `--handles`: `auto-clamped auto vector
+aligned free`.
 
 ### exec
 `mallow exec <file> <script.json|-> [--dry-run]`

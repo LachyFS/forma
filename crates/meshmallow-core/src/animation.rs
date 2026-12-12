@@ -209,6 +209,7 @@ pub enum Easing {
     Auto,
     In,
     Out,
+    #[serde(alias = "in-out")]
     InOut,
 }
 
@@ -226,6 +227,7 @@ pub enum HandleType {
     Auto,
     /// Smooth without overshoot: flat at extremes (the default).
     #[default]
+    #[serde(alias = "auto-clamped")]
     AutoClamped,
 }
 
@@ -283,8 +285,11 @@ pub enum EasePreset {
     Smooth,
     Linear,
     Constant,
+    #[serde(alias = "ease-in")]
     EaseIn,
+    #[serde(alias = "ease-out")]
     EaseOut,
+    #[serde(alias = "ease-in-out")]
     EaseInOut,
     Back,
     Bounce,

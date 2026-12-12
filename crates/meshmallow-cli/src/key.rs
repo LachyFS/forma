@@ -29,8 +29,7 @@ enum KeyCommand {
     Insert {
         file: PathBuf,
         target: String,
-        /// Paths and/or key=value pairs.
-        #[arg(allow_hyphen_values = true)]
+        /// Paths and/or key=value pairs. Flags may follow them.
         items: Vec<String>,
         /// Frame to key (default: the scene's current frame).
         #[arg(long, allow_hyphen_values = true)]
@@ -245,4 +244,45 @@ fn list(file: &PathBuf, target: Option<&str>, out: &mut Output) -> Result<()> {
         }),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: KeyCommand,
+    }
+
+    #[test]
+    fn flags_may_follow_items() {
+        let cli = Cli::try_parse_from([
+            "key",
+            "insert",
+            "scene.mallow",
+            "Ball",
+            "transform.translation=-1.5,0.5,0",
+            "location",
+            "--ease",
+            "ease-in-out",
+            "--frame",
+            "-4",
+        ])
+        .unwrap();
+        let KeyCommand::Insert {
+            items,
+            frame,
+            shape,
+            ..
+        } = cli.command
+        else {
+            panic!("not an insert");
+        };
+        assert_eq!(items, ["transform.translation=-1.5,0.5,0", "location"]);
+        assert_eq!(frame, Some(-4.0));
+        assert_eq!(shape.ease, Some(EasePreset::EaseInOut));
+    }
 }

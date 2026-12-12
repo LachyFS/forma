@@ -32,6 +32,8 @@ op vocabulary and the Blender bridge.
 | `import <file> <obj\|stl\|step>` | Add geometry from a file |
 | `export <file> <out.obj\|.stl\|.step> [--selected a,b]` | Write visible geometry |
 | `render <file> -o out.png [--width --height --samples --mode --camera --backend --denoise]` | Render a PNG and report timing |
+| `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
+| `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |
 | `exec <file> <script.json\|-> [--dry-run]` | Apply a JSON batch as one transaction |
 | `blender <file> -o scene.py [--render-out --samples --width --height --camera --world]` | Write a Blender 5 script for a Cycles reference |
 | `schema [topic]` | JSON schemas of ops and settable fields |
@@ -42,8 +44,10 @@ Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
 ## How edits work
 
 The op vocabulary lives in `meshmallow-core` (`src/ops.rs`): serde types
-for `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material` and
-`view`, with `apply(scene, op)` and `apply_batch`. Both the CLI and the
+for `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
+`view` and the animation ops `insert_keyframe`, `delete_keyframe`,
+`set_frame`, `set_frame_range` and `set_interpolation` (see
+[Animation](#animation)), with `apply(scene, op)` and `apply_batch`. Both the CLI and the
 planned WebMCP tools use it. `apply` works on a copy and swaps it in only if
 the op succeeded and `Scene::validate` passes, so a failed op never leaves a
 half-edited scene.
@@ -90,6 +94,72 @@ supports light objects natively, this code should go.
 view camera: focal length and sensor width give the field of view (sensor
 fit to the image's larger side, as Blender's Auto fit), orthographic scale,
 clipping. The view camera has no roll, so roll is reported and ignored.
+
+## Animation
+
+A scene carries an `animation` block (`meshmallow_core::animation`): a frame
+rate, a playback range, the current frame, and one action per animated
+object. An action holds F-curves, one per scalar channel, named by the same
+dotted paths `set` uses: `transform.translation.x`, `transform.rotation.y`
+(radians), `transform.scale.z`, `visible`, `material.base_color.r`,
+`material.specular_roughness`, `light.energy`, `light.color.g`,
+`camera.focal_length_mm`, and any other number in those sections. Scenes
+without keys serialize exactly as before, and older files load unchanged.
+
+Curves follow Blender's F-curve model, checked against samples exported from
+Blender 5 (`animation/blender_fcurves.json`): constant, linear and Bezier
+interpolation; the Penner easings (sine, quad, cubic, quart, quint, expo,
+circ, back, bounce, elastic) with in, out and in-out; and auto clamped,
+auto, vector, aligned and free handles with Blender's handle smoothing.
+The presets `smooth`, `linear`, `constant`, `ease-in`, `ease-out`,
+`ease-in-out`, `back`, `bounce` and `elastic` pick an interpolation and an
+easing in one word.
+
+Evaluation writes animated values into the scene at the current frame, so
+`info`, `render`, `export` and `blender` all see the scene as it is at that
+frame with no extra step. `set_frame` (or `mallow key frame`) moves the
+playhead and re-evaluates. An edit to an animated value holds until the
+next frame change unless it is keyed; `set` says so in its output.
+Evaluating 1000 animated objects (9 transform curves each) takes about
+0.2 ms; `cargo bench -p meshmallow-core --bench animation` measures it.
+
+```sh
+mallow key range scene.mallow --start 1 --end 48 --fps 24
+mallow key insert scene.mallow Ball --frame 1 transform.translation=-1.5,0.5,0
+mallow key insert scene.mallow Ball --frame 24 transform.translation=0,1.6,0 transform.rotation_deg=0,90,45
+mallow key insert scene.mallow Ball --frame 48 transform.translation=1.5,0.5,0 --ease ease-in-out
+mallow key insert scene.mallow Ball --frame 12 location        # key current values
+mallow key interpolation scene.mallow Ball --frames 24 --ease bounce
+mallow key delete scene.mallow Ball --frame 12
+mallow key list scene.mallow
+mallow render scene.mallow --frames 1-48 -o out/frame_####.png --mp4 out/ball.mp4
+```
+
+`key insert` takes paths (key the current values) and `path=value` pairs
+(set, then key). Group paths expand to their components: `location`,
+`rotation`, `scale`, `transform`, `material.base_color`. `rotation_deg`
+takes degrees. Keying a rotation unwraps it toward the existing curve, so a
+key never spins the long way round.
+
+`render --frames A-B` (or `--frames scene` for the playback range) renders
+each frame with one renderer, so the GPU starts once; `#`s in `-o` become
+the zero-padded frame number, and without any, `_####` is added before the
+extension. `--mp4` then runs ffmpeg (H.264, yuv420p, CRF 18, at the scene's
+frame rate). Without ffmpeg on the PATH the PNGs are kept and a note says
+so. `--frame N` renders one frame of the animation.
+
+In `exec`, the animation ops are:
+
+| Op | Fields |
+| --- | --- |
+| `insert_keyframe` | `target`, `frame` (default current), `paths` and/or `values` (`{"transform.translation": [0, 1, 0]}`), `ease`, `interpolation`, `easing`, `handles` |
+| `delete_keyframe` | `target`, `frame` (default current) or `all: true`, `paths` |
+| `set_frame` | `frame` |
+| `set_frame_range` | `start`, `end`, `fps` (each optional) |
+| `set_interpolation` | `target`, `paths`, `frames` (default every key), `ease`, `interpolation`, `easing`, `handles` |
+
+`mallow info --json` reports an `animation` block (range, fps, frame, key
+frames and each animated object's channels) when the scene has keys.
 
 ## Blender bridge
 

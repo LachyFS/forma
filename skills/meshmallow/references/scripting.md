@@ -56,6 +56,11 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 | `import` | `path` | `name`, `unit` (`mm`, `cm`, `m`, `in`) |
 | `export` | `path` | `selected` (names), `unit` |
 | `render` | `out` | `width`, `height`, `samples`, `mode`, `camera`, `backend`, `denoise`, `exposure`, `light_proxies` (bool) |
+| `insert_keyframe` | `target` | `frame` (default: current), `paths`, `values`, `ease`, `interpolation`, `easing`, `handles` |
+| `delete_keyframe` | `target` | `frame` (default: current), `all` (bool), `paths` |
+| `set_frame` | `frame` | |
+| `set_frame_range` | | `start`, `end`, `fps` |
+| `set_interpolation` | `target` | `paths`, `frames` (default: every key), `ease`, `interpolation`, `easing`, `handles` |
 
 - `kind`: `cube sphere cylinder torus plane cone part-box part-cylinder
   part-sphere light camera empty`.
@@ -69,8 +74,20 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 - `view`: give `from` and `to`, or `yaw`/`pitch` around the current target,
   or `frame: true` to fit everything visible (or `objects`).
 
-`add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material` and
-`view` are the scene ops shared with the planned WebMCP tools. `import`,
+- Keyframes: `insert_keyframe` keys `paths` at their current values and
+  `values` (dotted keys, as on `set`) at new values. With neither it keys
+  location, rotation and scale. Group paths expand (`location`,
+  `transform`, `material.base_color`); `transform.rotation_deg` takes
+  degrees, curves store radians. `ease` is a preset (`smooth`, `linear`,
+  `constant`, `ease-in`, `ease-out`, `ease-in-out`, `back`, `bounce`,
+  `elastic`); `interpolation`, `easing` and `handles` set the parts
+  directly. Frames are numbers and may be fractional.
+- `set_frame` moves the playhead and evaluates every animated value there.
+  An unkeyed edit to an animated value holds only until the frame changes.
+
+`add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
+`view` and the keyframe ops are the scene ops shared with the planned
+WebMCP tools. `import`,
 `export` and `render` touch files and exist only in the CLI.
 
 ## Result
@@ -135,6 +152,23 @@ Repeated objects (names must be unique, so number them):
   {"op": "add", "kind": "cylinder", "name": "Post 1", "at": [-2, 0.5, 0], "size": [0.2, 1, 0.2]},
   {"op": "duplicate", "target": "Post 1", "name": "Post 2", "linked": true, "at": [0, 0.5, 0]},
   {"op": "duplicate", "target": "Post 1", "name": "Post 3", "linked": true, "at": [2, 0.5, 0]}
+]
+```
+
+A two-second hop, keyed at three frames, then rendered as a sequence with
+`mallow render scene.mallow --frames scene -o out/frame_####.png --mp4 out/hop.mp4`:
+
+```json
+[
+  {"op": "add", "kind": "cube", "name": "Hero", "at": [-1.5, 0.5, 0], "preset": "red-plastic"},
+  {"op": "set_frame_range", "start": 1, "end": 48, "fps": 24},
+  {"op": "insert_keyframe", "target": "Hero", "frame": 1,
+   "values": {"transform.translation": [-1.5, 0.5, 0], "transform.rotation_deg": [0, 0, 0]}},
+  {"op": "insert_keyframe", "target": "Hero", "frame": 24,
+   "values": {"transform.translation": [0, 1.6, 0], "transform.rotation_deg": [0, 90, 45]}},
+  {"op": "insert_keyframe", "target": "Hero", "frame": 48, "ease": "ease-in-out",
+   "values": {"transform.translation": [1.5, 0.5, 0], "transform.rotation_deg": [0, 180, 0]}},
+  {"op": "set_frame", "frame": 30}
 ]
 ```
 

@@ -154,6 +154,14 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
         "Render at most {MAX_FRAMES} frames at once"
     );
     let pattern = Pattern::new(&args.out)?;
+    // A sequence gets its own folder: create it, and the video's.
+    let folders = [Some(pattern.path(start)), args.frames.mp4.clone()];
+    for path in folders.iter().flatten() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Could not create the folder {}", parent.display()))?;
+        }
+    }
     render::check(&scene, &pattern.path(start), &args.options)?;
     if !scene.animation.has_keys() {
         out.note("The scene has no keys: every frame is the same");
@@ -240,13 +248,6 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
 fn encode(pattern: &Pattern, start: i32, fps: f32, output: &Path) -> Result<bool> {
     if Command::new("ffmpeg").arg("-version").output().is_err() {
         return Ok(false);
-    }
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        ensure!(
-            parent.is_dir(),
-            "Folder {} does not exist",
-            parent.display()
-        );
     }
     let result = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-framerate"])
