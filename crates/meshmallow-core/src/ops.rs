@@ -28,6 +28,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod keyframes;
+pub use keyframes::{
+    AnimationInfo, DeleteKeyframeOp, InsertKeyframeOp, SetFrameOp, SetFrameRangeOp,
+    SetInterpolationOp,
+};
+
 /// Dotted-path values for `set`, `material` and `add`.
 pub type Values = Map<String, Value>;
 
@@ -48,6 +54,11 @@ pub enum Op {
     Parent(ParentOp),
     Material(MaterialOp),
     View(ViewOp),
+    InsertKeyframe(InsertKeyframeOp),
+    DeleteKeyframe(DeleteKeyframeOp),
+    SetFrame(SetFrameOp),
+    SetFrameRange(SetFrameRangeOp),
+    SetInterpolation(SetInterpolationOp),
 }
 
 impl Op {
@@ -62,6 +73,11 @@ impl Op {
             Self::Parent(_) => "parent",
             Self::Material(_) => "material",
             Self::View(_) => "view",
+            Self::InsertKeyframe(_) => "insert_keyframe",
+            Self::DeleteKeyframe(_) => "delete_keyframe",
+            Self::SetFrame(_) => "set_frame",
+            Self::SetFrameRange(_) => "set_frame_range",
+            Self::SetInterpolation(_) => "set_interpolation",
         }
     }
 
@@ -74,14 +90,17 @@ impl Op {
             | Self::Duplicate(DuplicateOp { target, .. })
             | Self::Rename(RenameOp { target, .. })
             | Self::Parent(ParentOp { target, .. })
-            | Self::Material(MaterialOp { target, .. }) => Some(target),
-            Self::View(_) => None,
+            | Self::Material(MaterialOp { target, .. })
+            | Self::InsertKeyframe(InsertKeyframeOp { target, .. })
+            | Self::DeleteKeyframe(DeleteKeyframeOp { target, .. })
+            | Self::SetInterpolation(SetInterpolationOp { target, .. }) => Some(target),
+            Self::View(_) | Self::SetFrame(_) | Self::SetFrameRange(_) => None,
         }
     }
 }
 
 /// Every `op` tag understood by [`apply`], in documentation order.
-pub const OP_NAMES: [&str; 8] = [
+pub const OP_NAMES: [&str; 13] = [
     "add",
     "set",
     "remove",
@@ -90,6 +109,11 @@ pub const OP_NAMES: [&str; 8] = [
     "parent",
     "material",
     "view",
+    "insert_keyframe",
+    "delete_keyframe",
+    "set_frame",
+    "set_frame_range",
+    "set_interpolation",
 ];
 
 /// A length or scale given as one number (uniform) or `[x, y, z]`.
@@ -498,13 +522,23 @@ pub fn apply_batch(scene: &mut Scene, ops: &[Op]) -> Result<Vec<Outcome>, BatchE
 pub fn apply_staged(scene: &mut Scene, op: &Op) -> Result<Outcome> {
     let outcome = match op {
         Op::Add(op) => add(scene, op),
-        Op::Set(op) => set(scene, &op.target, &op.values),
+        Op::Set(op) => set(scene, &op.target, &op.values).map(|mut outcome| {
+            outcome
+                .notes
+                .extend(keyframes::animated_note(scene, &op.target, &op.values));
+            outcome
+        }),
         Op::Remove(op) => remove(scene, op),
         Op::Duplicate(op) => duplicate(scene, op),
         Op::Rename(op) => rename(scene, op),
         Op::Parent(op) => parent(scene, op),
         Op::Material(op) => material(scene, op),
         Op::View(op) => view(scene, op),
+        Op::InsertKeyframe(op) => keyframes::insert_keyframe(scene, op),
+        Op::DeleteKeyframe(op) => keyframes::delete_keyframe(scene, op),
+        Op::SetFrame(op) => keyframes::set_frame(scene, op),
+        Op::SetFrameRange(op) => keyframes::set_frame_range(scene, op),
+        Op::SetInterpolation(op) => keyframes::set_interpolation(scene, op),
     }?;
     scene
         .validate()
@@ -2028,6 +2062,9 @@ pub struct SceneInfo {
     pub materials: Vec<MaterialInfo>,
     pub lights: Vec<String>,
     pub cameras: Vec<String>,
+    /// Playback settings and keyed channels, when the scene is animated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animation: Option<AnimationInfo>,
 }
 
 /// Describe a scene: objects, hierarchy, materials, lights, cameras, bounds
@@ -2193,6 +2230,7 @@ pub fn info(scene: &Scene) -> SceneInfo {
             .filter(|object| matches!(object.data, ObjectData::Camera { .. }))
             .map(|object| object.name.clone())
             .collect(),
+        animation: keyframes::info(scene),
     }
 }
 

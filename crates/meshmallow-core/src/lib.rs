@@ -48,9 +48,7 @@ mod surface_query;
 mod topology;
 mod uv;
 mod weld;
-pub use animation::{
-    Action, Animation, Easing, FCurve, HandleType, Interpolation, Keyframe,
-};
+pub use animation::{Action, Animation, Easing, FCurve, HandleType, Interpolation, Keyframe};
 pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
 pub use boolean::{BooleanOperation, BooleanOptions};

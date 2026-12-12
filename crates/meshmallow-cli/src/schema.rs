@@ -31,8 +31,10 @@ pub fn schema(topic: Topic) -> Result<Value> {
                 "description".into(),
                 json!(
                     "A mallow exec script: ops applied in order as one transaction. \
-                       Scene ops (add, set, remove, duplicate, rename, parent, material, view) \
-                       are shared with the WebMCP tools; import, export and render are CLI-only."
+                       Scene ops (add, set, remove, duplicate, rename, parent, material, view, \
+                       insert_keyframe, delete_keyframe, set_frame, set_frame_range, \
+                       set_interpolation) are shared with the WebMCP tools; import, export and \
+                       render are CLI-only. A render sees the scene at the current frame."
                 ),
             );
         }

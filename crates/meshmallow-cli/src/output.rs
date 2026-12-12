@@ -61,13 +61,19 @@ impl Output {
             "parent" => "Parented",
             "material" => "Updated material of",
             "view" => "Moved the view",
+            "insert_keyframe" => "Keyed",
+            "delete_keyframe" => "Deleted keys of",
+            "set_interpolation" => "Changed interpolation of",
+            "set_frame" => "Moved the playhead",
+            "set_frame_range" => "Set the playback range",
             other => other,
         };
-        let changed = if outcome.changed.is_empty() || outcome.op == "view" {
-            String::new()
-        } else {
-            format!(": {}", outcome.changed.join(", "))
-        };
+        let changed =
+            if outcome.changed.is_empty() || matches!(outcome.op.as_str(), "view" | "set_frame") {
+                String::new()
+            } else {
+                format!(": {}", outcome.changed.join(", "))
+            };
         self.line(format!("{verb}{object}{changed}"));
         for note in &outcome.notes {
             self.note(note);

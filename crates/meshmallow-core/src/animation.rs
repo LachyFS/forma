@@ -334,16 +334,18 @@ impl EasePreset {
 
     /// The preset a key's interpolation matches, if any.
     pub fn of(key: &Keyframe) -> Option<Self> {
+        let easing = match (key.interpolation, key.easing) {
+            (
+                Interpolation::Back | Interpolation::Bounce | Interpolation::Elastic,
+                Easing::Auto,
+            ) => Easing::Out,
+            (_, Easing::Auto) => Easing::In,
+            (_, easing) => easing,
+        };
         Self::ALL.into_iter().find(|preset| {
-            let (interpolation, easing) = preset.interpolation();
+            let (interpolation, preset_easing) = preset.interpolation();
             interpolation == key.interpolation
-                && (!interpolation.uses_easing()
-                    || easing == key.easing
-                    || (key.easing == Easing::Auto && easing == Easing::Out)
-                        && matches!(
-                            interpolation,
-                            Interpolation::Back | Interpolation::Bounce | Interpolation::Elastic
-                        ))
+                && (!interpolation.uses_easing() || preset_easing == easing)
         })
     }
 
@@ -697,14 +699,11 @@ impl Action {
 /// Sort key that lists transform channels in Blender's order
 /// (location, rotation, scale; x, y, z), then the rest by path.
 pub fn channel_order(path: &str) -> (u8, u8, String) {
-    let group = match path.split('.').nth(1) {
-        _ if !path.starts_with("transform.") => match path {
-            "visible" => 3,
-            _ => 4,
-        },
-        Some("translation") => 0,
-        Some("rotation") => 1,
-        Some("scale") => 2,
+    let group = match path.strip_prefix("transform.") {
+        Some(rest) if rest.starts_with("translation.") => 0,
+        Some(rest) if rest.starts_with("rotation.") => 1,
+        Some(rest) if rest.starts_with("scale.") => 2,
+        None if path == "visible" => 3,
         _ => 4,
     };
     let component = match path.rsplit('.').next() {
@@ -732,6 +731,39 @@ pub fn path_covers(query: &str, channel: &str) -> bool {
         || channel
             .strip_prefix(query)
             .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Whether the user key `key` (a path, a group, or a shorthand such as
+/// `location`, `transform.rotation_deg` or `material.roughness`) names
+/// `channel`. Unlike [`resolve_channels`] this needs no scene, so it also
+/// matches curves whose object no longer has the field.
+pub fn key_covers(key: &str, channel: &str) -> bool {
+    let key = key.trim();
+    if let Some((_, paths)) = SHORTHANDS.iter().find(|(name, _)| *name == key) {
+        return paths.iter().any(|path| path_covers(path, channel));
+    }
+    if path_covers(key, channel) {
+        return true;
+    }
+    let mut segments: Vec<&str> = key.split('.').collect();
+    let replacement: Option<&str> = match segments.as_slice() {
+        ["transform", "rotation_deg", ..] => Some("rotation"),
+        ["material", field, ..] => MATERIAL_ALIASES.iter().find_map(|&(a, b)| {
+            if *field == a {
+                Some(b)
+            } else if *field == b {
+                Some(a)
+            } else {
+                None
+            }
+        }),
+        _ => None,
+    };
+    let Some(replacement) = replacement else {
+        return false;
+    };
+    segments[1] = replacement;
+    path_covers(&segments.join("."), channel)
 }
 
 // ---------------------------------------------------------------- paths
@@ -1084,16 +1116,7 @@ pub fn delete_keys(scene: &mut Scene, object: u64, keys: &[String], frame: Optio
     };
     let mut removed = 0;
     for curve in &mut action.curves {
-        let covered = keys.is_empty()
-            || keys.iter().any(|key| {
-                let key = SHORTHANDS
-                    .iter()
-                    .find(|(name, _)| name == key)
-                    .map(|(_, paths)| paths.to_vec())
-                    .unwrap_or_else(|| vec![key.as_str()]);
-                key.iter().any(|key| path_covers(key, &curve.path))
-            });
-        if !covered {
+        if !keys.is_empty() && !keys.iter().any(|key| key_covers(key, &curve.path)) {
             continue;
         }
         match frame {
@@ -1123,7 +1146,7 @@ pub fn set_interpolation(
     };
     let mut changed = 0;
     for curve in &mut action.curves {
-        if !keys.is_empty() && !keys.iter().any(|key| path_covers(key, &curve.path)) {
+        if !keys.is_empty() && !keys.iter().any(|key| key_covers(key, &curve.path)) {
             continue;
         }
         for key in &mut curve.keys {

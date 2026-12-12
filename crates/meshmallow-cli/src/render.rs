@@ -141,6 +141,22 @@ pub struct Report {
 
 pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> {
     let started = Instant::now();
+    check(&scene, output, options)?;
+    let mut renderer = renderer(options)?;
+    let startup = started.elapsed().as_secs_f64();
+    let mut report = render_with(&mut renderer, 1, scene, output, options)?;
+    report.setup_seconds = round(report.setup_seconds + startup);
+    Ok(report)
+}
+
+/// The renderer `options.backend` names.
+pub fn renderer(options: &Options) -> Result<Renderer> {
+    let backend: Backend = options.backend.parse()?;
+    Renderer::with_backend(backend)
+}
+
+/// Check sizes, sample count and the output folder before any GPU work.
+pub fn check(scene: &Scene, output: &Path, options: &Options) -> Result<()> {
     ensure!(
         (1..=8192).contains(&options.width) && (1..=8192).contains(&options.height),
         "Width and height must be 1 to 8192 pixels"
@@ -157,10 +173,23 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
         (1..=65_536).contains(&samples),
         "Samples must be 1 to 65536"
     );
+    Ok(())
+}
+
+/// Render with an existing renderer, so frame sequences start the GPU once.
+/// A new `revision` restarts sampling.
+pub fn render_with(
+    renderer: &mut Renderer,
+    revision: u64,
+    scene: Scene,
+    output: &Path,
+    options: &Options,
+) -> Result<Report> {
+    let started = Instant::now();
+    check(&scene, output, options)?;
+    let samples = options.samples.unwrap_or(scene.render.max_samples);
     let aspect = options.width as f32 / options.height as f32;
     let (scene, mut notes) = prepare(scene, options, aspect)?;
-    let backend: Backend = options.backend.parse()?;
-    let mut renderer = Renderer::with_backend(backend)?;
     let mode = options.mode.render_mode();
     let settings = RenderSettings {
         mode,
@@ -191,7 +220,7 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
     let sampling = Instant::now();
     let mut gpu_ms = 0.0;
     let frame = loop {
-        let frame = renderer.render(&scene, &settings, 1)?;
+        let frame = renderer.render(&scene, &settings, revision)?;
         gpu_ms += frame.elapsed_ms;
         if frame.samples >= target {
             break frame;
