@@ -53,7 +53,8 @@ impl Studio {
                 if current == saved {
                     continue;
                 }
-                let Ok(snapshot) = this.update(cx, |s, _| (s.project_name.clone(), s.scene.to_bytes()))
+                let Ok(snapshot) =
+                    this.update(cx, |s, _| (s.project_name.clone(), s.scene.to_bytes()))
                 else {
                     return;
                 };

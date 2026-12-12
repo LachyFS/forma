@@ -533,12 +533,15 @@ impl Studio {
     }
 
     fn choose_step_import(&mut self, cx: &mut Context<Self>) {
-        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import STEP (.step, .stp)".into()),
-        });
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import STEP (.step, .stp)".into()),
+            },
+        );
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;

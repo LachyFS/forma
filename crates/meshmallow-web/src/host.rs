@@ -28,7 +28,10 @@ pub fn install(studio: StudioHandle, cx: &mut App) {
             std::mem::forget(registration);
         }
         Err(error) => {
-            web_sys::console::error_2(&"Meshmallow could not register its WebMCP tools:".into(), &error);
+            web_sys::console::error_2(
+                &"Meshmallow could not register its WebMCP tools:".into(),
+                &error,
+            );
             webmcp::announce(None);
         }
     }
@@ -109,9 +112,9 @@ async fn render_viewport_png(
         if let Some(error) = &status.error {
             return Err(format!("The viewport cannot draw: {error}"));
         }
-        let wanted = request
-            .samples
-            .map_or(status.target_samples, |samples| samples.min(status.target_samples));
+        let wanted = request.samples.map_or(status.target_samples, |samples| {
+            samples.min(status.target_samples)
+        });
         let drawn = status.samples > 0 && !status.cad_busy;
         if status.settled && !status.cad_busy
             || drawn && status.mode.progressive() && status.samples >= wanted
@@ -172,7 +175,9 @@ fn selection(info: SelectionInfo) -> Selection {
 
 impl ToolHost for StudioHost<'_> {
     fn read_scene(&mut self, read: &mut dyn FnMut(&Scene)) -> Result<(), String> {
-        self.studio.read_scene(self.cx, |scene| read(scene)).map_err(message)
+        self.studio
+            .read_scene(self.cx, |scene| read(scene))
+            .map_err(message)
     }
 
     fn apply(&mut self, ops: &[Op]) -> Result<Vec<Outcome>, String> {
@@ -184,7 +189,10 @@ impl ToolHost for StudioHost<'_> {
     }
 
     fn selection(&mut self) -> Result<Selection, String> {
-        self.studio.selection(self.cx).map(selection).map_err(message)
+        self.studio
+            .selection(self.cx)
+            .map(selection)
+            .map_err(message)
     }
 
     fn select(&mut self, ids: &[u64], active: Option<u64>) -> Result<Selection, String> {
@@ -254,7 +262,9 @@ impl ToolHost for StudioHost<'_> {
     }
 
     fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
-        self.studio.load_scene(self.cx, bytes, name).map_err(message)
+        self.studio
+            .load_scene(self.cx, bytes, name)
+            .map_err(message)
     }
 
     fn save_scene(&mut self) -> Result<(String, Vec<u8>), String> {

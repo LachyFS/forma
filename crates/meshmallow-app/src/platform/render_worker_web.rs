@@ -266,8 +266,7 @@ async fn run(
                 complete = true;
                 let generation = request.generation;
                 output.publish(|output| {
-                    output.render_error =
-                        Some((generation, format!("Render failed: {error:#}")));
+                    output.render_error = Some((generation, format!("Render failed: {error:#}")));
                 });
             }
         }

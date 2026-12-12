@@ -21,8 +21,7 @@
 //! Every edit is one undo step in the Studio and redraws the viewport.
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddOp, DuplicateOp, MaterialOp, Op, Outcome, ParentOp, RemoveOp, RenameOp, SetOp,
-    ViewOp,
+    self, AddOp, DuplicateOp, MaterialOp, Op, Outcome, ParentOp, RemoveOp, RenameOp, SetOp, ViewOp,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -824,7 +823,9 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
                 host.redo()?
             };
             let (can_undo, can_redo) = host.history()?;
-            Ok(json!({ "ok": true, "changed": changed, "can_undo": can_undo, "can_redo": can_redo }))
+            Ok(
+                json!({ "ok": true, "changed": changed, "can_undo": can_undo, "can_redo": can_redo }),
+            )
         }
         "frame_all" => {
             input_object(input)?;
@@ -882,10 +883,7 @@ fn run_batch(host: &mut dyn ToolHost, input: &Value) -> Answer {
     }))
 }
 
-fn with_scene<R>(
-    host: &mut dyn ToolHost,
-    read: impl FnOnce(&Scene) -> R,
-) -> Result<R, ToolError> {
+fn with_scene<R>(host: &mut dyn ToolHost, read: impl FnOnce(&Scene) -> R) -> Result<R, ToolError> {
     let mut read = Some(read);
     let mut result = None;
     host.read_scene(&mut |scene| {
@@ -994,9 +992,9 @@ fn selection_json(host: &mut dyn ToolHost) -> Answer {
     let selection = host.selection()?;
     with_scene(host, |scene| {
         let describe = |id: u64| {
-            scene.object(id).map(|object| {
-                json!({ "id": id, "name": object.name, "kind": object.kind() })
-            })
+            scene
+                .object(id)
+                .map(|object| json!({ "id": id, "name": object.name, "kind": object.kind() }))
         };
         json!({
             "active": selection.active.and_then(describe),
@@ -1234,7 +1232,9 @@ pub fn summarize_input(input: &Value) -> String {
             Value::Array(items) if depth > 2 || items.len() > 8 => {
                 Value::String(format!("[{} items]", items.len()))
             }
-            Value::Array(items) => Value::Array(items.iter().map(|v| shrink(v, depth + 1)).collect()),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|v| shrink(v, depth + 1)).collect())
+            }
             Value::Object(map) if depth > 2 => Value::String(format!("{{{} fields}}", map.len())),
             Value::Object(map) => Value::Object(
                 map.iter()
@@ -1256,14 +1256,21 @@ pub fn summarize_output(tool: &str, output: &Value) -> String {
     let text = match tool {
         "render_viewport_png" => format!(
             "{}×{} PNG, {} · {} samples",
-            output["width"], output["height"], output["mode"].as_str().unwrap_or("?"), output["samples"]
+            output["width"],
+            output["height"],
+            output["mode"].as_str().unwrap_or("?"),
+            output["samples"]
         ),
         "save_scene_json" => format!("{} bytes", output["bytes"]),
         "get_scene_info" => format!("{} objects", output["stats"]["objects"]),
         "run_batch" => format!(
             "{} ops{}",
             output["outcomes"].as_array().map_or(0, Vec::len),
-            if output["dry_run"] == true { " (dry run)" } else { "" }
+            if output["dry_run"] == true {
+                " (dry run)"
+            } else {
+                ""
+            }
         ),
         _ => match output.get("outcome") {
             Some(outcome) => {
@@ -1435,9 +1442,17 @@ mod tests {
             assert!(!tool.description.is_empty());
             let descriptor = tool.descriptor();
             assert_eq!(descriptor["inputSchema"]["type"], "object", "{}", tool.name);
-            assert_eq!(descriptor["outputSchema"]["type"], "object", "{}", tool.name);
+            assert_eq!(
+                descriptor["outputSchema"]["type"], "object",
+                "{}",
+                tool.name
+            );
             let text = descriptor.to_string();
-            assert!(!text.contains("$ref"), "{} has an unresolved $ref", tool.name);
+            assert!(
+                !text.contains("$ref"),
+                "{} has an unresolved $ref",
+                tool.name
+            );
             assert!(!text.contains("$defs"), "{}", tool.name);
         }
         for op in ops::OP_NAMES {
@@ -1496,7 +1511,11 @@ mod tests {
         assert!(add["properties"]["kind"].to_string().contains("part-box"));
         assert_eq!(add["additionalProperties"], false);
         let batch = tool("run_batch").unwrap().input_schema();
-        assert!(batch["properties"]["ops"]["items"].to_string().contains("\"material\""));
+        assert!(
+            batch["properties"]["ops"]["items"]
+                .to_string()
+                .contains("\"material\"")
+        );
     }
 
     #[test]
@@ -1520,17 +1539,35 @@ mod tests {
         .unwrap();
         let info = call(&mut host, "get_object", &json!({ "target": "Ball" })).unwrap();
         assert_eq!(info["info"]["kind"], "mesh");
-        assert!(info["materials"][0]["material"]["base_metalness"].as_f64().unwrap() > 0.5);
+        assert!(
+            info["materials"][0]["material"]["base_metalness"]
+                .as_f64()
+                .unwrap()
+                > 0.5
+        );
         // A bad op changes nothing.
-        let error = call(&mut host, "set", &json!({ "target": "Ball", "values": { "material.nope": 1 } }))
-            .unwrap_err();
+        let error = call(
+            &mut host,
+            "set",
+            &json!({ "target": "Ball", "values": { "material.nope": 1 } }),
+        )
+        .unwrap_err();
         assert!(error.0.contains("nope"), "{error}");
         assert!(call(&mut host, "add", &json!({ "kind": "sphere", "bogus": 1 })).is_err());
         // Two undo steps take the sphere away again.
-        assert_eq!(call(&mut host, "undo", &json!({})).unwrap()["changed"], true);
-        assert_eq!(call(&mut host, "undo", &json!({})).unwrap()["changed"], true);
+        assert_eq!(
+            call(&mut host, "undo", &json!({})).unwrap()["changed"],
+            true
+        );
+        assert_eq!(
+            call(&mut host, "undo", &json!({})).unwrap()["changed"],
+            true
+        );
         assert_eq!(host.scene.objects.len(), objects);
-        assert_eq!(call(&mut host, "redo", &json!({})).unwrap()["can_redo"], true);
+        assert_eq!(
+            call(&mut host, "redo", &json!({})).unwrap()["can_redo"],
+            true
+        );
     }
 
     #[test]
@@ -1577,8 +1614,19 @@ mod tests {
         let info = call(&mut host, "get_scene_info", &json!({})).unwrap();
         assert_eq!(info["stats"]["objects"], host.scene.objects.len());
         assert_eq!(info["project"]["name"], "Studio study");
-        assert!(info["objects"].as_array().unwrap().iter().any(|o| o["kind"] == "part"));
-        let brief = call(&mut host, "get_scene_info", &json!({ "include_objects": false })).unwrap();
+        assert!(
+            info["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["kind"] == "part")
+        );
+        let brief = call(
+            &mut host,
+            "get_scene_info",
+            &json!({ "include_objects": false }),
+        )
+        .unwrap();
         assert!(brief.get("objects").is_none());
         assert!(call(&mut host, "get_scene_info", &json!({ "bogus": 1 })).is_err());
         let materials = call(&mut host, "list_materials", &Value::Null).unwrap();
@@ -1611,7 +1659,12 @@ mod tests {
             "face"
         );
         assert!(call(&mut host, "set_mode", &json!({ "mode": "sculpt" })).is_err());
-        call(&mut host, "set_view", &json!({ "shading": "rendered", "view": "front" })).unwrap();
+        call(
+            &mut host,
+            "set_view",
+            &json!({ "shading": "rendered", "view": "front" }),
+        )
+        .unwrap();
         assert_eq!(host.shading, Some(Shading::Rendered));
         assert!(call(&mut host, "set_view", &json!({})).is_err());
         assert!(call(&mut host, "set_view", &json!({ "shading": "toon" })).is_err());
@@ -1630,11 +1683,18 @@ mod tests {
             &json!({ "scene": saved["scene"], "name": "Back" }),
         )
         .unwrap();
-        assert_eq!(host.scene.objects.len(), studio::studio_scene().objects.len());
+        assert_eq!(
+            host.scene.objects.len(),
+            studio::studio_scene().objects.len()
+        );
         assert_eq!(host.name, "Back");
         assert!(
-            call(&mut host, "load_scene_json", &json!({ "scene": { "format": "nope" } }))
-                .is_err()
+            call(
+                &mut host,
+                "load_scene_json",
+                &json!({ "scene": { "format": "nope" } })
+            )
+            .is_err()
         );
         assert!(host.undo().unwrap());
         assert!(host.scene.objects.is_empty(), "load was one undo step");

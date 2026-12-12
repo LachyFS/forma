@@ -46,8 +46,8 @@ pub use ui::assets::Assets;
 /// and the session's agent call log. See [`run_studio_with`].
 pub mod agent {
     pub use crate::app::agent::{
-        AgentCall, AgentLog, InteractionMode, NamedView, SelectionInfo, StudioHandle,
-        ViewportPng, ViewportStatus,
+        AgentCall, AgentLog, InteractionMode, NamedView, SelectionInfo, StudioHandle, ViewportPng,
+        ViewportStatus,
     };
     pub use meshmallow_render::RenderMode;
 }

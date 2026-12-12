@@ -590,7 +590,12 @@ impl Studio {
     /// Adopt a scene restored from storage as a fresh document: no undo
     /// history, no file, not dirty. Used by the browser's autosave.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    pub(crate) fn adopt_restored_scene(&mut self, scene: Scene, name: &str, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_restored_scene(
+        &mut self,
+        scene: Scene,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.project_epoch += 1;
         self.reset_cad_tools();
         self.scene = scene;

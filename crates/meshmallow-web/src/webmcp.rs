@@ -27,7 +27,8 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 /// Answers a tool call: the tool name and its JSON input, to a JSON result
 /// or a message for the agent. Polled from a microtask, outside any other
 /// Rust code, so it may borrow the app.
-pub type Handler = Rc<dyn Fn(&'static str, Value) -> LocalBoxFuture<'static, Result<Value, String>>>;
+pub type Handler =
+    Rc<dyn Fn(&'static str, Value) -> LocalBoxFuture<'static, Result<Value, String>>>;
 
 /// Where the tools were registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +280,9 @@ pub fn dispatch_agent_call(call: &Value) {
     }
     let init = web_sys::CustomEventInit::new();
     init.set_detail(&detail);
-    if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict("meshmallow:agent-call", &init) {
+    if let Ok(event) =
+        web_sys::CustomEvent::new_with_event_init_dict("meshmallow:agent-call", &init)
+    {
         let _ = window.dispatch_event(&event);
     }
 }

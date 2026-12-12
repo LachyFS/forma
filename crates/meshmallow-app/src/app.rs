@@ -1662,12 +1662,15 @@ impl Studio {
         self.preview_load_id += 1;
         let load_id = self.preview_load_id;
         self.preview_loading = true;
-        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Load Radiance HDR environment (.hdr)".into()),
-        });
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Load Radiance HDR environment (.hdr)".into()),
+            },
+        );
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |s, cx| {
@@ -1733,19 +1736,22 @@ impl Studio {
         }
         let epoch = self.project_epoch;
         let generation = self.generation;
-        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(
-                if import {
-                    "Import Wavefront OBJ"
-                } else {
-                    "Open Meshmallow project"
-                }
-                .into(),
-            ),
-        });
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(
+                    if import {
+                        "Import Wavefront OBJ"
+                    } else {
+                        "Open Meshmallow project"
+                    }
+                    .into(),
+                ),
+            },
+        );
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |s, cx| {
@@ -1990,12 +1996,15 @@ impl Studio {
         let epoch = self.project_epoch;
         let generation = self.generation;
         if options.direction == StlDirection::Import {
-            let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Import STL".into()),
-            });
+            let receiver = crate::platform::prompt_for_paths(
+                cx,
+                PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Import STL".into()),
+                },
+            );
             cx.spawn(async move |this, cx| {
                 let result = receiver.await;
                 let _ = this.update(cx, |s, cx| {
@@ -2546,8 +2555,10 @@ impl Studio {
                                 srgb_to_linear(value.clamp(0., 1.))
                         }
                         Field::Roughness => {
-                            self.scene.object_material_mut(id).unwrap().specular_roughness =
-                                value.clamp(0.02, 1.)
+                            self.scene
+                                .object_material_mut(id)
+                                .unwrap()
+                                .specular_roughness = value.clamp(0.02, 1.)
                         }
                         Field::Ior => {
                             self.scene.object_material_mut(id).unwrap().specular_ior =
@@ -2569,12 +2580,11 @@ impl Studio {
                             self.scene.object_material_mut(id).unwrap().base_metalness =
                                 value.clamp(0., 1.)
                         }
-                        Field::Emission => {
-                            self.scene
-                                .object_material_mut(id)
-                                .unwrap()
-                                .set_emission(Vec3::splat(value.clamp(0., 1000.)))
-                        }
+                        Field::Emission => self
+                            .scene
+                            .object_material_mut(id)
+                            .unwrap()
+                            .set_emission(Vec3::splat(value.clamp(0., 1000.))),
                         Field::Translation(axis) => {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
@@ -3643,12 +3653,15 @@ impl Studio {
         let epoch = self.project_epoch;
         let original = self.scene.material(id).unwrap().material.textures[slot as usize].clone();
         self.texture_loading = true;
-        let receiver = crate::platform::prompt_for_paths(cx, PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(format!("{} texture · PNG or JPEG", slot.label()).into()),
-        });
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(format!("{} texture · PNG or JPEG", slot.label()).into()),
+            },
+        );
         cx.spawn(async move |this, cx| {
             let result = match receiver.await {
                 Ok(Ok(Some(paths))) => {
