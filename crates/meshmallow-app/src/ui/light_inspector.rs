@@ -114,6 +114,15 @@ impl LightProp {
         })
     }
 
+    /// The range the field's fill spans, for bounded values.
+    pub(crate) fn fill_range(self) -> Option<(f32, f32)> {
+        match self {
+            LightProp::SpotAngle => Some((1., 180.)),
+            LightProp::SpotBlend => Some((0., 100.)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn format(self, value: f32) -> String {
         match self {
             LightProp::Power => with_unit(value, 1, "W"),
@@ -287,6 +296,10 @@ impl LightCommand {
     pub(crate) fn icon(self) -> Option<Icon> {
         Some(match self {
             LightCommand::AddRig => Icon::Lighting,
+            // The same glyph the outliner shows for the light it adds.
+            LightCommand::Add(kind) | LightCommand::SetKind(kind) => {
+                super::outliner::light_icon(kind)
+            }
             _ => Icon::Light,
         })
     }
