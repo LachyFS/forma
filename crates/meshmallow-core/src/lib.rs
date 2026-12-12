@@ -1,19 +1,51 @@
 //! Geometry and scene data shared by the native editor and renderer.
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
 
+pub mod attributes;
+mod bevel;
+mod boolean;
+mod builder;
 mod camera;
+mod decimate;
+mod dissolve;
 mod edit;
+mod extrude_ops;
+mod fill_ops;
 mod history;
+mod knife;
+mod loop_ops;
 mod material;
+mod merge_ops;
 mod mesh;
 mod mesh_tools;
+mod misc_ops;
+pub mod modifiers;
 mod obj;
+mod object_mesh_ops;
 mod object_ops;
 mod part;
+mod proportional;
+mod remesh;
 mod scene;
+mod scene_modifiers;
+mod select_ops;
+mod selection;
 mod sketch;
+mod smooth;
+mod spin;
 mod stl;
 mod surface_query;
+mod topology;
+mod uv;
+mod weld;
+pub use attributes::{MeshAttributes, UvMap, WeightLayer, edge_key};
+pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
+pub use boolean::{BooleanOperation, BooleanOptions};
+pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
+pub use decimate::{DecimateAxis, DecimateOptions};
+pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
+pub use fill_ops::{FillHolesOptions, GridFillOptions};
+pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
@@ -22,17 +54,44 @@ pub use part::{
     PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
     ToolBody, all_features,
 };
+pub use proportional::ProportionalFalloff;
+pub use remesh::VoxelRemeshOptions;
+pub use select_ops::{
+    PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
+    ShortestPathOptions, SimilarCompare, SimilarKind,
+};
+pub use selection::{MeshSelection, SelectMode};
 pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
     SketchCurve, SketchEntity, SketchPlane, TrimPiece,
 };
+pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
+pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
 pub use surface_query::SurfaceQuery;
+pub use topology::{FxHashMap, FxHasher, MeshTopology};
+pub use uv::{
+    ChartReport, ChartSolver, CubeProjectOptions, PackOptions, ProjectionAxis, SmartProjectOptions,
+    UnwrapMethod, UnwrapOptions, UnwrapReport, WrapProjectOptions,
+};
+pub use weld::WeldMap;
+
+pub use dissolve::{
+    DissolveEdgesOptions, DissolveFacesOptions, DissolveReport, DissolveVerticesOptions,
+    LimitedDissolveOptions,
+};
+pub use knife::{BisectOptions, KnifeOptions};
+pub use merge_ops::MergeMode;
+pub use misc_ops::{Axis, MirrorOptions, PokeCenter, PokeOptions};
 
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;
 pub use glam::{Mat4, Vec2, Vec3};
 pub use history::History;
 pub use mesh::{Mesh, Primitive};
+pub use modifiers::{
+    EvalMode, Modifier, ModifierContext, ModifierIssue, ModifierKind, ObjectResolver,
+    StackEvaluation, evaluate_modifier_stack, evaluate_modifiers, evaluate_modifiers_with,
+};
 pub use object_ops::ApplyTransform;
 pub use scene::{
     AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,

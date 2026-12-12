@@ -1,3 +1,4 @@
+use crate::{MeshAttributes, MeshBuilder, UvMap};
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,11 @@ pub struct Mesh {
     /// leave this empty; older files deserialize without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<u32>,
+    /// UV maps, vertex weight layers and edge flags. Optional: files written
+    /// before attributes existed load with none, and a mesh without any
+    /// serializes exactly as before. See [`crate::attributes`].
+    #[serde(default, skip_serializing_if = "MeshAttributes::is_empty")]
+    pub attributes: MeshAttributes,
 }
 
 /// Reuse face-sized scratch storage across a mesh pass. Rendering, picking and
@@ -54,25 +60,56 @@ impl Mesh {
             Primitive::Sphere => Self::sphere(32, 16),
             Primitive::Cylinder => Self::cylinder(32),
             Primitive::Torus => Self::torus(48, 16),
-            Primitive::Plane => Self {
-                positions: vec![
-                    Vec3::new(-1., 0., -1.),
-                    Vec3::new(-1., 0., 1.),
-                    Vec3::new(1., 0., 1.),
-                    Vec3::new(1., 0., -1.),
-                ],
-                faces: vec![vec![0, 1, 2, 3]],
-                groups: Vec::new(),
-            },
+            Primitive::Plane => {
+                let mut plane = Self::new(
+                    vec![
+                        Vec3::new(-1., 0., -1.),
+                        Vec3::new(-1., 0., 1.),
+                        Vec3::new(1., 0., 1.),
+                        Vec3::new(1., 0., -1.),
+                    ],
+                    vec![vec![0, 1, 2, 3]],
+                );
+                plane.set_uv_map(
+                    "UVMap",
+                    vec![vec![
+                        Vec2::new(0., 1.),
+                        Vec2::new(0., 0.),
+                        Vec2::new(1., 0.),
+                        Vec2::new(1., 1.),
+                    ]],
+                );
+                plane
+            }
         }
     }
 
-    /// A mesh without face groups.
+    /// A mesh without face groups or attributes.
     pub fn new(positions: Vec<Vec3>, faces: Vec<Vec<u32>>) -> Self {
         Self {
             positions,
             faces,
             groups: Vec::new(),
+            attributes: MeshAttributes::default(),
+        }
+    }
+
+    /// Replace or add the UV map `name` and make it active. Used by
+    /// generators; `uvs` must hold one coordinate per face corner.
+    fn set_uv_map(&mut self, name: &str, uvs: Vec<Vec<Vec2>>) {
+        let map = UvMap {
+            name: name.into(),
+            uvs,
+        };
+        match self.attributes.uv_maps.iter().position(|m| m.name == name) {
+            Some(index) => {
+                self.attributes.uv_maps[index] = map;
+                self.attributes.active_uv_map = index;
+            }
+            None => {
+                self.attributes.uv_maps.push(map);
+                self.attributes.active_uv_map = self.attributes.uv_maps.len() - 1;
+            }
         }
     }
 
@@ -188,107 +225,11 @@ impl Mesh {
 
     pub fn subdivide_checked(&mut self) -> Result<()> {
         self.validate()?;
-        let output_faces: usize = self.faces.iter().map(Vec::len).sum();
-        ensure!(
-            output_faces <= 2_000_000,
-            "Subdivision would exceed the two million face limit"
-        );
-        let face_points: Vec<Vec3> = self
-            .faces
-            .iter()
-            .map(|face| {
-                face.iter()
-                    .map(|&i| self.positions[i as usize])
-                    .sum::<Vec3>()
-                    / face.len() as f32
-            })
-            .collect();
-        let mut edge_faces: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
-        let mut vertex_faces = vec![Vec::new(); self.positions.len()];
-        let mut vertex_edges = vec![Vec::new(); self.positions.len()];
-        for (index, face) in self.faces.iter().enumerate() {
-            for (&a, &b) in face
-                .iter()
-                .zip(face.iter().cycle().skip(1))
-                .take(face.len())
-            {
-                edge_faces.entry(edge_key(a, b)).or_default().push(index);
-                vertex_faces[a as usize].push(index);
-            }
-        }
-        for &(a, b) in edge_faces.keys() {
-            vertex_edges[a as usize].push(b);
-            vertex_edges[b as usize].push(a);
-        }
-        ensure!(
-            self.positions.len() + edge_faces.len() + self.faces.len() <= 2_000_000,
-            "Subdivision would exceed the two million vertex limit"
-        );
-        let mut positions = self.positions.clone();
-        for (index, &point) in self.positions.iter().enumerate() {
-            let neighbors = &vertex_edges[index];
-            if neighbors.is_empty() {
-                continue;
-            }
-            let boundary: Vec<_> = neighbors
-                .iter()
-                .copied()
-                .filter(|&other| edge_faces[&edge_key(index as u32, other)].len() == 1)
-                .collect();
-            positions[index] = if boundary.len() == 2 {
-                (point * 6.0
-                    + self.positions[boundary[0] as usize]
-                    + self.positions[boundary[1] as usize])
-                    / 8.0
-            } else if boundary.is_empty()
-                && vertex_faces[index].len() == neighbors.len()
-                && neighbors
-                    .iter()
-                    .all(|&other| edge_faces[&edge_key(index as u32, other)].len() == 2)
-            {
-                let n = neighbors.len() as f32;
-                let f = vertex_faces[index]
-                    .iter()
-                    .map(|&face| face_points[face])
-                    .sum::<Vec3>()
-                    / n;
-                let r = neighbors
-                    .iter()
-                    .map(|&other| (point + self.positions[other as usize]) * 0.5)
-                    .sum::<Vec3>()
-                    / n;
-                (f + 2.0 * r + (n - 3.0) * point) / n
-            } else {
-                point
-            };
-        }
-        let mut edge_indices = BTreeMap::new();
-        for (&(a, b), adjacent) in &edge_faces {
-            let midpoint = self.positions[a as usize] + self.positions[b as usize];
-            let point = if adjacent.len() == 2 {
-                (midpoint + face_points[adjacent[0]] + face_points[adjacent[1]]) * 0.25
-            } else {
-                midpoint * 0.5
-            };
-            edge_indices.insert((a, b), positions.len() as u32);
-            positions.push(point);
-        }
-        let face_offset = positions.len() as u32;
-        positions.extend(face_points);
-        let mut faces = Vec::with_capacity(output_faces);
-        for (index, face) in self.faces.iter().enumerate() {
-            for (corner, &a) in face.iter().enumerate() {
-                let b = face[(corner + 1) % face.len()];
-                let previous = face[(corner + face.len() - 1) % face.len()];
-                faces.push(vec![
-                    a,
-                    edge_indices[&edge_key(a, b)],
-                    face_offset + index as u32,
-                    edge_indices[&edge_key(previous, a)],
-                ]);
-            }
-        }
-        let output = Self::new(positions, faces);
+        let output = crate::modifiers::subdivide_once(
+            self,
+            crate::modifiers::SubdivisionType::CatmullClark,
+            false,
+        )?;
         output.validate()?;
         *self = output;
         Ok(())
@@ -296,14 +237,13 @@ impl Mesh {
 
     /// Move a polygon along its outward normal and connect its old boundary to
     /// the new cap. The original polygon is replaced, never left inside a solid.
+    /// Corner attributes of the cap are kept; the walls interpolate them.
     pub fn extrude_face(&mut self, face: usize, distance: f32) -> Result<()> {
         ensure!(
             distance.is_finite() && distance.abs() > 1.0e-6,
             "Extrusion distance must be finite and nonzero"
         );
         self.validate()?;
-        // Adding faces invalidates per-face groups; editable meshes have none.
-        self.groups.clear();
         let source = self
             .faces
             .get(face)
@@ -311,7 +251,6 @@ impl Mesh {
             .ok_or_else(|| anyhow::anyhow!("Face does not exist"))?;
         let normal = polygon_normal(&self.positions, &source).normalize_or_zero();
         ensure!(normal != Vec3::ZERO, "Cannot extrude a degenerate face");
-        let first = self.positions.len() as u32;
         ensure!(
             self.positions.len() + source.len() <= 2_000_000
                 && self.faces.len() + source.len() <= 2_000_000,
@@ -330,13 +269,21 @@ impl Mesh {
                     && point != self.positions[index as usize]),
             "Extrusion exceeds mesh coordinate range or precision"
         );
-        self.positions.extend(new_positions);
-        self.faces[face] = (0..source.len()).map(|i| first + i as u32).collect();
+        let mut builder = MeshBuilder::from_source(self);
+        let cap: Vec<u32> = source
+            .iter()
+            .zip(new_positions)
+            .map(|(&index, point)| builder.add_vertex(point, &[(index, 1.0)]))
+            .collect();
+        builder.set_face(face, cap.clone(), Some(face));
         for (i, &a) in source.iter().enumerate() {
             let j = (i + 1) % source.len();
-            self.faces
-                .push(vec![a, source[j], first + j as u32, first + i as u32]);
+            builder.add_face(vec![a, source[j], cap[j], cap[i]], Some(face));
         }
+        let mut output = builder.finish_unchecked();
+        // Adding faces invalidates per-face groups; editable meshes have none.
+        output.groups.clear();
+        *self = output;
         Ok(())
     }
 
@@ -391,7 +338,7 @@ impl Mesh {
                 "Face {index} is self-intersecting or cannot be triangulated"
             );
         }
-        Ok(())
+        self.validate_attributes()
     }
 
     pub(crate) fn triangulate_face<'a>(
@@ -438,8 +385,8 @@ impl Mesh {
     }
 
     fn cube() -> Self {
-        Self {
-            positions: vec![
+        let mut cube = Self::new(
+            vec![
                 Vec3::new(-1., -1., -1.),
                 Vec3::new(1., -1., -1.),
                 Vec3::new(1., 1., -1.),
@@ -449,7 +396,7 @@ impl Mesh {
                 Vec3::new(1., 1., 1.),
                 Vec3::new(-1., 1., 1.),
             ],
-            faces: vec![
+            vec![
                 vec![0, 3, 2, 1],
                 vec![4, 5, 6, 7],
                 vec![0, 1, 5, 4],
@@ -457,10 +404,22 @@ impl Mesh {
                 vec![0, 4, 7, 3],
                 vec![1, 2, 6, 5],
             ],
-            groups: Vec::new(),
-        }
+        );
+        // Each side fills one cell of a 3 x 2 grid, unmirrored.
+        let uvs = (0..cube.faces.len())
+            .map(|face| {
+                let cell = Vec2::new((face % 3) as f32 / 3.0, (face / 3) as f32 / 2.0);
+                planar_uvs(&cube.positions, &cube.faces[face])
+                    .into_iter()
+                    .map(|uv| cell + uv * Vec2::new(1.0 / 3.0, 0.5))
+                    .collect()
+            })
+            .collect();
+        cube.set_uv_map("UVMap", uvs);
+        cube
     }
 
+    /// A UV sphere with an equirectangular UV map (u around, v up).
     fn sphere(segments: u32, rings: u32) -> Self {
         let mut positions = vec![Vec3::Y];
         for ring in 1..rings {
@@ -477,9 +436,15 @@ impl Mesh {
         let south = positions.len() as u32;
         positions.push(-Vec3::Y);
         let mut faces = Vec::new();
+        let mut uvs = Vec::new();
+        let (segs, rings_f) = (segments as f32, rings as f32);
+        // Angle increases towards -u so textures read unmirrored from outside.
+        let uv = |segment: f32, ring: f32| Vec2::new(1.0 - segment / segs, 1.0 - ring / rings_f);
         for s in 0..segments {
             let n = (s + 1) % segments;
+            let (sf, nf) = (s as f32, s as f32 + 1.0);
             faces.push(vec![0, 1 + n, 1 + s]);
+            uvs.push(vec![uv(sf + 0.5, 0.0), uv(nf, 1.0), uv(sf, 1.0)]);
             for r in 0..rings - 2 {
                 let row = 1 + r * segments;
                 faces.push(vec![
@@ -488,13 +453,26 @@ impl Mesh {
                     row + segments + n,
                     row + segments + s,
                 ]);
+                let (top, bottom) = (r as f32 + 1.0, r as f32 + 2.0);
+                uvs.push(vec![
+                    uv(sf, top),
+                    uv(nf, top),
+                    uv(nf, bottom),
+                    uv(sf, bottom),
+                ]);
             }
             let last = 1 + (rings - 2) * segments;
             faces.push(vec![south, last + s, last + n]);
+            let ring = rings_f - 1.0;
+            uvs.push(vec![uv(sf + 0.5, rings_f), uv(sf, ring), uv(nf, ring)]);
         }
-        Self::new(positions, faces)
+        let mut sphere = Self::new(positions, faces);
+        sphere.set_uv_map("UVMap", uvs);
+        sphere
     }
 
+    /// A capped cylinder. The side wraps the top half of UV space; the caps
+    /// are discs in the lower half.
     fn cylinder(segments: u32) -> Self {
         let mut positions = Vec::new();
         for y in [-1.0, 1.0] {
@@ -504,15 +482,40 @@ impl Mesh {
             }
         }
         let mut faces = Vec::new();
+        let mut uvs = Vec::new();
+        let segs = segments as f32;
         for s in 0..segments {
             let n = (s + 1) % segments;
             faces.push(vec![s, s + segments, n + segments, n]);
+            let (u0, u1) = (1.0 - s as f32 / segs, 1.0 - (s as f32 + 1.0) / segs);
+            uvs.push(vec![
+                Vec2::new(u0, 0.5),
+                Vec2::new(u0, 1.0),
+                Vec2::new(u1, 1.0),
+                Vec2::new(u1, 0.5),
+            ]);
         }
-        faces.push((0..segments).collect());
-        faces.push((segments..segments * 2).rev().collect());
-        Self::new(positions, faces)
+        let mut cylinder = Self::new(positions, faces);
+        for (cap, offset) in [
+            ((0..segments).collect::<Vec<u32>>(), Vec2::new(0.0, 0.0)),
+            (
+                (segments..segments * 2).rev().collect(),
+                Vec2::new(0.5, 0.0),
+            ),
+        ] {
+            uvs.push(
+                planar_uvs(&cylinder.positions, &cap)
+                    .into_iter()
+                    .map(|uv| offset + uv * 0.5)
+                    .collect(),
+            );
+            cylinder.faces.push(cap);
+        }
+        cylinder.set_uv_map("UVMap", uvs);
+        cylinder
     }
 
+    /// A torus with u around the ring and v around the tube.
     fn torus(segments: u32, sides: u32) -> Self {
         let mut positions = Vec::new();
         for segment in 0..segments {
@@ -528,6 +531,8 @@ impl Mesh {
             }
         }
         let mut faces = Vec::new();
+        let mut uvs = Vec::new();
+        let (segs, sides_f) = (segments as f32, sides as f32);
         for s in 0..segments {
             for t in 0..sides {
                 let next_s = (s + 1) % segments;
@@ -538,10 +543,52 @@ impl Mesh {
                     next_s * sides + next_t,
                     next_s * sides + t,
                 ]);
+                let (u0, u1) = (1.0 - s as f32 / segs, 1.0 - (s as f32 + 1.0) / segs);
+                let (v0, v1) = (t as f32 / sides_f, (t as f32 + 1.0) / sides_f);
+                uvs.push(vec![
+                    Vec2::new(u0, v0),
+                    Vec2::new(u0, v1),
+                    Vec2::new(u1, v1),
+                    Vec2::new(u1, v0),
+                ]);
             }
         }
-        Self::new(positions, faces)
+        let mut torus = Self::new(positions, faces);
+        torus.set_uv_map("UVMap", uvs);
+        torus
     }
+}
+
+/// UVs of a planar polygon projected onto its own plane and scaled into the
+/// unit square, oriented so a counter-clockwise face (seen from its front)
+/// stays counter-clockwise in UV space. "Up" is +Y, or -Z for faces that
+/// point along Y.
+pub(crate) fn planar_uvs(positions: &[Vec3], face: &[u32]) -> Vec<Vec2> {
+    let normal = polygon_normal(positions, face).normalize_or_zero();
+    let up = if normal.y.abs() > 0.9 {
+        -Vec3::Z * normal.y.signum()
+    } else {
+        Vec3::Y
+    };
+    let bitangent = (up - normal * up.dot(normal)).normalize_or_zero();
+    let tangent = bitangent.cross(normal);
+    let points: Vec<Vec2> = face
+        .iter()
+        .map(|&i| {
+            let p = positions[i as usize];
+            Vec2::new(p.dot(tangent), p.dot(bitangent))
+        })
+        .collect();
+    let low = points
+        .iter()
+        .copied()
+        .fold(Vec2::splat(f32::INFINITY), Vec2::min);
+    let high = points
+        .iter()
+        .copied()
+        .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+    let size = (high - low).max(Vec2::splat(1.0e-12));
+    points.into_iter().map(|p| (p - low) / size).collect()
 }
 
 impl Triangulation {

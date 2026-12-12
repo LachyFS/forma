@@ -148,8 +148,8 @@ impl Scene {
         // exporters compensate reflected instances. Once the reflection moves
         // into vertex coordinates, reverse winding to retain that orientation.
         if bake.as_dmat4().determinant() < 0. {
-            for face in &mut mesh.faces {
-                face.reverse();
+            for face in 0..mesh.faces.len() {
+                mesh.reverse_face(face);
             }
         }
         mesh.validate()

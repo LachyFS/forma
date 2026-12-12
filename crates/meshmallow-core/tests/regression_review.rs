@@ -18,6 +18,7 @@ fn crossing_polygon_with_nonzero_signed_area_is_rejected() {
         ],
         faces: vec![vec![0, 1, 2, 3]],
         groups: Vec::new(),
+        ..Default::default()
     };
     assert!(
         mesh.validate().is_err(),

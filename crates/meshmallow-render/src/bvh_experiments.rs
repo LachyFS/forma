@@ -29,6 +29,7 @@ fn dense_scene(size: u32) -> Scene {
         positions: Vec::new(),
         faces: Vec::new(),
         groups: Vec::new(),
+        ..Default::default()
     };
     for y in 0..=size {
         for x in 0..=size {

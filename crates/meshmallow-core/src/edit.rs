@@ -1,5 +1,5 @@
 //! Polygon component operations shared by interactive editing tools.
-use crate::{Mat4, Mesh, Vec3};
+use crate::{Mat4, Mesh, MeshBuilder, Vec3};
 use anyhow::{Result, ensure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +36,9 @@ impl MeshElement {
     }
 }
 
+/// A face region's vertices and its boundary edges with their owning faces.
+pub(crate) type RegionBoundary = (std::collections::BTreeSet<u32>, Vec<([u32; 2], usize)>);
+
 impl Mesh {
     /// Delete a face, or a vertex/edge and its incident faces. Keep the mesh
     /// valid: deleting its last surface requires deleting the object instead.
@@ -70,13 +73,12 @@ impl Mesh {
                 }
             })
             .collect();
-        let mut edited = self.clone();
-        edited.faces = self
+        let keep: Vec<bool> = self
             .faces
             .iter()
             .enumerate()
-            .filter(|(index, face)| {
-                !elements.contains(&MeshElement::Face(*index))
+            .map(|(index, face)| {
+                !elements.contains(&MeshElement::Face(index))
                     && !face.iter().any(|i| vertices.contains(i))
                     && !face
                         .iter()
@@ -84,21 +86,29 @@ impl Mesh {
                         .take(face.len())
                         .any(|(&a, &b)| elements.contains(&MeshElement::Edge([a.min(b), a.max(b)])))
             })
-            .map(|(_, f)| f.clone())
             .collect();
-        let mut remap = vec![0; self.positions.len()];
-        edited.positions.clear();
-        for (index, p) in self.positions.iter().enumerate() {
-            if !vertices.contains(&(index as u32)) {
-                remap[index] = edited.positions.len() as u32;
-                edited.positions.push(*p);
-            }
+        let mut edited = self.clone();
+        edited.faces = self
+            .faces
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(f, _)| f.clone())
+            .collect();
+        if self.has_groups() {
+            edited.groups = self
+                .groups
+                .iter()
+                .zip(&keep)
+                .filter(|(_, k)| **k)
+                .map(|(g, _)| *g)
+                .collect();
         }
-        for face in &mut edited.faces {
-            for i in face {
-                *i = remap[*i as usize];
-            }
-        }
+        edited.retain_face_attributes(&keep);
+        let keep_vertices: Vec<bool> = (0..self.positions.len() as u32)
+            .map(|i| !vertices.contains(&i))
+            .collect();
+        edited.compact_vertices(&keep_vertices);
         ensure!(
             !edited.faces.is_empty(),
             "Cannot delete the last face; use Object mode to delete the object"
@@ -124,7 +134,7 @@ impl Mesh {
             .iter()
             .map(|&i| (i, self.positions[i as usize] + offset))
             .collect();
-        self.replace_region(faces, &boundary, positions)
+        self.replace_region(faces, &boundary, positions, false)
     }
 
     /// Inset a coplanar region by intersecting its offset boundary edges. Unlike
@@ -156,8 +166,16 @@ impl Mesh {
             .map(|&i| (i, self.positions[i as usize]))
             .collect();
         for &vertex in &vertices {
-            let incoming: Vec<_> = boundary.iter().filter(|edge| edge[1] == vertex).collect();
-            let outgoing: Vec<_> = boundary.iter().filter(|edge| edge[0] == vertex).collect();
+            let incoming: Vec<_> = boundary
+                .iter()
+                .map(|(edge, _)| edge)
+                .filter(|edge| edge[1] == vertex)
+                .collect();
+            let outgoing: Vec<_> = boundary
+                .iter()
+                .map(|(edge, _)| edge)
+                .filter(|edge| edge[0] == vertex)
+                .collect();
             if incoming.is_empty() && outgoing.is_empty() {
                 continue;
             }
@@ -177,7 +195,7 @@ impl Mesh {
             );
             positions.insert(vertex, p + (n1 + n2) * (thickness / denominator));
         }
-        for &[a, b] in &boundary {
+        for &([a, b], _) in &boundary {
             ensure!(
                 (positions[&b] - positions[&a])
                     .dot(self.positions[b as usize] - self.positions[a as usize])
@@ -185,20 +203,22 @@ impl Mesh {
                 "Inset is too large for this region"
             );
         }
-        self.replace_region(faces, &boundary, positions)
+        self.replace_region(faces, &boundary, positions, true)
     }
 
-    fn region_boundary(
+    /// Vertices of a face region and its boundary edges (in face winding
+    /// order), each with the region face that owns it.
+    pub(crate) fn region_boundary(
         &self,
         faces: &std::collections::BTreeSet<usize>,
-    ) -> Result<(std::collections::BTreeSet<u32>, Vec<[u32; 2]>)> {
+    ) -> Result<RegionBoundary> {
         use std::collections::{BTreeMap, BTreeSet};
         self.validate()?;
         ensure!(
             !faces.is_empty() && faces.iter().all(|&i| i < self.faces.len()),
             "Select faces first"
         );
-        let mut edges: BTreeMap<[u32; 2], Vec<[u32; 2]>> = BTreeMap::new();
+        let mut edges: BTreeMap<[u32; 2], Vec<([u32; 2], usize)>> = BTreeMap::new();
         let mut vertices = BTreeSet::new();
         for &i in faces {
             let face = &self.faces[i];
@@ -208,13 +228,16 @@ impl Mesh {
                 .zip(face.iter().cycle().skip(1))
                 .take(face.len())
             {
-                edges.entry([a.min(b), a.max(b)]).or_default().push([a, b]);
+                edges
+                    .entry([a.min(b), a.max(b)])
+                    .or_default()
+                    .push(([a, b], i));
             }
         }
         ensure!(
             edges
                 .values()
-                .all(|e| e.len() == 1 || (e.len() == 2 && e[0] == [e[1][1], e[1][0]])),
+                .all(|e| e.len() == 1 || (e.len() == 2 && e[0].0 == [e[1].0[1], e[1].0[0]])),
             "Region must be manifold with consistent face winding"
         );
         Ok((
@@ -230,27 +253,39 @@ impl Mesh {
     fn replace_region(
         &mut self,
         faces: &std::collections::BTreeSet<usize>,
-        boundary: &[[u32; 2]],
+        boundary: &[([u32; 2], usize)],
         positions: std::collections::BTreeMap<u32, Vec3>,
+        interpolate: bool,
     ) -> Result<()> {
         ensure!(
             self.positions.len() + positions.len() <= 2_000_000
                 && self.faces.len() + boundary.len() <= 2_000_000,
             "Mesh vertex/face limit exceeded"
         );
-        let mut edited = self.clone();
+        let mut builder = MeshBuilder::from_source(self);
         let mut remap = std::collections::BTreeMap::new();
         for (index, position) in positions {
-            remap.insert(index, edited.positions.len() as u32);
-            edited.positions.push(position);
+            remap.insert(index, builder.add_vertex(position, &[(index, 1.0)]));
         }
+        // An inset keeps the texture in place by interpolating at the new
+        // positions; an extrusion carries the cap's UVs along with it.
         for &i in faces {
-            edited.faces[i] = self.faces[i].iter().map(|i| remap[i]).collect();
+            let cap = self.faces[i].iter().map(|i| remap[i]).collect();
+            if interpolate {
+                builder.set_face_interpolated(i, cap, i);
+            } else {
+                builder.set_face(i, cap, Some(i));
+            }
         }
-        for &[a, b] in boundary {
-            edited.faces.push(vec![a, b, remap[&b], remap[&a]]);
+        for &([a, b], face) in boundary {
+            let wall = vec![a, b, remap[&b], remap[&a]];
+            if interpolate {
+                builder.add_face_interpolated(wall, face);
+            } else {
+                builder.add_face(wall, Some(face));
+            }
         }
-        edited.validate()?;
+        let edited = builder.finish()?;
         *self = edited;
         Ok(())
     }
@@ -265,20 +300,18 @@ impl Mesh {
                 && self.faces.len() + faces.len() <= 2_000_000,
             "Mesh vertex/face limit exceeded"
         );
-        let mut edited = self.clone();
+        let mut builder = MeshBuilder::from_source(self);
         let mut remap = std::collections::BTreeMap::new();
         for i in vertices {
-            remap.insert(i, edited.positions.len() as u32);
-            edited.positions.push(self.positions[i as usize]);
+            remap.insert(i, builder.copy_vertex(i));
         }
         let mut selected = std::collections::BTreeSet::new();
         for &i in faces {
-            selected.insert(edited.faces.len());
-            edited
-                .faces
-                .push(self.faces[i].iter().map(|i| remap[i]).collect());
+            selected.insert(
+                builder.add_face(self.faces[i].iter().map(|i| remap[i]).collect(), Some(i)),
+            );
         }
-        edited.validate()?;
+        let edited = builder.finish()?;
         *self = edited;
         Ok(selected)
     }
@@ -419,7 +452,7 @@ mod modelling_tests {
                 Vec3::new(2., 0., 1.),
             ],
             faces: vec![vec![0, 3, 4, 1], vec![1, 4, 5, 2]],
-            groups: Vec::new(),
+            ..Default::default()
         }
     }
     #[test]

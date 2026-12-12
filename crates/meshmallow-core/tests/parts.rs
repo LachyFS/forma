@@ -1,9 +1,9 @@
 //! CAD part data blocks: scene integration, file migration and validation.
+use glam::Vec3;
 use meshmallow_core::{
     FeatureIssue, FeatureKind, FeatureOperation, History, Mesh, ObjectData, PartData, Placement,
     Primitive, PrimitiveFeature, PrimitiveShape, Scene,
 };
-use glam::Vec3;
 use std::fs;
 
 fn box_part() -> PartData {
@@ -22,7 +22,9 @@ fn box_part() -> PartData {
 }
 
 fn grouped_quad() -> Mesh {
+    // Tessellations carry no attributes; the faces are rebuilt below.
     let mut mesh = Mesh::primitive(Primitive::Plane);
+    mesh.clear_attributes();
     mesh.faces = vec![vec![0, 1, 2], vec![0, 2, 3]];
     mesh.groups = vec![0, 0];
     mesh

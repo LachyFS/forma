@@ -1,6 +1,6 @@
 //! Transactional mesh finishing tools. Surface orientation is derived from
 //! shared edges rather than assuming that imported polygon winding is correct.
-use crate::{Mesh, mesh::Triangulation};
+use crate::{CornerSource, Mesh, MeshBuilder, mesh::Triangulation};
 use anyhow::{Result, ensure};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -24,7 +24,7 @@ impl Mesh {
             count <= GEOMETRY_LIMIT,
             "Triangulation would exceed the two million face limit"
         );
-        let mut faces = Vec::with_capacity(count);
+        let mut builder = MeshBuilder::with_source_vertices(self);
         let mut selection = BTreeSet::new();
         let mut scratch = Triangulation::default();
         for (index, face) in self.faces.iter().enumerate() {
@@ -35,18 +35,14 @@ impl Mesh {
                     "Face {index} cannot be triangulated"
                 );
                 for triangle in triangles {
-                    selection.insert(faces.len());
-                    faces.push(triangle.to_vec());
+                    selection.insert(builder.add_face(triangle.to_vec(), Some(index)));
                 }
             } else {
-                faces.push(face.clone());
+                builder.add_face(face.clone(), Some(index));
             }
         }
-        let edited = Self {
-            positions: self.positions.clone(),
-            faces,
-            groups: Vec::new(),
-        };
+        let mut edited = builder.finish_unchecked();
+        edited.groups.clear();
         edited.validate()?;
         *self = edited;
         Ok(selection)
@@ -60,7 +56,7 @@ impl Mesh {
         check_selection(self, selected)?;
         let mut edited = self.clone();
         for &index in selected {
-            edited.faces[index].reverse();
+            edited.reverse_face(index);
         }
         edited.validate()?;
         *self = edited;
@@ -116,9 +112,9 @@ impl Mesh {
             }
         }
         let mut edited = self.clone();
-        for (face, flip) in edited.faces.iter_mut().zip(flips) {
+        for (face, flip) in flips.into_iter().enumerate() {
             if flip {
-                face.reverse();
+                edited.reverse_face(face);
             }
         }
         edited.validate()?;
@@ -226,11 +222,7 @@ impl Mesh {
             }
         }
 
-        let mut output = Self {
-            positions: Vec::with_capacity(corners),
-            faces: Vec::new(),
-            groups: Vec::new(),
-        };
+        let mut output = Self::new(Vec::with_capacity(corners), Vec::new());
         let mut offsets = Vec::with_capacity(source.faces.len());
         let mut starts = vec![None; source.positions.len()];
         let mut next_corner = vec![u32::MAX; corners];
@@ -327,6 +319,32 @@ impl Mesh {
                 );
                 output.faces.push(vec![a, b, c]);
             }
+        }
+        if source.attributes.needs_transfer() {
+            // Output vertex `c` is the inset copy of source corner `c`, so
+            // every output corner takes that source corner's attributes.
+            let owners: Vec<(usize, usize)> = source
+                .faces
+                .iter()
+                .enumerate()
+                .flat_map(|(face, vertices)| (0..vertices.len()).map(move |k| (face, k)))
+                .collect();
+            let mut builder = MeshBuilder::new(&source);
+            for (corner, &position) in output.positions.iter().enumerate() {
+                let (face, k) = owners[corner];
+                builder.add_vertex(position, &[(source.faces[face][k], 1.0)]);
+            }
+            for face in &output.faces {
+                let corners: Vec<Vec<CornerSource>> = face
+                    .iter()
+                    .map(|&v| {
+                        let (face, k) = owners[v as usize];
+                        vec![(face, k, 1.0)]
+                    })
+                    .collect();
+                builder.add_face_with_corners(face.clone(), None, &corners);
+            }
+            output = builder.finish_unchecked();
         }
         output.validate()?;
         *self = output;

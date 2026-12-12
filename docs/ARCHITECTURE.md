@@ -95,6 +95,26 @@ transaction commits; the renderer caches both entry-point pipelines by source.
 Invalid project code uses a reported PBR fallback. There is no node graph.
 See [material contracts and limits](MATERIALS.md).
 
+## Polygon modelling and modifiers
+
+Edit-mode operators, UV unwrapping and the modifier stack live in
+`meshmallow-core` and are described in [Polygon modelling](MODELLING.md).
+Meshes carry optional per-corner UV maps, per-vertex weight layers and seam and
+sharp edge flags in `Mesh::attributes`; every operator builds its output
+through `MeshBuilder`, which interpolates these from recorded provenance, and
+every operator is transactional, bounded and returns the new selection.
+
+Mesh objects hold a `modifiers` list next to their mesh and materials. The
+stack is pure (`evaluate_modifiers(base, &modifiers)`), and the scene evaluates
+it lazily behind `&Scene` with a per-object append-only cache keyed by a hash
+of the base mesh, the settings, the evaluation mode and any referenced
+objects. `Scene::mesh_instance` and `mesh_instances` return the viewport
+evaluation in `MeshInstance::mesh`, so render, picking and export see the
+modified surface, while `MeshInstance::base_mesh`, `cage_instance` and
+`pick_cage` expose the editable cage for edit-mode tools. Final renders should
+use `mesh_instances_for(EvalMode::Render)`. A failing modifier is skipped and
+reported through `modifier_issues`; it never panics.
+
 ## Sketches and Draw mode
 
 A `Sketch` (`meshmallow-core/src/sketch.rs`) is a `SketchPlane` — an origin and two

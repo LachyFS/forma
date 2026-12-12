@@ -866,6 +866,7 @@ impl Studio {
         edited.object_mut(object).unwrap().data = ObjectData::Mesh {
             mesh: mesh_id,
             materials,
+            modifiers: Vec::new(),
         };
         edited.purge_orphans();
         if let Err(error) = edited.validate() {

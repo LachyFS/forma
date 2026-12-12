@@ -11,6 +11,7 @@ fn bevel_rejects_impossible_output_before_building_dense_topology() {
         positions: Vec::with_capacity(ring as usize + 2),
         faces: Vec::with_capacity(ring as usize * 2),
         groups: Vec::new(),
+        ..Default::default()
     };
     mesh.positions.extend([Vec3::Y, Vec3::NEG_Y]);
     for i in 0..ring {

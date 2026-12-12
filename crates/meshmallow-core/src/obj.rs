@@ -7,11 +7,7 @@ use std::{fmt::Write as _, path::Path};
 pub(crate) fn read(path: &Path) -> Result<Mesh> {
     let bytes = read_limited(path)?;
     let text = std::str::from_utf8(&bytes).context("OBJ must be UTF-8 text")?;
-    let mut mesh = Mesh {
-        positions: Vec::new(),
-        faces: Vec::new(),
-        groups: Vec::new(),
-    };
+    let mut mesh = Mesh::default();
     let mut texture_count = 0_usize;
     let mut normal_count = 0_usize;
     let mut continuation = String::new();
@@ -151,7 +147,8 @@ fn index(text: &str, count: usize, kind: &str) -> Result<u32> {
 
 pub(crate) fn write(scene: &Scene, path: &Path) -> Result<()> {
     scene.validate().context("Cannot export invalid scene")?;
-    let mut output = String::from("# Meshmallow — world-space polygon geometry, right handed +Y up\n");
+    let mut output =
+        String::from("# Meshmallow — world-space polygon geometry, right handed +Y up\n");
     let mut offset = 1_u32;
     for instance in scene.mesh_instances() {
         let name: String = instance

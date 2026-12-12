@@ -17,6 +17,7 @@ fn mixed_faces_preserve_diagonals_winding_and_polygon_indices() {
             vec![4, 3, 2, 1, 0], // Reversed winding after smaller faces.
         ],
         groups: Vec::new(),
+        ..Default::default()
     };
     let expected = vec![
         ([1, 2, 3], 0),
@@ -76,6 +77,7 @@ fn failed_faces_do_not_publish_partial_or_previous_triangles() {
             vec![0, 2, 3],
         ],
         groups: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(
         mesh.triangles_with_faces(),
@@ -95,6 +97,7 @@ fn validation_checks_each_face_after_reusing_larger_buffers() {
         ],
         faces: vec![vec![0, 1, 2, 3], vec![0, 1, 2]],
         groups: Vec::new(),
+        ..Default::default()
     };
     mesh.validate().unwrap();
     for (face, message) in [
