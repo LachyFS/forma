@@ -28,7 +28,7 @@ install -m 644 README.md "$bundle/README.md"
 install -m 644 THIRD_PARTY_NOTICES.md "$bundle/THIRD_PARTY_NOTICES.md"
 install -m 644 assets/Meshmallow-64.png "$bundle/share/icons/hicolor/64x64/apps/meshmallow.png"
 install -m 644 assets/Meshmallow.svg "$bundle/share/icons/hicolor/scalable/apps/meshmallow.svg"
-cat > "$bundle/share/applications/studio.mallow.editor.desktop" <<'DESKTOP'
+cat > "$bundle/share/applications/studio.meshmallow.editor.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Meshmallow

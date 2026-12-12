@@ -8,8 +8,8 @@
 //! contain no intersection curves.
 use crate::KernelError;
 use crate::geom::{Bounds, TriMesh, dvec, point, vector};
-use meshmallow_core::{PrimitiveShape, ProfileLoop, Sketch, SketchCurve, SketchPlane};
 use glam::{DVec2, DVec3, Vec2};
+use meshmallow_core::{PrimitiveShape, ProfileLoop, Sketch, SketchCurve, SketchPlane};
 use std::f64::consts::{PI, TAU};
 use truck_meshalgo::tessellation::{MeshableShape, RobustMeshableShape};
 use truck_modeling::{

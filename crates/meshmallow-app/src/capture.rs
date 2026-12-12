@@ -1082,7 +1082,7 @@ pub(crate) fn capture_x11(window: &gpui::Window, path: &Path) -> Result<()> {
     );
     // Z-pixmap at depth 24/32 on little-endian servers is BGRX.
     let mut rgba = Vec::with_capacity(pixels * 4);
-    for bgrx in reply.data.chunks_exact(4).take(pixels) {
+    for bgrx in reply.data.as_chunks::<4>().0.iter().take(pixels) {
         rgba.extend_from_slice(&[bgrx[2], bgrx[1], bgrx[0], 255]);
     }
     image::save_buffer(path, &rgba, width, height, image::ColorType::Rgba8)?;

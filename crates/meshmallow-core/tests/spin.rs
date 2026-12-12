@@ -368,8 +368,8 @@ fn spin_duplicate_makes_rotated_copies() {
     assert_eq!((mesh.positions.len(), mesh.faces.len()), (16, 4));
     assert_eq!(selection.faces, [3].into_iter().collect());
     let map = mesh.active_uv_map().unwrap();
-    for face in 1..4 {
-        assert_eq!(map.uvs[face], base.active_uv_map().unwrap().uvs[0]);
+    for uv in &map.uvs[1..4] {
+        assert_eq!(*uv, base.active_uv_map().unwrap().uvs[0]);
     }
     // A merged full turn skips the copy that would land on the original.
     let mut mesh = base.clone();

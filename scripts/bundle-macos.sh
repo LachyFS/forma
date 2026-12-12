@@ -89,7 +89,7 @@ cat > "$staging/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>Meshmallow</string>
     <key>CFBundleDisplayName</key><string>Meshmallow</string>
-    <key>CFBundleIdentifier</key><string>studio.mallow.editor</string>
+    <key>CFBundleIdentifier</key><string>studio.meshmallow.editor</string>
     <key>CFBundleExecutable</key><string>meshmallow</string>
     <key>CFBundleIconFile</key><string>Meshmallow.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
