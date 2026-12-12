@@ -81,7 +81,12 @@ fn read_binary(bytes: &[u8], count: usize, builder: &mut MeshBuilder) -> Result<
         count <= GEOMETRY_LIMIT,
         "STL exceeds the two million triangle limit"
     );
-    for (index, facet) in bytes[HEADER_BYTES..].chunks_exact(FACET_BYTES).enumerate() {
+    for (index, facet) in bytes[HEADER_BYTES..]
+        .as_chunks::<FACET_BYTES>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let values: [f32; 12] = std::array::from_fn(|i| {
             f32::from_le_bytes(facet[i * 4..i * 4 + 4].try_into().unwrap())
         });
