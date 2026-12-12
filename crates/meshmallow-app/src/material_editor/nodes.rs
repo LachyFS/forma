@@ -30,8 +30,8 @@ const ROW: f32 = 22.;
 const PAD: f32 = 6.;
 const INSET: f32 = 8.;
 const PREVIEW: f32 = 92.;
-const SURFACE_PREVIEW: f32 = 112.;
-const RAMP: f32 = 30.;
+const SURFACE_PREVIEW: f32 = 100.;
+const RAMP: f32 = 36.;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 2.;
 /// Search shows at most this many results.
@@ -168,6 +168,14 @@ pub(crate) struct Typing {
     pub(crate) text: String,
 }
 
+/// What the current previews were rendered from.
+pub(crate) struct Previewed {
+    pub(crate) material: u64,
+    pub(crate) revision: u64,
+    pub(crate) graph: ShaderGraph,
+    pub(crate) surface: Material,
+}
+
 pub(crate) struct NodeView {
     pub(crate) focus: FocusHandle,
     pub(crate) pan: [f32; 2],
@@ -186,7 +194,7 @@ pub(crate) struct NodeView {
     pub(crate) framed_for: Option<u64>,
     pub(crate) needs_frame: bool,
     pub(crate) previews: HashMap<u32, Arc<RenderImage>>,
-    pub(crate) previewed: Option<(u64, (ShaderGraph, Material))>,
+    pub(crate) previewed: Option<Previewed>,
     pub(crate) preview_request: u64,
     /// The last pointer position over the canvas, canvas-local.
     pub(crate) pointer: [f32; 2],
@@ -568,6 +576,16 @@ fn ramp_color(stops: &[RampStop], interpolation: RampInterpolation, t: f32) -> [
     stops.last().map_or([0., 0., 0., 1.], |s| s.color)
 }
 
+/// X, Y and Z marks, as on the inspector's vector fields.
+const AXIS_COLORS: [u32; 3] = [0xe5555f, 0x7cc44a, 0x4f8ff0];
+
+/// A short number for narrow vector fields: "2.4", "0", "-1.25".
+fn compact_value(value: f32) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    typeset_minus(if text == "-0" { "0" } else { text })
+}
+
 fn format_value(value: f32) -> String {
     let text = if value.abs() >= 1000. {
         format!("{value:.0}")
@@ -635,7 +653,7 @@ impl Studio {
         let (pan, zoom) = if lo[0] > hi[0] {
             ([w / 2., h / 2.], 1.)
         } else {
-            let margin = 36.;
+            let margin = 24.;
             let (bw, bh) = ((hi[0] - lo[0]).max(1.), (hi[1] - lo[1]).max(1.));
             let zoom = ((w - 2. * margin) / bw)
                 .min((h - 2. * margin) / bh)
@@ -2240,7 +2258,7 @@ fn row_element(
                         canvas(
                             |_, _, _| {},
                             move |bounds, _, window, _| {
-                                let bar_h = bounds.size.height * 0.62;
+                                let bar_h = bounds.size.height * 0.6;
                                 let steps = 64;
                                 let w = bounds.size.width / steps as f32;
                                 for i in 0..steps {
@@ -2264,13 +2282,21 @@ fn row_element(
                                 );
                                 for (i, stop) in stops.iter().enumerate() {
                                     let x = bounds.left() + bounds.size.width * stop.position;
-                                    let marker = bounds.size.height - bar_h;
-                                    let side = marker.min(px(10.));
+                                    let on = i == selected;
+                                    // A tick through the bar and a swatch under it.
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x - px(0.5), bounds.top()),
+                                            size(px(1.), bar_h),
+                                        ),
+                                        tint(if on { ring } else { border }, 0.9),
+                                    ));
+                                    let side = (bounds.size.height - bar_h + px(3.)).min(px(12.));
                                     window.paint_quad(
                                         fill(
                                             Bounds::new(
-                                                point(x - side / 2., bounds.top() + bar_h + px(1.)),
-                                                size(side, marker - px(1.)),
+                                                point(x - side / 2., bounds.bottom() - side),
+                                                size(side, side),
                                             ),
                                             rgb(swatch([
                                                 stop.color[0],
@@ -2278,11 +2304,9 @@ fn row_element(
                                                 stop.color[2],
                                             ])),
                                         )
-                                        .corner_radii(px(2.))
-                                        .border_widths(px(if i == selected { 2. } else { 1. }))
-                                        .border_color(rgb(
-                                            if i == selected { ring } else { border },
-                                        )),
+                                        .corner_radii(px(3.))
+                                        .border_widths(px(if on { 2. } else { 1. }))
+                                        .border_color(rgb(if on { ring } else { border })),
                                     );
                                 }
                             },
@@ -2498,22 +2522,47 @@ fn row_element(
                 .top(px((ROW + 1.) * z))
                 .h(px((ROW - 4.) * z))
                 .gap(px(2. * z));
-            for (component, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+            for (component, axis) in AXIS_COLORS.into_iter().enumerate() {
                 let target = ValueTarget::Input {
                     node: node.id,
                     input: def.name,
                     component: Some(component),
                 };
                 let value = value_of(material, target).unwrap_or(0.);
-                fields = fields.child(div().flex_1().h_full().child(number_field(
-                    t,
-                    z,
-                    axis,
-                    value,
-                    (f32::NEG_INFINITY, f32::INFINITY),
-                    typed_for(target),
-                    view.hover == Hit::Value(target),
-                )));
+                let typing = typed_for(target);
+                let hot = view.hover == Hit::Value(target);
+                fields = fields.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(4. * z))
+                        .bg(rgb(if hot { t.field_hover } else { t.field }))
+                        .border_1()
+                        .border_color(rgb(if typing.is_some() { t.focus } else { t.border }))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px((2. * z).max(1.)))
+                                .bg(rgb(axis)),
+                        )
+                        .child(
+                            row()
+                                .absolute()
+                                .inset_0()
+                                .justify_center()
+                                .tabular()
+                                .text_color(rgb(t.text))
+                                .child(match typing {
+                                    Some(text) => format!("{text}|"),
+                                    None => compact_value(value),
+                                }),
+                        ),
+                );
             }
             container
                 .child(label_row(def.label, false))

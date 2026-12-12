@@ -306,8 +306,7 @@ pub fn brick(
     let brick = ((q.x + shift) / width).floor();
     let x = q.x + shift - width * brick;
     let y = q.y - height * row;
-    let tint =
-        (unit(hash2u(row as i32 as u32, brick as i32 as u32)) + bias).clamp(0.0, 1.0);
+    let tint = (unit(hash2u(row as i32 as u32, brick as i32 as u32)) + bias).clamp(0.0, 1.0);
     let edge = x.min(y).min((width - x).min(height - y));
     let mut mortar = 0.0;
     if edge < mortar_size {
@@ -444,7 +443,11 @@ pub fn fresnel_dielectric(cosine: f32, eta: f32) -> f32 {
     0.5 * a * a * (1.0 + b * b)
 }
 fn safe_mod(a: f32, b: f32) -> f32 {
-    if b != 0.0 { a - b * (a / b).floor() } else { 0.0 }
+    if b != 0.0 {
+        a - b * (a / b).floor()
+    } else {
+        0.0
+    }
 }
 fn wrap(x: f32, lo: f32, hi: f32) -> f32 {
     let span = hi - lo;
@@ -815,8 +818,16 @@ impl<'a> Evaluator<'a> {
             }
             NodeKind::Math { op, clamp } => {
                 let a = self.f(node, "a", at);
-                let b = if op.arity() >= 2 { self.f(node, "b", at) } else { 0.0 };
-                let c = if op.arity() >= 3 { self.f(node, "c", at) } else { 0.0 };
+                let b = if op.arity() >= 2 {
+                    self.f(node, "b", at)
+                } else {
+                    0.0
+                };
+                let c = if op.arity() >= 3 {
+                    self.f(node, "c", at)
+                } else {
+                    0.0
+                };
                 let mut v = math(*op, a, b, c);
                 if *clamp {
                     v = v.clamp(0.0, 1.0);
@@ -921,11 +932,15 @@ impl<'a> Evaluator<'a> {
                     let mut sub = Evaluator::new(self.graph, self.material);
                     heights[i] = sub.f(node, "height", &shifted);
                 }
-                let gradient = (at.tangent * (heights[0] - h) + at.bitangent * (heights[1] - h))
-                    / step;
+                let gradient =
+                    (at.tangent * (heights[0] - h) + at.bitangent * (heights[1] - h)) / step;
                 let d = if *invert { -distance } else { distance };
                 let bumped = (normal - gradient * d).normalize_or(normal);
-                vec![normal.lerp(bumped, strength.clamp(0.0, 1.0)).normalize_or(normal)]
+                vec![
+                    normal
+                        .lerp(bumped, strength.clamp(0.0, 1.0))
+                        .normalize_or(normal),
+                ]
             }
             NodeKind::NormalMap => {
                 let strength = self.f(node, "strength", at);
@@ -1060,9 +1075,16 @@ pub fn preview(
         return Some(sphere_preview(graph, material, target, width, height));
     }
     let outputs = target.kind.outputs();
-    let index = outputs
-        .iter()
-        .position(|o| o.ty == SocketType::Color)
+    // Show what the graph uses: the first linked output, else the first
+    // color output, else the first output.
+    let linked = outputs.iter().position(|o| {
+        graph
+            .links
+            .iter()
+            .any(|link| link.from == node && link.output == o.name)
+    });
+    let index = linked
+        .or_else(|| outputs.iter().position(|o| o.ty == SocketType::Color))
         .unwrap_or(0);
     let ty = outputs[index].ty;
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
@@ -1125,7 +1147,9 @@ fn sphere_preview(
                 uv_db: Vec2::new(0.0, -1.0 / PI),
             };
             let mut e = Evaluator::new(graph, material);
-            let base = e.input(node, "base_color", &at).clamp(Vec3::ZERO, Vec3::ONE);
+            let base = e
+                .input(node, "base_color", &at)
+                .clamp(Vec3::ZERO, Vec3::ONE);
             let metal = e.input(node, "base_metalness", &at).x.clamp(0.0, 1.0);
             let rough = e.input(node, "specular_roughness", &at).x.clamp(0.03, 1.0);
             let coat = e.input(node, "coat_weight", &at).x.clamp(0.0, 1.0);
@@ -1140,7 +1164,8 @@ fn sphere_preview(
             let diffuse = base * (1.0 - metal) * (0.18 + 0.82 * ndl);
             let coat_spec = normal.dot(h).max(0.0).powf(400.0) * 8.0 * coat;
             let ambient = Vec3::splat(0.06) * f0;
-            let color = diffuse + f0 * spec * ndl + Vec3::splat(coat_spec * ndl) + ambient + emission;
+            let color =
+                diffuse + f0 * spec * ndl + Vec3::splat(coat_spec * ndl) + ambient + emission;
             let [r, g, b] = encode(color);
             // Antialias the silhouette over one pixel.
             let edge = ((1.0 - r2.sqrt()) * radius).clamp(0.0, 1.0);

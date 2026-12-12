@@ -232,18 +232,37 @@ impl Studio {
         let Some(graph) = material.graph.as_ref() else {
             return;
         };
-        let key = preview_key(graph, material);
-        let graph = graph.clone();
-        let material = material.clone();
-        let view = &mut self.material_editor.nodes;
-        if view
-            .previewed
-            .as_ref()
-            .is_some_and(|(m, k)| *m == id && *k == key)
+        let revision = self.scene_revision;
+        let graph = layout_free(graph);
+        let view = &self.material_editor.nodes;
+        // Cheap test first: material edits always bump the scene revision.
+        if let Some(previewed) = &view.previewed
+            && previewed.material == id
+            && previewed.graph == graph
         {
-            return;
+            if previewed.revision == revision {
+                return;
+            }
+            let key = material_key(material);
+            if previewed.surface == key {
+                // Only the generated code changed.
+                self.material_editor
+                    .nodes
+                    .previewed
+                    .as_mut()
+                    .unwrap()
+                    .revision = revision;
+                return;
+            }
         }
-        view.previewed = Some((id, key));
+        let material = material_key(material);
+        let view = &mut self.material_editor.nodes;
+        view.previewed = Some(nodes::Previewed {
+            material: id,
+            revision,
+            graph: graph.clone(),
+            surface: material.clone(),
+        });
         view.preview_request += 1;
         let request = view.preview_request;
         cx.spawn(async move |this, cx| {
@@ -363,18 +382,22 @@ impl Studio {
     }
 }
 
-/// What previews depend on: the graph without canvas layout, and the
-/// material without its generated code.
-fn preview_key(graph: &ShaderGraph, material: &Material) -> (ShaderGraph, Material) {
+/// The graph without canvas layout, which previews do not depend on.
+fn layout_free(graph: &ShaderGraph) -> ShaderGraph {
     let mut graph = graph.clone();
     for node in &mut graph.nodes {
         node.position = [0.; 2];
     }
+    graph
+}
+
+/// The material without its generated code.
+fn material_key(material: &Material) -> Material {
     let mut material = material.clone();
     material.graph = None;
     material.custom_code.clear();
     material.shader = ShaderKind::Pbr;
-    (graph, material)
+    material
 }
 
 pub(crate) fn linear_to_display(c: [f32; 3]) -> [f32; 3] {

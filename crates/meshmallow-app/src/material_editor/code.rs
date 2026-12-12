@@ -76,6 +76,18 @@ impl Default for CodeState {
     }
 }
 
+/// Typed code replaces the node graph; code the graph generates keeps it.
+fn detach_stale_graph(material: &mut Material) {
+    let generated = material
+        .graph
+        .as_ref()
+        .and_then(|graph| graph.generate_wgsl().ok())
+        .is_some_and(|code| code == material.custom_code);
+    if !generated {
+        material.graph = None;
+    }
+}
+
 /// The code the tab shows for `material` under `language`.
 fn shown_code(material: &Material, language: ShaderLanguage) -> String {
     let saved = &material.custom_code;
@@ -306,9 +318,7 @@ impl Studio {
             material.custom_code = code.clone();
             material.custom_language = language;
             material.shader = ShaderKind::Custom;
-            if !material.code_from_graph() {
-                material.graph = None;
-            }
+            detach_stale_graph(material);
             if reset_params {
                 material.custom_params.clear();
             }
@@ -379,9 +389,7 @@ impl Studio {
                             material.custom_code = code.clone();
                             material.custom_language = language;
                             material.shader = ShaderKind::Custom;
-                            if !material.code_from_graph() {
-                                material.graph = None;
-                            }
+                            detach_stale_graph(material);
                             if reset_params {
                                 material.custom_params.clear();
                             }

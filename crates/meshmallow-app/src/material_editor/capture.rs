@@ -86,7 +86,7 @@ pub(crate) fn showcase_graph() -> ShaderGraph {
         },
         [-310., -150.],
     );
-    let bump = graph.add_node(NodeKind::Bump { invert: false }, [-310., 110.]);
+    let bump = graph.add_node(NodeKind::Bump { invert: false }, [-310., 175.]);
     graph.set_value(bump, "strength", Value::Float(0.3));
     graph.set_value(bump, "distance", Value::Float(0.15));
     let links = [
@@ -117,7 +117,7 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         let _ = material.sync_graph();
     }
     s.invalidate(true, cx);
-    s.panels.dock.height = 470.;
+    s.panels.dock.height = 500.;
     s.execute(Command::Dock(DockCommand::Show("nodes")), w, cx);
     let ramp = s.authoring_graph().and_then(|graph| {
         graph
@@ -126,7 +126,15 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
             .find(|node| matches!(node.kind, NodeKind::ColorRamp { .. }))
             .map(|node| node.id)
     });
+    let surface = s.authoring_graph().and_then(|graph| graph.surface_node());
     let view = &mut s.material_editor.nodes;
+    // Coat open (its weight is 0.4); Base closed, its linked color shown on
+    // the group row.
+    view.toggled_groups.extend(
+        surface
+            .into_iter()
+            .flat_map(|id| [(id, "Coat"), (id, "Base")]),
+    );
     view.selected = ramp.into_iter().collect();
     view.ramp_stop.extend(ramp.map(|id| (id, 1)));
     view.needs_frame = true;
