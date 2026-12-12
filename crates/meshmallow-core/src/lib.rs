@@ -23,6 +23,7 @@ pub mod modifiers;
 mod obj;
 mod object_mesh_ops;
 mod object_ops;
+pub mod ops;
 mod part;
 mod proportional;
 mod remesh;

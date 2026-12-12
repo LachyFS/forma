@@ -1,0 +1,178 @@
+# `mallow` command reference
+
+`mallow [--json] <command> ...`. `--json` can go before or after the
+command. Run `mallow <command> --help` for the same information.
+
+## Output and exit codes
+
+- Text mode prints readable lines, then `note: ...` lines for anything worth
+  knowing (shared materials, skipped objects, unit assumptions).
+- `--json` prints exactly one JSON object on stdout:
+  - success: `{"ok": true, ...command fields, "notes": [...]}`
+  - failure: `{"ok": false, "error": "..."}`, plus `op_index` and `op` when
+    an `exec` step failed, or `"usage": true` for a bad command line.
+- Exit codes: 0 success, 1 failure, 2 usage error.
+- Commands that change a file load it, apply the change, regenerate parts,
+  validate the scene and save atomically. On any error the file is untouched.
+
+## Targets and values
+
+- A target is an object's name, or its id as `12` or `#12`. Unknown names
+  get a "did you mean" list. If several objects share a name (possible in
+  files written elsewhere) you must use the id.
+- `@scene` targets scene settings: `world.*`, `render.*`, `view.*`.
+- `key=value`: the value is parsed as JSON when it can be (`0.5`, `true`,
+  `[1,0.5,0]`), otherwise taken as text. Text forms: `#rrggbb` (sRGB,
+  converted to linear), `x,y,z` for vectors, one number fills a vector.
+- Keys are dotted paths. Vector components: `.x .y .z`, `.r .g .b` or
+  `.0 .1 .2`. Example: `transform.translation.y=2`.
+
+## Commands
+
+### new
+`mallow new <file> [--template empty|studio] [--force]`
+
+Creates a scene. `studio` adds a dark plinth, an emissive key light panel, a
+grey world and a framed view. Refuses to overwrite without `--force`.
+JSON: `file`, `objects`.
+
+### info
+`mallow info <file>`
+
+Objects (id, name, kind, parent, transform with `rotation_deg`, world
+position, bounds, materials, mesh counts, part state, light or camera
+data), hierarchy (with ids), materials with their users, lights, cameras,
+scene bounds, view, world, render settings and stats. Parts that need it are
+regenerated in memory first.
+
+### add
+`mallow add <file> <kind> [key=value...] [--name N] [--at x,y,z] [--rotate x,y,z] [--scale s|x,y,z] [--size s|x,y,z] [--look-at x,y,z] [--parent P] [--light point|spot|area|sun] [--preset NAME]`
+
+Kinds: `cube sphere cylinder torus plane cone part-box part-cylinder
+part-sphere light camera empty`.
+
+- `--size` is the bounding size in metres. One number sets the largest
+  dimension and keeps proportions; `x,y,z` sets each axis (a flat axis such
+  as a plane's Y stays flat). Meshes bake the size into vertices. Parts
+  turn it into their feature parameters (box: x,y,z; cylinder: diameter
+  max(x,z), height y; sphere: diameter).
+- `--rotate` is degrees, XYZ Euler.
+- `--parent` keeps the world placement given by `--at`.
+- Lights: point and spot default to 1000 W with radius 0.1 m, area to 500 W
+  with radius 0.5 m, sun to 3 W/m² with radius 0.0093 rad (the sun's
+  angular diameter). Set others with `light.*` values.
+- Trailing `key=value` pairs are applied like `set`.
+JSON: `outcome {op, id, name, changed, notes}`, `regenerated` for parts.
+
+### set
+`mallow set <file> <target> key=value...`
+
+Sections on objects: `name`, `visible`, `selectable`, `transform.*`
+(`transform.rotation` radians, `transform.rotation_deg` degrees),
+`material.*` (the object's first material), `light.*`, `camera.*`,
+`empty.display_size`, `part.*` (the part's feature history). On `@scene`:
+`world.*`, `render.*`, `view.*`.
+
+Every key is checked against the type: a typo fails with the list of known
+fields, and values go through the scene's own validators (for example
+roughness must be 0 to 1 and IOR 1.01 to 3). All pairs in one call apply
+together or not at all. `mallow schema` lists every field.
+
+### remove
+`mallow remove <file> <target> [--children]`
+
+Deletes the object. Its children move to the scene root keeping their
+world placement, unless `--children` deletes them too. Mesh, material and
+part data used by nothing else is removed with it.
+
+### duplicate
+`mallow duplicate <file> <target> [--name N] [--linked] [--at x,y,z]`
+
+Copies one object (not its children) with its own mesh, material and part
+data. `--linked` shares the mesh and material instead. Without `--at` the
+copy is offset by (0.4, 0, 0.4) from the original.
+
+### rename
+`mallow rename <file> <target> <new-name>`
+
+### parent
+`mallow parent <file> <target> <parent> [--keep-local]` or
+`mallow parent <file> <target> --clear`
+
+Keeps the world placement by default; `--keep-local` keeps the local
+transform instead. Parenting an object under its own descendant is refused.
+
+### material
+`mallow material <file> <target> [--preset NAME] [--single-user] [key=value...]`
+
+Applies a preset, then the values. Keys are material fields without the
+`material.` prefix. `--single-user` copies a shared material first so other
+objects keep theirs. `mallow presets` lists presets.
+
+### view
+`mallow view <file> [--from x,y,z] [--to x,y,z] [--yaw DEG] [--pitch DEG] [--fov DEG] [--ortho|--perspective] [--frame] [--objects A,B] [--aspect R]`
+
+Moves the scene's view camera, which `render` and `blender` use by default.
+`--frame` fits visible geometry (or `--objects`) for the given aspect
+(default 16:9). Yaw and pitch orbit the target.
+
+### import
+`mallow import <file> <path> [--name N] [--unit mm|cm|m|in]`
+
+`.obj` (geometry only; .mtl materials are ignored), `.stl` (binary or
+ASCII; `--unit` gives the file's unit, default mm) and `.step`/`.stp`
+(becomes a part with a feature history).
+
+### export
+`mallow export <file> <out> [--selected A,B] [--unit mm|cm|m|in]`
+
+The extension picks the format: `.obj` (world-space polygons, one `o` per
+object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`.
+Exports effectively visible objects, or only `--selected`. STEP contains
+parts and closed-manifold meshes; open meshes are skipped with a note.
+
+### render
+`mallow render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--no-light-proxies] [--grid] [--edges] [--environment studio|courtyard|sunset]`
+
+Renders through Meshmallow's renderer and prints timing.
+
+- `rendered` path traces until `--samples` (default: the scene's
+  `render.max_samples`). `preview` is one frame of Material Preview
+  image-based lighting. `solid` and `wireframe` are the modelling views.
+- `--camera NAME` renders through a camera object: its focal length,
+  sensor width (fit to the image's larger side), projection and clipping.
+  Camera roll is not supported by the view camera and is reported.
+- Light objects become emissive stand-ins in `rendered` mode (see
+  SKILL.md pitfalls). Spot lights are skipped with a note.
+- On native Metal, odd sizes may be rounded up to an even size.
+JSON: `render {output, width, height, mode, samples, seconds,
+setup_seconds, gpu_ms_per_sample, backend, device, camera, denoised}`.
+
+### exec
+`mallow exec <file> <script.json|-> [--dry-run]`
+
+Applies a JSON batch as one transaction. See `scripting.md`.
+JSON: `file`, `dry_run`, `saved`, `steps` (one per op), `outputs` (exports
+and renders written after saving).
+
+### blender
+`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world scene|studio] [--view-transform meshmallow|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
+
+Writes a self-contained Blender 5 script. Run it with
+`blender -b -P scene.py -- --out ref.png --samples 128`. Script arguments
+after `--`: `--out`, `--samples`, `--width`, `--height`,
+`--denoise/--no-denoise`, `--device`, `--view-transform`,
+`--view-exposure STOPS`, `--show-lights/--no-show-lights`, `--blend FILE`
+(also save a .blend), `--seed`, `--keep-exr`. Without `--out` the script
+only builds the scene (useful with `--blend`). It prints a
+`MALLOW_RESULT {json}` line with timing. Mapping details and caveats are in
+`docs/CLI.md`.
+
+### schema
+`mallow schema [all|ops|material|light|camera|transform|world|render|view|presets]`
+
+JSON schemas generated from the code: the exec op schema, and for each
+settable type its fields with type, default and enum values.
+
+### presets
+`mallow presets`: names and descriptions of material presets.

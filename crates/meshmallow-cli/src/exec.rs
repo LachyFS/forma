@@ -1,0 +1,358 @@
+//! `mallow exec`: a transactional batch of ops, the primary agent API.
+//!
+//! The script is a JSON array of ops (or `{"ops": [...]}`). Scene ops are
+//! the shared vocabulary of `meshmallow_core::ops`; `import`, `export` and
+//! `render` are file operations available only here. Every op runs against
+//! a staged copy of the scene; the file is saved only if all of them succeed
+//! and the scene validates. `export` and `render` see the scene as it is at
+//! their position in the batch, but write their files only after the save.
+//! `--dry-run` runs everything except the save and those writes.
+use crate::output::Output;
+use crate::{cad, document, exchange, render};
+use anyhow::{Context, Result, bail};
+use meshmallow_core::Scene;
+use meshmallow_core::ops::{
+    self, AddOp, DuplicateOp, MaterialOp, Op, ParentOp, RemoveOp, RenameOp, SetOp, ViewOp,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// One step of an exec script. Scene ops share their shape with the
+/// WebMCP tools; `import`, `export` and `render` are CLI-only.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ExecOp {
+    Add(AddOp),
+    Set(SetOp),
+    Remove(RemoveOp),
+    Duplicate(DuplicateOp),
+    Rename(RenameOp),
+    Parent(ParentOp),
+    Material(MaterialOp),
+    View(ViewOp),
+    Import(ImportOp),
+    Export(ExportOp),
+    Render(RenderOp),
+}
+
+/// Import an .obj, .stl or .step file as a new object.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportOp {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub unit: exchange::Unit,
+}
+
+/// Export visible geometry (or `selected` objects) to .obj, .stl or .step.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportOp {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default)]
+    pub unit: exchange::Unit,
+}
+
+/// Render a PNG; fields mirror `mallow render`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderOp {
+    pub out: PathBuf,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub samples: Option<u32>,
+    /// rendered, preview, solid or wireframe.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// `view` or a camera object.
+    #[serde(default)]
+    pub camera: Option<String>,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub denoise: bool,
+    #[serde(default)]
+    pub exposure: Option<f32>,
+    #[serde(default)]
+    pub light_proxies: Option<bool>,
+}
+
+impl RenderOp {
+    fn options(&self) -> Result<render::Options> {
+        let defaults = render::Options::default();
+        let mode = match self.mode.as_deref() {
+            None | Some("rendered") => render::Mode::Rendered,
+            Some("preview") => render::Mode::Preview,
+            Some("solid") => render::Mode::Solid,
+            Some("wireframe") => render::Mode::Wireframe,
+            Some(other) => bail!("Unknown mode `{other}` · rendered, preview, solid or wireframe"),
+        };
+        Ok(render::Options {
+            width: self.width.unwrap_or(defaults.width),
+            height: self.height.unwrap_or(defaults.height),
+            samples: self.samples,
+            mode,
+            camera: self.camera.clone().unwrap_or(defaults.camera),
+            backend: self.backend.clone().unwrap_or(defaults.backend),
+            denoise: self.denoise,
+            exposure: self.exposure,
+            no_light_proxies: self.light_proxies == Some(false),
+            ..defaults
+        })
+    }
+}
+
+/// A failed step: which op, and why.
+#[derive(Debug)]
+pub struct StepError {
+    pub index: usize,
+    pub op: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for StepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "op {} ({}) failed: {} · nothing was saved",
+            self.index, self.op, self.message
+        )
+    }
+}
+
+impl std::error::Error for StepError {}
+
+/// Parse a script: an array of ops or an object with an `ops` array. Each
+/// op is checked separately so errors name its index.
+pub fn parse(text: &str) -> Result<Vec<ExecOp>> {
+    let value: Value = serde_json::from_str(text).context("The script is not valid JSON")?;
+    let list = match value {
+        Value::Array(list) => list,
+        Value::Object(mut map) => match map.remove("ops") {
+            Some(Value::Array(list)) => list,
+            _ => bail!("A script is a JSON array of ops, or an object with an `ops` array"),
+        },
+        _ => bail!("A script is a JSON array of ops, or an object with an `ops` array"),
+    };
+    list.into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let op = value
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_owned();
+            serde_json::from_value(value).map_err(|error| {
+                StepError {
+                    index,
+                    op,
+                    message: format!("{error} · see `mallow schema ops`"),
+                }
+                .into()
+            })
+        })
+        .collect()
+}
+
+enum Effect {
+    Export {
+        scene: Box<Scene>,
+        op: ExportOp,
+    },
+    Render {
+        scene: Box<Scene>,
+        out: PathBuf,
+        options: render::Options,
+    },
+}
+
+#[derive(Serialize)]
+struct Step {
+    index: usize,
+    op: String,
+    #[serde(flatten)]
+    result: Value,
+}
+
+pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result<()> {
+    let text = if script == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("Could not read the script from stdin")?;
+        text
+    } else {
+        std::fs::read_to_string(script).with_context(|| format!("Could not read {script}"))?
+    };
+    let script_ops = parse(&text)?;
+    let mut scene = document::load(file)?;
+    let mut steps = Vec::new();
+    let mut effects = Vec::new();
+    let fail = |index: usize, op: &str, error: anyhow::Error| -> anyhow::Error {
+        StepError {
+            index,
+            op: op.into(),
+            message: format!("{error:#}"),
+        }
+        .into()
+    };
+    for (index, step) in script_ops.into_iter().enumerate() {
+        let (name, result): (&str, Result<Value>) = match step {
+            ExecOp::Import(op) => (
+                "import",
+                exchange::import(&mut scene, &op.path, op.name.as_deref(), op.unit)
+                    .and_then(|report| Ok(serde_json::to_value(report)?)),
+            ),
+            ExecOp::Export(op) => {
+                // Exports need current tessellations of parts added earlier.
+                let result = cad::regenerate_pending(&mut scene).map(|_| {
+                    effects.push(Effect::Export {
+                        scene: Box::new(scene.clone()),
+                        op: op.clone(),
+                    });
+                    json!({"path": op.path, "deferred": true})
+                });
+                ("export", result)
+            }
+            ExecOp::Render(op) => {
+                let result = op.options().and_then(|options| {
+                    cad::regenerate_pending(&mut scene)?;
+                    effects.push(Effect::Render {
+                        scene: Box::new(scene.clone()),
+                        out: op.out.clone(),
+                        options,
+                    });
+                    Ok(json!({"out": op.out, "deferred": true}))
+                });
+                ("render", result)
+            }
+            scene_op => {
+                let op = scene_op_of(scene_op);
+                let name = op.name();
+                (
+                    name,
+                    ops::apply_staged(&mut scene, &op)
+                        .and_then(|outcome| Ok(serde_json::to_value(outcome)?)),
+                )
+            }
+        };
+        match result {
+            Ok(result) => steps.push(Step {
+                index,
+                op: name.into(),
+                result,
+            }),
+            Err(error) => return Err(fail(index, name, error)),
+        }
+    }
+    let parts = cad::regenerate_pending(&mut scene)?;
+    out.parts(&parts);
+    scene
+        .validate()
+        .context("The batch would leave an invalid scene · nothing was saved")?;
+    if dry_run {
+        out.line(format!(
+            "Dry run: {} op(s) succeeded; {} not modified",
+            steps.len(),
+            file.display()
+        ));
+    } else {
+        document::save(&scene, file)?;
+        out.line(format!(
+            "Applied {} op(s) and saved {}",
+            steps.len(),
+            file.display()
+        ));
+    }
+    let mut outputs = Vec::new();
+    if !dry_run {
+        for effect in effects {
+            match effect {
+                Effect::Export { scene, op } => {
+                    let report = exchange::export(&scene, &op.path, &op.selected, op.unit)
+                        .with_context(|| {
+                            format!(
+                                "The scene was saved, but exporting {} failed",
+                                op.path.display()
+                            )
+                        })?;
+                    out.line(format!("Exported {}", op.path.display()));
+                    outputs.push(serde_json::to_value(report)?);
+                }
+                Effect::Render {
+                    scene,
+                    out: path,
+                    options,
+                } => {
+                    let report = render::render(*scene, &path, &options).with_context(|| {
+                        format!(
+                            "The scene was saved, but rendering {} failed",
+                            path.display()
+                        )
+                    })?;
+                    out.render(&report);
+                    outputs.push(serde_json::to_value(report)?);
+                }
+            }
+        }
+    }
+    for step in &steps {
+        if let Some(notes) = step.result.get("notes").and_then(Value::as_array) {
+            for note in notes.iter().filter_map(Value::as_str) {
+                out.note(&format!("op {}: {note}", step.index));
+            }
+        }
+    }
+    out.set("file", json!(file));
+    out.set("dry_run", json!(dry_run));
+    out.set("saved", json!(!dry_run));
+    out.set("steps", serde_json::to_value(&steps)?);
+    if !outputs.is_empty() {
+        out.set("outputs", Value::Array(outputs));
+    }
+    Ok(())
+}
+
+fn scene_op_of(op: ExecOp) -> Op {
+    match op {
+        ExecOp::Add(op) => Op::Add(op),
+        ExecOp::Set(op) => Op::Set(op),
+        ExecOp::Remove(op) => Op::Remove(op),
+        ExecOp::Duplicate(op) => Op::Duplicate(op),
+        ExecOp::Rename(op) => Op::Rename(op),
+        ExecOp::Parent(op) => Op::Parent(op),
+        ExecOp::Material(op) => Op::Material(op),
+        ExecOp::View(op) => Op::View(op),
+        ExecOp::Import(_) | ExecOp::Export(_) | ExecOp::Render(_) => {
+            unreachable!("file ops are handled by the caller")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_parse_with_indexed_errors() {
+        let ops = parse(r#"[{"op":"add","kind":"sphere"},{"op":"render","out":"a.png"}]"#).unwrap();
+        assert_eq!(ops.len(), 2);
+        let ops = parse(r#"{"ops":[{"op":"view","frame":true}]}"#).unwrap();
+        assert_eq!(ops.len(), 1);
+        let error =
+            parse(r#"[{"op":"add","kind":"cube"},{"op":"add","kind":"blob"}]"#).unwrap_err();
+        let step = error.downcast_ref::<StepError>().unwrap();
+        assert_eq!((step.index, step.op.as_str()), (1, "add"));
+        assert!(parse("{}").is_err());
+    }
+}

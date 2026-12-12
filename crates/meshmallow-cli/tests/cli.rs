@@ -1,0 +1,168 @@
+//! End-to-end: run the `mallow` binary on a temporary scene.
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn mallow(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mallow"))
+        .args(args)
+        .output()
+        .expect("mallow runs")
+}
+
+/// Run with `--json`, require success and return the parsed result.
+fn json(args: &[&str]) -> Value {
+    let mut full = vec!["--json"];
+    full.extend_from_slice(args);
+    let output = mallow(&full);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "mallow {args:?} failed: {text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_str(&text).expect("one JSON object");
+    assert_eq!(value["ok"], Value::Bool(true), "{value}");
+    value
+}
+
+fn path(dir: &Path, name: &str) -> String {
+    dir.join(name).to_string_lossy().into_owned()
+}
+
+#[test]
+fn new_add_set_info_and_export_obj() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+
+    json(&["new", &scene]);
+    let added = json(&["add", &scene, "sphere", "--name", "Ball", "--at", "0,1,0"]);
+    assert_eq!(added["outcome"]["name"], "Ball");
+    json(&[
+        "set",
+        &scene,
+        "Ball",
+        "material.base_color=[1,0.5,0]",
+        "material.roughness=0.2",
+        "transform.scale=2",
+    ]);
+    json(&["add", &scene, "light", "--name", "Lamp", "--at", "2,4,2"]);
+
+    let info = json(&["info", &scene]);
+    assert_eq!(info["stats"]["objects"], 2);
+    let ball = info["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|object| object["name"] == "Ball")
+        .expect("Ball is listed");
+    assert_eq!(ball["kind"], "mesh");
+    let material = info["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|material| material["users"][0] == "Ball")
+        .expect("Ball's material is listed");
+    assert_eq!(
+        material["material"]["base_color"],
+        serde_json::json!([1.0, 0.5, 0.0])
+    );
+    assert_eq!(material["material"]["roughness"], 0.2);
+    assert_eq!(info["lights"].as_array().unwrap().len(), 1);
+
+    let obj = path(dir.path(), "out.obj");
+    json(&["export", &scene, &obj]);
+    let text = std::fs::read_to_string(&obj).unwrap();
+    let vertices = text.lines().filter(|line| line.starts_with("v ")).count();
+    let faces = text.lines().filter(|line| line.starts_with("f ")).count();
+    assert!(
+        vertices > 100 && faces > 100,
+        "{vertices} vertices, {faces} faces"
+    );
+    // The sphere was scaled by 2 about y = 1: its top is near y = 3.
+    let top = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("v "))
+        .filter_map(|rest| rest.split_whitespace().nth(1)?.parse::<f32>().ok())
+        .fold(f32::MIN, f32::max);
+    assert!((top - 3.0).abs() < 0.05, "top {top}");
+}
+
+#[test]
+fn failures_exit_non_zero_and_leave_the_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene]);
+    let before = std::fs::read(&scene).unwrap();
+
+    let output = mallow(&["--json", "set", &scene, "Nope", "visible=false"]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert!(error["error"].as_str().unwrap().contains("Nope"));
+
+    // A batch whose second op fails saves nothing.
+    let script = path(dir.path(), "ops.json");
+    std::fs::write(
+        &script,
+        r#"[{"op": "add", "kind": "cube", "name": "A"},
+            {"op": "set", "target": "A", "values": {"material.roughness": 9}}]"#,
+    )
+    .unwrap();
+    let output = mallow(&["--json", "exec", &scene, &script]);
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["op_index"], 1);
+    assert_eq!(std::fs::read(&scene).unwrap(), before);
+
+    // Usage errors are JSON too, with exit code 2.
+    let output = mallow(&["--json", "add", &scene, "dodecahedron"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["usage"], true);
+}
+
+#[test]
+fn dry_run_reports_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene, "--template", "studio"]);
+    let before = std::fs::read(&scene).unwrap();
+    let script = path(dir.path(), "ops.json");
+    std::fs::write(
+        &script,
+        r#"{"ops": [{"op": "add", "kind": "part-box", "name": "Bracket", "size": 1},
+                    {"op": "material", "target": "Bracket", "preset": "aluminium"}]}"#,
+    )
+    .unwrap();
+    let result = json(&["exec", &scene, &script, "--dry-run"]);
+    assert_eq!(result["dry_run"], true);
+    assert_eq!(result["saved"], false);
+    assert_eq!(std::fs::read(&scene).unwrap(), before);
+    let result = json(&["exec", &scene, &script]);
+    assert_eq!(result["saved"], true);
+    let info = json(&["info", &scene]);
+    let bracket = info["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|object| object["name"] == "Bracket")
+        .unwrap();
+    assert_eq!(bracket["kind"], "part");
+}
+
+#[test]
+fn blender_script_embeds_the_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene, "--template", "studio"]);
+    json(&["add", &scene, "light", "--name", "Sun"]);
+    json(&["set", &scene, "Sun", "light.kind=sun", "light.energy=3"]);
+    let script = path(dir.path(), "scene.py");
+    let result = json(&["blender", &scene, "-o", &script]);
+    assert_eq!(result["blender"]["meshes"], 2);
+    assert_eq!(result["blender"]["lights"], 1);
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains("import bpy"));
+    assert!(!text.contains("__SCENE_JSON__") && !text.contains("__MESH_BLOBS__"));
+}

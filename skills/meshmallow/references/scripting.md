@@ -1,0 +1,143 @@
+# `mallow exec`: JSON batches
+
+`exec` is the main API for agents. It applies a list of ops to a scene as
+one transaction:
+
+```sh
+mallow exec scene.mallow ops.json --dry-run --json   # validate, save nothing
+mallow exec scene.mallow ops.json --json             # apply and save
+cat ops.json | mallow exec scene.mallow - --json     # read the script from stdin
+```
+
+## Semantics
+
+1. The whole script is parsed first. A malformed op (unknown `op`, unknown
+   field, wrong type) fails before anything runs, with its index.
+2. Ops run in order on an in-memory copy of the scene. Each op sees the
+   results of the ones before it (names added earlier can be targeted later).
+3. If any op fails, nothing is saved and nothing is written. The error names
+   the op's index and kind.
+4. After the last op, parts are regenerated and the scene is validated, then
+   saved atomically.
+5. `export` and `render` ops run after the save, on a snapshot of the scene
+   as it was at that point in the script. So a render placed between two
+   edits shows the first edit only.
+6. `--dry-run` does steps 1 to 4 without saving and skips exports and
+   renders. Use it before every real run on a scene you care about.
+
+Relative paths in `import`, `export` and `render` are relative to the
+current working directory, not to the script or the scene.
+
+## Format
+
+A JSON array of ops, or an object with an `ops` array:
+
+```json
+{"ops": [{"op": "add", "kind": "cube", "name": "Box"}]}
+```
+
+Each op is an object tagged by `op`. Unknown fields are errors, so typos do
+not pass silently. The full JSON Schema is `mallow schema ops`.
+
+## Ops
+
+Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
+
+| op | required | optional |
+| --- | --- | --- |
+| `add` | `kind` | `name`, `at`, `rotate` (degrees), `scale`, `size`, `look_at`, `parent`, `light`, `preset`, `values` |
+| `set` | `target`, `values` | |
+| `remove` | `target` | `children` (bool) |
+| `duplicate` | `target` | `name`, `linked` (bool), `at` |
+| `rename` | `target`, `name` | |
+| `parent` | `target` | `parent` (omit or null to clear), `keep_transform` (default true) |
+| `material` | `target` | `preset`, `values`, `single_user` (bool) |
+| `view` | | `from`, `to`, `yaw`, `pitch`, `fov`, `orthographic`, `frame` (bool), `objects`, `aspect` |
+| `import` | `path` | `name`, `unit` (`mm`, `cm`, `m`, `in`) |
+| `export` | `path` | `selected` (names), `unit` |
+| `render` | `out` | `width`, `height`, `samples`, `mode`, `camera`, `backend`, `denoise`, `exposure`, `light_proxies` (bool) |
+
+- `kind`: `cube sphere cylinder torus plane cone part-box part-cylinder
+  part-sphere light camera empty`.
+- `light`: `point spot area sun` (with `kind: "light"`).
+- `size`: a number (largest dimension) or `[x, y, z]` in metres.
+- `values` (on `add`, `set`, `material`): an object of dotted keys, exactly
+  like `mallow set` arguments but with JSON values. On `material`, keys are
+  material fields without the `material.` prefix.
+- `target`: an object name, an id (`"#12"`), or `"@scene"` for `set` with
+  `world.*`, `render.*` and `view.*`.
+- `view`: give `from` and `to`, or `yaw`/`pitch` around the current target,
+  or `frame: true` to fit everything visible (or `objects`).
+
+`add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material` and
+`view` are the scene ops shared with the planned WebMCP tools. `import`,
+`export` and `render` touch files and exist only in the CLI.
+
+## Result
+
+```json
+{
+  "ok": true,
+  "file": "scene.mallow",
+  "dry_run": false,
+  "saved": true,
+  "steps": [
+    {"index": 0, "op": "add", "id": 19, "name": "Base"},
+    {"index": 1, "op": "export", "path": "base.stl", "deferred": true}
+  ],
+  "outputs": [{"path": "base.stl", "format": "stl", "objects": ["Base"]}],
+  "notes": ["op 1: STL written in mm"]
+}
+```
+
+On failure (exit code 1):
+
+```json
+{
+  "ok": false,
+  "error": "op 3 (set) failed: Invalid value for `material.roughness`: Expected a number, got `abc` · nothing was saved",
+  "op_index": 3,
+  "op": "set"
+}
+```
+
+## Patterns
+
+Build, look, adjust:
+
+```json
+[
+  {"op": "add", "kind": "plane", "name": "Floor", "size": [10, 0, 10]},
+  {"op": "material", "target": "Floor", "preset": "concrete"},
+  {"op": "add", "kind": "sphere", "name": "Ball", "at": [0, 0.5, 0], "size": 1, "preset": "copper"},
+  {"op": "add", "kind": "light", "light": "area", "name": "Key", "at": [-3, 4, 3],
+   "look_at": [0, 0.5, 0], "values": {"light.energy": 1200, "light.radius": 0.75}},
+  {"op": "set", "target": "@scene", "values": {"world.color": "#9fb4d0", "world.strength": 0.3}},
+  {"op": "view", "from": [0, 2.5, 7], "to": [0, 0.5, 0], "fov": 35},
+  {"op": "render", "out": "look.png", "width": 640, "height": 360, "samples": 64}
+]
+```
+
+A camera object to render through:
+
+```json
+[
+  {"op": "add", "kind": "camera", "name": "Hero", "at": [4, 2, 6], "look_at": [0, 0.5, 0],
+   "values": {"camera.focal_length_mm": 50}},
+  {"op": "render", "out": "hero.png", "camera": "Hero", "samples": 256}
+]
+```
+
+Repeated objects (names must be unique, so number them):
+
+```json
+[
+  {"op": "add", "kind": "cylinder", "name": "Post 1", "at": [-2, 0.5, 0], "size": [0.2, 1, 0.2]},
+  {"op": "duplicate", "target": "Post 1", "name": "Post 2", "linked": true, "at": [0, 0.5, 0]},
+  {"op": "duplicate", "target": "Post 1", "name": "Post 3", "linked": true, "at": [2, 0.5, 0]}
+]
+```
+
+Editing a part's features: `mallow info --json` shows each part's
+features; `set` accepts `part.*` paths into the serialized feature history,
+and the part is regenerated after the batch.

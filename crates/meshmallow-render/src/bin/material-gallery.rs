@@ -59,6 +59,7 @@ fn uv_sphere(segments: u32, rings: u32) -> Mesh {
         positions,
         faces,
         groups: Vec::new(),
+        attributes: Default::default(),
     }
 }
 

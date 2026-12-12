@@ -632,6 +632,31 @@ An unconstrained numeric move uses world X. Rotation without an axis constraint
 uses the viewing axis. Subdivision, imports, exports, primitives and material
 presets are also available through the visible panels and command panel.
 
+## Headless CLI and agents
+
+`mallow` edits, inspects, renders and exports `.mallow` scenes without the
+app. Every command takes `--json` and exits non-zero on failure, and
+`mallow exec` applies a JSON batch of ops as one transaction (with
+`--dry-run`), which makes it the intended interface for scripts and AI
+agents.
+
+```sh
+cargo install --path crates/meshmallow-cli
+mallow new scene.mallow --template studio
+mallow add scene.mallow sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
+mallow set scene.mallow Ball material.roughness=0.15
+mallow render scene.mallow -o scene.png --samples 256
+mallow export scene.mallow scene.step
+mallow blender scene.mallow -o scene.py   # then: blender -b -P scene.py -- --out ref.png
+```
+
+`mallow blender` writes a self-contained Blender 5 script that rebuilds the
+scene for Cycles, with the renderer's own shading normals, a Principled BSDF
+mapping, matching light units and Meshmallow's tone curve, as a reference
+render. See [the CLI guide](docs/CLI.md) for commands, the op vocabulary,
+the Blender mapping and how closely the two renderers agree. Agent skills
+are in [skills/meshmallow](skills/meshmallow/SKILL.md).
+
 ## Verify
 
 Pull requests run formatting, workflow/script linting, website tests, a Rust
