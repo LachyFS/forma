@@ -1,5 +1,33 @@
 # Implementation validation
 
+## GPUI 0.3 and Rust 1.100 (2026-12-12)
+
+`meshmallow-app` moved from GPUI 0.2.2 to GPUI 0.3.0 with `gpui_platform`
+0.3.0, and the toolchain pin moved to Rust 1.100.0. Checked on macOS, Apple M4
+Pro, with debug builds:
+
+- `cargo test -p meshmallow`: 173 library tests and 3 executable tests passed.
+  `cargo clippy -p meshmallow --all-targets` reports nothing in the app crate
+  (one new lint remains in `meshmallow-core`'s STL reader).
+- `meshmallow --ui-capture` passed all 107 states with native Metal. Compared
+  pixel by pixel with the GPUI 0.2.2 build, 87 states differ in under 1% of
+  pixels and 97 in under 5%. The other 10 were inspected by eye: in each the
+  GPUI 0.2.2 capture showed a stale state (an overlay not drawn yet, or a
+  viewport frame from the previous theme) and the GPUI 0.3 capture showed the
+  requested one.
+- `--renderer wgpu` (wgpu on Metal) captured the workspace, Material Preview,
+  Rendered and Paper states with the viewport displayed through `RenderImage`.
+- A normal launch stayed up for 10 seconds and started its CAD worker.
+
+In that session the harness window, which opens unfocused, got no display-link
+frames: a trace showed `Studio::render` running only when a harness forced a
+draw. GPUI stops the display link while AppKit reports a window occluded. The unmodified smoke test therefore stopped at the panel-resize step in
+both the GPUI 0.2.2 and 0.3 builds. With an uncommitted patch that forced a
+draw every 16 ms, the GPUI 0.3 build passed the whole smoke test, including
+background image export with the Open Image Denoise 2.4.1 runtime. The denoise
+workflow (`MESHMALLOW_SMOKE_DENOISE`) was not run. Linux, Windows and the
+browser target were not built.
+
 ## CAD exchange and object editing (2026-10-15)
 
 Validated on Linux with Rust 1.92.0 and Mesa llvmpipe Vulkan:

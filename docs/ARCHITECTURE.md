@@ -14,7 +14,7 @@ without knowing about B-reps.
 | `meshmallow-cad` | B-rep CAD on the [truck](https://github.com/ricosjp/truck) kernel: part regeneration from feature histories, robust booleans, tessellation into grouped Meshmallow meshes, part ↔ mesh conversion, STEP I/O, and the crash-isolated worker process and host. |
 | `meshmallow-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
 | `meshmallow-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
-| `meshmallow` (`crates/meshmallow-app`) | GPUI workspace: commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
+| `meshmallow` (`crates/meshmallow-app`) | GPUI workspace, built as a library whose `run_studio` opens the studio on a GPUI application and as the native `meshmallow` executable that adds the process-level pieces (CAD worker mode, update startup, command-line harnesses): commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
 
 ## Scene and geometry
 
@@ -482,11 +482,12 @@ figures are `stat_tile`s (the part summary, mesh geometry and sketch
 inspector share them) or `readonly_row`s with plain text, while
 `disabled_field_row` is reserved for inputs that are temporarily unavailable.
 Commands that cannot run stay listed in the palette, dimmed, with the reason
-(`Studio::command_unavailable`) instead of disappearing. GPUI 0.2 measures
-no-wrap text once and caches that unconstrained size, so `text_ellipsis` only
-works when a text's width is known before layout; text in content-sized rows
+(`Studio::command_unavailable`) instead of disappearing. GPUI 0.2 measured
+no-wrap text once and cached that unconstrained size, so `text_ellipsis` only
+worked when a text's width is known before layout; text in content-sized rows
 (the status bar, the feature inspector's sketch link) is shortened with
-`components::fit_text`, which truncates with the font's real metrics.
+`components::fit_text`, which truncates with the font's real metrics. This has
+not been re-checked since the move to GPUI 0.3.
 
 The app's `theme` module defines semantic color tokens (surfaces, lines, ink tiers,
 accent, status and axis colors) and five built-in presets that map onto them.
@@ -560,7 +561,7 @@ baking happens on the render worker only when a new light is selected. Custom
 HDR files are validated on a background executor before applying them; request
 identity guards reject stale completions after selecting another environment.
 
-For native Metal, GPUI 0.2.2's macOS surface compositor requires bi-planar NV12. Meshmallow therefore
+For native Metal, GPUI's macOS surface compositor (0.2.2 and 0.3.0 alike) accepts only full-range bi-planar NV12. Meshmallow therefore
 converts its RGB film to full-range BT.601 NV12 on the GPU and obtains output
 planes from a CoreVideo pixel-buffer pool. Normal display performs no CPU pixel
 copy. PNG export reads the RGB film, avoiding display chroma subsampling.
