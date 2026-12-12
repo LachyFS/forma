@@ -24,6 +24,9 @@ use std::{
 /// Largest number of (reference, candidate) comparisons Select Similar makes
 /// for directional properties before refusing the request.
 const SIMILAR_COMPARISON_LIMIT: usize = 64_000_000;
+/// Most neighbour relaxations one shortest-path search may make (a vertex
+/// with a huge fan of edges makes edge paths quadratic around it).
+const PATH_WORK_LIMIT: usize = 64_000_000;
 
 /// An ordered walk across quads through opposite edges (an edge ring).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1020,13 +1023,18 @@ impl Mesh {
             (MeshElement::Vertex(a), MeshElement::Vertex(b)) => {
                 let count = self.positions.len() as u32;
                 ensure!(a < count && b < count, "Pick two vertices of the mesh");
-                let path = dijkstra(self.positions.len(), a as usize, b as usize, |v, out| {
-                    let v = v as u32;
-                    for u in topology.vertex_neighbors(v) {
-                        out.push((u as usize, cost(position(v), position(u))));
-                    }
-                })
-                .ok_or_else(|| anyhow::anyhow!("The two vertices are not connected"))?;
+                let path = dijkstra(
+                    "vertices",
+                    self.positions.len(),
+                    a as usize,
+                    b as usize,
+                    |v, out| {
+                        let v = v as u32;
+                        for u in topology.vertex_neighbors(v) {
+                            out.push((u as usize, cost(position(v), position(u))));
+                        }
+                    },
+                )?;
                 let mut result = MeshSelection::from_vertices(path.iter().map(|&v| v as u32));
                 result.edges = path
                     .windows(2)
@@ -1041,7 +1049,7 @@ impl Mesh {
                     let [p, q] = topology.edge(e);
                     (position(p) + position(q)) * 0.5
                 };
-                let path = dijkstra(topology.edge_count(), start, end, |e, out| {
+                let path = dijkstra("edges", topology.edge_count(), start, end, |e, out| {
                     let [p, q] = topology.edge(e);
                     for v in [p, q] {
                         for &other in topology.vertex_edges(v) {
@@ -1051,8 +1059,7 @@ impl Mesh {
                             }
                         }
                     }
-                })
-                .ok_or_else(|| anyhow::anyhow!("The two edges are not connected"))?;
+                })?;
                 Ok(
                     MeshSelection::from_edges(path.into_iter().map(|e| topology.edge(e)))
                         .flush(self, SelectMode::Edge),
@@ -1066,12 +1073,11 @@ impl Mesh {
                 let centroids: Vec<DVec3> = (0..self.faces.len())
                     .map(|f| face_centroid(self, f))
                     .collect();
-                let path = dijkstra(self.faces.len(), a, b, |f, out| {
+                let path = dijkstra("faces", self.faces.len(), a, b, |f, out| {
                     for other in topology.face_neighbors(f) {
                         out.push((other, cost(centroids[f], centroids[other])));
                     }
-                })
-                .ok_or_else(|| anyhow::anyhow!("The two faces are not connected"))?;
+                })?;
                 Ok(MeshSelection::from_faces(path).flush(self, SelectMode::Face))
             }
             _ => bail!("Pick two vertices, two edges or two faces"),
@@ -1246,16 +1252,20 @@ impl Ord for Cost {
 /// `neighbors(node, out)` pushing `(neighbor, step cost)`. Each node is
 /// settled once; equal costs settle the lower index first and a node keeps
 /// its first-found predecessor, so the path is deterministic. Returns the
-/// nodes from `source` to `target`, or `None` when they are not connected.
+/// nodes from `source` to `target`; fails when they are not connected or
+/// the search would examine more than [`PATH_WORK_LIMIT`] neighbours.
 fn dijkstra(
+    kind: &str,
     nodes: usize,
     source: usize,
     target: usize,
     mut neighbors: impl FnMut(usize, &mut Vec<(usize, f64)>),
-) -> Option<Vec<usize>> {
+) -> Result<Vec<usize>> {
+    let disconnected = || anyhow::anyhow!("The two {kind} are not connected");
     if source >= nodes || target >= nodes {
-        return None;
+        return Err(disconnected());
     }
+    let mut work = 0usize;
     let mut distance = vec![f64::INFINITY; nodes];
     let mut previous = vec![usize::MAX; nodes];
     let mut settled = vec![false; nodes];
@@ -1273,6 +1283,11 @@ fn dijkstra(
         }
         scratch.clear();
         neighbors(node, &mut scratch);
+        work += scratch.len();
+        ensure!(
+            work <= PATH_WORK_LIMIT,
+            "The path search is too large; pick closer {kind}"
+        );
         for &(next, step) in &scratch {
             if next >= nodes || settled[next] {
                 continue;
@@ -1286,17 +1301,17 @@ fn dijkstra(
         }
     }
     if !settled[target] {
-        return None;
+        return Err(disconnected());
     }
     let mut path = vec![target];
     let mut node = target;
     while node != source {
         node = previous[node];
         if node == usize::MAX || path.len() > nodes {
-            return None;
+            return Err(disconnected());
         }
         path.push(node);
     }
     path.reverse();
-    Some(path)
+    Ok(path)
 }

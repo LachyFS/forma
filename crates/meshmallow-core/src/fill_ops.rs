@@ -20,6 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const GEOMETRY_LIMIT: usize = 2_000_000;
 /// Longest outline fill holes triangulates.
 const MAX_TRIANGULATED_HOLE: usize = 10_000;
+/// Most point-in-triangle tests one ear clipping may make.
+const EAR_CLIP_WORK_LIMIT: usize = 200_000_000;
+/// Most polygon checks (corners times corners) one fill may make.
+const FILL_WORK_LIMIT: usize = 256_000_000;
 /// Most corners one polygon may have (see [`Mesh::validate`]).
 const MAX_FACE_CORNERS: usize = 4096;
 
@@ -223,7 +227,7 @@ fn selection_edges(mesh: &Mesh, selection: &MeshSelection) -> BTreeSet<[u32; 2]>
 /// Ear-clip a simple polygon given in order; triangles keep its winding.
 /// When no clean ear exists (a self-overlapping outline) the most convex
 /// corner is clipped instead. Returns `None` when a corner cannot be clipped
-/// without a degenerate triangle.
+/// without a degenerate triangle, or the search exceeds its work budget.
 pub(crate) fn ear_clip(points: &[DVec2]) -> Option<Vec<[usize; 3]>> {
     let n = points.len();
     if n < 3 {
@@ -258,7 +262,9 @@ pub(crate) fn ear_clip(points: &[DVec2]) -> Option<Vec<[usize; 3]>> {
             remaining[(i + 1) % m],
         )
     };
+    let work = std::cell::Cell::new(0usize);
     let is_ear = |remaining: &[usize], i: usize| -> bool {
+        work.set(work.get() + remaining.len());
         let (a, b, c) = corner(remaining, i);
         cross(a, b, c) > epsilon
             && !remaining.iter().any(|&p| {
@@ -306,6 +312,9 @@ pub(crate) fn ear_clip(points: &[DVec2]) -> Option<Vec<[usize; 3]>> {
                 best
             }
         };
+        if work.get() > EAR_CLIP_WORK_LIMIT {
+            return None;
+        }
         let (a, b, c) = corner(&remaining, i);
         triangles.push([a, b, c]);
         remaining.remove(i);
@@ -319,8 +328,10 @@ pub(crate) fn ear_clip(points: &[DVec2]) -> Option<Vec<[usize; 3]>> {
     Some(triangles)
 }
 
-/// Options for [`Mesh::grid_fill`] (Blender's Grid Fill).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Options for [`Mesh::grid_fill`] (Blender's Grid Fill). The default is
+/// an automatic span from the most corner-like vertex, as Blender chooses on
+/// first use.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GridFillOptions {
     /// Edges along the first side of the grid (Blender's Span). 0 chooses
@@ -331,12 +342,6 @@ pub struct GridFillOptions {
     /// vertices, relative to the most sharply turning vertex (Blender's
     /// Offset).
     pub offset: i32,
-}
-
-impl Default for GridFillOptions {
-    fn default() -> Self {
-        Self { span: 0, offset: 0 }
-    }
 }
 
 /// Options for [`Mesh::fill_holes`] (Blender's Fill, Alt+F, and Fill Holes).
@@ -680,6 +685,15 @@ impl Mesh {
             !loops.is_empty(),
             "Select the whole boundary loop of a hole to fill it"
         );
+        let work = loops.iter().try_fold(0usize, |total, l| {
+            let total = total.saturating_add(l.len().saturating_mul(l.len().min(MAX_FACE_CORNERS)));
+            ensure!(
+                total <= FILL_WORK_LIMIT,
+                "Too many large holes to fill at once; fill fewer holes"
+            );
+            Ok(total)
+        });
+        work?;
         let triangles: usize = loops.iter().map(|l| l.len() - 2).sum();
         ensure!(
             self.faces.len() + triangles <= GEOMETRY_LIMIT,
@@ -720,7 +734,9 @@ impl Mesh {
                 })
                 .collect();
             let triangles = ear_clip(&points).ok_or_else(|| {
-                anyhow::anyhow!("Cannot triangulate a hole; its outline overlaps itself")
+                anyhow::anyhow!(
+                    "Cannot triangulate a hole; its outline overlaps itself or is too complex"
+                )
             })?;
             for [a, b, c] in triangles {
                 faces.insert(builder.add_face_with_corners(
