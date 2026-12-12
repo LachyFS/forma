@@ -18,6 +18,7 @@
 //! All modifiers preserve mesh attributes (UV maps, weight layers, seam and
 //! sharp flags) by building their output with [`crate::MeshBuilder`].
 mod array;
+mod bevel;
 mod cache;
 mod displace;
 mod mirror;
@@ -32,6 +33,7 @@ mod weld;
 mod wireframe;
 
 pub use array::{ArrayModifier, MAX_ARRAY_COUNT};
+pub use bevel::{BevelLimitMethod, BevelModifier};
 pub use cache::ModifierCache;
 pub use displace::{DisplaceDirection, DisplaceModifier, TextureCoordinates};
 pub use mirror::MirrorModifier;
@@ -111,6 +113,7 @@ pub enum ModifierKind {
     Smooth(SmoothModifier),
     LaplacianSmooth(LaplacianSmoothModifier),
     Screw(ScrewModifier),
+    Bevel(BevelModifier),
     /// A modifier type written by a newer Meshmallow. It is kept in the
     /// stack as a pass-through and reported; its settings are not preserved
     /// when the scene is saved again.
@@ -276,6 +279,7 @@ impl ModifierKind {
             Self::Smooth(_) => "Smooth",
             Self::LaplacianSmooth(_) => "Laplacian Smooth",
             Self::Screw(_) => "Screw",
+            Self::Bevel(_) => "Bevel",
             Self::Unsupported => "Unsupported",
         }
     }
@@ -294,6 +298,7 @@ impl ModifierKind {
             Self::Smooth(modifier) => modifier.validate(),
             Self::LaplacianSmooth(modifier) => modifier.validate(),
             Self::Screw(modifier) => modifier.validate(),
+            Self::Bevel(modifier) => modifier.validate(),
             Self::Unsupported => Ok(()),
         }
     }
@@ -342,6 +347,7 @@ impl ModifierKind {
             Self::Smooth(modifier) => modifier.apply(mesh),
             Self::LaplacianSmooth(modifier) => modifier.apply(mesh),
             Self::Screw(modifier) => modifier.apply(mesh, context),
+            Self::Bevel(modifier) => modifier.apply(mesh),
             Self::Unsupported => {
                 bail!("This modifier type needs a newer version of Meshmallow")
             }

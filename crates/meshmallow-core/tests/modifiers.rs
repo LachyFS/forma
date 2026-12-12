@@ -284,6 +284,20 @@ fn modifiers_round_trip_through_json_with_defaults_and_unknown_types() {
             min_vertices: 5,
         })),
         modifier(ModifierKind::Wireframe(WireframeModifier::default())),
+        modifier(ModifierKind::Bevel(BevelModifier {
+            segments: 3,
+            limit_method: BevelLimitMethod::VertexGroup,
+            vertex_group: Some("mask".into()),
+            ..BevelModifier::default()
+        })),
+        modifier(ModifierKind::Smooth(SmoothModifier::default())),
+        modifier(ModifierKind::LaplacianSmooth(
+            LaplacianSmoothModifier::default(),
+        )),
+        modifier(ModifierKind::Screw(ScrewModifier {
+            axis_object: Some(3),
+            ..ScrewModifier::default()
+        })),
     ];
     let json = serde_json::to_string(&stack).unwrap();
     let back: Vec<Modifier> = serde_json::from_str(&json).unwrap();
@@ -1583,6 +1597,41 @@ fn modifiers_never_panic_and_only_return_valid_meshes() {
             ..WireframeModifier::default()
         }),
         ModifierKind::Wireframe(WireframeModifier::default()),
+        ModifierKind::Mirror(MirrorModifier {
+            axes: [true, true, false],
+            bisect: [true, true, false],
+            bisect_flip: [false, true, false],
+            ..MirrorModifier::default()
+        }),
+        ModifierKind::Bevel(BevelModifier::default()),
+        ModifierKind::Bevel(BevelModifier {
+            width: 50.0,
+            segments: 4,
+            limit_method: BevelLimitMethod::None,
+            ..BevelModifier::default()
+        }),
+        ModifierKind::Bevel(BevelModifier {
+            affect: BevelAffect::Vertices,
+            width: 0.3,
+            segments: 2,
+            ..BevelModifier::default()
+        }),
+        ModifierKind::Smooth(SmoothModifier {
+            factor: 2.0,
+            iterations: 20,
+            ..SmoothModifier::default()
+        }),
+        ModifierKind::LaplacianSmooth(LaplacianSmoothModifier {
+            iterations: 5,
+            ..LaplacianSmoothModifier::default()
+        }),
+        ModifierKind::Screw(ScrewModifier::default()),
+        ModifierKind::Screw(ScrewModifier {
+            screw_offset: 3.0,
+            iterations: 3,
+            axis: 2,
+            ..ScrewModifier::default()
+        }),
     ];
     let mut successes = 0;
     for mesh in &meshes {
@@ -1768,4 +1817,91 @@ fn mirror_bisect_cuts_away_the_far_side_before_mirroring() {
     assert_eq!(out.faces.len(), 12);
     let error = evaluate_modifiers(&right, &[mirror(true)]).unwrap_err();
     assert!(format!("{error:#}").contains("whole mesh"), "{error:#}");
+}
+
+// ---------------------------------------------------------------- bevel
+
+#[test]
+fn bevel_modifier_rounds_edges_above_the_angle_limit() {
+    let base = cube();
+    let bevel = BevelModifier::default();
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(bevel.clone()))]).unwrap();
+    assert_closed(&out);
+    assert_eq!((out.positions.len(), out.faces.len()), (24, 26));
+    assert!(volume(&out) < volume(&base));
+
+    let round = BevelModifier {
+        segments: 3,
+        width: 0.25,
+        ..bevel.clone()
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(round))]).unwrap();
+    assert_closed(&out);
+    assert_eq!((out.positions.len(), out.faces.len()), (96, 98));
+
+    // A flat grid has no edges above 30 degrees: unchanged.
+    let grid = uv_grid(3);
+    let out = evaluate_modifiers(&grid, &[modifier(ModifierKind::Bevel(bevel.clone()))]).unwrap();
+    assert_eq!(out, grid);
+
+    // Corners only.
+    let corners = BevelModifier {
+        affect: BevelAffect::Vertices,
+        ..bevel
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(corners))]).unwrap();
+    assert_closed(&out);
+    assert_eq!((out.positions.len(), out.faces.len()), (24, 14));
+}
+
+#[test]
+fn bevel_modifier_limits_by_vertex_group() {
+    let mut base = cube();
+    base.add_weight_layer("front", 0.0).unwrap();
+    let weights: Vec<f32> = base
+        .positions
+        .iter()
+        .map(|p| if p.x > 0.0 { 1.0 } else { 0.0 })
+        .collect();
+    base.weight_layer_mut("front").unwrap().weights = weights;
+    let bevel = BevelModifier {
+        limit_method: BevelLimitMethod::VertexGroup,
+        vertex_group: Some("front".into()),
+        ..Default::default()
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(bevel.clone()))]).unwrap();
+    assert_closed(&out);
+    assert_attributes_aligned(&out);
+    // Only the four edges of the +x face are rounded: the -x corners stay.
+    let back: Vec<Vec3> = base
+        .positions
+        .iter()
+        .copied()
+        .filter(|p| p.x < 0.0)
+        .collect();
+    for p in &back {
+        assert!(out.positions.contains(p), "{p:?} moved");
+    }
+    assert!(out.faces.len() > 6 && out.positions.len() > 8);
+
+    // Inverted, the back face's edges are beveled instead.
+    let inverted = BevelModifier {
+        invert_vertex_group: true,
+        ..bevel.clone()
+    };
+    let out = evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(inverted))]).unwrap();
+    assert_closed(&out);
+    assert!(!out.positions.contains(&back[0]));
+
+    // A group limit needs a group, and the group must exist.
+    let unnamed = BevelModifier {
+        vertex_group: None,
+        ..bevel.clone()
+    };
+    assert!(unnamed.validate().is_err());
+    let missing = BevelModifier {
+        vertex_group: Some("nope".into()),
+        ..bevel
+    };
+    assert!(evaluate_modifiers(&base, &[modifier(ModifierKind::Bevel(missing))]).is_err());
 }

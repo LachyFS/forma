@@ -173,7 +173,7 @@ impl Default for BevelOptions {
 }
 
 impl BevelOptions {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         ensure!(
             self.width.is_finite() && self.width > 0.0,
             "Bevel width must be a positive number"
