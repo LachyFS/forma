@@ -494,11 +494,8 @@ fn quality(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
 fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let render = &s.scene.render;
     let rendered = s.settings.mode == RenderMode::Rendered;
-    let detail = if rendered {
-        format!("{} / {}", s.samples, render.max_samples)
-    } else {
-        format!("{} samples", render.max_samples)
-    };
+    let detail = super::render_progress::sampling_detail(s)
+        .unwrap_or_else(|| format!("{} samples", render.max_samples));
     section(
         t,
         s,
@@ -508,6 +505,22 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         |cx| {
             let progress = (s.samples as f32 / render.max_samples.max(1) as f32).clamp(0., 1.);
             col()
+                .when(rendered, |d| {
+                    d.child(
+                        div()
+                            .mb(px(SP_1_5))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgb(t.control_active))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(progress))
+                                    .bg(rgb(t.accent)),
+                            ),
+                    )
+                })
                 .child(field_row(
                     t,
                     s,
@@ -540,22 +553,6 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     RenderProp::IndirectClamp,
                     cx,
                 ))
-                .when(rendered, |d| {
-                    d.child(
-                        div()
-                            .mt(px(SP_1_5))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(t.field))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .w(relative(progress))
-                                    .bg(rgb(t.accent)),
-                            ),
-                    )
-                })
         },
         cx,
     )

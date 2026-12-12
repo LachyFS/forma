@@ -232,6 +232,8 @@ pub struct Studio {
     local_dimension_cache: std::cell::RefCell<Option<(u64, Option<Vec3>)>>,
     pub settings: RenderSettings,
     pub samples: u32,
+    /// Timing and Pause/Stop of the Rendered viewport's film.
+    pub(crate) render_progress: crate::ui::render_progress::RenderProgress,
     pub denoised_generation: Option<u64>,
     pub denoise_error: Option<String>,
     pub render_ms: f64,
@@ -283,7 +285,7 @@ pub struct Studio {
     pub(crate) path: Option<PathBuf>,
     pub(crate) scene_revision: u64,
     pub(crate) surface_query: OnceCell<meshmallow_core::SurfaceQuery>,
-    generation: u64,
+    pub(crate) generation: u64,
     field_replace: bool,
     exporting: bool,
     prompt_open: bool,
@@ -459,6 +461,7 @@ impl Studio {
                 ..Default::default()
             },
             samples: 0,
+            render_progress: Default::default(),
             denoised_generation: None,
             denoise_error: None,
             render_ms: 0.,
@@ -790,13 +793,23 @@ impl Studio {
     }
 
     fn request(&self) -> Request {
+        let mut settings = self.settings.clone();
+        settings.max_samples = self.requested_samples(settings.max_samples);
         Request {
             scene: self.scene_snapshot.clone(),
             camera: self.scene.camera,
             world: self.scene.world.clone(),
-            settings: self.settings.clone(),
+            settings,
             revision: self.scene_revision,
             generation: self.generation,
+        }
+    }
+
+    /// Ask the worker again for the same film, with the current sample
+    /// target: Pause holds it, Resume continues it. No new generation.
+    pub(crate) fn request_more_samples(&mut self) {
+        if !self.needs_render {
+            self.worker.request(self.request());
         }
     }
 
@@ -818,6 +831,7 @@ impl Studio {
         self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
         self.samples = 0;
+        self.render_progress.restart();
         if !self.needs_render {
             self.needs_render = true;
             let entity = cx.weak_entity();
@@ -931,6 +945,7 @@ impl Studio {
                 changed = true;
             }
         }
+        self.observe_render_progress();
         if changed {
             cx.notify();
         }
@@ -3163,6 +3178,7 @@ impl Render for Studio {
             self.invalidate(false, cx);
         }
         self.sync_material_editor(window, cx);
+        self.sync_inspector_context();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()

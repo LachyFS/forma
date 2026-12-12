@@ -22,6 +22,7 @@ pub(crate) mod modifiers;
 mod outliner;
 mod overlays;
 mod prop_section;
+pub(crate) mod render_progress;
 pub(crate) mod render_tab;
 mod sketch_inspector;
 pub(crate) mod slots;
@@ -199,6 +200,12 @@ pub(crate) struct PanelState {
     transform_peek: Cell<bool>,
     /// Material, light and render page state (open sections, colour picker).
     pub(crate) props: crate::props::PropsUi,
+    /// The part's History list in the inspector, opened by hand. Closed by
+    /// default: the History strip under the viewport already lists it.
+    pub(crate) history_open: bool,
+    /// Whether the dock showed a material editor at the last frame, so the
+    /// inspector turns to the Material page once as it opens.
+    pub(crate) dock_material_seen: bool,
 }
 
 impl Default for PanelState {
@@ -237,6 +244,8 @@ impl Default for PanelState {
             laid_out_sidebar: Cell::new(SIDEBAR_DEFAULT_WIDTH),
             transform_peek: Cell::new(false),
             props: Default::default(),
+            history_open: false,
+            dock_material_seen: false,
         }
     }
 }
@@ -893,6 +902,19 @@ impl Studio {
             self.status = "Edit cancelled".into();
         }
         cx.notify();
+    }
+
+    /// Turn the inspector to the Material page as the node graph or the
+    /// shader code opens in the dock: both edit the selection's material, so
+    /// its fields belong beside them. The user may turn away again; the page
+    /// only follows the dock when it opens.
+    pub(crate) fn sync_inspector_context(&mut self) {
+        let dock = &self.panels.dock;
+        let editing = dock.shows("nodes") || dock.shows("code");
+        if editing && !self.panels.dock_material_seen {
+            self.panels.tab = InspectorTab::Material;
+        }
+        self.panels.dock_material_seen = editing;
     }
 
     pub(crate) fn set_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {

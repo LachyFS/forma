@@ -864,6 +864,7 @@ pub(super) fn viewport_area(
         .then(|| component_filter(t, s, density, cx));
     let views = view_controls(t, s, width, cx);
     let operation = operation_hud(t, s);
+    let progress = super::render_progress::strip(t, s, cx);
     let dock = slots::viewport_dock(s, t, cx);
     let adjust = slots::adjust_last_operation(s, t, cx);
     let measurements = measurements_card(t, s);
@@ -918,19 +919,23 @@ pub(super) fn viewport_area(
                     .child(empty),
             )
         })
-        .when(operation.is_some() || dock.is_some(), |d| {
-            d.child(
-                col()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(HUD_INSET))
-                    .items_center()
-                    .gap(px(SP_2))
-                    .children(operation)
-                    .children(dock),
-            )
-        })
+        .when(
+            operation.is_some() || progress.is_some() || dock.is_some(),
+            |d| {
+                d.child(
+                    col()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(HUD_INSET))
+                        .items_center()
+                        .gap(px(SP_2))
+                        .children(operation)
+                        .children(progress)
+                        .children(dock),
+                )
+            },
+        )
         .when_some(adjust, |d, adjust| {
             d.child(
                 div()
