@@ -1,7 +1,7 @@
 //! Mirror modifier.
 use super::{ModifierContext, util};
-use crate::{Mesh, MeshBuilder};
-use anyhow::{Result, bail, ensure};
+use crate::{BisectOptions, Mesh, MeshBuilder, MeshSelection};
+use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -95,7 +95,12 @@ impl MirrorModifier {
             let (point, normal) = Self::plane(frame, axis);
             ensure!(normal != Vec3::ZERO, "The mirror plane is degenerate");
             if self.bisect[axis] {
-                bail!("Bisect along the mirror plane is not available yet");
+                current = Cow::Owned(bisect_half(
+                    &current,
+                    point,
+                    normal,
+                    self.bisect_flip[axis],
+                )?);
             }
             let reflect =
                 frame * Mat4::from_scale(Vec3::ONE - 2.0 * Vec3::AXES[axis]) * frame.inverse();
@@ -182,4 +187,44 @@ impl MirrorModifier {
             }
         }
     }
+}
+
+/// Vertices this close to a bisect plane count as on it.
+const BISECT_THRESHOLD: f32 = 1.0e-4;
+
+/// The part of `mesh` on the side of the plane that `normal` points to (the
+/// other side with `flip`), cut along the plane. Returns the mesh unchanged
+/// when nothing lies on the discarded side and fails when everything does
+/// (meshes cannot be empty).
+fn bisect_half(mesh: &Mesh, point: Vec3, normal: Vec3, flip: bool) -> Result<Mesh> {
+    let normal = if flip { -normal } else { normal };
+    // Measured exactly as `Mesh::bisect` does, so the shortcuts agree with it.
+    let unit = normal.as_dvec3().normalize();
+    let origin = point.as_dvec3();
+    let threshold = f64::from(BISECT_THRESHOLD);
+    let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &vertex in mesh.faces.iter().flatten() {
+        let distance = unit.dot(mesh.positions[vertex as usize].as_dvec3() - origin);
+        lowest = lowest.min(distance);
+        highest = highest.max(distance);
+    }
+    if mesh.faces.is_empty() || lowest >= -threshold {
+        return Ok(mesh.clone());
+    }
+    ensure!(
+        highest > threshold,
+        "Bisect would remove the whole mesh: flip the bisect side or move the mirror plane"
+    );
+    let mut half = mesh.clone();
+    half.bisect(
+        &MeshSelection::new(),
+        point,
+        normal,
+        &BisectOptions {
+            clear_inner: true,
+            threshold: BISECT_THRESHOLD,
+            ..Default::default()
+        },
+    )?;
+    Ok(half)
 }

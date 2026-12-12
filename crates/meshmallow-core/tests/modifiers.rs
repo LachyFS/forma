@@ -1729,3 +1729,43 @@ fn screw_modifier_lathes_a_profile_with_mode_specific_steps() {
     assert_eq!(axis_modifier.referenced_objects(), vec![7]);
     assert!(evaluate_modifiers(&base, &[axis_modifier]).is_err());
 }
+
+#[test]
+fn mirror_bisect_cuts_away_the_far_side_before_mirroring() {
+    // A cube over x in [-0.5, 1.5] crosses the mirror plane.
+    let mut base = cube();
+    for p in &mut base.positions {
+        p.x += 0.5;
+    }
+    let mirror = |flip: bool| {
+        modifier(ModifierKind::Mirror(MirrorModifier {
+            bisect: [true, false, false],
+            bisect_flip: [flip, false, false],
+            ..Default::default()
+        }))
+    };
+    let kept = evaluate_modifiers(&base, &[mirror(false)]).unwrap();
+    assert_closed(&kept);
+    let (min, max) = bounds(&kept);
+    assert!((min.x + 1.5).abs() < 1e-5 && (max.x - 1.5).abs() < 1e-5);
+    assert!((volume(&kept) - 12.0).abs() < 1e-3, "{}", volume(&kept));
+    // The welded seam leaves no faces on the plane.
+    assert_eq!(kept.positions.len(), 12);
+
+    let flipped = evaluate_modifiers(&base, &[mirror(true)]).unwrap();
+    assert_closed(&flipped);
+    let (min, max) = bounds(&flipped);
+    assert!((min.x + 0.5).abs() < 1e-5 && (max.x - 0.5).abs() < 1e-5);
+    assert!((volume(&flipped) - 4.0).abs() < 1e-3);
+
+    // Wholly on the kept side: a plain mirror. Wholly on the far side: an
+    // error, since meshes cannot be empty.
+    let mut right = cube();
+    for p in &mut right.positions {
+        p.x += 2.0;
+    }
+    let out = evaluate_modifiers(&right, &[mirror(false)]).unwrap();
+    assert_eq!(out.faces.len(), 12);
+    let error = evaluate_modifiers(&right, &[mirror(true)]).unwrap_err();
+    assert!(format!("{error:#}").contains("whole mesh"), "{error:#}");
+}
