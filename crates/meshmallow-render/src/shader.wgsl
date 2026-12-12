@@ -68,10 +68,15 @@ const NO_HIT: u32 = 0xffffffffu;
 // WGSL deliberately excludes infinity literals. This finite sentinel also
 // makes BVH traversal independent of the backend's infinity optimizations.
 const FAR: f32 = 3.402823466e38;
-// Scene-linear selection outline, and the inward band width in render pixels.
-// Both shaders, and the denoised viewport image, use the same values.
+// Scene-linear selection outline, and the inward band width in render pixels
+// at a 2x backing scale: 2 points. Rendered renders at 1x and halves it. A
+// soft wash, SELECTION_HALO strong, reaches HALO_REACH band widths in from
+// the silhouette. Both shaders, and the denoised viewport image, use the
+// same values.
 const SELECTION_COLOR = vec3(0.055, 0.40, 0.95);
-const SELECTION_WIDTH: f32 = 3.0;
+const SELECTION_WIDTH: f32 = 4.0;
+const SELECTION_HALO: f32 = 0.3;
+const HALO_REACH: f32 = 2.25;
 
 fn hash_u32(input: u32) -> u32 {
     var x = input;
@@ -636,7 +641,7 @@ fn is_selected(hit: Hit) -> bool {
     return hit.triangle != NO_HIT && u.settings.z > 0.0
         && abs(triangles[hit.triangle].params.z - u.settings.z) < 0.25;
 }
-fn selection_silhouette(pixel: vec2<f32>) -> f32 {
+fn selection_silhouette(pixel: vec2<f32>, width: f32) -> f32 {
     // Trace only the selected object so its silhouette and holes continue
     // through occluders without outlining the occluders themselves. Eight
     // directions keep the inward band equally wide along diagonal edges.
@@ -645,19 +650,24 @@ fn selection_silhouette(pixel: vec2<f32>) -> f32 {
         vec2(-0.70710678, -0.70710678), vec2(0.70710678, -0.70710678),
         vec2(-0.70710678, 0.70710678), vec2(0.70710678, 0.70710678));
     for (var i = 0u; i < 8u; i += 1u) {
-        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * SELECTION_WIDTH), FAR, true, true);
+        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * width), FAR, true, true);
         if neighbor.triangle == NO_HIT { return 1.0; }
+    }
+    // The halo: a soft wash just inside the band.
+    for (var i = 0u; i < 8u; i += 1u) {
+        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * width * HALO_REACH), FAR, true, true);
+        if neighbor.triangle == NO_HIT { return SELECTION_HALO; }
     }
     return 0.0;
 }
-fn selection_coverage(pixel: vec2<f32>, hit: Hit) -> f32 {
+fn selection_coverage(pixel: vec2<f32>, hit: Hit, width: f32) -> f32 {
     // Component editing marks the object with its wire, not an outline.
     if u.settings.z <= 0.0 || hit.triangle == NO_HIT || u.cam_origin.w >= 0.5 { return 0.0; }
     if !is_selected(hit) {
         let selected = trace_scene(camera_ray(pixel), FAR, true, true);
         if selected.triangle == NO_HIT { return 0.0; }
     }
-    return selection_silhouette(pixel) * 0.92;
+    return selection_silhouette(pixel, width) * 0.92;
 }
 // Antialias the outline: a band pixel is covered by the share of its spatial
 // samples that land on the selected object. Selected-only rays ignore
@@ -937,7 +947,7 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         overlay_hit = trace(camera_ray(overlay_pixel), FAR, false);
     }
     // Line work yields to the whole band; the outline itself is antialiased.
-    let band = selection_coverage(overlay_pixel, overlay_hit);
+    let band = selection_coverage(overlay_pixel, overlay_hit, select(SELECTION_WIDTH, SELECTION_WIDTH * 0.5, progressive));
     var coverage = band;
     if u.image.w == 1u { coverage = smooth_selection(band, overlay_pixel); }
     // Denoising replaces every displayed pixel, so the overlay travels to it in

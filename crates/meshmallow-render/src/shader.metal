@@ -43,10 +43,15 @@ struct BsdfSample { float3 direction, value; float pdf; };
 constant float PI_F = 3.14159265358979323846f;
 constant float INV_PI_F = 0.31830988618379067154f;
 constant uint NO_HIT = 0xffffffffu;
-// Scene-linear selection outline, and the inward band width in render pixels.
-// Both shaders, and the denoised viewport image, use the same values.
+// Scene-linear selection outline, and the inward band width in render pixels
+// at a 2x backing scale: 2 points. Rendered renders at 1x and halves it. A
+// soft wash, SELECTION_HALO strong, reaches HALO_REACH band widths in from
+// the silhouette. Both shaders, and the denoised viewport image, use the
+// same values.
 constant float3 SELECTION_COLOR = float3(0.055f, 0.40f, 0.95f);
-constant float SELECTION_WIDTH = 3.0f;
+constant float SELECTION_WIDTH = 4.0f;
+constant float SELECTION_HALO = 0.3f;
+constant float HALO_REACH = 2.25f;
 
 uint hash_u32(uint x) {
     x ^= x >> 16; x *= 0x7feb352du;
@@ -573,7 +578,7 @@ bool is_selected(Hit hit, device const Triangle *triangles, constant Uniforms &u
     return hit.triangle != NO_HIT && u.settings.z > 0.0f
         && abs(triangles[hit.triangle].params.z - u.settings.z) < 0.25f;
 }
-float selection_silhouette(float2 pixel, device const Triangle *triangles,
+float selection_silhouette(float2 pixel, float width, device const Triangle *triangles,
                            device const BvhNode *nodes, constant Uniforms &u) {
     // Trace only the selected object so its silhouette and holes continue
     // through occluders without outlining the occluders themselves. Eight
@@ -584,13 +589,19 @@ float selection_silhouette(float2 pixel, device const Triangle *triangles,
         float2(-0.70710678f, 0.70710678f), float2(0.70710678f, 0.70710678f),
     };
     for (uint i = 0u; i < 8u; ++i) {
-        Hit neighbor = trace_scene(camera_ray(pixel + offsets[i] * SELECTION_WIDTH, u),
+        Hit neighbor = trace_scene(camera_ray(pixel + offsets[i] * width, u),
                                    INFINITY, triangles, nodes, u, true, true);
         if (neighbor.triangle == NO_HIT) return 1.0f;
     }
+    // The halo: a soft wash just inside the band.
+    for (uint i = 0u; i < 8u; ++i) {
+        Hit neighbor = trace_scene(camera_ray(pixel + offsets[i] * width * HALO_REACH, u),
+                                   INFINITY, triangles, nodes, u, true, true);
+        if (neighbor.triangle == NO_HIT) return SELECTION_HALO;
+    }
     return 0.0f;
 }
-float selection_coverage(float2 pixel, Hit hit, device const Triangle *triangles,
+float selection_coverage(float2 pixel, Hit hit, float width, device const Triangle *triangles,
                          device const BvhNode *nodes, constant Uniforms &u) {
     // Component editing marks the object with its wire, not an outline.
     if (u.settings.z <= 0.0f || hit.triangle == NO_HIT || u.cam_origin.w >= 0.5f) return 0.0f;
@@ -598,7 +609,7 @@ float selection_coverage(float2 pixel, Hit hit, device const Triangle *triangles
         Hit selected = trace_scene(camera_ray(pixel, u), INFINITY, triangles, nodes, u, true, true);
         if (selected.triangle == NO_HIT) return 0.0f;
     }
-    return selection_silhouette(pixel, triangles, nodes, u) * 0.92f;
+    return selection_silhouette(pixel, width, triangles, nodes, u) * 0.92f;
 }
 float3 solid_shading(Surface s, Ray ray, constant Uniforms &u) {
     float3 key = normalize(-u.cam_forward.xyz * 0.6f - u.cam_right.xyz * 0.45f + u.cam_up.xyz * 0.85f);
@@ -846,7 +857,8 @@ kernel void render_main(device const Triangle *triangles [[buffer(0)]],
         overlay_hit = trace(camera_ray(overlay_pixel, u), INFINITY, triangles, nodes, u);
     }
     // Line work yields to the whole band; the outline itself is antialiased.
-    float band = selection_coverage(overlay_pixel, overlay_hit, triangles, nodes, u);
+    float width = progressive ? SELECTION_WIDTH * 0.5f : SELECTION_WIDTH;
+    float band = selection_coverage(overlay_pixel, overlay_hit, width, triangles, nodes, u);
     float coverage = u.image.w == 1u ? smooth_selection(band, overlay_pixel, triangles, nodes, u) : band;
     // Denoising replaces every displayed pixel, so the overlay travels to it in
     // the guide weight both guides share.
