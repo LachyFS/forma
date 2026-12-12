@@ -183,6 +183,7 @@ pub enum Command {
     Cad(crate::cad::CadCommand),
     CadTool(crate::cad_tools::ToolCommand),
     Timeline(crate::timeline::TimelineCommand),
+    Anim(crate::anim::AnimCommand),
     Model(crate::edit_tools::ModelCommand),
 }
 
@@ -296,6 +297,7 @@ pub struct Studio {
     /// Set at launch while the startup scene's part regenerates: the first
     /// presented frame waits for it (briefly) so the scene appears complete.
     startup_hold: Option<crate::platform::Instant>,
+    pub(crate) anim: crate::anim::AnimState,
 }
 
 impl Studio {
@@ -518,6 +520,7 @@ impl Studio {
             cad_tool: Default::default(),
             model: Default::default(),
             startup_hold: Some(crate::platform::Instant::now()),
+            anim: Default::default(),
         };
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
@@ -1650,6 +1653,7 @@ impl Studio {
             Command::Cad(command) => self.execute_cad(command, cx),
             Command::CadTool(_) => {}
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
+            Command::Anim(command) => self.execute_anim(command, window, cx),
             Command::Model(_) => {}
         }
         cx.notify();
@@ -2646,6 +2650,7 @@ impl Studio {
         }
         self.dirty = true;
         self.status = "Value updated".into();
+        self.after_field_commit(field);
         self.invalidate(geometry, cx);
     }
 
@@ -2989,6 +2994,10 @@ impl Studio {
         // open menu, or ← → Esc Delete Return F2 with a feature selected),
         // then part editing and the tools' entry keys.
         if self.cad_tool_active() && self.cad_tool_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.anim_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -3492,6 +3501,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Update preferences…", "", Command::ToggleUpdates),
     ]
     .into_iter()
+    .chain(crate::anim::palette_commands())
     .chain(crate::edit_tools::palette_commands())
     .filter(|(label, _, _)| {
         query

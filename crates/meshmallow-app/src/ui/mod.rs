@@ -20,6 +20,7 @@ mod sketch_inspector;
 pub(crate) mod slots;
 mod statusbar;
 pub(crate) mod timeline;
+pub(crate) mod timeline_dock;
 mod titlebar;
 pub(crate) mod tokens;
 pub(crate) mod uv_editor;
@@ -1081,6 +1082,8 @@ pub fn render(
                         .child(inspector::inspector(t, studio, sidebar_width, cx)),
                 ),
         )
+        // TEMPORARY mount until the bottom dock hosts the timeline as a tab.
+        .children(timeline_dock::mounted(studio, t, cx))
         .child(statusbar::statusbar(t, studio, window, cx))
         .children(overlays::overlays(t, studio, window, cx))
         .children(crate::edit_tools::floating(t, studio, cx))

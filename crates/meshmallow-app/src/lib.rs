@@ -10,6 +10,7 @@
 // Helpers that only the native harnesses call are dead in the browser build.
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
+mod anim;
 mod app;
 mod cad;
 mod cad_tools;

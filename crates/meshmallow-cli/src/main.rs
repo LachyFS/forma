@@ -7,9 +7,11 @@ mod cad;
 mod document;
 mod exchange;
 mod exec;
+mod key;
 mod output;
 mod render;
 mod schema;
+mod sequence;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -140,8 +142,11 @@ enum Command {
         #[arg(long, value_enum, default_value_t = exchange::Unit::Mm)]
         unit: exchange::Unit,
     },
-    /// Render a PNG headless through the Meshmallow renderer.
+    /// Render a PNG headless through the Meshmallow renderer, or a frame
+    /// sequence of the animation with --frames.
     Render(RenderArgs),
+    /// Insert, delete and retime keyframes; move the playhead; set the range.
+    Key(key::KeyArgs),
     /// Apply a JSON batch of ops as one transaction (file path or - for stdin).
     Exec {
         file: PathBuf,
@@ -246,6 +251,8 @@ pub(crate) struct RenderArgs {
     out: PathBuf,
     #[command(flatten)]
     options: render::Options,
+    #[command(flatten)]
+    frames: sequence::FrameArgs,
 }
 
 #[derive(Args)]
@@ -555,14 +562,8 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             out.set("exported", serde_json::to_value(&report)?);
             Ok(())
         }
-        Command::Render(args) => {
-            let mut scene = document::load(&args.file)?;
-            let parts = cad::regenerate_pending(&mut scene)?;
-            out.parts(&parts);
-            let report = render::render(scene, &args.out, &args.options)?;
-            out.render(&report);
-            Ok(())
-        }
+        Command::Render(args) => sequence::run(args, out),
+        Command::Key(args) => key::run(args, out),
         Command::Exec {
             file,
             script,

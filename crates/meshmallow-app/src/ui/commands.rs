@@ -186,6 +186,11 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::Cad(command) => cad_info(command),
         Command::CadTool(command) => tool_info(command),
         Command::Timeline(command) => timeline_info(command),
+        Command::Anim(command) => CommandInfo {
+            label: command.label(),
+            shortcut: Some(command.shortcut()).filter(|shortcut| !shortcut.is_empty()),
+            detail: None,
+        },
     }
 }
 
@@ -540,7 +545,7 @@ pub(crate) fn shading_icon(mode: RenderMode) -> Icon {
 
 /// Palette sections, in the order the unfiltered palette lists them:
 /// making geometry first, then editing, viewing and files.
-pub(crate) const PALETTE_GROUPS: [&str; 13] = [
+pub(crate) const PALETTE_GROUPS: [&str; 14] = [
     "Add",
     "Draw",
     "Part",
@@ -548,6 +553,7 @@ pub(crate) const PALETTE_GROUPS: [&str; 13] = [
     "Object",
     "Select",
     "Timeline",
+    "Animation",
     "View",
     "Shading",
     "File",
@@ -579,6 +585,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         Command::Draw(_) => "Draw",
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
+        Command::Anim(_) => "Animation",
         Command::Duplicate
         | Command::Delete
         | Command::ApplyScale

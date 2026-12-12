@@ -12,7 +12,8 @@ use crate::{cad, document, exchange, render};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddOp, DuplicateOp, MaterialOp, Op, ParentOp, RemoveOp, RenameOp, SetOp, ViewOp,
+    self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, ParentOp,
+    RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ pub enum ExecOp {
     Parent(ParentOp),
     Material(MaterialOp),
     View(ViewOp),
+    InsertKeyframe(InsertKeyframeOp),
+    DeleteKeyframe(DeleteKeyframeOp),
+    SetFrame(SetFrameOp),
+    SetFrameRange(SetFrameRangeOp),
+    SetInterpolation(SetInterpolationOp),
     Import(ImportOp),
     Export(ExportOp),
     Render(RenderOp),
@@ -333,6 +339,11 @@ fn scene_op_of(op: ExecOp) -> Op {
         ExecOp::Parent(op) => Op::Parent(op),
         ExecOp::Material(op) => Op::Material(op),
         ExecOp::View(op) => Op::View(op),
+        ExecOp::InsertKeyframe(op) => Op::InsertKeyframe(op),
+        ExecOp::DeleteKeyframe(op) => Op::DeleteKeyframe(op),
+        ExecOp::SetFrame(op) => Op::SetFrame(op),
+        ExecOp::SetFrameRange(op) => Op::SetFrameRange(op),
+        ExecOp::SetInterpolation(op) => Op::SetInterpolation(op),
         ExecOp::Import(_) | ExecOp::Export(_) | ExecOp::Render(_) => {
             unreachable!("file ops are handled by the caller")
         }

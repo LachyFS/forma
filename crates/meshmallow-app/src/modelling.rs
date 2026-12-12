@@ -563,6 +563,9 @@ impl Studio {
                     .mesh_tool
                     .map(|tool| format!("{tool:?} applied"))
                     .unwrap_or_else(|| format!("{:?} applied", drag.tool));
+                if drag.mesh_tool.is_none() {
+                    self.after_transform(&drag.before);
+                }
                 cx.notify();
             }
         } else {

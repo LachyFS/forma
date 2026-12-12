@@ -467,6 +467,13 @@ pub struct Scene {
     pub world: World,
     #[serde(default)]
     pub render: RenderPreferences,
+    /// Playback settings and keyframe actions. Omitted from files that have
+    /// none, so scenes without animation save exactly as before.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::animation::Animation::is_default"
+    )]
+    pub animation: crate::animation::Animation,
     pub next_id: u64,
 }
 
@@ -599,6 +606,7 @@ impl Scene {
             camera: Camera::default(),
             world: World::default(),
             render: RenderPreferences::default(),
+            animation: Default::default(),
             next_id: 2,
         }
     }
@@ -1379,6 +1387,7 @@ impl Scene {
             .collect();
         self.objects.retain(|o| o.id != id);
         self.forget_modifier_references(id);
+        self.animation.forget_object(id);
         for (child, world) in children {
             if let Some(object) = self.object_mut(child) {
                 object.parent = None;
@@ -1448,6 +1457,7 @@ impl Scene {
         object.name = self.unique_object_name(&object.name);
         object.transform.translation += Vec3::new(0.4, 0.0, 0.4);
         self.objects.push(object);
+        self.animation.copy_object(id, new_id);
         Some(new_id)
     }
 
@@ -1611,6 +1621,9 @@ impl Scene {
         for part in &mut scene.parts {
             part.restamp();
         }
+        // Automatic handles are derived from the keys; hand-written files
+        // may leave them out.
+        scene.animation.refresh();
         scene.validate().context("Invalid scene data")?;
         Ok(scene)
     }
@@ -1986,6 +1999,9 @@ impl Scene {
             self.next_id > ids.last().copied().unwrap_or(0) && self.next_id < u64::MAX,
             "Next object ID must exceed existing IDs"
         );
+        self.animation
+            .validate()
+            .context("Invalid animation data")?;
         ensure!(
             valid_color(self.world.color, 1.0e6)
                 && self.world.strength.is_finite()
@@ -2097,6 +2113,7 @@ impl Scene {
             camera: legacy.camera,
             world: legacy.world,
             render: legacy.render,
+            animation: Default::default(),
             next_id: legacy.next_id.max(highest.saturating_add(1)).max(1),
         };
         let root = scene.allocate_id();
@@ -2202,7 +2219,7 @@ fn validate_material(material: &Material) -> Result<()> {
     material.validate()
 }
 
-fn validate_light(light: &Light) -> Result<()> {
+pub(crate) fn validate_light(light: &Light) -> Result<()> {
     ensure!(
         valid_color(light.color, 1.0)
             && light.energy.is_finite()
@@ -2227,7 +2244,7 @@ fn validate_light(light: &Light) -> Result<()> {
     Ok(())
 }
 
-fn validate_camera_data(camera: &CameraData) -> Result<()> {
+pub(crate) fn validate_camera_data(camera: &CameraData) -> Result<()> {
     ensure!(
         camera.focal_length_mm.is_finite()
             && (1.0..=10_000.0).contains(&camera.focal_length_mm)

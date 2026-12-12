@@ -1,6 +1,6 @@
 ---
 name: meshmallow
-description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, render a PNG, export OBJ/STL/STEP, import models, or produce a Blender/Cycles reference render of a Meshmallow scene.
+description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, animate with keyframes, render a PNG, an image sequence or an MP4, export OBJ/STL/STEP, import models, or produce a Blender/Cycles reference render of a Meshmallow scene.
 ---
 
 # Meshmallow scenes with `mallow`
@@ -90,6 +90,16 @@ with the `emitter` preset or `material.emission`) also light the scene.
 **Camera.** `mallow view` moves the view camera that `render` uses by
 default (`--from/--to`, `--yaw/--pitch`, `--fov`, `--frame`). Or add a
 camera object and render with `--camera Name`.
+
+**Animation.** Key objects with `mallow key insert file Obj --frame 24
+transform.translation=0,1,0` (or the `insert_keyframe` op), set the range
+with `mallow key range file --start 1 --end 48 --fps 24`, and render with
+`mallow render file --frames scene -o out/frame_####.png --mp4 out.mp4`.
+Transform, visibility, material, light and camera numbers can all be keyed.
+The scene file stores values at its current frame; `mallow key frame file
+F` moves it. Look at a contact sheet of the frames
+(`ffmpeg -i out/frame_%04d.png -vf "scale=320:-1,tile=8x6" sheet.png`),
+not just one frame.
 
 **Parts (CAD).** `part-box`, `part-cylinder`, `part-sphere` are solids with
 a feature history. `mallow` regenerates them in-process after each edit, so

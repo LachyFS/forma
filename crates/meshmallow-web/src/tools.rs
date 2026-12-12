@@ -21,7 +21,8 @@
 //! Every edit is one undo step in the Studio and redraws the viewport.
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddOp, DuplicateOp, MaterialOp, Op, Outcome, ParentOp, RemoveOp, RenameOp, SetOp, ViewOp,
+    self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, Outcome,
+    ParentOp, RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -301,6 +302,65 @@ pub const TOOLS: &[Tool] = &[
         effect: Effect::Edit,
         untrusted_output: false,
         input_schema: schema_of::<ViewOp>,
+        output_schema: op_output,
+    },
+    // Animation ops, shared with `mallow key` and `mallow exec`.
+    Tool {
+        name: "insert_keyframe",
+        title: "Insert keyframes",
+        description: "Key an object at `frame` (the current frame by default). `paths` keys \
+            the values it has now (location, rotation, scale, transform, visible, \
+            transform.rotation.z, material.base_color, light.energy, \
+            camera.focal_length_mm); `values` first sets values like the set tool, then keys \
+            them. With neither, location, rotation and scale are keyed. Keys are smooth \
+            unless `ease` (smooth, linear, constant, ease-in, ease-out, ease-in-out, back, \
+            bounce, elastic) or `interpolation`, `easing` and `handles` say otherwise. \
+            One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<InsertKeyframeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "delete_keyframe",
+        title: "Delete keyframes",
+        description: "Delete an object's keys at `frame` (the current frame by default), or \
+            every key on its channels with `all`. `paths` limits the channels. Values stay \
+            where they are. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<DeleteKeyframeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_frame",
+        title: "Go to a frame",
+        description: "Move the playhead to `frame`. Every animated value is evaluated there, \
+            so reads, edits and renders see the scene at that frame. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetFrameOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_frame_range",
+        title: "Set the frame range",
+        description: "Set the playback `start` and `end` frames and the frame rate `fps` \
+            (defaults 1 to 120 at 24 fps). One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetFrameRangeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_interpolation",
+        title: "Change key interpolation",
+        description: "Change how an object's existing keys interpolate: give `ease`, or any \
+            of `interpolation`, `easing` and `handles`. `paths` limits the channels and \
+            `frames` the keys (all by default). One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetInterpolationOp>,
         output_schema: op_output,
     },
     // Reads.
@@ -806,6 +866,11 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "parent" => op(host, Op::Parent(parse(name, input)?)),
         "material" => op(host, Op::Material(parse(name, input)?)),
         "view" => op(host, Op::View(parse(name, input)?)),
+        "insert_keyframe" => op(host, Op::InsertKeyframe(parse(name, input)?)),
+        "delete_keyframe" => op(host, Op::DeleteKeyframe(parse(name, input)?)),
+        "set_frame" => op(host, Op::SetFrame(parse(name, input)?)),
+        "set_frame_range" => op(host, Op::SetFrameRange(parse(name, input)?)),
+        "set_interpolation" => op(host, Op::SetInterpolation(parse(name, input)?)),
         "get_scene_info" => scene_info(host, input),
         "get_object" => get_object(host, input),
         "list_materials" => list_materials(host, input),
