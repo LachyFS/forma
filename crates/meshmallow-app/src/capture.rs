@@ -895,7 +895,7 @@ pub fn start(window: WindowHandle<Studio>, output: PathBuf, filter: Vec<String>,
         async move |cx| match run(window, &output, &filter, cx).await {
             Ok(count) => {
                 println!("MESHMALLOW_UI_CAPTURE_PASS captures={count}");
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
             Err(error) => {
                 eprintln!("MESHMALLOW_UI_CAPTURE_FAIL: {error:#}");

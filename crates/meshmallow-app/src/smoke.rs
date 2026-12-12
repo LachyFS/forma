@@ -19,7 +19,7 @@ pub fn start(window: WindowHandle<Studio>, output: PathBuf, cx: &mut App) {
     cx.spawn(async move |cx| match run(window, output, cx).await {
         Ok(()) => {
             println!("MESHMALLOW_NATIVE_SMOKE_PASS");
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         }
         Err(error) => {
             eprintln!("MESHMALLOW_NATIVE_SMOKE_FAIL: {error:#}");

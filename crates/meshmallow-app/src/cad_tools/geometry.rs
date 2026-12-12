@@ -396,10 +396,7 @@ pub(crate) fn chain_loops(edges: &[[u32; 2]]) -> Vec<Vec<u32>> {
         let start = e[0];
         let mut current = e[0];
         let mut lp = Vec::new();
-        loop {
-            let Some(candidates) = next.get(&current) else {
-                break;
-            };
+        while let Some(candidates) = next.get(&current) {
             let Some(&to) = candidates
                 .iter()
                 .find(|&&to| !used.contains_key(&(current, to)))
