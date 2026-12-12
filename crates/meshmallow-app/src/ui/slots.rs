@@ -38,6 +38,9 @@ pub(crate) fn viewport_dock(
     if let Some(hud) = studio.cad_tool_hud(t, cx) {
         return Some(hud);
     }
+    if let Some(hud) = studio.model_tool_hud(t, cx) {
+        return Some(hud);
+    }
     super::timeline::timeline(studio, t, cx)
 }
 
@@ -47,5 +50,7 @@ pub(crate) fn adjust_last_operation(
     t: Colors,
     cx: &mut Context<Studio>,
 ) -> Option<AnyElement> {
-    studio.adjust_panel(t, cx)
+    studio
+        .adjust_panel(t, cx)
+        .or_else(|| studio.model_adjust_panel(t, cx))
 }

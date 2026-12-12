@@ -14,6 +14,7 @@ mod cad_tools;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
 mod code_editor;
+mod edit_tools;
 mod exchange;
 mod mesh_commands;
 mod modelling;

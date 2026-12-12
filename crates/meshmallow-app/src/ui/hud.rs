@@ -887,7 +887,8 @@ pub(super) fn viewport_area(
                 .gap(px(SP_2))
                 .when(density == Density::Tight, |d| d.flex_col())
                 .child(tools)
-                .children(filter),
+                .children(filter)
+                .children(s.edit_chips(t, cx)),
         )
         .child(
             div()

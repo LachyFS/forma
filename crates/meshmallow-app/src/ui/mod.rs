@@ -13,6 +13,7 @@ mod feature_inspector;
 mod hud;
 mod inspector;
 pub(crate) mod modes;
+pub(crate) mod modifiers;
 mod outliner;
 mod overlays;
 mod sketch_inspector;
@@ -21,6 +22,7 @@ mod statusbar;
 pub(crate) mod timeline;
 mod titlebar;
 pub(crate) mod tokens;
+pub(crate) mod uv_editor;
 
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;
@@ -484,6 +486,7 @@ fn scrub_step(field: Field) -> (f32, usize) {
         Field::Feature(field) => field.scrub_step(),
         Field::Name => (0., 0),
         Field::CadAdjust(param) => param.scrub_step(),
+        Field::Model(field) => field.scrub_step(),
     }
 }
 
@@ -809,6 +812,7 @@ impl Studio {
         } = drag
             // Adjust-panel scrubs amend the last operation's own undo step.
             && !matches!(field, Field::CadAdjust(_))
+            && !crate::edit_tools::owns_undo(field)
             && *before != self.scene
         {
             self.history.checkpoint(&before);
@@ -1030,6 +1034,7 @@ pub fn render(
     let outliner_height = studio
         .panels
         .outliner_height(sidebar_height(window), studio.outliner_rows());
+    let uv_width = uv_editor::split_width(studio, width - sidebar_width - DIVIDER_WIDTH);
     col()
         .relative()
         .size_full()
@@ -1047,11 +1052,12 @@ pub fn render(
                 .min_h(px(0.))
                 .w_full()
                 .overflow_hidden()
+                .children(uv_editor::uv_editor(t, studio, uv_width, cx))
                 .child(hud::viewport_area(
                     t,
                     studio,
                     viewport,
-                    width - sidebar_width - DIVIDER_WIDTH,
+                    width - sidebar_width - DIVIDER_WIDTH - uv_width,
                     cx,
                 ))
                 .child(sidebar_divider(t, studio, cx))
@@ -1072,6 +1078,7 @@ pub fn render(
         )
         .child(statusbar::statusbar(t, studio, window, cx))
         .children(overlays::overlays(t, studio, window, cx))
+        .children(crate::edit_tools::floating(t, studio, cx))
         .when(studio.panels.is_resizing(), |d| {
             d.child(
                 div()

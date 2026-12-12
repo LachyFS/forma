@@ -25,7 +25,7 @@
 pub(crate) mod cage;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
-mod hud;
+pub(crate) mod hud;
 pub(crate) mod menus;
 mod ops;
 pub(crate) mod overlay;
@@ -225,7 +225,6 @@ pub enum ModelCommand {
     Delete(Domain),
     Dissolve(Domain),
     /// Delete in the current select mode (Delete).
-    DeleteInMode,
     /// Dissolve in the current select mode (Shift Delete).
     DissolveInMode,
     SelectMore,
@@ -334,11 +333,6 @@ impl Studio {
         self.selected.and_then(|id| self.scene.cage_instance(id))
     }
 
-    /// The component selection as a core selection on the cage.
-    pub(crate) fn mesh_selection(&self) -> meshmallow_core::MeshSelection {
-        meshmallow_core::MeshSelection::from_elements(&self.component_elements())
-    }
-
     pub(crate) fn select_mode(&self) -> meshmallow_core::SelectMode {
         match self.edit_mode {
             EditMode::Vertex => meshmallow_core::SelectMode::Vertex,
@@ -369,6 +363,9 @@ impl Studio {
         if self.model.tool.is_some() && !keeps_tool(command) {
             self.cancel_model_tool(cx);
         }
+        if self.model.modifiers.width_drag.is_some() && !keeps_tool(command) {
+            self.finish_width_drag(false, cx);
+        }
         self.model.menu = None;
         false
     }
@@ -382,6 +379,12 @@ impl Studio {
         use ModelCommand as M;
         match command {
             M::Tool(kind) => self.start_model_tool(kind, window, cx),
+            M::ToolDone if self.model.modifiers.width_drag.is_some() => {
+                self.finish_width_drag(false, cx)
+            }
+            M::ToolCancel if self.model.modifiers.width_drag.is_some() => {
+                self.finish_width_drag(true, cx)
+            }
             M::ToolDone => self.finish_model_tool(cx),
             M::ToolCancel => self.cancel_model_tool(cx),
             M::Toggle(toggle) => self.toggle_tool_option(toggle, cx),
@@ -389,7 +392,6 @@ impl Studio {
             M::Merge(kind) => self.merge_selection(kind, cx),
             M::Delete(domain) => self.delete_domain(domain, cx),
             M::Dissolve(domain) => self.dissolve_domain(domain, cx),
-            M::DeleteInMode => self.delete_domain(Domain::of(self.edit_mode), cx),
             M::DissolveInMode => self.dissolve_domain(Domain::of(self.edit_mode), cx),
             M::SelectMore => self.grow_selection(true, cx),
             M::SelectLess => self.grow_selection(false, cx),
@@ -495,6 +497,15 @@ impl Studio {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let plain = !mods.platform && !mods.control && !mods.alt;
+        if self.model.modifiers.width_drag.is_some() && self.active_field.is_none() {
+            match key {
+                "enter" => self.finish_width_drag(false, cx),
+                "escape" => self.finish_width_drag(true, cx),
+                _ if mods.platform || mods.control => return false,
+                _ => {}
+            }
+            return true;
+        }
         if self.transform_drag.is_some() {
             if !self.edit_mode.is_component() {
                 return false;
@@ -517,7 +528,7 @@ impl Studio {
         } else if self.box_select.is_some() {
             false
         } else if self.model.tool.is_some() {
-            self.tool_key(event, window, cx)
+            self.model_tool_key(event, window, cx)
         } else {
             self.edit_shortcut(event, window, cx)
         }
@@ -595,6 +606,7 @@ impl Studio {
     /// transform. Returns whether it used the event.
     pub(crate) fn model_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let wants = self.model.tool.as_ref().is_some_and(|tool| tool.wheel_param().is_some())
+            || self.model.modifiers.width_drag.is_some()
             || (self.transform_drag.is_some()
                 && self.edit_mode.is_component()
                 && self.model.proportional.enabled);
@@ -619,7 +631,9 @@ impl Studio {
         if steps == 0 {
             return true;
         }
-        if self.transform_drag.is_some() {
+        if self.model.modifiers.width_drag.is_some() {
+            self.width_drag_segments(-steps, cx);
+        } else if self.transform_drag.is_some() {
             self.scale_radius(1.1_f32.powi(-steps), cx);
         } else {
             self.step_wheel_param(-steps, cx);
@@ -638,6 +652,14 @@ impl Studio {
     ) -> bool {
         if self.model.menu.take().is_some() {
             cx.notify();
+            return true;
+        }
+        if self.model.modifiers.width_drag.is_some() {
+            match event.button {
+                MouseButton::Left => self.finish_width_drag(false, cx),
+                MouseButton::Right => self.finish_width_drag(true, cx),
+                _ => return false,
+            }
             return true;
         }
         let position = crate::viewport::mouse_point(event.position);
@@ -682,10 +704,13 @@ impl Studio {
         {
             self.model.pending = None;
         }
+        if self.model.modifiers.width_drag.is_some() {
+            self.width_drag_moved(position, cx);
+            return;
+        }
         if self.model.tool.is_some() && self.navigation.is_none() {
             self.tool_pointer(position, cx);
         }
-        self.model.modifiers.pointer_moved(position);
     }
 
     /// Window-wide release: finish an Alt-click loop select or a modifier
@@ -705,6 +730,7 @@ impl Studio {
         if self.model.modifiers.dragging() {
             self.finish_modifier_drag(cx);
         }
+        let _ = cx;
     }
 
     /// Status bar hints for the running tool or menu.
@@ -714,6 +740,14 @@ impl Studio {
                 ("↑ ↓", "Choose"),
                 ("Return", "Run"),
                 ("Esc", "Close"),
+            ]);
+        }
+        if self.model.modifiers.width_drag.is_some() {
+            return Some(vec![
+                ("Move", "Width"),
+                ("Wheel", "Segments"),
+                ("Click", "Apply"),
+                ("Esc", "Cancel"),
             ]);
         }
         let tool = self.model.tool.as_ref()?;
@@ -936,7 +970,6 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::Dissolve(Domain::Vertices) => model_info("Dissolve vertices").detail("Remove vertices, keeping the surface"),
         M::Dissolve(Domain::Edges) => model_info("Dissolve edges").detail("Join the faces on both sides"),
         M::Dissolve(Domain::Faces) => model_info("Dissolve faces").detail("Join faces into one"),
-        M::DeleteInMode => model_info("Delete").key("Delete"),
         M::DissolveInMode => model_info("Dissolve").key("⇧ Delete").palette("Dissolve selection"),
         M::SelectMore => model_info("Select more").key(keys("⌘ +", "Ctrl++")),
         M::SelectLess => model_info("Select less").key(keys("⌘ -", "Ctrl+-")),
@@ -998,7 +1031,7 @@ pub(crate) fn command_icon(command: ModelCommand) -> Option<Icon> {
         M::ToolDone => Icon::Check,
         M::ToolCancel => Icon::Close,
         M::Merge(_) | M::Menu(menus::EditMenu::Merge) => Icon::Join,
-        M::Delete(_) | M::DeleteInMode | M::Menu(menus::EditMenu::Delete) => Icon::Delete,
+        M::Delete(_) | M::Menu(menus::EditMenu::Delete) => Icon::Delete,
         M::Dissolve(_) | M::DissolveInMode => Icon::Minus,
         M::SelectLoop | M::SelectRing | M::SelectMore | M::SelectLess | M::SelectShortestPath => {
             Icon::Select
@@ -1074,5 +1107,83 @@ pub(crate) fn elements_from_vertices(
             .filter(|(_, face)| face.iter().all(|v| vertices.contains(v)))
             .map(|(i, _)| MeshElement::Face(i))
             .collect(),
+    }
+}
+
+/// Proportional editing for a component transform (Blender's `O`): every
+/// vertex within the radius follows `operation` by its falloff weight,
+/// measured on the mesh before the transform. Returns whether it applied;
+/// when off (or when the weights cannot be computed) the caller moves only
+/// the selection.
+pub(crate) fn proportional_transform(
+    proportional: &Proportional,
+    before: &meshmallow_core::Scene,
+    scene: &mut meshmallow_core::Scene,
+    object: u64,
+    vertices: &[u32],
+    operation: glam::Mat4,
+) -> bool {
+    if !proportional.enabled || vertices.is_empty() {
+        return false;
+    }
+    let (Some(mesh), Some(world)) = (before.object_mesh(object), before.world_transform(object))
+    else {
+        return false;
+    };
+    let scale = world.determinant().abs().cbrt().max(1.0e-6);
+    let selected: BTreeSet<u32> = vertices.iter().copied().collect();
+    let Ok(weights) = mesh.proportional_weights(
+        &selected,
+        (proportional.radius / scale).max(1.0e-6),
+        proportional.falloff.core(),
+        proportional.connected,
+        None,
+    ) else {
+        return false;
+    };
+    let mut edited = mesh.clone();
+    if edited
+        .apply_proportional_transform(&weights, world.inverse() * operation * world)
+        .is_err()
+    {
+        return false;
+    }
+    let Some(target) = scene.object_mesh_mut(object) else {
+        return false;
+    };
+    target.positions = edited.positions;
+    true
+}
+
+#[cfg(test)]
+mod proportional_tests {
+    use super::{Falloff, Proportional, proportional_transform};
+    use meshmallow_core::{Primitive, Scene};
+
+    #[test]
+    fn proportional_moves_neighbours_by_falloff_and_off_does_nothing() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Sphere);
+        let before = scene.clone();
+        let mesh = before.object_mesh(id).unwrap();
+        let operation = glam::Mat4::from_translation(glam::Vec3::Y);
+        let off = Proportional::default();
+        assert!(!proportional_transform(&off, &before, &mut scene, id, &[0], operation));
+        let on = Proportional {
+            enabled: true,
+            radius: 1.0,
+            falloff: Falloff::Linear,
+            connected: false,
+        };
+        assert!(proportional_transform(&on, &before, &mut scene, id, &[0], operation));
+        let moved = scene.object_mesh(id).unwrap();
+        assert!((moved.positions[0].y - mesh.positions[0].y - 1.).abs() < 1.0e-4);
+        let partly = (1..moved.positions.len())
+            .filter(|i| {
+                let dy = moved.positions[*i].y - mesh.positions[*i].y;
+                dy > 1.0e-4 && dy < 1. - 1.0e-4
+            })
+            .count();
+        assert!(partly > 0, "neighbours within the radius follow partway");
     }
 }

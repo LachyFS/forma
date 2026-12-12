@@ -1211,7 +1211,7 @@ impl Studio {
 
     /// Keys while a tool runs. The tool owns the keyboard except for
     /// command shortcuts (undo and friends end it first).
-    pub(crate) fn tool_key(
+    pub(crate) fn model_tool_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
