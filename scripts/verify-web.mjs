@@ -15,7 +15,8 @@
 //      redo, a failing transaction, Rendered shading and render_viewport_png;
 //   5. reload: the autosave in IndexedDB brings the agent's sphere back;
 //   6. files through the Studio's commands: Save (a download), Open and
-//      Import OBJ (the file input), Export OBJ and STL (downloads).
+//      Import OBJ (the file input), Export OBJ, STL and STEP (downloads),
+//      and the exported STL and STEP imported back.
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
 // DevTools protocol with Node's built-in WebSocket (Node 22 or later).
@@ -29,9 +30,9 @@
 // shim, so the tools register with the browser's own document.modelContext,
 // and also lists and calls them through the DevTools WebMCP domain as an
 // agent connected over CDP would. --harness also runs web/webmcp-harness.js.
-// --quick stops after the shading screenshots. --webgl hides WebGPU (the UI
-// falls back to WebGL2; the viewport needs WebGPU); --no-gpu hides both and
-// expects the page's "WebGPU is not available" error.
+// --quick stops after the shading screenshots. --webgl hides WebGPU: the UI
+// falls back to WebGL2 and the check expects the viewport to report that it
+// needs WebGPU. --no-gpu hides both and expects the page's error.
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -323,6 +324,12 @@ try {
     throw Object.assign(new Error("done"), { done: true });
   }
   check("Studio running", startup.state === "running", startup);
+  if (flag("--webgl")) {
+    // The UI runs on WebGL2; the viewport renderer needs WebGPU and says so.
+    check("viewport reports that it needs WebGPU", /GPU renderer/.test(startup.viewport?.error ?? ""), startup.viewport);
+    await screenshot("webgl");
+    throw Object.assign(new Error("done"), { done: true });
+  }
   check("viewport drew its first frame", startup.viewport?.settled && !startup.viewport?.error, startup.viewport);
 
   if (harness) {
@@ -405,12 +412,17 @@ try {
     const redone = await agent("redo");
     check("undo and redo step over the material edit",
       undone.changed && redone.changed && plain.materials?.[0]?.material?.base_metalness < 0.5);
-    const failure = await agentError("run_batch", { ops: [
+    const failingBatch = { ops: [
       { op: "add", kind: "cube", name: "Never" },
       { op: "set", target: "Missing object", values: { visible: false } },
-    ] });
+    ] };
+    const failure = await agentError("run_batch", failingBatch);
     const after = await agent("get_scene_info", { include_objects: false });
-    check("a failing batch changes nothing", failure?.includes("op 1") && after.stats.objects === before.stats.objects + 1, failure);
+    // Chrome's own executeTool hides the tool's message from page callers
+    // ("OperationError: Tool execution failed."); the DevTools check below
+    // reads it where agents get it.
+    const named = failure?.includes("op 1") || (nativeWebMcp && /OperationError/.test(failure ?? ""));
+    check("a failing batch changes nothing", named && after.stats.objects === before.stats.objects + 1, failure);
     const rejected = await agentError("set", { target: "Agent Sphere", values: { "material.sparkle": 1 } });
     check("unknown fields are rejected", !!rejected, rejected);
     await agent("set_view", { shading: "rendered" });
@@ -453,6 +465,19 @@ try {
         const result = typeof output === "string" ? JSON.parse(output) : output;
         report.devtools = { tools: listed.length, status: response?.params.status, selection: result?.active?.name };
         check("DevTools WebMCP domain lists and calls the tools", listed.length >= 24 && response?.params.status === "Completed", report.devtools);
+        // A failing call: Chrome 158 leaves errorText empty and puts the
+        // tool's Error in `exception`.
+        const batch = listed.find((candidate) => candidate.name === "run_batch");
+        const failed = await send("WebMCP.invokeTool", {
+          frameId: batch.frameId,
+          ...(batch.toolId ? { toolId: batch.toolId } : { toolName: batch.name }),
+          input: failingBatch,
+        });
+        const failedResponse = await waitFor(() => webmcpEvents.find((event) =>
+          event.method === "WebMCP.toolResponded" && event.params.invocationId === failed.invocationId));
+        const message = failedResponse?.params.errorText || failedResponse?.params.exception?.description?.split("\n")[0];
+        report.devtools.error = { status: failedResponse?.params.status, message };
+        check("DevTools WebMCP domain reports a tool's error", failedResponse?.params.status === "Error" && /op 1 \(set\)/.test(message ?? ""), report.devtools.error);
       } catch (error) {
         check("DevTools WebMCP domain lists and calls the tools", false, String(error.message ?? error));
       }
