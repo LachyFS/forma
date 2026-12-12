@@ -102,9 +102,10 @@ fn mesh_preparation_preserves_linked_materials_transforms_and_rebuilds() {
             "Instance material",
             Material {
                 base_color: Vec3::new(0.8, 0.1, 0.3),
-                emission: Vec3::new(1.0, 2.0, 3.0),
-                metallic: 0.9,
-                roughness: 0.06,
+                emission_luminance: 3.0,
+                emission_color: Vec3::new(1.0 / 3.0, 2.0 / 3.0, 1.0),
+                base_metalness: 0.9,
+                specular_roughness: 0.06,
                 ..Material::default()
             },
         )
@@ -126,7 +127,10 @@ fn mesh_preparation_preserves_linked_materials_transforms_and_rebuilds() {
     // Prepared mesh data belongs to one build: edits must affect every instance
     // on the next build, even when mesh IDs and object transforms do not change.
     scene.object_mesh_mut(ids[0]).unwrap().positions[0] += Vec3::new(0.02, 0.03, 0.01);
-    scene.object_material_mut(ids[1]).unwrap().emission = Vec3::ZERO;
+    scene
+        .object_material_mut(ids[1])
+        .unwrap()
+        .set_emission(Vec3::ZERO);
     scene.object_material_mut(ids[1]).unwrap().shader = meshmallow_core::ShaderKind::Custom;
     scene.object_mut(ids[2]).unwrap().visible = true;
     assert_geometry_matches(&scene);
@@ -342,15 +346,15 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                 base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
                 emission: instance
                     .material
-                    .emission
+                    .emission()
                     .max(Vec3::ZERO)
                     .extend(f32::from(
                         instance.material.shader == meshmallow_core::ShaderKind::Custom,
                     ))
                     .to_array(),
                 params: [
-                    instance.material.metallic.clamp(0.0, 1.0),
-                    instance.material.roughness.clamp(0.02, 1.0),
+                    instance.material.resolved_metalness().clamp(0.0, 1.0),
+                    instance.material.specular_roughness.clamp(0.02, 1.0),
                     (object_index + 1) as f32,
                     edge_bits as f32,
                 ],

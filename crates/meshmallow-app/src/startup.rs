@@ -232,7 +232,7 @@ pub(crate) fn studio_scene() -> Scene {
     if let Some(material) = scene.object_material_mut(plinth) {
         // Neutral graphite: reads as a stage in dark and light themes alike.
         material.base_color = Vec3::new(0.17, 0.173, 0.18);
-        material.roughness = 0.6;
+        material.specular_roughness = 0.6;
     }
 
     let bracket = scene
@@ -247,8 +247,8 @@ pub(crate) fn studio_scene() -> Scene {
             // Bead-blasted aluminium. A fully metallic finish mirrors the dark
             // studio horizon and turns every vertical face near black.
             base_color: Vec3::new(0.78, 0.8, 0.82),
-            metallic: 0.55,
-            roughness: 0.42,
+            base_metalness: 0.55,
+            specular_roughness: 0.42,
             ..Material::default()
         };
     }
@@ -263,8 +263,8 @@ pub(crate) fn studio_scene() -> Scene {
         *material = Material {
             // Slate blue, away from the jade accent, so a selection on it reads.
             base_color: Vec3::new(0.1, 0.14, 0.26),
-            metallic: 0.35,
-            roughness: 0.3,
+            base_metalness: 0.35,
+            specular_roughness: 0.3,
             ..Material::default()
         };
     }
@@ -277,8 +277,8 @@ pub(crate) fn studio_scene() -> Scene {
     if let Some(material) = scene.object_material_mut(sphere) {
         *material = Material {
             base_color: Vec3::new(0.72, 0.50, 0.30),
-            metallic: 0.72,
-            roughness: 0.19,
+            base_metalness: 0.72,
+            specular_roughness: 0.19,
             ..Material::default()
         };
     }
@@ -295,7 +295,7 @@ pub(crate) fn studio_scene() -> Scene {
     }
     if let Some(material) = scene.object_material_mut(cube) {
         material.base_color = Vec3::new(0.61, 0.65, 0.71);
-        material.roughness = 0.28;
+        material.specular_roughness = 0.28;
     }
 
     let light = scene.add(Primitive::Plane);
@@ -307,7 +307,7 @@ pub(crate) fn studio_scene() -> Scene {
     }
     if let Some(material) = scene.object_material_mut(light) {
         material.base_color = Vec3::ONE;
-        material.emission = Vec3::new(12.0, 10.5, 9.0);
+        material.set_emission(Vec3::new(12.0, 10.5, 9.0));
     }
     // A neutral studio world, so renders keep the materials' own colors.
     scene.world.color = Vec3::new(0.6, 0.61, 0.63);

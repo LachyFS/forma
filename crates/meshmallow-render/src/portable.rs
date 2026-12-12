@@ -350,7 +350,7 @@ impl Renderer {
                         )?,
                         materials: upload(
                             &self.device,
-                            &materials.materials,
+                            &materials.openpbr,
                             "Meshmallow materials",
                         )?,
                         texture_pixels: upload(

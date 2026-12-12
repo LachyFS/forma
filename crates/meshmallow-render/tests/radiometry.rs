@@ -19,7 +19,7 @@ fn white_furnace_preserves_diffuse_energy_and_linear_world_scaling() {
     plane.transform.scale = Vec3::splat(100.0);
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::splat(0.5);
-    material.roughness = 1.0;
+    material.specular_roughness = 1.0;
     scene.camera.target = Vec3::ZERO;
     scene.camera.distance = 2.0;
     scene.camera.pitch = 1.3;
@@ -82,7 +82,7 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     };
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::splat(0.5);
-    material.roughness = 1.0;
+    material.specular_roughness = 1.0;
     renderer.render(&scene, &settings, 1).unwrap();
     let diffuse = mean_linear(&renderer);
     assert!(
@@ -91,8 +91,8 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     );
     let material = scene.object_material_mut(id).unwrap();
     material.base_color = Vec3::new(0.7, 0.4, 0.2);
-    material.roughness = 0.025;
-    material.metallic = 1.0;
+    material.specular_roughness = 0.025;
+    material.base_metalness = 1.0;
     renderer.render(&scene, &settings, 2).unwrap();
     let mirror = mean_linear(&renderer);
     assert!(
@@ -103,7 +103,10 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
     renderer.render(&scene, &settings, 2).unwrap();
     assert!((mean_linear(&renderer) - mirror * 2.0).abs().max_element() < 0.002);
     scene.world.strength = 0.0;
-    scene.object_material_mut(id).unwrap().emission = Vec3::new(3.0, 1.5, 0.5);
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::new(3.0, 1.5, 0.5));
     renderer.render(&scene, &settings, 3).unwrap();
     assert!(
         (mean_linear(&renderer) - Vec3::new(3.0, 1.5, 0.5))
@@ -133,7 +136,10 @@ fn preview_furnace_preserves_linear_energy_and_emission() {
         .unwrap();
     settings.preview.hdri_path = Some(path.clone());
     settings.preview.strength = 1.0;
-    scene.object_material_mut(id).unwrap().emission = Vec3::ZERO;
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::ZERO);
     renderer.render(&scene, &settings, 4).unwrap();
     let baked = mean_linear(&renderer);
     assert!(

@@ -127,7 +127,14 @@ fn shader_structs_preserve_native_scene_buffer_layouts() {
     let module = naga::front::wgsl::parse_str(SHADER).unwrap();
     for (name, expected_span, expected_offsets) in [
         ("Triangle", 192, (0..12).map(|i| i * 16).collect::<Vec<_>>()),
-        ("GpuMaterial", 112, vec![0, 16, 32, 48, 64, 80]),
+        (
+            "GpuMaterial",
+            288,
+            [0, 16, 32, 48, 64, 80]
+                .into_iter()
+                .chain((0..11).map(|i| 112 + i * 16))
+                .collect(),
+        ),
         ("BvhNode", 48, vec![0, 16, 32]),
         ("Uniforms", 176, (0..11).map(|i| i * 16).collect()),
     ] {

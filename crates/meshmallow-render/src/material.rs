@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use meshmallow_core::{
-    MAX_TEXTURE_PIXELS, Scene, ShaderKind, ShaderLanguage, TextureImage, TextureSlot,
+    MAX_TEXTURE_PIXELS, Material, Scene, ShaderKind, ShaderLanguage, TextureImage, TextureSlot,
 };
 use std::{
     collections::HashMap,
@@ -57,6 +57,9 @@ pub fn load_texture(path: &Path) -> Result<TextureImage> {
 }
 
 #[repr(C)]
+/// The legacy native Metal material record. Native Metal has no OpenPBR
+/// lobes: it sees base color, metalness, roughness, IOR and emission, and
+/// treats a mostly transmissive material as its Glass shader.
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuMaterial {
     pub color: [f32; 4],
@@ -67,8 +70,132 @@ pub(crate) struct GpuMaterial {
     pub textures: [u32; 8], // descriptor indices, NO_TEXTURE = u32::MAX
 }
 
+/// The complete OpenPBR Surface 1.1 record read by the WGSL renderers. The
+/// first 112 bytes keep the legacy layout. Legacy Glass is resolved to full
+/// transmission tinted by base_color, so the shaders see one material model.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuOpenPbr {
+    /// base_color.rgb, base_weight
+    pub base: [f32; 4],
+    /// emitted radiance.rgb, geometry_opacity
+    pub emission: [f32; 4],
+    /// base_metalness, specular_roughness, specular_ior, normal strength
+    pub params: [f32; 4],
+    /// texture scale.xy, offset.xy
+    pub mapping: [f32; 4],
+    /// legacy shader kind (0 PBR, 1 mostly transmissive, 2 custom), projection,
+    /// custom function index, flags (bit 0: thin walled)
+    pub info: [u32; 4],
+    pub textures: [u32; 8],
+    /// specular_color.rgb, specular_weight
+    pub specular: [f32; 4],
+    /// specular_roughness_anisotropy, geometry_tangent_rotation,
+    /// base_diffuse_roughness, fuzz_roughness
+    pub specular_extra: [f32; 4],
+    /// transmission_color.rgb, transmission_weight
+    pub transmission: [f32; 4],
+    /// transmission_scatter.rgb, transmission_depth
+    pub transmission_medium: [f32; 4],
+    /// transmission_scatter_anisotropy, dispersion scale, Abbe number, unused
+    pub transmission_extra: [f32; 4],
+    /// subsurface_color.rgb, subsurface_weight
+    pub subsurface: [f32; 4],
+    /// subsurface_radius * subsurface_radius_scale, scatter anisotropy
+    pub subsurface_radius: [f32; 4],
+    /// coat_color.rgb, coat_weight
+    pub coat: [f32; 4],
+    /// coat_roughness, coat_roughness_anisotropy, coat_ior, coat_darkening
+    pub coat_params: [f32; 4],
+    /// fuzz_color.rgb, fuzz_weight
+    pub fuzz: [f32; 4],
+    /// thin_film_weight, thin_film_thickness (micrometres), thin_film_ior, unused
+    pub thin_film: [f32; 4],
+}
+
+pub(crate) const THIN_WALLED_FLAG: u32 = 1;
+
+/// The shader kind the legacy BSDFs evaluate: Glass for the Glass shader and
+/// for materials whose transmission weight is at least one half.
+pub(crate) fn legacy_kind(m: &Material) -> ShaderKind {
+    match m.shader {
+        ShaderKind::Pbr if m.resolved_transmission().0 >= 0.5 => ShaderKind::Glass,
+        kind => kind,
+    }
+}
+
+/// Every surface parameter, packed without texture or custom-code indices.
+pub(crate) fn openpbr_parameters(m: &Material) -> GpuOpenPbr {
+    let (transmission_weight, transmission_color) = m.resolved_transmission();
+    let v4 = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
+    GpuOpenPbr {
+        base: v4(m.base_color, m.base_weight),
+        emission: v4(m.emission(), m.geometry_opacity),
+        params: [
+            m.resolved_metalness(),
+            m.specular_roughness,
+            m.specular_ior,
+            m.normal_strength,
+        ],
+        mapping: [
+            m.texture_scale.x,
+            m.texture_scale.y,
+            m.texture_offset.x,
+            m.texture_offset.y,
+        ],
+        info: [
+            legacy_kind(m) as u32,
+            m.mapping as u32,
+            0,
+            if m.geometry_thin_walled {
+                THIN_WALLED_FLAG
+            } else {
+                0
+            },
+        ],
+        textures: [u32::MAX; 8],
+        specular: v4(m.specular_color, m.specular_weight),
+        specular_extra: [
+            m.specular_roughness_anisotropy,
+            m.geometry_tangent_rotation,
+            m.base_diffuse_roughness,
+            m.fuzz_roughness,
+        ],
+        transmission: v4(transmission_color, transmission_weight),
+        transmission_medium: v4(m.transmission_scatter, m.transmission_depth),
+        transmission_extra: [
+            m.transmission_scatter_anisotropy,
+            m.transmission_dispersion_scale,
+            m.transmission_dispersion_abbe_number,
+            0.0,
+        ],
+        subsurface: v4(m.subsurface_color, m.subsurface_weight),
+        subsurface_radius: v4(
+            m.subsurface_radius_scale * m.subsurface_radius,
+            m.subsurface_scatter_anisotropy,
+        ),
+        coat: v4(m.coat_color, m.coat_weight),
+        coat_params: [
+            m.coat_roughness,
+            m.coat_roughness_anisotropy,
+            m.coat_ior,
+            m.coat_darkening,
+        ],
+        fuzz: v4(m.fuzz_color, m.fuzz_weight),
+        thin_film: [
+            m.thin_film_weight,
+            m.thin_film_thickness,
+            m.thin_film_ior,
+            0.0,
+        ],
+    }
+}
+
 pub(crate) struct MaterialResources {
+    /// Legacy records for native Metal.
     pub materials: Vec<GpuMaterial>,
+    /// Full OpenPBR records for wgpu, in the same order.
+    pub openpbr: Vec<GpuOpenPbr>,
     pub pixels: Vec<[f32; 4]>,
     pub levels: Vec<[u32; 4]>, // offset, width, height, number of levels remaining
 }
@@ -77,6 +204,7 @@ impl MaterialResources {
         let codes = custom_sources(scene);
         let mut result = Self {
             materials: Vec::new(),
+            openpbr: Vec::new(),
             pixels: Vec::new(),
             levels: Vec::new(),
         };
@@ -95,27 +223,33 @@ impl MaterialResources {
                     textures[slot as usize] = index;
                 }
             }
+            let custom = codes
+                .iter()
+                .position(|code| *code == m.custom_code)
+                .unwrap_or(0) as u32;
+            let mut openpbr = openpbr_parameters(m);
+            openpbr.info[2] = custom;
+            openpbr.textures = textures;
+            let kind = legacy_kind(m);
+            let (_, tint) = m.resolved_transmission();
             result.materials.push(GpuMaterial {
-                color: m.base_color.extend(0.0).to_array(),
-                emission: m.emission.extend(0.0).to_array(),
-                params: [m.metallic, m.roughness, m.ior, m.normal_strength],
-                mapping: [
-                    m.texture_scale.x,
-                    m.texture_scale.y,
-                    m.texture_offset.x,
-                    m.texture_offset.y,
+                color: if kind == ShaderKind::Glass {
+                    tint.extend(0.0).to_array()
+                } else {
+                    m.base_color.extend(0.0).to_array()
+                },
+                emission: m.emission().extend(0.0).to_array(),
+                params: [
+                    m.resolved_metalness(),
+                    m.specular_roughness,
+                    m.specular_ior,
+                    m.normal_strength,
                 ],
-                info: [
-                    m.shader as u32,
-                    m.mapping as u32,
-                    codes
-                        .iter()
-                        .position(|code| *code == m.custom_code)
-                        .unwrap_or(0) as u32,
-                    0,
-                ],
+                mapping: openpbr.mapping,
+                info: [kind as u32, m.mapping as u32, custom, 0],
                 textures,
             });
+            result.openpbr.push(openpbr);
         }
         result
     }
@@ -297,11 +431,13 @@ mod tests {
         let data = resources.levels[m.textures[1] as usize];
         assert!((resources.pixels[data[0] as usize][0] - 128.0 / 255.0).abs() < 0.0001);
         assert_eq!(std::mem::size_of::<GpuMaterial>(), 7 * 16);
+        assert_eq!(std::mem::size_of::<GpuOpenPbr>(), 18 * 16);
     }
     #[test]
     fn non_power_of_two_mips_include_last_row_and_column() {
         let mut resources = MaterialResources {
             materials: Vec::new(),
+            openpbr: Vec::new(),
             pixels: Vec::new(),
             levels: Vec::new(),
         };

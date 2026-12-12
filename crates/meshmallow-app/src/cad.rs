@@ -1101,8 +1101,8 @@ pub(crate) fn demo_scene() -> Scene {
             // finish turns every wall near black in the studio.
             Material {
                 base_color: Vec3::new(0.78, 0.8, 0.82),
-                metallic: 0.55,
-                roughness: 0.42,
+                base_metalness: 0.55,
+                specular_roughness: 0.42,
                 ..Material::default()
             },
         ),
@@ -1111,8 +1111,8 @@ pub(crate) fn demo_scene() -> Scene {
             Vec3::new(0.1, 0.0, -0.35),
             Material {
                 base_color: Vec3::new(0.86, 0.84, 0.80),
-                metallic: 0.0,
-                roughness: 0.42,
+                base_metalness: 0.0,
+                specular_roughness: 0.42,
                 ..Material::default()
             },
         ),
@@ -1122,8 +1122,8 @@ pub(crate) fn demo_scene() -> Scene {
             // Satin bronze rather than saturated orange plastic.
             Material {
                 base_color: Vec3::new(0.78, 0.56, 0.34),
-                metallic: 0.8,
-                roughness: 0.36,
+                base_metalness: 0.8,
+                specular_roughness: 0.36,
                 ..Material::default()
             },
         ),

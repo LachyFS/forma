@@ -111,8 +111,8 @@ fn untextured_materials_match_identity_textures_in_every_mapping() {
                 }
                 material.mapping = mapping;
                 material.base_color = Vec3::new(0.23, 0.47, 0.71);
-                material.emission = Vec3::new(0.02, 0.01, 0.03);
-                material.roughness = 0.005;
+                material.set_emission(Vec3::new(0.02, 0.01, 0.03));
+                material.specular_roughness = 0.005;
                 revision += 1;
                 renderer.render(&scene, &settings(mode), revision).unwrap();
                 let plain = renderer.read_linear_pixels().unwrap();
@@ -139,7 +139,10 @@ fn each_texture_slot_activates_material_coordinates() {
     let (mut scene, id) = scene();
     let settings = settings(RenderMode::MaterialPreview);
     let mut renderer = Renderer::new().unwrap();
-    scene.object_material_mut(id).unwrap().emission = Vec3::splat(0.2);
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::splat(0.2));
     let plain = scene.object_material(id).unwrap().clone();
     renderer.render(&scene, &settings, 1).unwrap();
     let baseline = pixels(&mut renderer);

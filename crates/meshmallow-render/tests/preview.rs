@@ -131,10 +131,10 @@ fn preview_updates_base_color_metallic_roughness_and_geometry() {
     );
 
     scene.object_material_mut(id).unwrap().base_color = Vec3::splat(0.55);
-    scene.object_material_mut(id).unwrap().metallic = 1.0;
+    scene.object_material_mut(id).unwrap().base_metalness = 1.0;
     let metal = render(&mut renderer, &scene, &settings, 3);
     assert_ne!(neutral, metal, "Metallic changes the material response");
-    scene.object_material_mut(id).unwrap().roughness = 0.95;
+    scene.object_material_mut(id).unwrap().specular_roughness = 0.95;
     let rough = render(&mut renderer, &scene, &settings, 4);
     assert_ne!(metal, rough, "Roughness changes reflected lighting");
 
@@ -161,7 +161,10 @@ fn preview_shows_emission_without_scene_light_bounces() {
     scene.object_mut(light).unwrap().transform.translation = Vec3::new(0.0, 3.0, 0.0);
     let unlit = render(&mut renderer, &scene, &settings, 1);
 
-    scene.object_material_mut(light).unwrap().emission = Vec3::splat(80.0);
+    scene
+        .object_material_mut(light)
+        .unwrap()
+        .set_emission(Vec3::splat(80.0));
     assert_eq!(
         unlit,
         render(&mut renderer, &scene, &settings, 2),
@@ -169,7 +172,10 @@ fn preview_shows_emission_without_scene_light_bounces() {
     );
 
     let id = scene.objects[0].id;
-    scene.object_material_mut(id).unwrap().emission = Vec3::new(5.0, 0.1, 0.0);
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::new(5.0, 0.1, 0.0));
     let glowing = render(&mut renderer, &scene, &settings, 3);
     assert!(
         channel_sum(&glowing, 0) > channel_sum(&unlit, 0),
@@ -182,8 +188,8 @@ fn studio_presets_rotation_and_strength_change_material_lighting() {
     let mut renderer = Renderer::new().unwrap();
     let mut scene = sphere_scene();
     let id = scene.objects[0].id;
-    scene.object_material_mut(id).unwrap().metallic = 1.0;
-    scene.object_material_mut(id).unwrap().roughness = 0.16;
+    scene.object_material_mut(id).unwrap().base_metalness = 1.0;
+    scene.object_material_mut(id).unwrap().specular_roughness = 0.16;
     let mut settings = settings();
     let studio = render(&mut renderer, &scene, &settings, 1);
     settings.preview.rotation = std::f32::consts::FRAC_PI_2;
@@ -236,12 +242,18 @@ fn scene_world_option_uses_project_radiance_and_keeps_visible_emission() {
     assert!(dark.as_raw().iter().all(|value| *value == 0));
 
     let id = scene.objects[0].id;
-    scene.object_material_mut(id).unwrap().emission = Vec3::new(2.0, 0.0, 0.0);
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::new(2.0, 0.0, 0.0));
     let glowing = render(&mut renderer, &scene, &settings, 2);
     assert!(channel_sum(&glowing, 0) > 0);
     assert_eq!(glowing.get_pixel(0, 0).0, [0, 0, 0]);
 
-    scene.object_material_mut(id).unwrap().emission = Vec3::ZERO;
+    scene
+        .object_material_mut(id)
+        .unwrap()
+        .set_emission(Vec3::ZERO);
     scene.world.color = Vec3::ONE;
     scene.world.strength = 2.0;
     let bright = render(&mut renderer, &scene, &settings, 3);

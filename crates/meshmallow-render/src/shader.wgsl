@@ -181,9 +181,14 @@ fn surface_at(ray: Ray, hit: Hit) -> Surface {
         clamp(tri.base_color.xyz, vec3(0.0), vec3(1.0)), max(tri.emission.xyz, vec3(0.0)),
         clamp(tri.params.x, 0.0, 1.0), clamp(tri.params.y, 0.025, 1.0), 1.5, front_face, false);
 }
+// OpenPBR Surface 1.1 record; see GpuOpenPbr in material.rs for each lane.
 struct GpuMaterial {
     color: vec4<f32>, emission: vec4<f32>, params: vec4<f32>, mapping: vec4<f32>,
     info: vec4<u32>, textures: array<u32, 8>,
+    specular: vec4<f32>, specular_extra: vec4<f32>,
+    transmission: vec4<f32>, transmission_medium: vec4<f32>, transmission_extra: vec4<f32>,
+    subsurface: vec4<f32>, subsurface_radius: vec4<f32>,
+    coat: vec4<f32>, coat_params: vec4<f32>, fuzz: vec4<f32>, thin_film: vec4<f32>,
 }
 struct ShaderInput {
     uv: vec2<f32>, generated: vec3<f32>, position: vec3<f32>, normal: vec3<f32>, view_direction: vec3<f32>,

@@ -169,16 +169,8 @@ pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
         m.custom_code.hash(&mut hasher);
         m.custom_language.hash(&mut hasher);
         m.textures.hash(&mut hasher);
-        for v in [
-            m.ior,
-            m.normal_strength,
-            m.texture_scale.x,
-            m.texture_scale.y,
-            m.texture_offset.x,
-            m.texture_offset.y,
-        ] {
-            v.to_bits().hash(&mut hasher);
-        }
+        // Every uploaded scalar and color, including all OpenPBR lobes.
+        bytemuck::bytes_of(&crate::material::openpbr_parameters(m)).hash(&mut hasher);
     }
     scene.objects.len().hash(&mut hasher);
     for object in &scene.objects {
@@ -200,22 +192,6 @@ pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
         }
         instance.mesh.faces.hash(&mut hasher);
         for n in instance.world_transform.to_cols_array() {
-            n.to_bits().hash(&mut hasher);
-        }
-        for n in object
-            .data
-            .material_ids()
-            .iter()
-            .filter_map(|id| scene.material(*id))
-            .flat_map(|data| {
-                data.material
-                    .base_color
-                    .to_array()
-                    .into_iter()
-                    .chain(data.material.emission.to_array())
-                    .chain([data.material.roughness, data.material.metallic])
-            })
-        {
             n.to_bits().hash(&mut hasher);
         }
     }

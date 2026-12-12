@@ -2494,7 +2494,7 @@ async fn check_numeric_entry_workflow(
     keys(window, &["escape"], cx).await?;
     window.update(cx, |s, w, cx| {
         let id = s.selected.unwrap();
-        s.scene.object_material_mut(id).unwrap().roughness = 1.;
+        s.scene.object_material_mut(id).unwrap().specular_roughness = 1.;
         s.invalidate(true, cx);
         s.begin_field(Field::Roughness, w, cx);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("2".into()));
@@ -2504,7 +2504,7 @@ async fn check_numeric_entry_workflow(
         ensure!(
             s.field_is_active(Field::Metallic)
                 && !s.history.can_undo()
-                && s.selected_object().unwrap().material.roughness == 1.,
+                && s.selected_object().unwrap().material.specular_roughness == 1.,
             "A clamped no-op edit created an undo step or prevented Tab navigation"
         );
         Ok(())

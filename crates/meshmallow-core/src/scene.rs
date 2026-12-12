@@ -193,13 +193,55 @@ pub enum LightKind {
     Area,
 }
 
+/// Outline of an area light. A disk with different width and height is an
+/// ellipse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaShape {
+    #[default]
+    Rectangle,
+    Disk,
+}
+
+/// A light object, with Blender's units. Point, spot and area `energy` is
+/// radiant power in watts (a point light's intensity is energy / 4 pi W/sr);
+/// sun `energy` is irradiance in W/m^2. Spot, sun and area lights shine along
+/// the object's local -Y axis. Point and spot lights are spheres of `radius`.
+/// Area lights span `width` along local X and `height` along local Z, scaled
+/// by the object's scale, and emit from their -Y face only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     pub kind: LightKind,
     pub color: Vec3,
     pub energy: f32,
     pub radius: f32,
+    /// Full cone angle of a spot light, in radians.
     pub spot_angle: f32,
+    /// Fraction of the spot cone over which the edge fades, 0..1.
+    #[serde(default = "default_spot_blend")]
+    pub spot_blend: f32,
+    #[serde(default)]
+    pub shape: AreaShape,
+    #[serde(default = "default_area_size")]
+    pub width: f32,
+    #[serde(default = "default_area_size")]
+    pub height: f32,
+    /// Angular diameter of the sun disk, in radians.
+    #[serde(default = "default_sun_angle")]
+    pub sun_angle: f32,
+}
+
+fn default_spot_blend() -> f32 {
+    0.15
+}
+
+fn default_area_size() -> f32 {
+    1.0
+}
+
+fn default_sun_angle() -> f32 {
+    // Blender's default, close to the real sun's 0.53 degrees.
+    0.526_f32.to_radians()
 }
 
 impl Default for Light {
@@ -210,6 +252,11 @@ impl Default for Light {
             energy: 1000.0,
             radius: 0.25,
             spot_angle: std::f32::consts::FRAC_PI_4,
+            spot_blend: default_spot_blend(),
+            shape: AreaShape::Rectangle,
+            width: default_area_size(),
+            height: default_area_size(),
+            sun_angle: default_sun_angle(),
         }
     }
 }
@@ -456,9 +503,8 @@ impl Default for Scene {
         }
         *scene.object_material_mut(torus).unwrap() = Material {
             base_color: Vec3::new(0.035, 0.46, 0.38),
-            metallic: 0.45,
-            roughness: 0.24,
-            emission: Vec3::ZERO,
+            base_metalness: 0.45,
+            specular_roughness: 0.24,
             ..Material::default()
         };
 
@@ -470,9 +516,8 @@ impl Default for Scene {
         }
         *scene.object_material_mut(sphere).unwrap() = Material {
             base_color: Vec3::new(0.72, 0.50, 0.30),
-            metallic: 0.72,
-            roughness: 0.19,
-            emission: Vec3::ZERO,
+            base_metalness: 0.72,
+            specular_roughness: 0.19,
             ..Material::default()
         };
 
@@ -488,7 +533,7 @@ impl Default for Scene {
         }
         let material = scene.object_material_mut(cube).unwrap();
         material.base_color = Vec3::new(0.61, 0.65, 0.71);
-        material.roughness = 0.28;
+        material.specular_roughness = 0.28;
 
         let platform = scene.add(Primitive::Cube);
         {
@@ -499,7 +544,7 @@ impl Default for Scene {
         }
         let material = scene.object_material_mut(platform).unwrap();
         material.base_color = Vec3::new(0.16, 0.18, 0.22);
-        material.roughness = 0.55;
+        material.specular_roughness = 0.55;
 
         let light = scene.add(Primitive::Plane);
         {
@@ -511,7 +556,7 @@ impl Default for Scene {
         }
         let material = scene.object_material_mut(light).unwrap();
         material.base_color = Vec3::ONE;
-        material.emission = Vec3::new(12.0, 10.5, 9.0);
+        material.set_emission(Vec3::new(12.0, 10.5, 9.0));
         scene
     }
 }
@@ -2053,6 +2098,17 @@ fn validate_light(light: &Light) -> Result<()> {
             && light.spot_angle.is_finite()
             && (0.001..=std::f32::consts::PI).contains(&light.spot_angle),
         "Invalid light values"
+    );
+    ensure!(
+        light.spot_blend.is_finite()
+            && (0.0..=1.0).contains(&light.spot_blend)
+            && light.width.is_finite()
+            && (0.0..=1.0e6).contains(&light.width)
+            && light.height.is_finite()
+            && (0.0..=1.0e6).contains(&light.height)
+            && light.sun_angle.is_finite()
+            && (0.0..=std::f32::consts::PI).contains(&light.sun_angle),
+        "Invalid light shape values"
     );
     Ok(())
 }

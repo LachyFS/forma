@@ -649,8 +649,8 @@ fn accelerated_preview_preserves_materials_contact_ao_and_occluded_selection() {
     object.transform.scale = Vec3::new(-0.85, 0.9, 0.7);
     let material = scene.object_material_mut(sphere).unwrap();
     material.base_color = Vec3::new(0.75, 0.25, 0.06);
-    material.metallic = 0.7;
-    material.roughness = 0.3;
+    material.base_metalness = 0.7;
+    material.specular_roughness = 0.3;
     let floor = scene.add(Primitive::Plane);
     scene.object_mut(floor).unwrap().transform.scale = Vec3::splat(5.0);
     let occluder = scene.add(Primitive::Cube);
@@ -701,8 +701,8 @@ fn accelerated_preview_keeps_two_sided_thin_geometry_in_both_projections() {
     object.transform.scale = Vec3::new(-0.95, 1.0, 0.6);
     let material = scene.object_material_mut(plane).unwrap();
     material.base_color = Vec3::new(0.8, 0.35, 0.04);
-    material.metallic = 0.9;
-    material.roughness = 0.12;
+    material.base_metalness = 0.9;
+    material.specular_roughness = 0.12;
     scene.camera.target = Vec3::ZERO;
     scene.camera.distance = 3.5;
     scene.camera.pitch = 0.0;

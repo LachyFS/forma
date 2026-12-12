@@ -38,7 +38,7 @@ pub(crate) fn object_kind<'a>(scene: &Scene, object: &'a Object) -> &'a str {
     let emits = kind == "mesh"
         && scene
             .object_material(object.id)
-            .is_some_and(|material| material.emission.max_element() >= LIGHT_EMISSION);
+            .is_some_and(|material| material.emission().max_element() >= LIGHT_EMISSION);
     if emits { "light" } else { kind }
 }
 
@@ -437,8 +437,14 @@ mod tests {
         let lamp = scene.add(Primitive::Plane);
         let glow = scene.add(Primitive::Cube);
         let plain = scene.add(Primitive::Cube);
-        scene.object_material_mut(lamp).unwrap().emission = Vec3::new(12.0, 10.5, 9.0);
-        scene.object_material_mut(glow).unwrap().emission = Vec3::splat(0.2);
+        scene
+            .object_material_mut(lamp)
+            .unwrap()
+            .set_emission(Vec3::new(12.0, 10.5, 9.0));
+        scene
+            .object_material_mut(glow)
+            .unwrap()
+            .set_emission(Vec3::splat(0.2));
         let kind = |id| object_kind(&scene, scene.object(id).unwrap()).to_owned();
         assert_eq!(kind(lamp), "light");
         assert_eq!(kind(glow), "mesh", "a faint glow is still a mesh");
