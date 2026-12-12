@@ -59,6 +59,27 @@ pub enum Environment {
     Sunset,
 }
 
+/// Display transform from scene-linear light to the PNG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum View {
+    /// Blender's default filmic look: bright colours fade softly to white.
+    Agx,
+    /// The punchier filmic curve of earlier Meshmallow versions.
+    Aces,
+    /// Plain sRGB; bright light clips.
+    Standard,
+}
+
+impl From<View> for meshmallow_core::ViewTransform {
+    fn from(view: View) -> Self {
+        match view {
+            View::Agx => Self::Agx,
+            View::Aces => Self::Aces,
+            View::Standard => Self::Standard,
+        }
+    }
+}
+
 #[derive(Args, Clone, Debug)]
 pub struct Options {
     #[arg(long, default_value_t = 1280)]
@@ -97,6 +118,9 @@ pub struct Options {
     /// Material Preview lighting.
     #[arg(long, value_enum, default_value_t = Environment::Studio)]
     pub environment: Environment,
+    /// View transform (default: the scene's render.view_transform).
+    #[arg(long, value_enum)]
+    pub view_transform: Option<View>,
 }
 
 impl Default for Options {
@@ -115,6 +139,7 @@ impl Default for Options {
             grid: false,
             edges: false,
             environment: Environment::Studio,
+            view_transform: None,
         }
     }
 }
@@ -184,6 +209,14 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
             ..PreviewSettings::default()
         },
         denoise: scene.render.denoise,
+        view_transform: options
+            .view_transform
+            .map_or(scene.render.view_transform, Into::into),
+        path_tracing: meshmallow_render::PathTracingSettings {
+            indirect_clamp: scene.render.indirect_clamp,
+            noise_threshold: scene.render.noise_threshold,
+            ..Default::default()
+        },
         ..RenderSettings::default()
     };
     let target = if mode.progressive() { samples } else { 1 };
@@ -193,7 +226,7 @@ pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> 
     let frame = loop {
         let frame = renderer.render(&scene, &settings, 1)?;
         gpu_ms += frame.elapsed_ms;
-        if frame.samples >= target {
+        if frame.samples >= target || frame.converged {
             break frame;
         }
     };

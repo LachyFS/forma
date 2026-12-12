@@ -11,18 +11,21 @@ use meshmallow_render::RenderMode;
 
 thread_local! {
     /// The scene and mode a shot replaced, restored when it leaves.
-    static SAVED: std::cell::RefCell<Option<(Scene, RenderMode)>> = const {
+    static SAVED: std::cell::RefCell<Option<(Scene, RenderMode, String)>> = const {
         std::cell::RefCell::new(None)
     };
 }
 
 fn stash(s: &Studio) {
-    SAVED.with(|saved| *saved.borrow_mut() = Some((s.scene.clone(), s.settings.mode)));
+    SAVED.with(|saved| {
+        *saved.borrow_mut() = Some((s.scene.clone(), s.settings.mode, s.project_name.clone()))
+    });
 }
 
 fn restore(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
-    if let Some((scene, mode)) = SAVED.with(|saved| saved.borrow_mut().take()) {
+    if let Some((scene, mode, name)) = SAVED.with(|saved| saved.borrow_mut().take()) {
         s.scene = scene;
+        s.project_name = name;
         s.dirty = false;
         s.restore_render_preferences();
         s.execute(Command::SetMode(mode), w, cx);
@@ -161,6 +164,7 @@ fn u1(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
 fn u4(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
     stash(s);
     s.scene = spheres();
+    s.project_name = "Spheres".into();
     let bounds = s.bounds.get();
     let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
     s.scene.camera = blender_camera(if aspect.is_finite() { aspect } else { 1.4 });

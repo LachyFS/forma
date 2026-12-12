@@ -547,6 +547,14 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     )
 }
 
+/// The three ways the world lights the scene: the built-in studios count as one.
+fn kind(source: WorldSource) -> WorldSource {
+    match source {
+        WorldSource::Courtyard | WorldSource::Sunset => WorldSource::Studio,
+        other => other,
+    }
+}
+
 fn world(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let world = &s.scene.world;
     let source = world.source;
@@ -575,13 +583,37 @@ fn world(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     choices(
                         t,
                         "world-source",
-                        &WorldSource::ALL,
-                        Some(source),
-                        WorldSource::label,
-                        |source| command(RenderCommand::SetWorldSource(source)),
+                        &[WorldSource::Color, WorldSource::Studio, WorldSource::Hdri],
+                        Some(kind(source)),
+                        |source| match source {
+                            WorldSource::Studio => "Environment",
+                            other => other.label(),
+                        },
+                        |source| match source {
+                            // Keeps the studio already chosen.
+                            WorldSource::Studio if kind(world.source) == WorldSource::Studio => {
+                                command(RenderCommand::SetWorldSource(world.source))
+                            }
+                            source => command(RenderCommand::SetWorldSource(source)),
+                        },
                         cx,
                     ),
                 ))
+                .when(kind(source) == WorldSource::Studio, |d| {
+                    d.child(row_of(
+                        t,
+                        "Studio",
+                        choices(
+                            t,
+                            "world-studio",
+                            &[WorldSource::Studio, WorldSource::Courtyard, WorldSource::Sunset],
+                            Some(source),
+                            WorldSource::label,
+                            |source| command(RenderCommand::SetWorldSource(source)),
+                            cx,
+                        ),
+                    ))
+                })
                 .when(source == WorldSource::Color, |d| d.children(swatch))
                 .when(source == WorldSource::Hdri, |d| {
                     d.child(row_of(
