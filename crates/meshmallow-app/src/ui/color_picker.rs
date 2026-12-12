@@ -59,8 +59,6 @@ pub enum ColorTarget {
     /// A colour of the selected object's material.
     Material(MaterialColor),
     /// The selected light's colour. Picking one clears its temperature.
-    // Built by the light inspector's colour row.
-    #[allow(dead_code)]
     Light,
     /// The world's constant colour.
     World,

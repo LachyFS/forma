@@ -40,24 +40,6 @@ pub(crate) fn light_mut(scene: &mut Scene, id: u64) -> Option<&mut Light> {
     }
 }
 
-fn to_srgb(v: f32) -> f32 {
-    let v = v.clamp(0., 1.);
-    if v <= 0.003_130_8 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1. / 2.4) - 0.055
-    }
-}
-
-fn to_linear(v: f32) -> f32 {
-    let v = v.clamp(0., 1.);
-    if v <= 0.040_45 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// The black-body temperature whose colour is closest to `color`, searched
 /// evenly in mireds (perceptually even steps) across the supported range.
 pub(crate) fn closest_kelvin(color: Vec3) -> f32 {
@@ -79,8 +61,6 @@ pub enum LightProp {
     Power,
     /// W/m² of irradiance, for a sun.
     Strength,
-    /// sRGB red, green or blue, 0..1.
-    Color(usize),
     /// Kelvin, when the colour is a black-body temperature.
     Temperature,
     /// Metres, the size of a point or spot light's sphere.
@@ -102,9 +82,6 @@ const fn field(prop: LightProp) -> Field {
 }
 
 const GROUP: &[Field] = &[
-    field(LightProp::Color(0)),
-    field(LightProp::Color(1)),
-    field(LightProp::Color(2)),
     field(LightProp::Temperature),
     field(LightProp::Power),
     field(LightProp::Strength),
@@ -127,7 +104,6 @@ impl LightProp {
         let (_, light) = selected_light(s)?;
         Some(match self {
             LightProp::Power | LightProp::Strength => light.energy,
-            LightProp::Color(axis) => to_srgb(light.color[axis]),
             LightProp::Temperature => light.temperature?,
             LightProp::Radius => light.radius,
             LightProp::SpotAngle => light.spot_angle.to_degrees(),
@@ -142,7 +118,6 @@ impl LightProp {
         match self {
             LightProp::Power => with_unit(value, 1, "W"),
             LightProp::Strength => with_unit(value, 2, "W/m²"),
-            LightProp::Color(_) => with_unit(value, 3, ""),
             LightProp::Temperature => with_unit(value.round(), 0, "K"),
             LightProp::Radius | LightProp::Width | LightProp::Height => with_unit(value, 3, "m"),
             LightProp::SpotAngle => with_unit(value, 1, "°"),
@@ -155,7 +130,6 @@ impl LightProp {
         match self {
             LightProp::Power => parse_with_units(text, &["W"]),
             LightProp::Strength => parse_with_units(text, &["W/m²", "W/m2", "W"]),
-            LightProp::Color(_) => parse_with_units(text, &[]),
             LightProp::Temperature => parse_with_units(text, &["K"]),
             LightProp::Radius | LightProp::Width | LightProp::Height => {
                 crate::transform::distance_value(text)
@@ -176,7 +150,6 @@ impl LightProp {
         match self {
             LightProp::Power => (2., 0),
             LightProp::Strength => (0.01, 2),
-            LightProp::Color(_) => (0.005, 3),
             LightProp::Temperature => (20., 0),
             LightProp::Radius => (0.005, 3),
             LightProp::Width | LightProp::Height => (0.01, 2),
@@ -208,7 +181,6 @@ impl LightProp {
                 "Angle · Degrees by default · Enter apply · Esc cancel"
             }
             LightProp::SpotBlend => "Soft edge as a percentage of the cone · Enter apply",
-            LightProp::Color(_) => "sRGB value from 0 to 1 · Enter apply · Esc cancel",
         }
     }
 }
@@ -217,11 +189,6 @@ impl LightProp {
 fn apply(light: &mut Light, prop: LightProp, value: f32) {
     match prop {
         LightProp::Power | LightProp::Strength => light.energy = value.clamp(0., 1.0e9),
-        LightProp::Color(axis) => {
-            light.color[axis] = to_linear(value);
-            // An edited channel is no longer a black body.
-            light.temperature = None;
-        }
         LightProp::Temperature => {
             let kelvin = value.clamp(MIN_KELVIN, MAX_KELVIN);
             light.temperature = Some(kelvin);
@@ -242,7 +209,6 @@ fn shown(prop: LightProp, light: &Light) -> bool {
     match prop {
         LightProp::Power => kind != LightKind::Sun,
         LightProp::Strength | LightProp::SunAngle => kind == LightKind::Sun,
-        LightProp::Color(_) => light.temperature.is_none(),
         LightProp::Temperature => light.temperature.is_some(),
         LightProp::Radius => matches!(kind, LightKind::Point | LightKind::Spot),
         LightProp::SpotAngle | LightProp::SpotBlend => kind == LightKind::Spot,
@@ -582,7 +548,7 @@ pub(crate) struct LightUi {
 
 /// Display colour of a light, as 0xRRGGBB.
 pub(crate) fn display_rgb(light: &Light) -> u32 {
-    super::inspector::swatch_color(light.color)
+    super::color_picker::pack(super::color_picker::to_srgb(light.color))
 }
 
 /// The outliner glyph's colour for a light: its own colour when that reads
@@ -647,6 +613,8 @@ fn color_row(t: Colors, s: &Studio, light: &Light, cx: &mut Context<Studio>) -> 
             cx,
         )
     }));
+    // A black body is set by its temperature; any other colour by the
+    // shared picker, which clears the temperature when it writes.
     let values = if temperature {
         numeric_row(
             t,
@@ -658,29 +626,8 @@ fn color_row(t: Colors, s: &Studio, light: &Light, cx: &mut Context<Studio>) -> 
             cx,
         )
     } else {
-        row()
-            .min_h(px(ROW_H))
-            .gap(px(SP_2))
-            .child(div().w(px(LABEL_W)).flex_shrink_0())
-            .child(
-                row()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(SP_1))
-                    .children((0..3).map(|axis| {
-                        numeric_field(
-                            t,
-                            s,
-                            SharedString::from(format!("light-color-{axis}")),
-                            field(LightProp::Color(axis)),
-                            FieldMark::Text(["R", "G", "B"][axis]),
-                            ["Red · sRGB", "Green · sRGB", "Blue · sRGB"][axis],
-                            cx,
-                        )
-                        .flex_1()
-                        .flex_basis(px(0.))
-                    })),
-            )
+        super::color_picker::color_row(t, s, "", super::color_picker::ColorTarget::Light, cx)
+            .unwrap_or_else(div)
     };
     col()
         .gap(px(SP_1))
@@ -885,13 +832,9 @@ mod tests {
         assert_eq!(light.color, kelvin_to_rgb(3200.));
         assert!(light.color.x > light.color.z, "warm light is red-heavy");
         assert!(shown(LightProp::Temperature, &light));
-        assert!(!shown(LightProp::Color(0), &light));
         // Out of range temperatures clamp to the supported black bodies.
         apply(&mut light, LightProp::Temperature, 50.);
         assert_eq!(light.temperature, Some(1000.));
-        apply(&mut light, LightProp::Color(2), 1.);
-        assert_eq!(light.temperature, None);
-        assert_eq!(light.color.z, 1.);
         // The closest black body round-trips a temperature's colour.
         let kelvin = closest_kelvin(kelvin_to_rgb(4800.));
         assert!((kelvin - 4800.).abs() < 120., "{kelvin}");
