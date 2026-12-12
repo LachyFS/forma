@@ -70,6 +70,8 @@ pub(crate) struct ModelState {
     pub scroll: f32,
     /// The cage wire, cached per revision, camera and viewport.
     pub cage: cage::CageCache,
+    /// The inspector's Edit mesh block shows its less used tools.
+    pub more_tools: bool,
 }
 
 /// Proportional editing settings (Blender's `O`).
@@ -245,6 +247,11 @@ pub enum ModelCommand {
     Unwrap(bool),
     Project(Projection),
     PackIslands,
+    /// Turn the selected faces' UVs a quarter turn about their center.
+    RotateUvs,
+    /// Mirror the selected faces' UVs left to right about their center.
+    MirrorUvs,
+    AverageIslandScale,
     SeamsFromIslands,
     ToggleUvEditor,
     ToggleUvChecker,
@@ -442,6 +449,9 @@ impl Studio {
             M::Unwrap(conformal) => self.uv_unwrap(conformal, cx),
             M::Project(projection) => self.uv_project(projection, cx),
             M::PackIslands => self.uv_pack(cx),
+            M::RotateUvs => self.uv_turn(true, cx),
+            M::MirrorUvs => self.uv_turn(false, cx),
+            M::AverageIslandScale => self.uv_average_scale(cx),
             M::SeamsFromIslands => self.uv_seams_from_islands(cx),
             M::ToggleUvEditor => {
                 self.model.uv.open = !self.model.uv.open;
@@ -768,6 +778,17 @@ impl Studio {
         Some(tool.hints())
     }
 
+    /// The running tool and its primary value for the status bar's readout,
+    /// e.g. "Loop cut · 2 cuts", so it agrees with the HUD while a tool runs.
+    pub(crate) fn model_tool_summary(&self) -> Option<String> {
+        let tool = self.model.tool.as_ref()?;
+        let value = self.pill_text().filter(|(_, warn)| !warn).map(|(v, _)| v);
+        Some(match value {
+            Some(value) => format!("{} · {value}", tool.kind.label()),
+            None => tool.kind.label().to_owned(),
+        })
+    }
+
     /// The value shown in a model field.
     pub(crate) fn model_field_value(&self, field: ModelField) -> Option<f32> {
         match field {
@@ -907,6 +928,9 @@ pub(crate) fn palette_commands() -> Vec<(&'static str, &'static str, Command)> {
         M::Project(Projection::Cylinder),
         M::Project(Projection::Sphere),
         M::PackIslands,
+        M::RotateUvs,
+        M::MirrorUvs,
+        M::AverageIslandScale,
         M::SeamsFromIslands,
         M::ToggleUvEditor,
         M::AddBevelModifier,
@@ -1052,6 +1076,14 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::PackIslands => {
             model_info("Pack islands").detail("Fit every island into the unit square")
         }
+        M::RotateUvs => model_info("Rotate UVs 90°")
+            .detail("Turn the selected faces' UVs a quarter turn about their center"),
+        M::MirrorUvs => {
+            model_info("Mirror UVs").detail("Flip the selected faces' UVs left to right")
+        }
+        M::AverageIslandScale => {
+            model_info("Average island scale").detail("Give every island the same texel density")
+        }
         M::SeamsFromIslands => model_info("Seams from islands"),
         M::ToggleUvEditor => model_info("UV editor")
             .key(keys("⌥ U", "Alt+U"))
@@ -1116,6 +1148,9 @@ pub(crate) fn command_icon(command: ModelCommand) -> Option<Icon> {
         | M::SeamsFromIslands
         | M::Menu(menus::EditMenu::Uv) => Icon::Grid,
         M::ToggleUvEditor => Icon::Image,
+        M::RotateUvs => Icon::RotateQuarter,
+        M::MirrorUvs => Icon::FlipDirection,
+        M::AverageIslandScale => Icon::AverageScale,
         M::AddModifier(kind) => kind.icon(),
         M::AddBevelModifier => Icon::Bevel,
         M::Menu(menus::EditMenu::AddModifier) => Icon::Plus,
@@ -1152,6 +1187,7 @@ pub(crate) fn command_keywords(command: ModelCommand) -> &'static str {
         M::Unwrap(_) | M::Project(_) | M::PackIslands | M::Menu(menus::EditMenu::Uv) => {
             "uv texture coordinates unwrap"
         }
+        M::RotateUvs | M::MirrorUvs | M::AverageIslandScale => "uv island texture coordinates",
         M::ToggleProportional | M::ToggleConnected => "soft selection falloff",
         M::AddModifier(_) | M::Menu(menus::EditMenu::AddModifier) => {
             "modifier stack generate deform"

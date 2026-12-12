@@ -400,8 +400,52 @@ impl Studio {
         )
     }
 
-    /// The inspector's Edit actions for the polygon tools and selection.
+    /// The inspector's less used Edit tools and the grow and shrink row,
+    /// folded under More tools so the modifier stack stays in view.
     pub(crate) fn model_edit_grid(&self, t: Colors, cx: &mut Context<Self>) -> Div {
+        let open = self.model.more_tools;
+        let toggle = row()
+            .id("edit-more-tools")
+            .h(px(H_SM))
+            .gap(px(SP_1_5))
+            .px(px(SP_1))
+            .ml(px(-SP_1))
+            .rounded(px(R_SM))
+            .cursor_pointer()
+            .text_size(px(TEXT_MD))
+            .font_weight(WEIGHT_MEDIUM)
+            .text_color(rgb(t.text_muted))
+            .hover(move |d| d.bg(rgb(t.control_hover)).text_color(rgb(t.text)))
+            .child(icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                ICON_SM,
+                t.text_faint,
+            ))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(if open { "Fewer tools" } else { "More tools" }),
+            )
+            .when(!open, |d| {
+                d.child(
+                    caption(t, "Subdivide, Bridge, Spin, UV, seams, grow")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate(),
+                )
+            })
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.model.more_tools = !s.model.more_tools;
+                cx.notify();
+            }));
+        if !open {
+            return col().child(toggle);
+        }
         let tool = |kind: ToolKind, cx: &mut Context<Self>| -> AnyElement {
             let command = Command::Model(ModelCommand::Tool(kind));
             let info = kind.info();
@@ -446,19 +490,30 @@ impl Studio {
             .child(keycaps(t, key))
             .into_any_element()
         };
-        let mark = |id: &'static str,
-                    label: &'static str,
-                    command: ModelCommand,
-                    cx: &mut Context<Self>|
+        let plain = |id: &'static str,
+                     label: &'static str,
+                     glyph: Option<Icon>,
+                     command: Command,
+                     cx: &mut Context<Self>|
          -> AnyElement {
-            let glyph = command_icon(command);
-            let command = Command::Model(command);
             on_command(button(t, id, label, glyph, Tone::Secondary), command, cx)
                 .min_w(px(0.))
                 .justify_start()
                 .px(px(SP_2))
                 .tooltip(command_tip(t, command))
                 .into_any_element()
+        };
+        let mark = |id: &'static str,
+                    label: &'static str,
+                    command: ModelCommand,
+                    cx: &mut Context<Self>| {
+            plain(
+                id,
+                label,
+                command_icon(command),
+                Command::Model(command),
+                cx,
+            )
         };
         let select = |id: &'static str,
                       label: &'static str,
@@ -473,23 +528,41 @@ impl Studio {
         };
         col()
             .gap(px(SP_1))
+            .child(toggle)
             .child(
                 div()
                     .grid()
                     .grid_cols(2)
                     .gap(px(SP_1))
-                    .child(tool(ToolKind::LoopCut, cx))
-                    .child(tool(ToolKind::Knife, cx))
-                    .child(tool(ToolKind::Bevel, cx))
-                    .child(tool(ToolKind::Bridge, cx))
-                    .child(menu(
-                        "edit-merge",
-                        "Merge",
-                        Icon::Join,
-                        EditMenu::Merge,
-                        "M",
+                    .child(plain(
+                        "edit-subdivide",
+                        "Subdivide",
+                        Some(Icon::Subdivide),
+                        Command::Subdivide,
                         cx,
                     ))
+                    .child(plain(
+                        "edit-triangulate",
+                        "Triangulate",
+                        Some(Icon::Triangulate),
+                        Command::Triangulate,
+                        cx,
+                    ))
+                    .child(plain(
+                        "edit-flip-normals",
+                        "Flip normals",
+                        Some(Icon::FlipNormals),
+                        Command::FlipNormals,
+                        cx,
+                    ))
+                    .child(plain(
+                        "edit-normals-out",
+                        "Normals out",
+                        Some(Icon::NormalsOutside),
+                        Command::RecalculateNormals,
+                        cx,
+                    ))
+                    .child(tool(ToolKind::Bridge, cx))
                     .child(menu(
                         "edit-delete",
                         "Delete",

@@ -25,8 +25,10 @@ use std::{cell::RefCell, rc::Rc};
 
 /// Live applies closer together than this share one undo step.
 const BURST: Duration = Duration::from_millis(2000);
-const PROBLEMS_WIDTH: f32 = 280.;
-const PARAM_WIDTH: f32 = 228.;
+const PARAM_WIDTH: f32 = 220.;
+const COLOR_PARAM_WIDTH: f32 = 168.;
+/// The tallest the open Problems list grows before it scrolls.
+const PROBLEMS_LIST_MAX: f32 = 132.;
 
 pub(crate) struct CodeState {
     /// Apply code automatically once it checks clean.
@@ -43,6 +45,8 @@ pub(crate) struct CodeState {
     /// `@ui` parameters of the editor's text.
     pub(crate) params: Vec<UiParam>,
     pub(crate) presets: Option<Point<Pixels>>,
+    /// The Problems list under the editor is expanded.
+    pub(crate) problems_open: bool,
     /// The parameter slider being dragged and whether it recorded undo.
     drag: Option<(usize, bool)>,
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
@@ -66,6 +70,7 @@ impl Default for CodeState {
             problems: Vec::new(),
             params: Vec::new(),
             presets: None,
+            problems_open: false,
             drag: None,
             sliders: Rc::new(RefCell::new(HashMap::new())),
             burst: 0,
@@ -608,15 +613,44 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
     let (ink, text, detail) = status(t, s, cx);
     let live = s.material_editor.code.live;
     let wgsl = s.code_language() == ShaderLanguage::Wgsl;
-    let draft = s.code_draft_pending(cx);
+    let first = s
+        .material_editor
+        .code
+        .problems
+        .first()
+        .map(|p| (p.line, p.column));
+    // With a problem the pill names its line and jumps there.
+    let pill_text: SharedString = match first {
+        Some((line, _)) => format!("{text} · line {line}").into(),
+        None => text,
+    };
+    let pill = div()
+        .id("code-status")
+        .rounded_full()
+        .child(dock::status_pill(ink, pill_text))
+        .when_some(detail, |d, detail| {
+            d.tooltip(tip_detail(
+                t,
+                detail,
+                if first.is_some() {
+                    "Click to jump to the line · F8 steps through problems"
+                } else {
+                    ""
+                },
+                None,
+            ))
+        })
+        .when_some(first, |d, (line, column)| {
+            d.cursor_pointer()
+                .hover(|d| d.opacity(0.85))
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.goto_problem(line, column, window, cx);
+                }))
+        });
     row()
         .gap(px(SP_2))
-        .child(
-            div()
-                .id("code-status")
-                .child(dock::status_pill(ink, text))
-                .when_some(detail, |d, detail| d.tooltip(tip(t, detail, None))),
-        )
+        .child(pill)
         .when(wgsl, |d| {
             d.child(
                 row()
@@ -631,7 +665,12 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                     .text_color(rgb(t.text_muted))
                     .child(switch(t, live))
                     .child("Live")
-                    .tooltip(tip(t, "Apply code as soon as it compiles cleanly", None))
+                    .tooltip(tip_detail(
+                        t,
+                        "Live apply",
+                        "On: code applies as soon as it compiles cleanly. Off: Apply when ready.",
+                        None,
+                    ))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         let code = &mut s.material_editor.code;
@@ -673,29 +712,91 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                 }),
             ),
         )
-        .child(
-            button(
-                t,
-                "code-apply",
-                "Apply",
-                Some(Icon::Check),
-                if draft && !live {
-                    Tone::Primary
-                } else {
-                    Tone::Secondary
-                },
+        // Live applies by itself, so Apply shows only when it is off: then
+        // it is the tab's one commit, filled.
+        .when(!live || !wgsl, |d| {
+            d.child(
+                button(t, "code-apply", "Apply", Some(Icon::Check), Tone::Primary)
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SM))
+                            .text_color(tint(t.on_accent, 0.7))
+                            .child(crate::platform_shortcut("⌘↩", "Ctrl ↩")),
+                    )
+                    .tooltip(tip(
+                        t,
+                        "Compile and apply",
+                        Some(crate::platform_shortcut("⌘ Return", "Ctrl Enter")),
+                    ))
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.execute(crate::app::Command::ApplyShader, window, cx);
+                    })),
             )
-            .tooltip(tip(
-                t,
-                "Compile and apply",
-                Some(crate::platform_shortcut("⌘ Return", "Ctrl Enter")),
-            ))
-            .on_click(cx.listener(|s, _, window, cx| {
-                cx.stop_propagation();
-                s.execute(crate::app::Command::ApplyShader, window, cx);
-            })),
-        )
+        })
         .into_any_element()
+}
+
+/// While the code has an error, the viewport keeps the last build that
+/// compiled; say so over the viewport, and jump to the error on click.
+pub(crate) fn stale_build_pill(
+    t: Colors,
+    s: &Studio,
+    inset: f32,
+    cx: &mut Context<Studio>,
+) -> Option<impl IntoElement> {
+    if !s.panels.dock.shows("code") || s.authoring().is_none() {
+        return None;
+    }
+    let code = &s.material_editor.code;
+    let errors: Vec<&ShaderDiagnostic> = code.problems.iter().filter(|p| p.error).collect();
+    let first = errors.first()?;
+    let (line, column) = (first.line, first.column);
+    let narrow = f32::from(s.bounds.get().size.width) < 1080.;
+    let top = inset + if narrow { H_LG + SP_2 } else { 0. };
+    Some(
+        row()
+            .absolute()
+            .top(px(top))
+            .left_0()
+            .right_0()
+            .justify_center()
+            .child(
+                hud(t)
+                    .id("code-stale-build")
+                    .h(px(H_MD))
+                    .px(px(SP_3))
+                    .gap(px(SP_1_5))
+                    .rounded_full()
+                    .border_color(tint(t.warning, 0.6))
+                    .cursor_pointer()
+                    .text_size(px(TEXT_MD))
+                    .child(icon(Icon::Warning, ICON_SM, t.warning))
+                    .child(
+                        div()
+                            .font_weight(WEIGHT_MEDIUM)
+                            .text_color(rgb(t.text))
+                            .child("Last valid build"),
+                    )
+                    .child(div().text_color(rgb(t.text_muted)).child(format!(
+                        "· {} on line {line}",
+                        if errors.len() == 1 {
+                            "1 error".to_owned()
+                        } else {
+                            format!("{} errors", errors.len())
+                        }
+                    )))
+                    .tooltip(tip(
+                        t,
+                        "The viewport shows the last code that compiled. Fix the error to update it.",
+                        None,
+                    ))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.goto_problem(line, column, window, cx);
+                    })),
+            ),
+    )
 }
 
 fn content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> AnyElement {
@@ -761,23 +862,17 @@ fn content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> 
     if !s.material_editor.code.params.is_empty() {
         body = body.child(params_strip(t, s, cx));
     }
-    body = body.child(
-        row()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .items_start()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .overflow_hidden()
-                    .child(editor),
-            )
-            .child(problems(t, s, cx)),
-    );
+    body = body
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .overflow_hidden()
+                .child(editor),
+        )
+        .child(problems(t, s, cx));
     if let Some(at) = s.material_editor.code.presets {
         body = body.child(presets_menu(t, at, window, cx));
     }
@@ -807,9 +902,14 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
     for (index, param) in code.params.iter().enumerate() {
         let value = s.param_value(param);
         let label = param.label();
-        let mut item = row().w(px(PARAM_WIDTH)).h(px(H_SM)).gap(px(SP_2)).child(
+        let width = if param.kind == ParamKind::Color {
+            COLOR_PARAM_WIDTH
+        } else {
+            PARAM_WIDTH
+        };
+        let mut item = row().w(px(width)).h(px(H_SM)).gap(px(SP_2)).child(
             div()
-                .w(px(74.))
+                .w(px(68.))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -834,15 +934,22 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                 };
                 let active = code.drag.is_some_and(|(i, _)| i == index);
                 item.child(
+                    // The inspector's field: a 24 px well, the value right
+                    // aligned, a fill bar for where it sits in its range.
                     div()
                         .id(("code-param", index))
                         .relative()
                         .flex_1()
-                        .h(px(H_XS))
-                        .rounded(px(R_XS))
+                        .h(px(H_SM))
+                        .rounded(px(R_SM))
                         .bg(rgb(t.field))
                         .border_1()
-                        .border_color(rgb(if active { t.focus } else { t.border }))
+                        .border_color(if active {
+                            rgb(t.focus).into()
+                        } else {
+                            field_edge(t)
+                        })
+                        .hover(move |d| d.bg(rgb(t.field_hover)))
                         .overflow_hidden()
                         .cursor(CursorStyle::ResizeLeftRight)
                         .child(
@@ -868,9 +975,9 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                             row()
                                 .absolute()
                                 .inset_0()
-                                .px(px(SP_1_5))
+                                .px(px(SP_2))
                                 .justify_end()
-                                .text_size(px(TEXT_SM))
+                                .text_size(px(TEXT_MD))
                                 .text_color(rgb(t.text))
                                 .tabular()
                                 .child(typeset_minus(&text)),
@@ -912,15 +1019,41 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                     .color
                     .as_ref()
                     .is_some_and(|c| c.target == ColorTarget::Param(index));
+                // A chip and the hex value in the same 24 px well.
+                let hex_text = format!("#{:06X}", swatch(color));
                 item.child(
-                    div()
+                    row()
                         .id(("code-param", index))
                         .flex_1()
-                        .h(px(H_XS))
-                        .rounded(px(R_XS))
+                        .h(px(H_SM))
+                        .px(px(SP_1))
+                        .gap(px(SP_1_5))
+                        .rounded(px(R_SM))
+                        .bg(rgb(t.field))
                         .border_1()
-                        .border_color(rgb(if open { t.focus } else { t.border_strong }))
-                        .bg(rgb(swatch(color)))
+                        .border_color(if open {
+                            rgb(t.focus).into()
+                        } else {
+                            field_edge(t)
+                        })
+                        .hover(move |d| d.bg(rgb(t.field_hover)))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .rounded(px(R_XS))
+                                .border_1()
+                                .border_color(tint(0x000000, 0.35))
+                                .bg(rgb(swatch(color))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(TEXT_MD))
+                                .text_color(rgb(t.text))
+                                .tabular()
+                                .child(hex_text),
+                        )
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -950,6 +1083,9 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
     strip
 }
 
+/// The Problems bar under the editor: one line with the first problem,
+/// opening into the full list. Messages also show at the end of their line
+/// in the editor, so the list stays closed until it is needed.
 fn problems(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
     let code = &s.material_editor.code;
     let gpu_error = s
@@ -958,27 +1094,25 @@ fn problems(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoElement
         .and_then(|frame| frame.shader_error.clone())
         .filter(|_| !s.code_draft_pending(cx));
     let count = code.problems.len() + usize::from(gpu_error.is_some());
-    let mut list = col()
-        .id("code-problems-list")
-        .flex_1()
-        .min_h(px(0.))
-        .overflow_y_scroll()
-        .px(px(SP_1_5))
-        .pb(px(SP_2))
-        .gap(px(2.));
-    for (index, problem) in code.problems.iter().enumerate() {
-        let (line, column) = (problem.line, problem.column);
-        list = list.child(
+    let errors =
+        code.problems.iter().filter(|p| p.error).count() + usize::from(gpu_error.is_some());
+    let open = code.problems_open && count > 0;
+    let lines = s
+        .shader_editor
+        .as_ref()
+        .map_or(0, |e| e.read(cx).text.lines().count());
+    let first = code.problems.first();
+    let summary: AnyElement = match (first, &gpu_error) {
+        (Some(problem), _) => {
+            let (line, column) = (problem.line, problem.column);
             row()
-                .id(("code-problem", index))
-                .items_start()
+                .id("code-problem-first")
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
                 .gap(px(SP_2))
-                .px(px(SP_1_5))
-                .py(px(SP_1_5))
-                .rounded(px(R_SM))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(t.control_hover)))
-                .child(div().pt(px(1.)).child(icon(
+                .child(icon(
                     if problem.error {
                         Icon::Error
                     } else {
@@ -986,133 +1120,230 @@ fn problems(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoElement
                     },
                     ICON_SM,
                     if problem.error { t.danger } else { t.warning },
-                )))
+                ))
                 .child(
-                    col()
-                        .flex_1()
+                    div()
                         .min_w(px(0.))
-                        .gap(px(2.))
+                        .truncate()
+                        .text_color(rgb(t.text))
                         .child(
-                            div()
-                                .text_size(px(TEXT_MD))
-                                .line_height(px(16.))
-                                .text_color(rgb(t.text))
-                                .child(problem.message.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(rgb(t.text_faint))
-                                .tabular()
-                                .child(format!("Line {line}, column {column}")),
+                            problem
+                                .message
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .to_owned(),
                         ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.accent_text))
+                        .tabular()
+                        .child(format!("Line {line}, column {column}")),
                 )
                 .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
                     s.goto_problem(line, column, window, cx);
-                })),
-        );
-    }
-    if let Some(error) = gpu_error {
-        list = list.child(
-            row()
-                .items_start()
-                .gap(px(SP_2))
-                .px(px(SP_1_5))
-                .py(px(SP_1_5))
-                .child(icon(Icon::Error, ICON_SM, t.danger))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_size(px(TEXT_MD))
-                        .line_height(px(16.))
-                        .text_color(rgb(t.text))
-                        .child(error),
-                ),
-        );
-    }
-    if count == 0 {
-        let lines = s
-            .shader_editor
-            .as_ref()
-            .map_or(0, |e| e.read(cx).text.lines().count());
-        list = list.child(
-            row()
-                .gap(px(SP_2))
-                .px(px(SP_1_5))
-                .py(px(SP_1_5))
-                .text_size(px(TEXT_MD))
-                .text_color(rgb(t.text_muted))
-                .child(icon(
-                    if code.checking {
-                        Icon::Info
-                    } else {
-                        Icon::Success
-                    },
-                    ICON_SM,
-                    if code.checking {
-                        t.text_faint
-                    } else {
-                        t.success
-                    },
-                ))
-                .child(if code.checking {
-                    "Checking".to_string()
+                }))
+                .into_any_element()
+        }
+        (None, Some(error)) => row()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(SP_2))
+            .child(icon(Icon::Error, ICON_SM, t.danger))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(rgb(t.text))
+                    .child(error.lines().next().unwrap_or_default().to_owned()),
+            )
+            .into_any_element(),
+        (None, None) => row()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(SP_2))
+            .text_color(rgb(t.text_muted))
+            .child(icon(
+                if code.checking {
+                    Icon::Info
                 } else {
-                    format!(
-                        "No problems · {lines} lines, {} parameters",
-                        code.params.len()
-                    )
-                }),
-        );
-    }
-    let message = s
-        .shader_message
-        .clone()
-        .filter(|m| !m.starts_with("Compiled and applied"));
-    col()
-        .w(px(PROBLEMS_WIDTH))
+                    Icon::Success
+                },
+                ICON_SM,
+                if code.checking {
+                    t.text_faint
+                } else {
+                    t.success
+                },
+            ))
+            .child(if code.checking {
+                "Checking".to_string()
+            } else {
+                format!(
+                    "No problems · {lines} lines, {} parameters",
+                    code.params.len()
+                )
+            })
+            .into_any_element(),
+    };
+    let header = row()
+        .id("code-problems-bar")
+        .h(px(H_MD + 2.))
         .flex_shrink_0()
-        .h_full()
-        .bg(rgb(t.surface))
-        .border_l_1()
-        .border_color(rgb(t.hairline))
+        .px(px(SP_3))
+        .gap(px(SP_3))
+        .text_size(px(TEXT_MD))
         .child(
             row()
-                .h(px(H_MD + 2.))
+                .id("code-problems-toggle")
                 .flex_shrink_0()
-                .px(px(SP_3))
-                .gap(px(SP_2))
-                .text_size(px(TEXT_MD))
-                .font_weight(WEIGHT_SEMIBOLD)
-                .text_color(rgb(t.text))
-                .child("Problems")
+                .h(px(H_SM))
+                .px(px(SP_1))
+                .gap(px(SP_1_5))
+                .rounded(px(R_SM))
+                .when(count > 0, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.bg(rgb(t.control_hover)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            let code = &mut s.material_editor.code;
+                            code.problems_open = !code.problems_open;
+                            cx.notify();
+                        }))
+                })
+                .child(icon(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    ICON_SM,
+                    if count > 0 {
+                        t.text_muted
+                    } else {
+                        t.text_faint
+                    },
+                ))
+                .child(
+                    div()
+                        .font_weight(WEIGHT_SEMIBOLD)
+                        .text_color(rgb(t.text))
+                        .child("Problems"),
+                )
                 .when(count > 0, |d| {
                     d.child(
                         div()
                             .px(px(SP_1_5))
                             .rounded_full()
-                            .bg(rgb(t.control))
+                            .bg(tint(if errors > 0 { t.danger } else { t.warning }, 0.16))
                             .text_size(px(TEXT_SM))
-                            .text_color(rgb(t.text_muted))
+                            .text_color(rgb(if errors > 0 { t.danger } else { t.warning }))
                             .tabular()
                             .child(count.to_string()),
                     )
                 }),
         )
-        .child(list)
+        .child(summary);
+    let mut list = col()
+        .id("code-problems-list")
+        .max_h(px(PROBLEMS_LIST_MAX))
+        .overflow_y_scroll()
+        .px(px(SP_2))
+        .pb(px(SP_2))
+        .gap(px(2.));
+    if open {
+        for (index, problem) in code.problems.iter().enumerate() {
+            let (line, column) = (problem.line, problem.column);
+            list = list.child(
+                row()
+                    .id(("code-problem", index))
+                    .gap(px(SP_2))
+                    .px(px(SP_2))
+                    .h(px(H_SM))
+                    .rounded(px(R_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(t.control_hover)))
+                    .text_size(px(TEXT_MD))
+                    .child(icon(
+                        if problem.error {
+                            Icon::Error
+                        } else {
+                            Icon::Warning
+                        },
+                        ICON_SM,
+                        if problem.error { t.danger } else { t.warning },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_color(rgb(t.text))
+                            .child(
+                                problem
+                                    .message
+                                    .lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(TEXT_SM))
+                            .text_color(rgb(t.text_faint))
+                            .tabular()
+                            .child(format!("{line}:{column}")),
+                    )
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.goto_problem(line, column, window, cx);
+                    })),
+            );
+        }
+        if let Some(error) = gpu_error.clone() {
+            list = list.child(
+                row()
+                    .gap(px(SP_2))
+                    .px(px(SP_2))
+                    .py(px(SP_1))
+                    .text_size(px(TEXT_MD))
+                    .child(icon(Icon::Error, ICON_SM, t.danger))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(rgb(t.text))
+                            .child(error),
+                    ),
+            );
+        }
+    }
+    let message = s
+        .shader_message
+        .clone()
+        .filter(|m| !m.starts_with("Compiled and applied"))
+        .filter(|_| open);
+    col()
+        .w_full()
+        .flex_shrink_0()
+        .bg(rgb(t.surface))
+        .border_t_1()
+        .border_color(rgb(t.hairline))
+        .child(header)
+        .when(open, |d| d.child(list))
         .when_some(message, |d, message| {
             d.child(
                 div()
                     .flex_shrink_0()
-                    .mx(px(SP_2))
+                    .mx(px(SP_3))
                     .mb(px(SP_2))
-                    .p(px(SP_2))
-                    .rounded(px(R_SM))
-                    .bg(rgb(t.raised))
-                    .border_1()
-                    .border_color(rgb(t.border))
                     .text_size(px(TEXT_SM))
                     .line_height(px(15.))
                     .text_color(rgb(t.text_muted))

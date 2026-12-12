@@ -19,6 +19,9 @@ pub(crate) const DEFAULT_HEIGHT: f32 = 320.;
 pub(crate) const MIN_HEIGHT: f32 = 140.;
 /// The panel never takes more than this share of the window height.
 pub(crate) const MAX_FRACTION: f32 = 0.65;
+/// Until the user sizes it, the panel takes this share of the room under
+/// the title bar: 60 % for the graph or code, 40 % for the preview above.
+pub(crate) const DEFAULT_SHARE: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockCommand {
@@ -66,6 +69,10 @@ pub(crate) struct DockState {
     /// The tab shown at the right of a split panel.
     pub split: Option<&'static str>,
     pub height: f32,
+    /// The user has sized the panel; until then it keeps `DEFAULT_SHARE`.
+    pub sized: bool,
+    /// The height drawn at the last layout.
+    shown_height: std::cell::Cell<f32>,
     /// Pointer y and panel height when a resize began.
     resize: Option<(f32, f32)>,
     /// The tallest the panel may be at the last layout.
@@ -79,6 +86,8 @@ impl Default for DockState {
             active: "nodes",
             split: None,
             height: DEFAULT_HEIGHT,
+            sized: false,
+            shown_height: std::cell::Cell::new(DEFAULT_HEIGHT),
             resize: None,
             limit: std::cell::Cell::new(DEFAULT_HEIGHT * 2.),
         }
@@ -167,6 +176,8 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let dock = &mut self.panels.dock;
+        dock.height = dock.shown_height.get();
+        dock.sized = true;
         dock.resize = Some((f32::from(event.position.y), dock.height));
         cx.stop_propagation();
         cx.notify();
@@ -283,7 +294,14 @@ pub(super) fn with_dock(
     let total = f32::from(window.viewport_size().height);
     let limit = (total * MAX_FRACTION).max(MIN_HEIGHT);
     dock.limit.set(limit);
-    let height = dock.height.clamp(MIN_HEIGHT, limit);
+    let height = if dock.sized {
+        dock.height
+    } else {
+        let room = total - super::TITLEBAR_HEIGHT - super::STATUSBAR_HEIGHT;
+        (room * DEFAULT_SHARE).max(DEFAULT_HEIGHT)
+    }
+    .clamp(MIN_HEIGHT, limit);
+    dock.shown_height.set(height);
     let tabs = tabs();
     let active = tabs
         .iter()
@@ -382,7 +400,7 @@ fn resize_handle(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEl
         .on_mouse_down(MouseButton::Left, cx.listener(Studio::begin_dock_resize))
         .on_click(cx.listener(|s, event: &ClickEvent, _, cx| {
             if event.click_count() == 2 {
-                s.panels.dock.height = DEFAULT_HEIGHT;
+                s.panels.dock.sized = false;
                 s.invalidate(false, cx);
                 cx.notify();
             }
@@ -405,25 +423,25 @@ fn strip(
         .filter(|_| dock.open)
         .filter_map(|index| tabs[index].toolbar.map(|toolbar| toolbar(t, s, window, cx)))
         .collect();
-    let mut bar = row()
+    let bar = row()
         .h(px(STRIP))
         .flex_shrink_0()
         .w_full()
         .px(px(SP_2))
         .gap(px(SP_1));
+    // The tabs are one segmented control: one choice, shown as such.
+    let mut track = segmented(t);
     for (index, tab) in tabs.iter().enumerate() {
         let on = dock.open && (index == active || Some(index) == split);
         let id = tab.id;
-        bar = bar.child(
-            button_base(
+        track = track.child(
+            segment(
                 t,
                 ElementId::Name(format!("dock-tab-{id}").into()),
-                if on { Tone::Selected } else { Tone::Ghost },
-                H_MD - 4.,
+                on,
+                H_MD - 6.,
             )
             .px(px(SP_2))
-            .text_size(px(TEXT_MD))
-            .font_weight(WEIGHT_MEDIUM)
             .child(icon(
                 tab.icon,
                 ICON_SM,
@@ -451,7 +469,7 @@ fn strip(
             })),
         );
     }
-    let mut bar = bar.child(spacer());
+    let mut bar = bar.child(track).child(spacer());
     for (index, toolbar) in toolbars.into_iter().enumerate() {
         if index > 0 {
             bar = bar.child(vrule(t, 16.));

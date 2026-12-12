@@ -504,6 +504,8 @@ fn mesh_edit_tools(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .selected_faces()
         .is_empty()
         .then_some("Select faces first · 3 for face mode, A selects all");
+    use crate::edit_tools::{ModelCommand, ToolKind, menus::EditMenu};
+    // The six tools used most; the rest fold under More tools below.
     let tools = [
         (
             "mesh-tool-extrude",
@@ -520,31 +522,31 @@ fn mesh_edit_tools(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             no_faces,
         ),
         (
-            "mesh-tool-subdivide",
-            Icon::Subdivide,
-            "Subdivide",
-            Command::Subdivide,
+            "mesh-tool-loop-cut",
+            ToolKind::LoopCut.icon(),
+            "Loop cut",
+            Command::Model(ModelCommand::Tool(ToolKind::LoopCut)),
             None,
         ),
         (
-            "mesh-tool-triangulate",
-            Icon::Triangulate,
-            "Triangulate",
-            Command::Triangulate,
+            "mesh-tool-knife",
+            ToolKind::Knife.icon(),
+            "Knife",
+            Command::Model(ModelCommand::Tool(ToolKind::Knife)),
             None,
         ),
         (
-            "mesh-tool-flip",
-            Icon::FlipNormals,
-            "Flip normals",
-            Command::FlipNormals,
+            "mesh-tool-bevel",
+            ToolKind::Bevel.icon(),
+            "Bevel",
+            Command::Model(ModelCommand::Tool(ToolKind::Bevel)),
             None,
         ),
         (
-            "mesh-tool-normals",
-            Icon::NormalsOutside,
-            "Normals out",
-            Command::RecalculateNormals,
+            "mesh-tool-merge",
+            Icon::Join,
+            "Merge",
+            Command::Model(ModelCommand::Menu(EditMenu::Merge)),
             None,
         ),
     ];

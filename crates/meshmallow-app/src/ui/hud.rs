@@ -170,16 +170,19 @@ fn tool_palette(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     )
 }
 
-/// Vertex / edge / face filter, shown while editing components.
 /// How much room the floating clusters have, from the viewport width.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Density {
-    /// Below 640 px: icon-only filter stacked under the tools, no view label.
+    /// Below 640 px: no view label.
     Tight,
-    /// Below 900 px: icon-only filter beside the tools.
+    /// Below 900 px.
     Compact,
     Full,
 }
+
+/// Width from which the edit header and the view cluster both keep every
+/// label on one row.
+const EDIT_FULL: f32 = 1000.;
 
 impl Density {
     fn for_width(width: f32) -> Self {
@@ -193,44 +196,49 @@ impl Density {
     }
 }
 
-fn component_filter(t: Colors, s: &Studio, density: Density, cx: &mut Context<Studio>) -> Div {
-    let labels = density == Density::Full;
+/// Vertex / edge / face filter, shown while editing components; the UV
+/// editor shows the same control.
+pub(super) fn component_filter(
+    t: Colors,
+    s: &Studio,
+    labels: bool,
+    vertical: bool,
+    cx: &mut Context<Studio>,
+) -> Div {
     // Parts edit B-rep faces and edges; they have no free vertices.
     let part = s.part_editing().is_some();
-    hud(t)
-        .when(density == Density::Tight, |d| d.flex_col())
-        .children(
-            [
-                (EditMode::Vertex, Icon::Vertex, "Vertex"),
-                (EditMode::Edge, Icon::Edge, "Edge"),
-                (EditMode::Face, Icon::Face, "Face"),
-            ]
-            .into_iter()
-            .filter(move |(mode, _, _)| !(part && *mode == EditMode::Vertex))
-            .map(|(mode, glyph, label)| {
-                let active = s.edit_mode == mode;
-                on_command(
-                    button_base(
-                        t,
-                        SharedString::from(format!("select-{label}")),
-                        if active { Tone::Selected } else { Tone::Ghost },
-                        if labels { H_MD } else { TOOL },
-                    )
-                    .when(labels, |d| d.px(px(SP_2)))
-                    .when(!labels, |d| d.w(px(TOOL)))
-                    .font_weight(WEIGHT_MEDIUM)
-                    .child(icon(
-                        glyph,
-                        ICON_MD,
-                        if active { t.accent_text } else { t.text_muted },
-                    ))
-                    .when(labels, |d| d.child(label))
-                    .tooltip(command_tip(t, Command::SetEditMode(mode))),
-                    Command::SetEditMode(mode),
-                    cx,
+    hud(t).when(vertical, |d| d.flex_col()).children(
+        [
+            (EditMode::Vertex, Icon::Vertex, "Vertex"),
+            (EditMode::Edge, Icon::Edge, "Edge"),
+            (EditMode::Face, Icon::Face, "Face"),
+        ]
+        .into_iter()
+        .filter(move |(mode, _, _)| !(part && *mode == EditMode::Vertex))
+        .map(|(mode, glyph, label)| {
+            let active = s.edit_mode == mode;
+            on_command(
+                button_base(
+                    t,
+                    SharedString::from(format!("select-{label}")),
+                    if active { Tone::Selected } else { Tone::Ghost },
+                    if labels { H_MD } else { TOOL },
                 )
-            }),
-        )
+                .when(labels, |d| d.px(px(SP_2)))
+                .when(!labels, |d| d.w(px(TOOL)))
+                .font_weight(WEIGHT_MEDIUM)
+                .child(icon(
+                    glyph,
+                    ICON_MD,
+                    if active { t.accent_text } else { t.text_muted },
+                ))
+                .when(labels, |d| d.child(label))
+                .tooltip(command_tip(t, Command::SetEditMode(mode))),
+                Command::SetEditMode(mode),
+                cx,
+            )
+        }),
+    )
 }
 
 /// Short name of the current view for the views menu button and the views
@@ -243,8 +251,13 @@ pub(crate) fn view_name(camera: meshmallow_core::Camera) -> &'static str {
     }
 }
 
-fn view_controls(t: Colors, s: &Studio, width: f32, cx: &mut Context<Studio>) -> Div {
-    let labelled = Density::for_width(width) != Density::Tight;
+fn view_controls(
+    t: Colors,
+    s: &Studio,
+    labelled: bool,
+    framing: bool,
+    cx: &mut Context<Studio>,
+) -> Div {
     let menu_open = s
         .panels
         .menu
@@ -383,7 +396,7 @@ fn view_controls(t: Colors, s: &Studio, width: f32, cx: &mut Context<Studio>) ->
         .child(views)
         // Framing, grid and measurements stay reachable from the views menu,
         // shortcuts and the palette when the viewport is very narrow.
-        .when(width >= 540., |d| d.child(display))
+        .when(framing, |d| d.child(display))
         .child(shading)
 }
 
@@ -858,11 +871,32 @@ pub(super) fn viewport_area(
 ) -> impl IntoElement {
     let density = Density::for_width(width);
     let tools = tool_palette(t, s, cx);
-    let filter = s
-        .edit_mode
-        .is_component()
-        .then(|| component_filter(t, s, density, cx));
-    let views = view_controls(t, s, width, cx);
+    // Editing components, the labelled select-mode control comes first and
+    // the edit header stays one row: the view cluster drops its label and
+    // framing group, then the chips their labels, then the filter its labels.
+    // Only below 560 px does it stack under the tools.
+    let editing = s.edit_mode.is_component();
+    let (filter_labels, chips_compact, stacked, views_labelled, framing) = if editing {
+        (
+            width >= 680.,
+            width < EDIT_FULL,
+            width < 560.,
+            width >= EDIT_FULL,
+            width >= EDIT_FULL,
+        )
+    } else {
+        (
+            false,
+            true,
+            density == Density::Tight,
+            density != Density::Tight,
+            width >= 540.,
+        )
+    };
+    let filter = editing.then(|| component_filter(t, s, filter_labels, stacked, cx));
+    let views = view_controls(t, s, views_labelled, framing, cx);
+    // Beside the UV editor the rail keeps clear of the split line.
+    let left = HUD_INSET + if s.uv_editor_visible() { SP_1 } else { 0. };
     let operation = operation_hud(t, s);
     let progress = super::render_progress::strip(t, s, cx);
     let dock = slots::viewport_dock(s, t, cx);
@@ -878,26 +912,27 @@ pub(super) fn viewport_area(
         .overflow_hidden()
         .bg(rgb(t.sunken))
         .child(viewport)
+        .children(crate::material_editor::code::stale_build_pill(
+            t, s, HUD_INSET, cx,
+        ))
         .child(
             div()
                 .absolute()
                 .top(px(HUD_INSET))
-                .left(px(HUD_INSET))
+                .left(px(left))
                 .flex()
                 .items_start()
                 .gap(px(SP_2))
-                .when(density == Density::Tight, |d| d.flex_col())
+                .when(stacked, |d| d.flex_col())
                 .child(tools)
                 .child(
-                    // Narrow viewports stack the edit chips under the filter
-                    // so they never slide beneath the view controls.
                     div()
                         .flex()
                         .items_start()
                         .gap(px(SP_2))
-                        .when(density != Density::Full, |d| d.flex_col())
+                        .when(stacked, |d| d.flex_col())
                         .children(filter)
-                        .children(s.edit_chips(t, density != Density::Full, cx)),
+                        .children(s.edit_chips(t, chips_compact, cx)),
                 ),
         )
         .child(

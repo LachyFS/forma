@@ -144,6 +144,9 @@ fn selection_summary(s: &Studio) -> Option<String> {
     if let Some(summary) = s.cad_tool_summary() {
         return Some(summary);
     }
+    if let Some(summary) = s.model_tool_summary() {
+        return Some(summary);
+    }
     if s.edit_mode.is_component() {
         return Some(s.component_summary());
     }

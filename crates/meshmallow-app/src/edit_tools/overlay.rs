@@ -3,8 +3,8 @@
 //! editing radius and the pointer pill with the tool's primary value.
 use super::cage::CageWire;
 use super::tool::{Phase, ToolKind};
-use crate::app::Studio;
-use crate::sketch::overlay::{Projector, ink, label, stroke_dashed, stroke_runs};
+use crate::app::{EditMode, Studio};
+use crate::sketch::overlay::{Projector, dot, ink, label, stroke_dashed, stroke_runs};
 use crate::theme::Colors;
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{App, Bounds, Pixels, Point, Window, point, px};
@@ -14,11 +14,20 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(crate) struct ModelOverlay {
     pub colors: Option<Colors>,
+    pub mode: Option<EditMode>,
     pub cage: Option<Rc<CageWire>>,
+    /// Selected vertices and faces, so their dots draw in the accent.
+    pub selected_vertices: std::collections::BTreeSet<u32>,
+    pub selected_faces: std::collections::BTreeSet<usize>,
     pub seams: Vec<[Vec3; 2]>,
     pub sharp: Vec<[Vec3; 2]>,
-    /// Loop cut preview lines and the stubs where a loop stops.
+    /// Loop cut preview: the new loops (in view, and behind the surface),
+    /// the ring of edges they cross, the hovered edge and the stubs where a
+    /// loop stops.
     pub loops: Vec<Vec<Vec3>>,
+    pub loops_hidden: Vec<Vec<Vec3>>,
+    pub ring: Vec<[Vec3; 2]>,
+    pub hovered: Option<[Vec3; 2]>,
     pub stops: Vec<[Vec3; 2]>,
     /// Knife points placed so far and the point the next click adds.
     pub knife: Vec<Vec3>,
@@ -38,8 +47,22 @@ impl Studio {
         };
         let mut any = false;
         if self.mesh_editing() {
+            overlay.mode = Some(self.edit_mode);
             overlay.cage = self.cage_wire();
             any |= overlay.cage.is_some();
+            for element in self.component_elements() {
+                match element {
+                    meshmallow_core::MeshElement::Vertex(i) => {
+                        overlay.selected_vertices.insert(i);
+                    }
+                    meshmallow_core::MeshElement::Edge([a, b]) => {
+                        overlay.selected_vertices.extend([a, b]);
+                    }
+                    meshmallow_core::MeshElement::Face(f) => {
+                        overlay.selected_faces.insert(f);
+                    }
+                }
+            }
             if let Some(cage) = self.selected_cage() {
                 let world = |i: u32| {
                     cage.world_transform
@@ -75,7 +98,23 @@ impl Studio {
             if let Some(preview) = &tool.preview
                 && tool.phase == Phase::Hover
             {
-                overlay.loops = preview.lines.clone();
+                // The loops are clipped like the cage wire, so the part
+                // behind the surface reads as behind it.
+                let query = self.visibility_query();
+                for line in &preview.lines {
+                    for pair in line.windows(2) {
+                        super::cage::clip_edge(
+                            &self.scene,
+                            query,
+                            pair[0],
+                            pair[1],
+                            &mut overlay.loops,
+                            &mut overlay.loops_hidden,
+                        );
+                    }
+                }
+                overlay.ring = preview.ring.clone();
+                overlay.hovered = Some(preview.hovered);
                 overlay.stops = preview.stops.clone();
             }
             if tool.kind == ToolKind::Knife {
@@ -115,7 +154,7 @@ impl Studio {
 
     /// The running tool's primary value for the pointer pill, and whether it
     /// is a warning.
-    fn pill_text(&self) -> Option<(String, bool)> {
+    pub(crate) fn pill_text(&self) -> Option<(String, bool)> {
         let tool = self.model.tool.as_ref()?;
         if let Some(error) = &tool.error {
             return Some((error.clone(), true));
@@ -177,7 +216,33 @@ fn circle(center: Point<Pixels>, radius: f32) -> Vec<Point<Pixels>> {
         .collect()
 }
 
-/// Paint what sits under the selection highlight: the cage wire.
+/// The typical distance between `points` on screen: the side of the square
+/// each would get if they shared their bounding box evenly.
+fn screen_spacing(points: impl Iterator<Item = Point<Pixels>>) -> f32 {
+    let (mut low, mut high, mut count) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN), 0usize);
+    for p in points {
+        let p = crate::sketch::overlay::to_vec(p);
+        low = low.min(p);
+        high = high.max(p);
+        count += 1;
+    }
+    if count < 2 {
+        return f32::MAX;
+    }
+    let extent = (high - low).max(Vec2::ONE);
+    (extent.x * extent.y / count as f32).sqrt()
+}
+
+/// A handle dot: a dark rim so it reads on light and dark surfaces, then
+/// the fill.
+fn handle(window: &mut Window, at: Point<Pixels>, diameter: f32, fill: gpui::Rgba, rim: f32) {
+    dot(window, at, diameter + rim * 2., ink(0x000000, 0.55));
+    dot(window, at, diameter, fill);
+}
+
+/// Paint what sits under the selection highlight: the cage wire and the
+/// element dots (vertices in Vertex and Edge mode, face centers in Face
+/// mode), selected ones in the accent.
 pub(crate) fn paint_under(
     overlay: &ModelOverlay,
     matrix: Mat4,
@@ -189,36 +254,71 @@ pub(crate) fn paint_under(
     };
     let projector = Projector { matrix, bounds };
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-        if let Some(cage) = &overlay.cage {
-            let hidden: Vec<Vec<Point<Pixels>>> = cage
-                .hidden
-                .iter()
-                .flat_map(|run| projector.polyline(run))
-                .collect();
-            stroke_runs(window, &hidden, 1., ink(t.text, 0.12));
-            let runs: Vec<Vec<Point<Pixels>>> = cage
-                .runs
-                .iter()
-                .flat_map(|run| projector.polyline(run))
-                .collect();
-            // Dark halo, then the wire: legible on light and dark surfaces.
-            stroke_runs(
-                window,
-                &runs,
-                2.5,
-                ink(0x000000, if t.dark { 0.35 } else { 0.12 }),
-            );
-            stroke_runs(
-                window,
-                &runs,
-                1.,
-                ink(t.text, if t.dark { 0.8 } else { 0.7 }),
-            );
-            for p in cage.vertices.iter().filter_map(|p| projector.point(*p)) {
-                window.paint_quad(gpui::fill(
-                    Bounds::new(p - point(px(2.5), px(2.5)), gpui::size(px(5.), px(5.))),
-                    ink(t.text, 0.9),
-                ));
+        let Some(cage) = &overlay.cage else {
+            return;
+        };
+        let hidden: Vec<Vec<Point<Pixels>>> = cage
+            .hidden
+            .iter()
+            .flat_map(|run| projector.polyline(run))
+            .collect();
+        stroke_runs(window, &hidden, 1., ink(t.text, 0.16));
+        let runs: Vec<Vec<Point<Pixels>>> = cage
+            .runs
+            .iter()
+            .flat_map(|run| projector.polyline(run))
+            .collect();
+        // Dark halo, then the wire: legible on light and dark surfaces.
+        stroke_runs(
+            window,
+            &runs,
+            3.,
+            ink(0x000000, if t.dark { 0.45 } else { 0.16 }),
+        );
+        stroke_runs(
+            window,
+            &runs,
+            1.25,
+            ink(t.text, if t.dark { 0.9 } else { 0.75 }),
+        );
+        // Dots shrink, then drop out, as the mesh gets dense on screen:
+        // handles a few pixels apart would read as a texture, not as
+        // things to pick. Vertex mode keeps small dots, since vertices are
+        // what it picks.
+        let edge_mode = overlay.mode == Some(EditMode::Edge);
+        let vertices: Vec<(u32, Point<Pixels>)> = cage
+            .vertices
+            .iter()
+            .filter_map(|(i, p)| projector.point(*p).map(|at| (*i, at)))
+            .collect();
+        let spacing = screen_spacing(vertices.iter().map(|(_, at)| *at));
+        let (size, alpha) = match (edge_mode, spacing) {
+            (true, s) if s < 14. => (0., 0.),
+            (true, _) => (4., 0.8),
+            (false, s) if s < 10. => (3., 0.85),
+            (false, _) => (6., 0.95),
+        };
+        if size > 0. {
+            for (index, at) in vertices {
+                if overlay.selected_vertices.contains(&index) {
+                    handle(window, at, size + 1., ink(t.accent, 1.), 1.);
+                } else {
+                    handle(window, at, size, ink(t.text, alpha), 1.);
+                }
+            }
+        }
+        let faces: Vec<(usize, Point<Pixels>)> = cage
+            .faces
+            .iter()
+            .filter_map(|(f, p)| projector.point(*p).map(|at| (*f, at)))
+            .collect();
+        if screen_spacing(faces.iter().map(|(_, at)| *at)) >= 18. {
+            for (face, at) in faces {
+                if overlay.selected_faces.contains(&face) {
+                    handle(window, at, 5., ink(t.accent, 1.), 1.);
+                } else {
+                    handle(window, at, 4., ink(t.text, 0.8), 1.);
+                }
             }
         }
     });
@@ -251,12 +351,35 @@ pub(crate) fn paint_over(
             .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
             .collect();
         stroke_runs(window, &sharp, 2., ink(t.axis[2], 0.9));
-        // Loop cut: dashed accent loops; amber stubs where a loop stops.
-        for line in &overlay.loops {
-            for run in projector.polyline(line) {
-                stroke_dashed(window, &run, 1.5, ink(t.accent, 1.), [6., 4.]);
-            }
+        // Loop cut: the ring it crosses, tinted; the hovered edge that picks
+        // it; then the new loops, solid where they are in view and faint
+        // behind the surface; amber stubs where a loop stops.
+        let ring: Vec<Vec<Point<Pixels>>> = overlay
+            .ring
+            .iter()
+            .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
+            .collect();
+        stroke_runs(window, &ring, 3., ink(t.text, 0.22));
+        if let Some([a, b]) = overlay.hovered {
+            let hovered = projector.polyline(&[a, b]);
+            stroke_runs(window, &hovered, 4.5, ink(0x000000, 0.5));
+            stroke_runs(window, &hovered, 2.5, ink(t.text, 1.));
         }
+        let hidden: Vec<Vec<Point<Pixels>>> = overlay
+            .loops_hidden
+            .iter()
+            .flat_map(|run| projector.polyline(run))
+            .collect();
+        for run in &hidden {
+            stroke_dashed(window, run, 1.25, ink(t.accent, 0.55), [4., 4.]);
+        }
+        let loops: Vec<Vec<Point<Pixels>>> = overlay
+            .loops
+            .iter()
+            .flat_map(|run| projector.polyline(run))
+            .collect();
+        stroke_runs(window, &loops, 4.5, ink(0x000000, 0.5));
+        stroke_runs(window, &loops, 2.5, ink(t.accent, 1.));
         for [a, b] in &overlay.stops {
             for run in projector.polyline(&[*a, *b]) {
                 stroke_dashed(window, &run, 2., ink(t.warning, 1.), [4., 3.]);
@@ -314,6 +437,20 @@ pub(crate) fn paint_over(
         }
     });
     if let Some((pointer, text, warn)) = &overlay.pill {
+        // Where on the hovered edge the ring is picked: a dot under the
+        // pointer, so the pill reads as attached to that edge.
+        if let Some([a, b]) = overlay.hovered
+            && let (Some(a), Some(b)) = (projector.point(a), projector.point(b))
+        {
+            let (a, b) = (
+                crate::sketch::overlay::to_vec(a),
+                crate::sketch::overlay::to_vec(b),
+            );
+            let along =
+                ((*pointer - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0., 1.);
+            let at = crate::sketch::overlay::to_point(a.lerp(b, along));
+            handle(window, at, 7., ink(t.accent, 1.), 1.5);
+        }
         // 16 px below and right of the pointer, on the raised surface.
         let width = 12. + text.chars().count() as f32 * 6.2;
         let center = point(px(pointer.x + 16. + width * 0.5), px(pointer.y + 26.));

@@ -694,7 +694,11 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
     };
     match &modifier.kind {
         ModifierKind::Subdivision(m) => {
-            let mut text = format!("Level {} · render {}", m.levels, m.render_levels);
+            let mut text = if m.render_levels == m.levels {
+                format!("Level {}", m.levels)
+            } else {
+                format!("Level {}, render {}", m.levels, m.render_levels)
+            };
             if m.subdivision_type == SubdivisionType::Simple {
                 text.push_str(" · simple");
             }
@@ -726,10 +730,10 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
                 length(m.width),
                 plural(m.segments, "segment", "segments")
             );
+            // The angle limit lives in the row's body; the summary keeps to
+            // what fits beside the name.
             if m.affect == BevelAffect::Vertices {
                 text.push_str(" · vertices");
-            } else if m.limit_method == BevelLimitMethod::Angle {
-                text.push_str(&format!(" · {}", degrees(m.angle_limit)));
             }
             text
         }
@@ -1762,6 +1766,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
                 s,
                 id,
                 index,
+                index == 0,
                 modifier,
                 issue.map(|i| i.message.as_str()),
                 marker.is_some_and(|m| index >= m),
@@ -1775,6 +1780,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
         {
             body = body.child(insertion_line(t));
         }
+        body = body.child(stack_result(t, s, id));
     }
     Some(
         col()
@@ -1836,12 +1842,65 @@ fn rollback_marker(t: Colors, name: &str) -> Div {
         .child(div().flex_1().h(px(2.)).rounded_full().bg(rgb(t.accent)))
 }
 
+/// X of the stack line through the type glyphs, from the row's left edge.
+const STACK_X: f32 = 2. + 12. + SP_1 + 12. + SP_1 + 10.;
+
+/// The stack line: a 1.5 px rule through the glyph column, from the middle
+/// of the first header down to the result row, so the order reads as a flow.
+fn stack_line(t: Colors, first: bool) -> Div {
+    div()
+        .absolute()
+        .left(px(STACK_X - 0.75))
+        .w(px(1.5))
+        .top(px(if first { H_LG * 0.5 } else { 0. }))
+        .bottom_0()
+        .bg(rgb(t.border))
+}
+
+/// One visibility switch in a row header: an icon that dims when off.
+#[allow(clippy::too_many_arguments)]
+fn row_switch(
+    t: Colors,
+    id: (&'static str, usize),
+    glyph: Icon,
+    on: bool,
+    label_on: &'static str,
+    label_off: &'static str,
+    detail: &'static str,
+    command: Command,
+    cx: &mut Context<Studio>,
+) -> gpui::Stateful<Div> {
+    button_base(t, id, Tone::Ghost, H_XS)
+        .w(px(18.))
+        .child(
+            icon(glyph, ICON_SM, if on { t.text_muted } else { t.text_faint }).opacity(if on {
+                1.
+            } else {
+                0.45
+            }),
+        )
+        .tooltip(tip_detail(
+            t,
+            if on { label_on } else { label_off },
+            detail,
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                s.execute(command, w, cx);
+            }),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn modifier_row(
     t: Colors,
     s: &Studio,
     object: u64,
     index: usize,
+    first: bool,
     modifier: &Modifier,
     issue: Option<&str>,
     rolled_back: bool,
@@ -1853,14 +1912,25 @@ fn modifier_row(
     let hidden = !modifier.enabled || !modifier.show_in_viewport;
     let i = index as u8;
     let group = SharedString::from(format!("modifier-row-{index}"));
-    let glyph = match (issue, kind) {
-        (Some(_), _) | (None, None) => icon(Icon::Error, ICON_MD, t.danger),
-        (None, Some(kind)) => icon(
-            kind.icon(),
-            ICON_MD,
-            if hidden { t.text_faint } else { t.text_muted },
-        ),
+    let glyph_color = match (issue, hidden) {
+        (Some(_), _) => t.danger,
+        (None, true) => t.text_faint,
+        (None, false) => t.text_muted,
     };
+    let glyph = div()
+        .size(px(20.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(R_SM))
+        .bg(rgb(if expanded { t.surface } else { t.raised }))
+        .border_1()
+        .border_color(rgb(if issue.is_some() { t.danger } else { t.border }))
+        .child(match (issue, kind) {
+            (Some(_), _) | (None, None) => icon(Icon::Error, ICON_SM, t.danger),
+            (None, Some(kind)) => icon(kind.icon(), ICON_SM, glyph_color),
+        });
     let summary_text = match issue {
         Some(message) => message.to_owned(),
         None if !modifier.enabled => format!("Off · {}", summary(modifier, &s.scene)),
@@ -1873,21 +1943,19 @@ fn modifier_row(
         .w(px(12.))
         .h(px(20.))
         .flex()
-        .flex_col()
-        .justify_center()
         .items_center()
-        .gap(px(2.))
+        .justify_center()
         .flex_shrink_0()
         .cursor(CursorStyle::OpenHand)
-        .opacity(if lifted { 1. } else { 0. })
+        .opacity(if lifted { 1. } else { 0.55 })
         .group_hover(group.clone(), |d| d.opacity(1.))
-        .children((0..3).map(|_| {
-            row()
-                .gap(px(2.))
-                .child(div().size(px(2.)).rounded_full().bg(rgb(t.text_faint)))
-                .child(div().size(px(2.)).rounded_full().bg(rgb(t.text_faint)))
-        }))
-        .tooltip(tip(t, "Drag to reorder", None))
+        .child(icon(Icon::Grip, ICON_SM, t.text_faint))
+        .tooltip(tip_detail(
+            t,
+            "Drag to reorder",
+            "The stack runs top to bottom · ⌥↑ ⌥↓ in the stack",
+            None,
+        ))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, event: &MouseDownEvent, _, cx| {
@@ -1903,68 +1971,95 @@ fn modifier_row(
                 cx.notify();
             }),
         );
-    let eye = icon_button(
+    let enabled = row_switch(
         t,
-        ("modifier-eye", index),
-        if modifier.show_in_viewport && modifier.enabled {
-            Icon::Eye
-        } else {
-            Icon::EyeOff
-        },
-        false,
-        H_SM,
-    )
-    .tooltip(tip_detail(
-        t,
-        if modifier.show_in_viewport {
-            "Hide in viewport"
-        } else {
-            "Show in viewport"
-        },
-        "⌥-click shows the stack up to this modifier",
-        None,
-    ))
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |s, event: &MouseDownEvent, w, cx| {
-            cx.stop_propagation();
-            let toggle = if event.modifiers.alt {
-                ModToggle::ShowUpTo
+        ("modifier-enabled", index),
+        Icon::Power,
+        modifier.enabled,
+        "Turn off",
+        "Turn on",
+        "Off skips this modifier everywhere",
+        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Enabled)),
+        cx,
+    );
+    let viewport_on = modifier.show_in_viewport && modifier.enabled;
+    let viewport = button_base(t, ("modifier-eye", index), Tone::Ghost, H_XS)
+        .w(px(18.))
+        .child(
+            icon(
+                Icon::Monitor,
+                ICON_SM,
+                if viewport_on {
+                    t.text_muted
+                } else {
+                    t.text_faint
+                },
+            )
+            .opacity(if viewport_on { 1. } else { 0.45 }),
+        )
+        .tooltip(tip_detail(
+            t,
+            if modifier.show_in_viewport {
+                "Hide in viewport"
             } else {
-                ModToggle::Viewport
-            };
-            s.execute(
-                Command::Model(ModelCommand::ModifierToggle(i, toggle)),
-                w,
-                cx,
-            );
-        }),
+                "Show in viewport"
+            },
+            "⌥-click shows the stack up to this modifier",
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, event: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                let toggle = if event.modifiers.alt {
+                    ModToggle::ShowUpTo
+                } else {
+                    ModToggle::Viewport
+                };
+                s.execute(
+                    Command::Model(ModelCommand::ModifierToggle(i, toggle)),
+                    w,
+                    cx,
+                );
+            }),
+        );
+    let render = row_switch(
+        t,
+        ("modifier-render", index),
+        Icon::Camera,
+        modifier.show_in_render && modifier.enabled,
+        "Hide in render",
+        "Show in render",
+        "Renders and exports use the render setting",
+        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Render)),
+        cx,
     );
     let more = on_menu(
-        icon_button(t, ("modifier-more", index), Icon::More, false, H_SM).tooltip(tip(
-            t,
-            "Apply, duplicate, move or remove",
-            None,
-        )),
+        icon_button(t, ("modifier-more", index), Icon::More, false, H_XS)
+            .w(px(18.))
+            .tooltip(tip(t, "Apply, duplicate, move or remove", None)),
         EditMenu::ModifierRow(i),
         cx,
     );
     let header = row()
         .id(("modifier-head", index))
+        .relative()
         .h(px(H_LG))
-        .pl(px(SP_1))
+        .pl(px(2.))
         .pr(px(2.))
-        .gap(px(SP_1_5))
+        .gap(px(SP_1))
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(t.control_hover)))
         .child(grip)
+        .child(svg_chevron(t, expanded))
         .child(glyph)
         .child(
             div()
+                .ml(px(2.))
                 .flex_shrink_0()
                 .min_w(px(0.))
-                .max_w(px(150.))
+                .max_w(px(140.))
                 .truncate()
                 .font_weight(WEIGHT_MEDIUM)
                 .text_color(rgb(if hidden { t.text_faint } else { t.text }))
@@ -1984,8 +2079,14 @@ fn modifier_row(
                 }))
                 .child(summary_text),
         )
-        .child(eye)
-        .child(more)
+        .child(
+            row()
+                .flex_shrink_0()
+                .child(enabled)
+                .child(viewport)
+                .child(render)
+                .child(more),
+        )
         .child(
             canvas(
                 move |bounds, _, _| rows.borrow_mut().push((index, bounds)),
@@ -2010,6 +2111,7 @@ fn modifier_row(
                 .shadow(elevation(t, 2))
         })
         .when(expanded && !lifted, |d| d.bg(rgb(t.raised)))
+        .when(!lifted, |d| d.child(stack_line(t, first)))
         .child(header);
     if expanded && let Some(kind) = kind {
         card = card.child(modifier_body(
@@ -2017,6 +2119,63 @@ fn modifier_row(
         ));
     }
     card
+}
+
+/// The end of the stack line: what the stack produces.
+fn stack_result(t: Colors, s: &Studio, object: u64) -> Div {
+    let faces = s
+        .scene
+        .mesh_instance(object)
+        .map(|instance| instance.mesh.faces.len())
+        .unwrap_or(0);
+    row()
+        .relative()
+        .h(px(24.))
+        .pl(px(STACK_X - 4.))
+        .gap(px(SP_2))
+        .text_size(px(TEXT_SM))
+        .child(
+            div()
+                .absolute()
+                .left(px(STACK_X - 0.75))
+                .top_0()
+                .h(px(12.))
+                .w(px(1.5))
+                .bg(rgb(t.border)),
+        )
+        .child(
+            div()
+                .size(px(8.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(t.text_faint))
+                .bg(rgb(t.surface)),
+        )
+        .child(
+            div()
+                .ml(px(SP_2 + 2.))
+                .text_color(rgb(t.text_muted))
+                .child("Result"),
+        )
+        .child(div().text_color(rgb(t.text_faint)).tabular().child(format!(
+            "{} {}",
+            group_digits(faces),
+            if faces == 1 { "face" } else { "faces" }
+        )))
+}
+
+/// 12345 as "12,345".
+fn group_digits(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2031,9 +2190,10 @@ fn modifier_body(
     cx: &mut Context<Studio>,
 ) -> gpui::Stateful<Div> {
     let i = index as u8;
+    // The body sits right of the stack line, under the row's name.
     let mut body = col()
         .id(("modifier-body", index))
-        .pl(px(SP_6))
+        .pl(px(STACK_X + SP_3))
         .pr(px(SP_1))
         .pb(px(SP_2))
         .gap(px(2.));
@@ -2189,24 +2349,6 @@ fn modifier_body(
             cx,
         ));
     }
-    body = body.child(switch_row(
-        t,
-        "mod-enabled",
-        "Enabled",
-        None,
-        modifier.enabled,
-        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Enabled)),
-        cx,
-    ));
-    body = body.child(switch_row(
-        t,
-        "mod-render",
-        "Show in render",
-        None,
-        modifier.show_in_render,
-        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Render)),
-        cx,
-    ));
     let _ = object;
     body.child(
         row()
@@ -2334,7 +2476,7 @@ mod tests {
             render_levels: 3,
             ..Default::default()
         }));
-        assert_eq!(summary(&subdivision, &scene), "Level 2 · render 3");
+        assert_eq!(summary(&subdivision, &scene), "Level 2, render 3");
         let bevel = Modifier::new(ModifierKind::Bevel(BevelModifier {
             width: 0.08,
             segments: 3,

@@ -1378,9 +1378,9 @@ impl Studio {
                         .flat_map(|run| projector.polyline(run))
                         .collect();
                     let (width, marker) = match edit_mode {
-                        EditMode::Face => (1.25, 0.),
-                        EditMode::Edge => (2., 4.),
-                        _ if edit_mode.is_component() => (2., 6.),
+                        EditMode::Face => (1.5, 0.),
+                        EditMode::Edge => (2.5, 5.),
+                        _ if edit_mode.is_component() => (2., 7.),
                         _ => (2., 0.),
                     };
                     crate::sketch::overlay::stroke_runs(
@@ -1390,14 +1390,21 @@ impl Studio {
                         crate::sketch::overlay::ink(t.accent, 1.),
                     );
                     if marker > 0. {
+                        // Round handles with a dark rim, the same shape as
+                        // the cage's unselected dots.
                         for p in highlight.markers.iter().filter_map(|p| projector.point(*p)) {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    p - point(px(marker * 0.5), px(marker * 0.5)),
-                                    size(px(marker), px(marker)),
-                                ),
-                                rgb(t.accent),
-                            ));
+                            crate::sketch::overlay::dot(
+                                window,
+                                p,
+                                marker + 2.,
+                                crate::sketch::overlay::ink(0x000000, 0.55),
+                            );
+                            crate::sketch::overlay::dot(
+                                window,
+                                p,
+                                marker,
+                                crate::sketch::overlay::ink(t.accent, 1.),
+                            );
                         }
                     }
                 }
