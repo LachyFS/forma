@@ -1680,7 +1680,10 @@ impl<K: GraphKind> NodeGraph<K> {
 
     /// The definition of output `name` of `node`.
     pub fn output_def(&self, node: &GraphNode<K>, name: &str) -> Option<SocketDef> {
-        self.outputs_of(node).iter().find(|d| d.name == name).copied()
+        self.outputs_of(node)
+            .iter()
+            .find(|d| d.name == name)
+            .copied()
     }
 
     /// The label the editor shows for a socket: an exposed input's name, or
@@ -1811,8 +1814,9 @@ impl<K: GraphKind> NodeGraph<K> {
         self.can_connect(from, output, to, input)?;
         let multi = self.node(to).is_some_and(|n| n.kind.multi_input(input));
         if multi {
-            self.links
-                .retain(|l| !(l.to == to && l.input == input && l.from == from && l.output == output));
+            self.links.retain(|l| {
+                !(l.to == to && l.input == input && l.from == from && l.output == output)
+            });
         } else {
             self.links.retain(|l| !(l.to == to && l.input == input));
         }
@@ -1941,14 +1945,18 @@ impl<K: GraphKind> NodeGraph<K> {
                 issue(None, "A link points at a missing node".into());
                 continue;
             };
-            if !inputs.insert((link.to, link.input.as_str(), link.from, link.output.as_str()))
-                || (!b.kind.multi_input(&link.input)
-                    && self
-                        .links
-                        .iter()
-                        .filter(|l| l.to == link.to && l.input == link.input)
-                        .count()
-                        > 1)
+            if !inputs.insert((
+                link.to,
+                link.input.as_str(),
+                link.from,
+                link.output.as_str(),
+            )) || (!b.kind.multi_input(&link.input)
+                && self
+                    .links
+                    .iter()
+                    .filter(|l| l.to == link.to && l.input == link.input)
+                    .count()
+                    > 1)
             {
                 issue(
                     Some(link.to),

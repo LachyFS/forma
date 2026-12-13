@@ -19,6 +19,7 @@ mod dissolve;
 mod edit;
 mod extrude_ops;
 mod fill_ops;
+pub mod geometry_nodes;
 mod history;
 mod knife;
 pub mod lighting;
