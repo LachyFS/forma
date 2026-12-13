@@ -74,6 +74,7 @@ fn is_export(command: Command) -> bool {
         command,
         Command::ExportObj
             | Command::ExportStl
+            | Command::ExportGltf
             | Command::ExportImage
             | Command::Cad(CadCommand::ExportStep)
     )

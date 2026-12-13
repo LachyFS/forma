@@ -1141,16 +1141,17 @@ async fn check_export_formats(window: WindowHandle<Studio>, cx: &mut AsyncApp) -
         ensure!(
             s.palette_open
                 && s.palette_query.is_empty()
-                && items.len() == 4
+                && items.len() == 5
                 && [
                     Command::ExportObj,
                     Command::ExportStl,
+                    Command::ExportGltf,
                     Command::ExportImage,
                     Command::Cad(CadCommand::ExportStep),
                 ]
                 .iter()
                 .all(|expected| items.iter().any(|(_, _, command)| command == expected)),
-            "Formats did not show exactly OBJ, STL, STEP and image export"
+            "Formats did not show exactly OBJ, STL, glTF, STEP and image export"
         );
         ensure!(
             items

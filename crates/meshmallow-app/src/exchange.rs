@@ -57,6 +57,8 @@ pub(crate) struct StlDialog {
 pub(crate) enum MeshImport {
     Obj,
     Stl(StlUnit),
+    /// A whole glTF scene: hierarchy, materials, lights, cameras, animation.
+    Gltf,
 }
 
 /// Why an export format has nothing to write right now, if so. Mirrors the
@@ -73,6 +75,11 @@ pub(crate) fn export_unavailable(
         Command::ExportObj | Command::ExportStl => (!scene
             .mesh_instances()
             .any(|mesh| scene.is_effectively_visible(mesh.id)))
+        .then_some("Nothing visible to export"),
+        Command::ExportGltf => (!scene
+            .objects
+            .iter()
+            .any(|object| scene.is_effectively_visible(object.id)))
         .then_some("Nothing visible to export"),
         Command::Cad(CadCommand::ExportStep) => {
             let mut parts = scene.objects.iter().filter(|object| object.is_part());

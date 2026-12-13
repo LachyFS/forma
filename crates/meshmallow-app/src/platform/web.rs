@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui::{App, PathPromptOptions, Task};
 use js_sys::{Promise, Reflect, Uint8Array};
-use meshmallow_core::Scene;
+use meshmallow_core::{GltfExport, GltfExportOptions, GltfImport, Scene};
 use meshmallow_render::Backend;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -188,7 +188,9 @@ fn js_message(error: &JsValue) -> String {
 /// What a file input should accept, from the prompt the Studio shows.
 fn accept_for(prompt: &str) -> &'static str {
     let prompt = prompt.to_ascii_lowercase();
-    if prompt.contains("step") {
+    if prompt.contains("gltf") {
+        ".gltf,.glb"
+    } else if prompt.contains("step") {
         ".step,.stp"
     } else if prompt.contains("stl") {
         ".stl"
@@ -283,6 +285,8 @@ fn mime_for(path: &Path) -> &'static str {
         Some("png") => "image/png",
         Some("obj") | Some("step") | Some("stp") => "text/plain",
         Some("stl") => "model/stl",
+        Some("glb") => "model/gltf-binary",
+        Some("gltf") => "model/gltf+json",
         _ => "application/octet-stream",
     }
 }
@@ -311,6 +315,8 @@ pub(crate) trait SceneFiles: Sized {
     fn import_obj(&mut self, path: &Path) -> Result<u64>;
     fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64>;
     fn export_obj(&self, path: &Path) -> Result<()>;
+    fn import_gltf(&mut self, path: &Path) -> Result<GltfImport>;
+    fn export_gltf(&self, path: &Path, options: &GltfExportOptions) -> Result<GltfExport>;
     fn export_stl(
         &self,
         path: &Path,
@@ -346,6 +352,18 @@ impl SceneFiles for Scene {
     fn export_obj(&self, path: &Path) -> Result<()> {
         write_file(path, &self.export_obj_bytes()?)?;
         Ok(())
+    }
+
+    /// A picked `.gltf` file's external buffers and images were not picked
+    /// with it, so only `.glb` and embedded data import whole here.
+    fn import_gltf(&mut self, path: &Path) -> Result<GltfImport> {
+        self.import_gltf_bytes(file_name(path), &read_file(path)?)
+    }
+
+    fn export_gltf(&self, path: &Path, options: &GltfExportOptions) -> Result<GltfExport> {
+        let export = self.export_gltf_bytes(options)?;
+        write_file(path, &export.bytes)?;
+        Ok(export)
     }
 
     fn export_stl(

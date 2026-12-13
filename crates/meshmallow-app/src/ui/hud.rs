@@ -783,6 +783,7 @@ fn empty_scene(t: Colors, s: &Studio, width: f32, cx: &mut Context<Studio>) -> O
         .map(|kind| start_tile(t, kind, stacked, cx))
         .collect();
     let imports = [
+        ("glTF…", Command::ImportGltf),
         ("OBJ…", Command::ImportObj),
         ("STL…", Command::ImportStl),
         ("STEP…", Command::Cad(CadCommand::ImportStep)),
