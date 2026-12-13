@@ -11,7 +11,7 @@ use super::document::{
     SamplerDef, SceneDef, TextureDef, to_data_uri, write_glb,
 };
 use super::materials::{ImageSink, encode_png, export_material};
-use super::{GltfExport, GltfExportOptions, LIGHT_CORRECTION, LUMENS_PER_WATT};
+use super::{GltfExport, GltfExportOptions, LIGHT_CORRECTION, LIGHT_EXTRAS, LUMENS_PER_WATT};
 use crate::{CameraProjection, EvalMode, LightKind, Mesh, Object, ObjectData, Scene, TextureImage};
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Quat, Vec3};
@@ -428,37 +428,51 @@ impl Writer<'_> {
                 // Blender's exporter: W/m^2 to lux for suns, watts to
                 // candela (W / 4 pi) for point and spot lights, at 683 lm/W.
                 let point = light.energy / (4.0 * std::f32::consts::PI) * LUMENS_PER_WATT;
-                let def = match light.kind {
-                    LightKind::Point => Some(json!({
+                let mut def = match light.kind {
+                    LightKind::Point => json!({
                         "name": object.name, "type": "point", "color": color, "intensity": point,
-                    })),
+                    }),
                     LightKind::Spot => {
                         let outer = (light.spot_angle * 0.5).min(std::f32::consts::FRAC_PI_2);
                         let inner = outer * (1.0 - light.spot_blend.max(1.0e-4));
-                        Some(json!({
+                        json!({
                             "name": object.name, "type": "spot", "color": color, "intensity": point,
                             "spot": { "innerConeAngle": inner, "outerConeAngle": outer },
-                        }))
+                        })
                     }
-                    LightKind::Sun => Some(json!({
+                    LightKind::Sun => json!({
                         "name": object.name, "type": "directional", "color": color,
                         "intensity": light.energy * LUMENS_PER_WATT,
-                    })),
-                    _ => None,
-                };
-                match def {
-                    Some(def) => {
-                        self.lights.push(def);
-                        node.extensions.insert(
-                            "KHR_lights_punctual".into(),
-                            json!({ "light": self.lights.len() - 1 }),
-                        );
+                    }),
+                    LightKind::Area => {
+                        // KHR_lights_punctual has no area lights. A spot
+                        // over the whole hemisphere with the same on-axis
+                        // intensity (P / pi for a Lambertian emitter) stands
+                        // in; the extras below restore the real light.
+                        self.notes.push(format!(
+                            "Area light `{}` written as a hemisphere spot light for other apps (glTF has no area lights)",
+                            object.name
+                        ));
+                        json!({
+                            "name": object.name, "type": "spot", "color": color,
+                            "intensity": light.energy / std::f32::consts::PI * LUMENS_PER_WATT,
+                            "spot": {
+                                "innerConeAngle": 0.0,
+                                "outerConeAngle": std::f32::consts::FRAC_PI_2,
+                            },
+                        })
                     }
-                    None => self.notes.push(format!(
-                        "Area light `{}` exported as an empty node (KHR_lights_punctual has no area lights)",
-                        object.name
-                    )),
-                }
+                };
+                // Values glTF cannot hold (area shape, soft shadow radius,
+                // sun angle) travel in extras for a lossless round trip.
+                let mut extras = Map::new();
+                extras.insert(LIGHT_EXTRAS.into(), serde_json::to_value(light)?);
+                def["extras"] = Value::Object(extras);
+                self.lights.push(def);
+                node.extensions.insert(
+                    "KHR_lights_punctual".into(),
+                    json!({ "light": self.lights.len() - 1 }),
+                );
             }
             _ => {}
         }

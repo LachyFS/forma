@@ -19,7 +19,7 @@
 //! | `pbrMetallicRoughness` and `KHR_materials_*` | OpenPBR material (see `materials.rs`) |
 //! | base color, metallic-roughness, normal and emissive textures | image texture nodes in the material's shader graph |
 //! | perspective and orthographic cameras | camera objects |
-//! | `KHR_lights_punctual` | point, spot and sun lights at Blender's 683 lm/W |
+//! | `KHR_lights_punctual` | point, spot and sun lights at Blender's 683 lm/W; area lights are written as hemisphere spots and restored from `extras` |
 //! | translation, rotation and scale animation | F-curves (STEP and LINEAR exactly, CUBICSPLINE as Bezier keys) |
 //!
 //! Anything else (skins, morph targets, occlusion maps, compressed meshes
@@ -58,6 +58,11 @@ pub(crate) const LIGHT_CORRECTION: Quat = Quat::from_xyzw(
 
 /// Luminous efficacy Blender's glTF add-on uses between watts and lumens.
 pub(crate) const LUMENS_PER_WATT: f32 = 683.0;
+
+/// Key in a light's `extras` holding the full Meshmallow light: area
+/// lights (written as hemisphere spots), soft shadow radius and sun angle
+/// survive a round trip through it.
+pub(crate) const LIGHT_EXTRAS: &str = "meshmallow_light";
 
 /// What a glTF import added to the scene.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

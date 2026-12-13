@@ -138,6 +138,27 @@ fn sample_scene() -> Scene {
         [-0.8, 0.3, 0.0],
         [1.0; 3],
     );
+    let softbox = scene
+        .add_light(
+            "Softbox",
+            Light {
+                kind: LightKind::Area,
+                energy: 300.0,
+                shape: crate::AreaShape::Disk,
+                width: 2.0,
+                height: 1.0,
+                radius: 0.5,
+                ..Light::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        softbox,
+        [-2.0, 5.0, 2.0],
+        [0.1, 0.0, 0.2],
+        [1.5, 1.0, 0.5],
+    );
 
     let camera = scene
         .add_camera(
@@ -273,12 +294,12 @@ fn round_trip(binary: bool) {
             report.cameras,
             report.animated
         ),
-        (3, 3, 2, 1)
+        (3, 4, 2, 1)
     );
     assert_eq!(
         report.roots.len(),
-        6,
-        "Rig, Sphere, Lamp, Sun and both cameras"
+        7,
+        "Rig, Sphere, Lamp, Sun, Softbox and both cameras"
     );
 
     for original in &scene.objects {
@@ -359,6 +380,14 @@ fn round_trip(binary: bool) {
     let (a, b) = (light(&scene, "Spot"), light(&copy, "Spot"));
     close(b.spot_angle, a.spot_angle, 1.0e-5, "spot angle");
     close(b.spot_blend, a.spot_blend, 1.0e-5, "spot blend");
+    // Area lights and the values glTF lacks come back through extras.
+    assert_eq!(light(&copy, "Softbox"), light(&scene, "Softbox"));
+    close(
+        light(&copy, "Lamp").radius,
+        light(&scene, "Lamp").radius,
+        0.0,
+        "radius",
+    );
 
     let camera = |scene: &Scene, name: &str| match &by_name(scene, name).data {
         crate::ObjectData::Camera { camera } => camera.clone(),
@@ -446,6 +475,17 @@ fn export_converts_lights_like_blender() {
         "point candela",
     );
     close(intensity("Sun"), 3.0 * 683.0, 0.01, "sun lux");
+    // The area light's stand-in: a hemisphere spot with its on-axis
+    // intensity, P / pi.
+    close(
+        intensity("Softbox"),
+        300.0 / PI * 683.0,
+        0.05,
+        "area candela",
+    );
+    let outer = find("Softbox")["spot"]["outerConeAngle"].as_f64().unwrap();
+    close(outer as f32, FRAC_PI_2, 1.0e-6, "area cone");
+    assert!(export.notes.iter().any(|n| n.contains("Softbox")));
     let spot = find("Spot");
     assert_eq!(spot["type"], "spot");
     close(

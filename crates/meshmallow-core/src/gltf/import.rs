@@ -2,7 +2,7 @@
 use super::animation::{Interp, Track, rotation_keys, vec3_keys};
 use super::document::{self, Accessors, Node, PrimitiveDef, Root};
 use super::materials::{self, TextureSource};
-use super::{GltfImport, LIGHT_CORRECTION, LUMENS_PER_WATT};
+use super::{GltfImport, LIGHT_CORRECTION, LIGHT_EXTRAS, LUMENS_PER_WATT};
 use crate::{
     CameraData, CameraProjection, Light, LightKind, Material, Mesh, MeshAttributes, Object,
     ObjectData, Scene, TextureImage, Transform, UvMap,
@@ -697,6 +697,25 @@ impl Importer<'_> {
             other => bail!("unknown light type {other:?}"),
         }
         light.energy = light.energy.min(1.0e9);
+        // A light Meshmallow wrote carries itself in extras: an area light
+        // comes back whole (its glTF form is a stand-in spot), others get
+        // back what glTF has no field for.
+        let saved = def
+            .get("extras")
+            .and_then(|extras| extras.get(LIGHT_EXTRAS))
+            .and_then(|saved| serde_json::from_value::<Light>(saved.clone()).ok())
+            .filter(|saved| crate::scene::validate_light(saved).is_ok());
+        if let Some(saved) = saved {
+            if saved.kind == LightKind::Area && light.kind == LightKind::Spot {
+                light = saved;
+            } else if saved.kind == light.kind {
+                light.radius = saved.radius;
+                light.sun_angle = saved.sun_angle;
+                if saved.color.abs_diff_eq(light.color, 1.0e-4) {
+                    light.temperature = saved.temperature;
+                }
+            }
+        }
         crate::scene::validate_light(&light)?;
         Ok(light)
     }
