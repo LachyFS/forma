@@ -237,9 +237,16 @@ Polyfills, for browsers without the API:
 
 The bridge, step by step:
 
-1. Once the Studio window is open, `webmcp::register` looks for
-   `document.modelContext`, then the early-2026 `navigator.modelContext`. If
-   neither exists it registers nothing (the direct calls below still work).
+1. As soon as the module starts, before GPUI and the Studio
+   (`host::register`, called first in `start()`), `webmcp::register` looks
+   for `document.modelContext`, then the early-2026
+   `navigator.modelContext`. If neither exists it registers nothing (the
+   direct calls below still work). Calls that arrive before the Studio is up
+   wait for it: `host::ready` hands the Studio over once its window is open
+   and the autosave has been restored, so an agent never edits a scene the
+   restore then replaces. If the page gives up on starting (no graphics, a
+   trap), `index.html` calls the module's `stopped()` and waiting calls fail
+   with "Meshmallow stopped before it was ready".
 2. For each tool it builds the descriptor (`name`, `title`, `description`,
    `inputSchema`, `outputSchema`, and `annotations` with `readOnlyHint`,
    `consequentialHint` and `untrustedContentHint`) and adds an `execute`
@@ -250,8 +257,13 @@ The bridge, step by step:
    calling from inside another callback never re-enters Rust that is
    already running. It reads the input (an object, or a JSON string as
    early Chrome builds passed), runs the tool against the Studio, and
-   resolves to a plain object or rejects with an `Error` whose message is
-   meant for the agent.
+   resolves to a plain object. A tool that fails resolves to
+   `{ "ok": false, "error": "<message for the agent>" }` instead of
+   rejecting, because Chrome replaces a rejection's message with a generic
+   one before the agent sees it (table below). Aborting the `signal` in
+   `execute`'s options rejects at once with the signal's reason (an
+   `AbortError`) and drops the call: a call still waiting for the Studio
+   never runs, and `render_viewport_png` stops waiting for samples.
 4. Edits run through the Studio's own path: `meshmallow_core::ops` applies
    them as one transaction, the Studio records one undo step, marks the
    document dirty, invalidates CAD and redraws. A failing op leaves the
@@ -268,16 +280,22 @@ The bridge, step by step:
    no UI for this feed yet.
 7. `window.meshmallowWebMcp` and a `meshmallow:webmcp` event tell the page
    what was registered and on which surface. `window.meshmallow` offers
-   `tools` (the descriptors) and `callTool(name, input)`, which runs the
-   same code without WebMCP, for scripts and tests.
+   `tools` (the descriptors) and `callTool(name, input, { signal })`, which
+   runs the same code without WebMCP, for scripts and tests. It rejects
+   with the tool's message when the tool fails.
 
-What the agent sees when a call fails depends on how it calls:
+Why failures resolve: Chrome 158 does not pass a rejection's message on.
 
-| Caller | Error it gets |
+| Caller | What a rejected `execute` gives it |
 | --- | --- |
-| The shim, or `window.meshmallow.callTool` | The tool's message, for example `op 1 (set): No object named ...` |
+| The shim | The `Error` itself |
 | Chrome's `document.modelContext.executeTool` (158) | Only `OperationError: Tool execution failed.`; Chrome logs the message to the console as `WebMCP tool execution failed: ...` |
 | DevTools `WebMCP.invokeTool` (158) | `toolResponded` with `status: "Error"`, an empty `errorText`, and the tool's `Error` in `exception.description` |
+
+So every caller gets `{ "ok": false, "error": "op 1 (set): No object
+named ..." }` as the result instead, the shape the MCP spec recommends for
+tool errors (a result the model reads, not a protocol error). Successful
+results of tools that change the scene carry `"ok": true`.
 
 The tools:
 
@@ -325,12 +343,12 @@ node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP and the Dev
 
 ## Not done yet
 
-- **Cancellation.** `execute` ignores the `signal` in its options, so an
-  agent cannot cancel a call; `render_viewport_png`'s `timeout_ms` is the
-  only bound on a long call.
-- **`waitForToolsUntil`.** The tools register about 3 seconds after load,
-  once the Studio is up. Agents that list tools earlier see none; announcing
-  the wait with `waitForToolsUntil` (Chrome 160) would fix that.
+- **Before the module runs.** The tools appear once the WebAssembly module
+  has been downloaded and instantiated, not with the HTML. `index.html`
+  calls `waitForToolsUntil` with a promise that settles at registration
+  (or when the page gives up), but Chrome 158 does not have that method
+  (it arrives in 160), so there agents that list tools during the module
+  download see none yet.
 - **Files.** No tool opens, saves, imports or exports files; those stay
   with the user (the Studio's File commands) and the `mallow` CLI.
 - **An agent panel.** The agent-call feed exists in Rust and in the page,

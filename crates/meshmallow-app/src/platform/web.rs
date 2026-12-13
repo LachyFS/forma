@@ -85,10 +85,15 @@ export async function mm_choose_save(suggested) {
   return suggested;
 }
 
+// Resolves to { how: "file" | "download", problem }: `problem` says why a
+// file chosen with the picker was downloaded instead of written in place.
+// Tests can set meshmallowFiles.failWrites to a message to make writes fail.
 export async function mm_write_file(name, view, mime) {
   // `view` looks into WebAssembly memory: copy before the first await.
   const bytes = new Uint8Array(view);
+  if (files.failWrites) throw new Error(String(files.failWrites));
   const handle = handles.get(name);
+  let problem = null;
   if (handle) {
     try {
       if (handle.queryPermission && (await handle.queryPermission({ mode: "readwrite" })) !== "granted" &&
@@ -99,9 +104,10 @@ export async function mm_write_file(name, view, mime) {
       await writable.write(bytes);
       await writable.close();
       files.written.push({ name, bytes: bytes.length, how: "file" });
-      return "file";
+      return { how: "file", problem };
     } catch (error) {
       console.warn(`Meshmallow could not write ${name} in place, downloading it instead:`, error);
+      problem = String(error?.message ?? error);
     }
   }
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -114,7 +120,7 @@ export async function mm_write_file(name, view, mime) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   files.written.push({ name, bytes: bytes.length, how: "download" });
-  return "download";
+  return { how: "download", problem };
 }
 
 function database() {
@@ -165,6 +171,28 @@ extern "C" {
 thread_local! {
     /// Files the user picked, by the name the Studio knows them under.
     static FILES: RefCell<HashMap<PathBuf, Vec<u8>>> = RefCell::new(HashMap::new());
+    /// Where [`write_file`] reports writes that failed after it returned.
+    static WRITE_PROBLEMS: RefCell<Option<async_channel::Sender<String>>> =
+        const { RefCell::new(None) };
+}
+
+/// Messages about saves and exports that failed, or that were downloaded
+/// because the chosen file could not be written. [`write_file`] returns
+/// before the browser finishes writing, so these arrive later; the Studio
+/// shows them in its status bar. Only the latest receiver gets them.
+pub(crate) fn write_problems() -> async_channel::Receiver<String> {
+    let (sender, receiver) = async_channel::unbounded();
+    WRITE_PROBLEMS.with(|slot| *slot.borrow_mut() = Some(sender));
+    receiver
+}
+
+fn report_write_problem(message: String) {
+    web_sys::console::warn_1(&message.as_str().into());
+    WRITE_PROBLEMS.with(|slot| {
+        if let Some(sender) = slot.borrow().as_ref() {
+            let _ = sender.try_send(message);
+        }
+    });
 }
 
 /// Text in the browser is rasterized by swash rather than Core Text, which
@@ -304,16 +332,29 @@ fn mime_for(path: &Path) -> &'static str {
 }
 
 /// Save `bytes` to the handle chosen for `path`, or download them. The write
-/// finishes asynchronously; failures are logged to the console.
+/// finishes asynchronously; failures go to [`write_problems`].
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Untitled");
-    let promise = mm_write_file(name, bytes, mime_for(path));
+        .unwrap_or("Untitled")
+        .to_owned();
+    let promise = mm_write_file(&name, bytes, mime_for(path));
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(error) = JsFuture::from(promise).await {
-            web_sys::console::error_2(&"Meshmallow could not save a file:".into(), &error);
+        match JsFuture::from(promise).await {
+            Ok(written) => {
+                let problem = Reflect::get(&written, &"problem".into())
+                    .ok()
+                    .and_then(|problem| problem.as_string());
+                if let Some(problem) = problem {
+                    report_write_problem(format!(
+                        "Could not write {name} in place ({problem}); downloaded it instead"
+                    ));
+                }
+            }
+            Err(error) => {
+                report_write_problem(format!("Could not save {name}: {}", js_message(&error)))
+            }
         }
     });
     Ok(())

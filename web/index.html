@@ -75,10 +75,20 @@ const params = new URLSearchParams(location.search);
 const loading = document.getElementById("loading");
 const detail = document.getElementById("loading-detail");
 let failed = false;
+// The module's `stopped`, once it is loaded: fails tool calls that wait for
+// a Studio that will not come.
+let stopped = null;
+// Settles when the module has registered its WebMCP tools, or failed to
+// start; agents are told to wait for it (`waitForToolsUntil`).
+let toolsSettled;
+const toolsRegistered = new Promise((resolve) => { toolsSettled = resolve; });
+addEventListener("meshmallow:webmcp", () => toolsSettled(), { once: true });
 
 function fail(title, message, error) {
   if (failed) return;
   failed = true;
+  toolsSettled();
+  try { stopped?.(); } catch {}
   document.getElementById("error-title").textContent = title;
   document.getElementById("error-message").innerHTML = message;
   const pre = document.getElementById("error-detail");
@@ -154,10 +164,14 @@ async function boot() {
   if (webmcp === "harness") {
     await import("./webmcp-harness.js");
   }
-  const { default: init, start } = await import("./meshmallow_web.js");
-  await init({ module_or_path: new URL("./meshmallow_web_bg.wasm", import.meta.url) });
+  // The tools register as soon as the module runs; until then, agents that
+  // list tools learn that more are coming.
+  try { document.modelContext?.waitForToolsUntil?.(toolsRegistered); } catch {}
+  const module = await import("./meshmallow_web.js");
+  await module.default({ module_or_path: new URL("./meshmallow_web_bg.wasm", import.meta.url) });
+  stopped = module.stopped;
   detail.textContent = "Starting the graphics device";
-  start();
+  module.start();
 }
 
 if (!failed) {

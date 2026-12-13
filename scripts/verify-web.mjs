@@ -210,10 +210,12 @@ try {
     })()`, true);
     return typeof output === "string" ? JSON.parse(output) : output;
   };
+  // A failing tool resolves to { ok: false, error } (Chrome would hide a
+  // rejection's message from the agent).
   const agentError = async (name, input) => {
     try {
-      await agent(name, input);
-      return null;
+      const output = await agent(name, input);
+      return output?.ok === false ? String(output.error) : null;
     } catch (error) {
       return String(error.message ?? error);
     }
@@ -307,6 +309,20 @@ try {
     const settled = await settle(120_000);
     return { state, shownMs: shown, readyMs: Date.now() - started, viewport: settled.viewport };
   };
+  // When the tools are announced, note the time and the page state, and
+  // call one at once: it should wait for the Studio, then answer.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    addEventListener("meshmallow:webmcp", (event) => {
+      const early = globalThis.meshmallowEarly = {
+        toolsAtMs: Math.round(performance.now()),
+        tools: event.detail.tools.length,
+        state: document.documentElement.dataset.meshmallow ?? null,
+      };
+      window.meshmallow.callTool("get_scene_info", { include_objects: false }).then(
+        (info) => { early.answeredAtMs = Math.round(performance.now()); early.objects = info.stats.objects; },
+        (error) => { early.error = String(error.message ?? error); });
+    }, { once: true });
+  ` });
   await send("Page.navigate", { url });
   const startup = await boot();
   report.startup = startup;
@@ -331,6 +347,9 @@ try {
     throw Object.assign(new Error("done"), { done: true });
   }
   check("viewport drew its first frame", startup.viewport?.settled && !startup.viewport?.error, startup.viewport);
+  report.early = await evaluate("globalThis.meshmallowEarly ?? null");
+  check("tools register before the Studio is up, and an early call waits for it",
+    report.early?.tools >= 24 && report.early.state !== "running" && report.early.objects > 0, report.early);
 
   if (harness) {
     // The harness edits the scene (and undoes it) as soon as the page is up;
@@ -418,11 +437,8 @@ try {
     ] };
     const failure = await agentError("run_batch", failingBatch);
     const after = await agent("get_scene_info", { include_objects: false });
-    // Chrome's own executeTool hides the tool's message from page callers
-    // ("OperationError: Tool execution failed."); the DevTools check below
-    // reads it where agents get it.
-    const named = failure?.includes("op 1") || (nativeWebMcp && /OperationError/.test(failure ?? ""));
-    check("a failing batch changes nothing", named && after.stats.objects === before.stats.objects + 1, failure);
+    check("a failing batch changes nothing and says why",
+      !!failure?.includes("op 1") && after.stats.objects === before.stats.objects + 1, failure);
     const rejected = await agentError("set", { target: "Agent Sphere", values: { "material.sparkle": 1 } });
     check("unknown fields are rejected", !!rejected, rejected);
     await agent("set_view", { shading: "rendered" });
@@ -436,6 +452,39 @@ try {
     const log = await evaluate("(globalThis.meshmallowAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
     report.agentLog = log;
     check("every agent call is in the log", log.length >= 10 && log.some((call) => call.tool === "add" && call.mutated));
+
+    // Cancelling: restart the accumulation, ask for every sample, abort
+    // after 100 ms. The call rejects with the signal's reason and stops (it
+    // never reaches the agent log). Once through WebMCP, once through
+    // window.meshmallow.callTool, which has no abort handling of its own.
+    report.cancel = await evaluate(`(async () => {
+      const tools = await document.modelContext.getTools();
+      const tool = tools.find((tool) => tool.name === "render_viewport_png");
+      const input = { samples: 128, timeout_ms: 60000 };
+      const logged = () => (globalThis.meshmallowAgentLog ?? []).filter((call) => call.tool === "render_viewport_png").length;
+      const attempt = async (run) => {
+        await window.meshmallow.callTool("set_view", { shading: "solid" });
+        await window.meshmallow.callTool("set_view", { shading: "rendered" });
+        const before = logged();
+        const controller = new AbortController();
+        const started = performance.now();
+        setTimeout(() => controller.abort(), 100);
+        try {
+          await run(controller.signal);
+          return { rejected: false };
+        } catch (error) {
+          const ms = Math.round(performance.now() - started);
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return { rejected: true, name: error.name, ms, logged: logged() - before };
+        }
+      };
+      return {
+        webmcp: await attempt((signal) => document.modelContext.executeTool(tool, input, { signal })),
+        direct: await attempt((signal) => window.meshmallow.callTool("render_viewport_png", input, { signal })),
+      };
+    })()`, true);
+    const cancelled = (result) => result?.rejected && result.name === "AbortError" && result.ms < 1500 && result.logged === 0;
+    check("aborting a tool call cancels it", cancelled(report.cancel?.webmcp) && cancelled(report.cancel?.direct), report.cancel);
     await agent("set_view", { shading: "material_preview" });
     await settle();
 
@@ -465,8 +514,7 @@ try {
         const result = typeof output === "string" ? JSON.parse(output) : output;
         report.devtools = { tools: listed.length, status: response?.params.status, selection: result?.active?.name };
         check("DevTools WebMCP domain lists and calls the tools", listed.length >= 24 && response?.params.status === "Completed", report.devtools);
-        // A failing call: Chrome 158 leaves errorText empty and puts the
-        // tool's Error in `exception`.
+        // A failing call completes with { ok: false, error } as its output.
         const batch = listed.find((candidate) => candidate.name === "run_batch");
         const failed = await send("WebMCP.invokeTool", {
           frameId: batch.frameId,
@@ -475,9 +523,10 @@ try {
         });
         const failedResponse = await waitFor(() => webmcpEvents.find((event) =>
           event.method === "WebMCP.toolResponded" && event.params.invocationId === failed.invocationId));
-        const message = failedResponse?.params.errorText || failedResponse?.params.exception?.description?.split("\n")[0];
+        const failedOutput = failedResponse?.params.output;
+        const message = (typeof failedOutput === "string" ? JSON.parse(failedOutput) : failedOutput)?.error;
         report.devtools.error = { status: failedResponse?.params.status, message };
-        check("DevTools WebMCP domain reports a tool's error", failedResponse?.params.status === "Error" && /op 1 \(set\)/.test(message ?? ""), report.devtools.error);
+        check("DevTools WebMCP domain reports a tool's error", /op 1 \(set\)/.test(message ?? ""), report.devtools.error);
       } catch (error) {
         check("DevTools WebMCP domain lists and calls the tools", false, String(error.message ?? error));
       }
@@ -566,6 +615,16 @@ try {
       const savedScene = saved && JSON.parse(readFileSync(join(downloads, saved), "utf8"));
       check("Save downloads the project", savedScene?.format === "meshmallow" &&
         JSON.stringify(savedScene).includes("Agent Sphere"), { file: saved });
+
+      // A save the browser fails to write shows in the status bar.
+      await evaluate(`globalThis.meshmallowFiles.failWrites = "the disk is full (test)"`);
+      await key("s", "KeyS", 83, command);
+      const failedSave = await waitFor(async () => {
+        const status = (await direct("get_scene_info", { include_objects: false })).project.status;
+        return /^Could not save .*the disk is full/.test(status) && status;
+      });
+      await evaluate("globalThis.meshmallowFiles.failWrites = null");
+      check("a failed save shows in the status bar", !!failedSave, failedSave);
 
       await choose(() => key("o", "KeyO", 79, command), join(inputs, "Other study.mallow"));
       const opened = await waitFor(async () => {

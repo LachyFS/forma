@@ -175,8 +175,8 @@ pub fn run_studio(cx: &mut App, options: StudioOptions) {
 }
 
 /// [`run_studio`], then `on_open` with a handle to the Studio once its window
-/// is up (and, in the browser, once the autosave restore has started). The
-/// browser build registers its WebMCP tools here.
+/// is up (and, in the browser, once the autosave has been restored). The
+/// browser build starts answering WebMCP tool calls here.
 pub fn run_studio_with(
     cx: &mut App,
     options: StudioOptions,
@@ -234,8 +234,17 @@ pub fn run_studio_with(
             if let Some(path) = project {
                 let _ = window.update(cx, |s, _, cx| s.open_from(path, false, cx));
             }
+            // In the browser, automation starts once the autosave has been
+            // restored, so it never edits a scene the restore then replaces.
             #[cfg(target_family = "wasm")]
-            let _ = window.update(cx, |s, _, cx| s.start_autosave(cx));
+            if let Ok(restored) = window.update(cx, |s, _, cx| s.start_autosave(cx)) {
+                cx.spawn(async move |cx| {
+                    let _ = restored.await;
+                    cx.update(|cx| on_open(agent::StudioHandle::new(window), cx));
+                })
+                .detach();
+            }
+            #[cfg(not(target_family = "wasm"))]
             on_open(agent::StudioHandle::new(window), cx);
             cx.activate(true);
         });
