@@ -587,3 +587,41 @@ fn every_traversal_renders_the_reference_film() {
         );
     }
 }
+
+/// Submitting samples in batches changes when the film is read back, not
+/// what it accumulates.
+#[test]
+fn batched_samples_accumulate_the_same_film() {
+    use meshmallow_render::Backend;
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return; // Native Metal takes one sample per call.
+    }
+    let mut scene = Scene::default();
+    scene.world.strength = 1.0;
+    scene.add(Primitive::Torus);
+    let settings = RenderSettings {
+        width: 80,
+        height: 48,
+        mode: RenderMode::Rendered,
+        max_samples: 11,
+        ..Default::default()
+    };
+    let film = |batch| {
+        let mut renderer = Renderer::new().unwrap();
+        let mut frames = 0;
+        while renderer
+            .render_samples(&scene, &settings, 1, batch)
+            .unwrap()
+            .samples
+            < settings.max_samples
+        {
+            frames += 1;
+        }
+        (frames, renderer.read_linear_pixels().unwrap())
+    };
+    let (single_frames, single) = film(1);
+    let (batched_frames, batched) = film(4);
+    assert_eq!(single_frames, 10);
+    assert_eq!(batched_frames, 2, "4 + 4 + 3 samples");
+    assert!(batched == single, "batching changed the film");
+}
