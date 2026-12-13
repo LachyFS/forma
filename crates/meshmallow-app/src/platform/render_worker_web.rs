@@ -4,12 +4,21 @@
 //! A page cannot block and the single-threaded build has no worker threads,
 //! so the viewport renderer is an async task on the page's event loop
 //! (`spawn_local`). It keeps the native design: one pending request slot,
-//! a latest-frame output mailbox and a bounded wakeup for GPUI. Device
-//! creation and readback are WebGPU's asynchronous calls
-//! (`Renderer::with_backend_async`, `render_async`), so the page paints and
-//! handles input while the GPU works. Open Image Denoise does not exist in
-//! the browser; the raw path-traced film is shown.
+//! a latest-frame output mailbox and a bounded wakeup for GPUI.
+//!
+//! The renderer runs on GPUI's own WebGPU device
+//! (`gpui_renderer_wgpu::shared_device`, a Meshmallow patch) and presents in
+//! place: each frame stays in the renderer's film texture, which is
+//! registered as the texture of a 1 x 1 stand-in `RenderImage`
+//! (`register_external_image`). GPUI draws that image by sampling the film,
+//! so no frame is read back, converted or uploaded again; a frame is done
+//! when the GPU says so. Without the shared device (GPUI on WebGL2) the
+//! renderer makes its own WebGPU device and frames are read back as before.
+//!
+//! Open Image Denoise does not exist in the browser; the raw path-traced
+//! film is shown. [`denoise`] is where a WebGPU denoiser plugs in.
 use gpui::RenderImage;
+use gpui_renderer_wgpu::wgpu;
 use meshmallow_core::{Camera, Scene, World};
 use meshmallow_render::{Backend, Frame, RenderSettings, Renderer};
 use std::{
@@ -19,6 +28,54 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+/// The renderer for a page: on GPUI's WebGPU device when there is one, so
+/// frames can be presented in place, otherwise on a device of its own.
+pub(crate) async fn page_renderer(
+    backend: Backend,
+    present_in_place: bool,
+) -> anyhow::Result<Renderer> {
+    match gpui_renderer_wgpu::shared_device() {
+        Some(shared) if matches!(backend, Backend::Auto | Backend::Wgpu | Backend::WebGpu) => {
+            Renderer::with_device(
+                shared.device,
+                shared.queue,
+                shared.adapter_info,
+                present_in_place,
+            )
+        }
+        _ => Renderer::with_backend_async(backend).await,
+    }
+}
+
+/// The stand-in image GPUI paints for frames presented in place, and the
+/// film texture registered for it. A new film (after a resize) gets a new
+/// image; the Studio drops the old one from GPUI's atlas when it replaces
+/// its frame image.
+#[derive(Default)]
+struct Presentation {
+    current: Option<(wgpu::Texture, Arc<RenderImage>)>,
+}
+
+impl Presentation {
+    fn image(&mut self, texture: &wgpu::Texture) -> anyhow::Result<Arc<RenderImage>> {
+        if let Some((current, image)) = &self.current
+            && current == texture
+        {
+            return Ok(image.clone());
+        }
+        if let Some((_, old)) = self.current.take() {
+            gpui_renderer_wgpu::unregister_external_image(old.id);
+        }
+        let pixel = image::RgbaImage::new(1, 1);
+        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+            pixel
+        )]));
+        gpui_renderer_wgpu::register_external_image(image.id, texture);
+        self.current = Some((texture.clone(), image.clone()));
+        Ok(image)
+    }
+}
 
 #[derive(Clone)]
 pub struct Request {
@@ -166,7 +223,7 @@ async fn run(
     woken: async_channel::Receiver<()>,
     output: OutputMailbox,
 ) {
-    let mut renderer = match Renderer::with_backend_async(backend).await {
+    let mut renderer = match page_renderer(backend, true).await {
         Ok(renderer) => renderer,
         Err(error) => {
             output.publish(|output| {
@@ -187,6 +244,7 @@ async fn run(
     let mut scene: Option<Scene> = None;
     let mut complete = true;
     let mut denoise_reported = None;
+    let mut presentation = Presentation::default();
     loop {
         // Sleep until a request arrives, unless a progressive film still
         // needs samples.
@@ -225,10 +283,13 @@ async fn run(
             .await;
         let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
         let rendered = rendered.and_then(|frame| {
-            let image = frame
-                .rgba()
-                .map(|rgba| presentation_image(frame.width(), frame.height(), rgba))
-                .transpose()?;
+            let image = match frame.texture() {
+                Some(texture) => Some(presentation.image(texture)?),
+                None => frame
+                    .rgba()
+                    .map(|rgba| presentation_image(frame.width(), frame.height(), rgba))
+                    .transpose()?,
+            };
             Ok((frame, image))
         });
         match rendered {
@@ -236,6 +297,7 @@ async fn run(
                 record_frame(
                     started.elapsed().as_secs_f64() * 1000.,
                     gpu_ms,
+                    frame.gpu_ms(),
                     request.settings.mode.label(),
                     frame.samples,
                     frame.width(),
@@ -248,19 +310,18 @@ async fn run(
                     && !request.settings.edit_wireframe
                     && request.settings.denoise.viewport
                     && denoise_reported != Some(generation);
-                if denoise_wanted {
-                    denoise_reported = Some(generation);
-                }
                 output.publish(|output| {
                     output.frame = Some((generation, frame, image));
                     output.render_error = None;
-                    if denoise_wanted {
-                        output.denoise_error = Some((
-                            generation,
-                            "AI denoising is not available in the browser".into(),
-                        ));
-                    }
                 });
+                if denoise_wanted {
+                    denoise_reported = Some(generation);
+                    let denoised = denoise(&mut renderer, &request.settings).await;
+                    output.publish(|output| match denoised {
+                        Ok((frame, image)) => output.denoised = Some((generation, frame, image)),
+                        Err(error) => output.denoise_error = Some((generation, error)),
+                    });
+                }
             }
             Err(error) => {
                 complete = true;
@@ -276,12 +337,40 @@ async fn run(
     }
 }
 
+/// The browser's denoising hook, called once per generation on its first
+/// progressive frame. Open Image Denoise is native-only, so for now it
+/// reports that denoising is unavailable, which the Render tab shows.
+///
+/// To wire a WebGPU denoiser from meshmallow-render: run it here on the
+/// renderer's film and guides (on the shared device, so nothing needs a
+/// readback), return the denoised frame with its presentation image, and
+/// call this on the native cadence (`denoise_due` in `src/render_worker.rs`)
+/// instead of once. `run` publishes the result as `output.denoised`, which
+/// the Studio already shows in place of the raw film, as it does natively.
+async fn denoise(
+    _renderer: &mut Renderer,
+    _settings: &RenderSettings,
+) -> Result<(Frame, Arc<RenderImage>), String> {
+    Err("AI denoising is not available in the browser".into())
+}
+
 /// Keep viewport frame timings in `globalThis.meshmallowRenderStats` for
 /// test scripts: `frames` (count), `last` (the latest frame) and `recent`
-/// (the last 240 as `[milliseconds, timestamp, gpu milliseconds]`). The
-/// total covers rendering, readback and preparing the image for GPUI; the
-/// GPU part ends when the pixels are back in WebAssembly memory.
-fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, height: u32) {
+/// (the last 240 as `[milliseconds, timestamp, gpu milliseconds, pass
+/// milliseconds]`). The total covers rendering and handing the frame to
+/// GPUI; the GPU part ends when the GPU has finished the frame (and, for a
+/// frame read back, when its pixels are in WebAssembly memory). The pass is
+/// the compute pass alone, timed on the GPU where the browser allows it
+/// (`null` otherwise).
+fn record_frame(
+    ms: f64,
+    gpu_ms: f64,
+    pass_ms: Option<f64>,
+    mode: &str,
+    samples: u32,
+    width: u32,
+    height: u32,
+) {
     use js_sys::{Array, Object, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
     let scope = js_sys::global();
@@ -303,10 +392,12 @@ fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, heig
     let now = web_sys::window()
         .and_then(|window| window.performance())
         .map_or(0., |performance| performance.now());
+    let pass_ms = pass_ms.map_or(JsValue::NULL, JsValue::from);
     let last = Object::new();
     for (name, value) in [
         ("ms", JsValue::from(ms)),
         ("gpu_ms", JsValue::from(gpu_ms)),
+        ("pass_ms", pass_ms.clone()),
         ("mode", JsValue::from_str(mode)),
         ("samples", samples.into()),
         ("width", width.into()),
@@ -319,7 +410,12 @@ fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, heig
     if let Ok(recent) = Reflect::get(&stats, &"recent".into())
         && let Ok(recent) = recent.dyn_into::<Array>()
     {
-        recent.push(&Array::of3(&ms.into(), &now.into(), &gpu_ms.into()));
+        recent.push(&Array::of4(
+            &ms.into(),
+            &now.into(),
+            &gpu_ms.into(),
+            &pass_ms,
+        ));
         if recent.length() > 240 {
             recent.shift();
         }
@@ -354,7 +450,11 @@ pub(crate) fn encode_png(frame: &Frame) -> anyhow::Result<Vec<u8>> {
     Ok(png)
 }
 
-fn presentation_image(width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+pub(crate) fn presentation_image(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> anyhow::Result<Arc<RenderImage>> {
     let expected = u64::from(width) * u64::from(height) * 4;
     anyhow::ensure!(
         width > 0 && height > 0 && expected == rgba.len() as u64,

@@ -56,3 +56,8 @@ codegen-units = 1
 # lzma C build) and a toolchain-fragile `deny(warnings)` dropped. See
 # vendor/truck-meshalgo/MESHMALLOW-PATCH.md.
 truck-meshalgo = { path = "vendor/truck-meshalgo" }
+# crates.io gpui_renderer_wgpu 0.3.0 with three additions for the browser
+# build: the window's WebGPU device shared with the viewport renderer, atlas
+# images backed by application textures (frames never leave the GPU), and
+# text rasterization options. See vendor/gpui_renderer_wgpu/MESHMALLOW-PATCH.md.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

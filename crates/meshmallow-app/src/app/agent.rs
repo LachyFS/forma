@@ -9,7 +9,7 @@
 //! as in `mallow exec`.
 use super::{Command, EditMode, Studio};
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, Context, Global, Window, WindowHandle};
+use gpui::{App, AsyncApp, Context, Global, Window, WindowHandle};
 use meshmallow_core::ops::{self, Op, Outcome};
 use meshmallow_core::{History, Scene};
 use meshmallow_render::RenderMode;
@@ -407,21 +407,22 @@ impl StudioHandle {
 
     /// The displayed viewport frame as a PNG, scaled down to fit
     /// `max_size` pixels on its longer side. `None` before the first frame.
-    pub fn viewport_png(&self, cx: &mut App, max_size: u32) -> Result<Option<ViewportPng>> {
-        let frame = self.update(cx, |studio, _, _| {
-            studio
-                .frame
-                .clone()
-                .map(|frame| (frame, studio.samples, studio.settings.mode))
+    /// A frame presented in place (the browser) is read back from the GPU.
+    pub async fn viewport_png(&self, app: &AsyncApp, max_size: u32) -> Result<Option<ViewportPng>> {
+        let frame = app.update(|cx| {
+            self.update(cx, |studio, _, _| {
+                studio
+                    .frame
+                    .clone()
+                    .map(|frame| (frame, studio.samples, studio.settings.mode))
+            })
         })?;
         let Some((frame, samples, mode)) = frame else {
             return Ok(None);
         };
-        let rgba = frame
-            .rgba()
-            .context("This renderer presents frames without readable pixels")?;
+        let rgba = frame.read_rgba_async().await?;
         let (width, height) = (frame.width(), frame.height());
-        let mut image = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        let mut image = image::RgbaImage::from_raw(width, height, rgba)
             .context("The viewport frame has the wrong size")?;
         let max_size = max_size.max(16);
         if width.max(height) > max_size {
