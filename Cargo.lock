@@ -3737,6 +3737,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "glam",
+ "image",
  "schemars",
  "serde",
  "serde_json",
