@@ -17,6 +17,7 @@ use gpui::{
     AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, canvas, div, prelude::*, px, rgb,
 };
+use meshmallow_core::geometry_nodes::{GeometryNodesModifier, GeometryPreset};
 use meshmallow_core::modifiers::{
     ArrayModifier, BevelLimitMethod, BevelModifier, BooleanModifier, DecimateMode,
     DecimateModifier, DisplaceDirection, DisplaceModifier, LaplacianSmoothModifier, MirrorModifier,
@@ -24,6 +25,7 @@ use meshmallow_core::modifiers::{
     SubdivisionModifier, SubdivisionType, TriangulateModifier, WeldMode, WeldModifier,
     WireframeModifier,
 };
+use meshmallow_core::shader_graph::{SocketType, Value};
 use meshmallow_core::{BevelAffect, BooleanOperation, EvalMode, Modifier, ModifierKind, Scene};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -34,15 +36,17 @@ use std::rc::Rc;
 pub enum ModifierSection {
     Generate,
     Deform,
+    Nodes,
 }
 
 impl ModifierSection {
-    pub(crate) const ALL: [Self; 2] = [Self::Generate, Self::Deform];
+    pub(crate) const ALL: [Self; 3] = [Self::Generate, Self::Deform, Self::Nodes];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Generate => "Generate",
             Self::Deform => "Deform",
+            Self::Nodes => "Nodes",
         }
     }
 }
@@ -65,10 +69,14 @@ pub enum ModifierType {
     Displace,
     Smooth,
     LaplacianSmooth,
+    /// A geometry nodes modifier with the starter graph.
+    GeometryNodes,
+    /// A geometry nodes modifier with the scatter preset.
+    ScatterOnSurface,
 }
 
 impl ModifierType {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Subdivision,
         Self::Mirror,
         Self::Array,
@@ -84,6 +92,8 @@ impl ModifierType {
         Self::Displace,
         Self::Smooth,
         Self::LaplacianSmooth,
+        Self::GeometryNodes,
+        Self::ScatterOnSurface,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -103,7 +113,14 @@ impl ModifierType {
             Self::Displace => "Displace",
             Self::Smooth => "Smooth",
             Self::LaplacianSmooth => "Laplacian smooth",
+            Self::GeometryNodes => "Geometry nodes",
+            Self::ScatterOnSurface => "Scatter on surface",
         }
+    }
+
+    /// Whether the type adds a geometry nodes modifier.
+    pub(crate) fn is_nodes(self) -> bool {
+        matches!(self, Self::GeometryNodes | Self::ScatterOnSurface)
     }
 
     /// The command palette's label ("Add modifier: Mirror").
@@ -124,6 +141,8 @@ impl ModifierType {
             Self::Displace => "Add modifier: Displace",
             Self::Smooth => "Add modifier: Smooth",
             Self::LaplacianSmooth => "Add modifier: Laplacian smooth",
+            Self::GeometryNodes => "Add modifier: Geometry nodes",
+            Self::ScatterOnSurface => "Add modifier: Scatter on surface",
         }
     }
 
@@ -144,6 +163,8 @@ impl ModifierType {
             Self::Displace => "Push vertices with a noise texture",
             Self::Smooth => "Relax vertex positions",
             Self::LaplacianSmooth => "Relax while keeping volume",
+            Self::GeometryNodes => "Build or change the mesh with a node graph",
+            Self::ScatterOnSurface => "Scatter small copies over the surface with nodes",
         }
     }
 
@@ -163,12 +184,14 @@ impl ModifierType {
             Self::Remesh => Icon::Grid,
             Self::Displace => Icon::Measure,
             Self::Smooth | Self::LaplacianSmooth => Icon::Sphere,
+            Self::GeometryNodes | Self::ScatterOnSurface => Icon::Mesh,
         }
     }
 
     pub(crate) fn section(self) -> ModifierSection {
         match self {
             Self::Displace | Self::Smooth | Self::LaplacianSmooth => ModifierSection::Deform,
+            Self::GeometryNodes | Self::ScatterOnSurface => ModifierSection::Nodes,
             _ => ModifierSection::Generate,
         }
     }
@@ -190,6 +213,7 @@ impl ModifierType {
             ModifierKind::Decimate(_) => Self::Decimate,
             ModifierKind::Remesh(_) => Self::Remesh,
             ModifierKind::Boolean(_) => Self::Boolean,
+            ModifierKind::Nodes(_) => Self::GeometryNodes,
             _ => return None,
         })
     }
@@ -223,6 +247,12 @@ impl ModifierType {
             Self::LaplacianSmooth => {
                 ModifierKind::LaplacianSmooth(LaplacianSmoothModifier::default())
             }
+            Self::GeometryNodes => ModifierKind::Nodes(GeometryNodesModifier::from_preset(
+                GeometryPreset::Passthrough,
+            )),
+            Self::ScatterOnSurface => ModifierKind::Nodes(GeometryNodesModifier::from_preset(
+                GeometryPreset::ScatterOnSurface,
+            )),
         }
     }
 
@@ -260,6 +290,8 @@ impl ModifierType {
             Self::Displace => &[P::DisplaceStrength, P::DisplaceMidlevel, P::DisplaceSize],
             Self::Smooth => &[P::SmoothFactor, P::SmoothIterations],
             Self::LaplacianSmooth => &[P::LaplacianLambda, P::LaplacianIterations],
+            // Exposed graph inputs instead (see `node_input_rows`).
+            Self::GeometryNodes | Self::ScatterOnSurface => &[],
         }
     }
 
@@ -803,7 +835,42 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
             trim(m.lambda),
             plural(m.iterations, "repeat", "repeats")
         ),
+        ModifierKind::Nodes(m) => {
+            // The exposed inputs say the most; a bare graph its size.
+            let inputs: Vec<String> = m
+                .graph
+                .inputs
+                .iter()
+                .take(3)
+                .map(|input| format!("{} {}", input.name, input_text(input.ty, input.value)))
+                .collect();
+            if inputs.is_empty() {
+                plural(m.graph.nodes.len() as u32, "node", "nodes")
+            } else {
+                inputs.join(" · ")
+            }
+        }
         _ => "Made by a newer version".into(),
+    }
+}
+
+/// An exposed input's value as the modifier row shows it.
+pub(crate) fn input_text(ty: SocketType, value: Value) -> String {
+    match ty {
+        SocketType::Integer => format!("{}", value.float().round() as i64),
+        SocketType::Boolean => if value.float() > 0.5 { "on" } else { "off" }.into(),
+        SocketType::Vector | SocketType::Color => {
+            let [x, y, z] = value.vec3();
+            format!("{}, {}, {}", trim(x), trim(y), trim(z))
+        }
+        _ => {
+            let v = value.float();
+            if v.abs() >= 100. {
+                format!("{v:.0}")
+            } else {
+                trim(v)
+            }
+        }
     }
 }
 
@@ -1663,6 +1730,79 @@ impl Studio {
         });
     }
 
+    /// The value of component `component` of exposed input `input` of
+    /// geometry nodes modifier `index`.
+    pub(crate) fn node_input_value(
+        &self,
+        index: usize,
+        input: usize,
+        component: usize,
+    ) -> Option<f32> {
+        let id = self.modifier_target()?;
+        let ModifierKind::Nodes(nodes) = &self.scene.object_modifiers(id)?.get(index)?.kind else {
+            return None;
+        };
+        let input = nodes.graph.inputs.get(input)?;
+        Some(match input.ty {
+            SocketType::Vector | SocketType::Color => input.value.vec3()[component.min(2)],
+            _ => input.value.float(),
+        })
+    }
+
+    /// Set one component of an exposed input of geometry nodes modifier
+    /// `index` (clamped to the input's range).
+    pub(crate) fn set_node_input(
+        &mut self,
+        index: usize,
+        input: usize,
+        component: usize,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.modifier_target() else {
+            return;
+        };
+        let Some(mut modifier) = self
+            .scene
+            .object_modifiers(id)
+            .and_then(|stack| stack.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let ModifierKind::Nodes(nodes) = &mut modifier.kind else {
+            return;
+        };
+        let Some(current) = nodes.graph.inputs.get(input) else {
+            return;
+        };
+        let value = match current.ty {
+            SocketType::Vector | SocketType::Color => {
+                let mut v = current.value.vec3();
+                v[component.min(2)] = value;
+                Value::Vec3(v)
+            }
+            _ => Value::Float(value),
+        };
+        if let Err(error) = nodes.graph.set_group_input(input, value) {
+            self.status = format!("{error:#}");
+            cx.notify();
+            return;
+        }
+        let status = format!("{} · {}", modifier.name, summary(&modifier, &self.scene));
+        self.edit_stack(status, cx, |scene, id| {
+            scene.set_modifier(id, index, modifier)
+        });
+    }
+
+    /// Flip a boolean exposed input of geometry nodes modifier `index`.
+    pub(crate) fn toggle_node_input(&mut self, index: usize, input: usize, cx: &mut Context<Self>) {
+        let on = self
+            .node_input_value(index, input, 0)
+            .is_some_and(|v| v > 0.5);
+        self.set_node_input(index, input, 0, if on { 0. } else { 1. }, cx);
+    }
+
     /// End a grip drag, moving the row to where it was dropped.
     pub(crate) fn finish_modifier_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.model.modifiers.drag.take() else {
@@ -2337,6 +2477,9 @@ fn modifier_body(
             }
         }
     }
+    if let ModifierKind::Nodes(nodes) = &modifier.kind {
+        body = node_input_rows(t, s, i, nodes, body, cx);
+    }
     for toggle in kind.toggles() {
         let on = toggle_value(modifier, *toggle).unwrap_or(false);
         body = body.child(switch_row(
@@ -2354,6 +2497,21 @@ fn modifier_body(
         row()
             .pt(px(SP_1))
             .gap(px(SP_1))
+            .when(kind.is_nodes(), |d| {
+                d.child(
+                    on_command(
+                        button(t, "mod-edit-graph", "Edit graph", None, Tone::Secondary),
+                        Command::Model(ModelCommand::EditNodeGraph(i)),
+                        cx,
+                    )
+                    .tooltip(tip_detail(
+                        t,
+                        "Edit graph",
+                        "Open the node graph in the Nodes tab",
+                        None,
+                    )),
+                )
+            })
             .child(spacer())
             .child(command_button(
                 t,
@@ -2378,6 +2536,73 @@ fn modifier_body(
                 )),
             ),
     )
+}
+
+/// The graph's exposed inputs as fields, in the order the graph lists
+/// them: numbers scrub or take typing, vectors show three axes, booleans a
+/// switch.
+fn node_input_rows(
+    t: Colors,
+    s: &Studio,
+    i: u8,
+    nodes: &GeometryNodesModifier,
+    mut body: gpui::Stateful<Div>,
+    cx: &mut Context<Studio>,
+) -> gpui::Stateful<Div> {
+    if nodes.graph.inputs.is_empty() {
+        return body.child(
+            div()
+                .py(px(SP_1))
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child("Expose a node input in the graph to set it here"),
+        );
+    }
+    for (slot, input) in nodes.graph.inputs.iter().enumerate() {
+        let field = |component: usize| {
+            Field::Model(ModelField::NodeInput {
+                modifier: i,
+                input: slot as u8,
+                component: component as u8,
+                integer: input.ty == SocketType::Integer,
+            })
+        };
+        let id =
+            |component: usize| SharedString::from(format!("mod-node-input-{slot}-{component}"));
+        let value = match input.ty {
+            SocketType::Boolean => {
+                let on = input.value.float() > 0.5;
+                switch(t, on)
+                    .id(id(0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.execute(
+                            Command::Model(ModelCommand::NodeInputToggle(i, slot as u8)),
+                            w,
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            }
+            SocketType::Vector | SocketType::Color => row()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(SP_1))
+                .children((0..3).map(|axis| {
+                    numeric_field(t, s, id(axis), field(axis), FieldMark::Axis(axis), "", cx)
+                        .flex_1()
+                        .flex_basis(px(0.))
+                }))
+                .into_any_element(),
+            _ => numeric_field(t, s, id(0), field(0), FieldMark::None, "", cx)
+                .flex_1()
+                .min_w(px(0.))
+                .into_any_element(),
+        };
+        body = body.child(property_row(t, input.name.clone(), value));
+    }
+    body
 }
 
 /// Window-wide capture while a row is dragged, so the drop works anywhere.
@@ -2430,7 +2655,13 @@ mod tests {
     fn every_type_round_trips_through_its_kind_and_params() {
         for kind in ModifierType::ALL {
             let mut modifier = Modifier::new(kind.default_kind());
-            assert_eq!(ModifierType::of(&modifier.kind), Some(kind));
+            // Both node presets are one geometry nodes modifier.
+            let of = if kind.is_nodes() {
+                ModifierType::GeometryNodes
+            } else {
+                kind
+            };
+            assert_eq!(ModifierType::of(&modifier.kind), Some(of));
             modifier.validate().unwrap();
             for param in kind.params() {
                 let value = param_value(&modifier.kind, *param).unwrap();
@@ -2444,6 +2675,18 @@ mod tests {
             }
             assert!(!summary(&modifier, &Scene::empty()).is_empty());
         }
+    }
+
+    #[test]
+    fn scatter_rows_summarise_the_exposed_inputs() {
+        let modifier = Modifier::new(ModifierType::ScatterOnSurface.default_kind());
+        let text = summary(&modifier, &Scene::empty());
+        assert!(text.starts_with("Density "), "{text}");
+        assert!(text.contains("Seed 0"), "{text}");
+        let empty = Modifier::new(ModifierType::GeometryNodes.default_kind());
+        assert_eq!(summary(&empty, &Scene::empty()), "2 nodes");
+        assert_eq!(input_text(SocketType::Boolean, Value::Float(1.)), "on");
+        assert_eq!(input_text(SocketType::Integer, Value::Float(2.6)), "3");
     }
 
     #[test]

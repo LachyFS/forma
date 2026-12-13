@@ -45,7 +45,7 @@ use crate::ui::commands::CommandInfo;
 use crate::ui::modifiers::{ModChoice, ModParam, ModToggle, ModifierType};
 use glam::Vec2;
 use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ScrollEvent, Window};
-use meshmallow_core::MeshElement;
+use meshmallow_core::{MeshElement, ModifierKind};
 use std::collections::BTreeSet;
 
 /// Everything the modelling tools keep between frames, in one `Studio` field.
@@ -270,6 +270,10 @@ pub enum ModelCommand {
     DuplicateModifier(u8),
     MoveModifier(u8, u8),
     CopyModifiersToSelected,
+    /// Open geometry nodes modifier `i`'s graph in the Nodes tab.
+    EditNodeGraph(u8),
+    /// Flip boolean exposed input `input` of geometry nodes modifier `i`.
+    NodeInputToggle(u8, u8),
 }
 
 /// Numeric values the modelling UI edits through the shared field machinery.
@@ -277,6 +281,13 @@ pub enum ModelCommand {
 pub enum ModelField {
     Tool(ToolParam),
     Modifier(u8, ModParam),
+    /// One component of an exposed input of a geometry nodes modifier.
+    NodeInput {
+        modifier: u8,
+        input: u8,
+        component: u8,
+        integer: bool,
+    },
     Radius,
 }
 
@@ -286,6 +297,8 @@ impl ModelField {
         match self {
             Self::Tool(param) => param.scrub_step(),
             Self::Modifier(_, param) => param.scrub_step(),
+            Self::NodeInput { integer: true, .. } => (0.1, 0),
+            Self::NodeInput { .. } => (0.01, 3),
             Self::Radius => (0.01, 2),
         }
     }
@@ -316,7 +329,7 @@ impl ModelField {
                     .collect();
                 step(&group)
             }
-            Self::Radius => self,
+            Self::NodeInput { .. } | Self::Radius => self,
         }
     }
 }
@@ -473,6 +486,9 @@ impl Studio {
             M::AddModifier(kind) => {
                 if let Some(index) = self.add_modifier(kind, cx) {
                     self.reveal_modifier(index, window, cx);
+                    if kind.is_nodes() {
+                        self.open_geometry_nodes(index, window, cx);
+                    }
                 }
             }
             M::AddBevelModifier => self.add_bevel_modifier(window, cx),
@@ -481,6 +497,16 @@ impl Studio {
             M::ExpandModifier(index) => {
                 if self.expand_modifier(index as usize, cx) {
                     self.reveal_modifier(index as usize, window, cx);
+                    // The node tab follows the geometry nodes row last opened.
+                    let nodes = self.modifier_target().filter(|id| {
+                        self.scene
+                            .object_modifiers(*id)
+                            .and_then(|stack| stack.get(index as usize))
+                            .is_some_and(|m| matches!(m.kind, ModifierKind::Nodes(_)))
+                    });
+                    if let Some(id) = nodes {
+                        self.material_editor.nodes.geometry = Some((id, index as usize));
+                    }
                 }
             }
             M::CollapseModifiers => {
@@ -493,6 +519,10 @@ impl Studio {
             M::DuplicateModifier(index) => self.duplicate_modifier(index as usize, cx),
             M::MoveModifier(from, to) => self.move_modifier(from as usize, to as usize, cx),
             M::CopyModifiersToSelected => self.copy_modifiers_to_selected(cx),
+            M::EditNodeGraph(index) => self.open_geometry_nodes(index as usize, window, cx),
+            M::NodeInputToggle(index, input) => {
+                self.toggle_node_input(index as usize, input as usize, cx)
+            }
         }
         cx.notify();
     }
@@ -794,6 +824,12 @@ impl Studio {
         match field {
             ModelField::Tool(param) => self.tool_param_value(param),
             ModelField::Modifier(index, param) => self.modifier_param_value(index as usize, param),
+            ModelField::NodeInput {
+                modifier,
+                input,
+                component,
+                ..
+            } => self.node_input_value(modifier as usize, input as usize, component as usize),
             ModelField::Radius => Some(self.model.proportional.radius),
         }
     }
@@ -804,6 +840,16 @@ impl Studio {
         Some(match field {
             ModelField::Tool(param) => param.format(value),
             ModelField::Modifier(_, param) => param.format(value),
+            ModelField::NodeInput { integer: true, .. } => format!("{}", value.round() as i64),
+            ModelField::NodeInput { .. } => {
+                let text = format!("{value:.3}");
+                let text = text.trim_end_matches('0').trim_end_matches('.');
+                if text == "-0" {
+                    "0".into()
+                } else {
+                    text.to_owned()
+                }
+            }
             ModelField::Radius => crate::sketch::overlay::format_length(value),
         })
     }
@@ -818,6 +864,8 @@ impl Studio {
         let unit = match field {
             ModelField::Tool(param) => param.unit(),
             ModelField::Modifier(_, param) => param.unit(),
+            ModelField::NodeInput { integer: true, .. } => Unit::Count,
+            ModelField::NodeInput { .. } => Unit::Plain,
             ModelField::Radius => Unit::Length,
         };
         let parsed = match unit {
@@ -844,6 +892,18 @@ impl Studio {
             ModelField::Modifier(index, param) => {
                 self.set_modifier_param(index as usize, param, value, cx)
             }
+            ModelField::NodeInput {
+                modifier,
+                input,
+                component,
+                ..
+            } => self.set_node_input(
+                modifier as usize,
+                input as usize,
+                component as usize,
+                value,
+                cx,
+            ),
             ModelField::Radius => {
                 self.model.proportional.radius = value.clamp(0.001, 1000.);
                 self.refresh_transform(cx);
@@ -1114,6 +1174,10 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::DuplicateModifier(_) => model_info("Duplicate"),
         M::MoveModifier(_, _) => model_info("Move"),
         M::CopyModifiersToSelected => model_info("Copy stack to selected"),
+        M::EditNodeGraph(_) => {
+            model_info("Edit graph").detail("Open the node graph in the Nodes tab")
+        }
+        M::NodeInputToggle(..) => model_info("Toggle input"),
     }
 }
 
