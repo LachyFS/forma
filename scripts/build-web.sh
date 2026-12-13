@@ -8,8 +8,14 @@
 #                             GPUI 0.3 needs a newer one than rust-toolchain.toml)
 #   WASM_OPT                  path to wasm-opt, or "0" to skip it (default: look on
 #                             PATH and in the wasm-pack cache, skip if absent)
-#   WASM_OPT_LEVEL            wasm-opt level (default -O2; -Oz trades speed for size)
+#   WASM_OPT_LEVEL            wasm-opt level (default -Oz, about 3% smaller than
+#                             -O2)
 #   JOBS                      cargo -j (default 4)
+#   PROFILE                   cargo profile (default web: sized for download, with
+#                             the geometry code at full speed; see Cargo.toml).
+#                             "release" builds faster.
+#   CARGO_ARGS                extra arguments for cargo build (word-split), e.g.
+#                             --config 'profile.web.package."meshmallow-core".codegen-units=8'
 #   CARGO_TARGET_DIR          cargo's target directory (default target)
 set -euo pipefail
 
@@ -19,6 +25,7 @@ cd "$root"
 toolchain="${MESHMALLOW_WEB_TOOLCHAIN:-1.100.0}"
 target=wasm32-unknown-unknown
 jobs="${JOBS:-4}"
+profile="${PROFILE:-web}"
 out=web/dist
 target_dir="${CARGO_TARGET_DIR:-target}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
@@ -28,9 +35,10 @@ if ! grep -qx "$target" <<<"$(rustup "+$toolchain" target list --installed)"; th
   rustup target add --toolchain "$toolchain" "$target"
 fi
 
-echo "Building meshmallow-web (release, $target, Rust $toolchain)"
-cargo "+$toolchain" build -j "$jobs" --release -p meshmallow-web --target "$target"
-wasm="$target_dir/$target/release/meshmallow_web.wasm"
+echo "Building meshmallow-web ($profile profile, $target, Rust $toolchain)"
+# shellcheck disable=SC2086
+cargo "+$toolchain" build -j "$jobs" --profile "$profile" -p meshmallow-web --target "$target" ${CARGO_ARGS:-}
+wasm="$target_dir/$target/$profile/meshmallow_web.wasm"
 
 # The wasm-bindgen CLI must match the wasm-bindgen crate in Cargo.lock
 # exactly. Use a matching one on PATH, or install that version under target/.
@@ -61,7 +69,7 @@ if [ -z "$opt" ]; then
   fi
 fi
 if [ -n "$opt" ] && [ "$opt" != "0" ] && [ -x "$opt" ]; then
-  level="${WASM_OPT_LEVEL:--O2}"
+  level="${WASM_OPT_LEVEL:--Oz}"
   echo "Optimizing with $("$opt" --version) ($level)"
   "$opt" "$level" "$out/meshmallow_web_bg.wasm" -o "$out/meshmallow_web_bg.opt.wasm"
   mv "$out/meshmallow_web_bg.opt.wasm" "$out/meshmallow_web_bg.wasm"

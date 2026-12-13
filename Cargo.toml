@@ -50,6 +50,36 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 
+# The browser build (scripts/build-web.sh): optimized for size, with
+# whole-program LTO and no unwinding (wasm32-unknown-unknown aborts on panic
+# anyway, so nothing changes at run time). Not `strip = true`: it drops the
+# target_features section wasm-bindgen reads, and wasm-opt strips names
+# anyway. The geometry code below stays at opt-level 3: at "z" the bracket
+# regenerates four times slower in the browser.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+
+[profile.web.package]
+cgmath.opt-level = 3
+glam.opt-level = 3
+matext4cgmath.opt-level = 3
+meshmallow-cad.opt-level = 3
+meshmallow-core.opt-level = 3
+meshmallow-render.opt-level = 3
+robust.opt-level = 3
+spade.opt-level = 3
+truck-base.opt-level = 3
+truck-geometry.opt-level = 3
+truck-geotrait.opt-level = 3
+truck-meshalgo.opt-level = 3
+truck-modeling.opt-level = 3
+truck-polymesh.opt-level = 3
+truck-shapeops.opt-level = 3
+truck-topology.opt-level = 3
+
 [patch.crates-io]
 # crates.io truck-meshalgo 0.4.0 with the `vtk` default feature removed (it
 # pulls vtkio, lz4_flex and quick-xml with open RustSec advisories, plus an
