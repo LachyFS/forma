@@ -477,7 +477,7 @@ fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * h * k / 6.0
 }
-fn math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
+pub(crate) fn math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
     use MathOp::*;
     match op {
         Add => a + b,
@@ -532,7 +532,7 @@ fn math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
         Smoothstep => safe_smoothstep(b, c, a),
     }
 }
-fn vector_math(op: VectorOp, a: Vec3, b: Vec3, s: f32) -> Vec3 {
+pub(crate) fn vector_math(op: VectorOp, a: Vec3, b: Vec3, s: f32) -> Vec3 {
     use VectorOp::*;
     let per = |f: fn(f32, f32) -> f32| Vec3::new(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z));
     match op {
@@ -655,12 +655,15 @@ impl<'a> Evaluator<'a> {
             Fallback::Coord(Coord::Generated) => at.generated,
             Fallback::Coord(Coord::Uv) => at.uv.extend(0.0),
             Fallback::Coord(Coord::Normal) => at.normal,
+            Fallback::Coord(Coord::Position) => at.position,
+            Fallback::Coord(Coord::Id) => Vec3::ZERO,
             Fallback::Material => material_value(self.material, name)
                 .map(|v| match def.ty {
                     SocketType::Float => Vec3::new(v.float(), 0.0, 0.0),
                     _ => Vec3::from_array(v.vec3()),
                 })
                 .unwrap_or(Vec3::ZERO),
+            Fallback::None => Vec3::ZERO,
         }
     }
 

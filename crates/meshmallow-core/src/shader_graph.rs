@@ -12,6 +12,7 @@ use crate::{Material, TextureSlot};
 use anyhow::{Result, bail, ensure};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 mod codegen;
@@ -31,6 +32,11 @@ pub enum SocketType {
     Color,
     Vector,
     Shader,
+    /// Geometry node sockets: a geometry set, a whole number and an on/off
+    /// value. Shader graphs never use them.
+    Geometry,
+    Integer,
+    Boolean,
 }
 
 impl SocketType {
@@ -40,13 +46,22 @@ impl SocketType {
             Self::Color => "Color",
             Self::Vector => "Vector",
             Self::Shader => "Shader",
+            Self::Geometry => "Geometry",
+            Self::Integer => "Integer",
+            Self::Boolean => "Boolean",
         }
     }
-    /// Values convert implicitly between float, color and vector (a float
-    /// fills every channel; a color becomes its luminance and a vector the
-    /// mean of its components). Shaders connect only to shaders.
+    /// Values convert implicitly between float, integer, boolean, color and
+    /// vector (a float fills every channel; a color becomes its luminance
+    /// and a vector the mean of its components). Shaders connect only to
+    /// shaders and geometry only to geometry.
     pub fn connects_to(self, input: Self) -> bool {
-        (self == Self::Shader) == (input == Self::Shader)
+        let special = |ty: Self| matches!(ty, Self::Shader | Self::Geometry);
+        if special(self) || special(input) {
+            self == input
+        } else {
+            true
+        }
     }
 }
 
@@ -71,7 +86,7 @@ impl Value {
             Self::Vec3(v) => v,
         }
     }
-    fn is_finite(self) -> bool {
+    pub fn is_finite(self) -> bool {
         match self {
             Self::Float(v) => v.is_finite(),
             Self::Vec3(v) => v.iter().all(|x| x.is_finite()),
@@ -85,6 +100,21 @@ pub enum Coord {
     Generated,
     Uv,
     Normal,
+    /// Geometry node fields: the element's position and ID (or index).
+    Position,
+    Id,
+}
+
+impl Coord {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Generated => "Generated",
+            Self::Uv => "UV",
+            Self::Normal => "Normal",
+            Self::Position => "Position",
+            Self::Id => "ID",
+        }
+    }
 }
 
 /// Where an unlinked input's value comes from.
@@ -96,6 +126,10 @@ pub enum Fallback {
     Coord(Coord),
     /// The material field of the same name (OpenPBR Surface inputs).
     Material,
+    /// No constant: an unlinked geometry input is empty, and an unlinked
+    /// field input of a geometry node reads an implicit field (Position,
+    /// Normal, ...) named in its label. Not editable.
+    None,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -619,6 +653,13 @@ pub enum Category {
     Converter,
     Shader,
     Output,
+    /// Geometry node categories.
+    Geometry,
+    Mesh,
+    Primitive,
+    Point,
+    Instances,
+    Utilities,
 }
 
 impl Category {
@@ -631,6 +672,12 @@ impl Category {
             Self::Converter => "Converter",
             Self::Shader => "Shader",
             Self::Output => "Output",
+            Self::Geometry => "Geometry",
+            Self::Mesh => "Mesh",
+            Self::Primitive => "Mesh primitives",
+            Self::Point => "Point",
+            Self::Instances => "Instances",
+            Self::Utilities => "Utilities",
         }
     }
 }
@@ -1339,10 +1386,186 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+/// A node type: its sockets and how the editor shows it. Shader graphs
+/// ([`NodeKind`]) and geometry node graphs
+/// ([`crate::geometry_nodes::GeoNodeKind`]) share [`NodeGraph`] and the node
+/// editor through this trait.
+pub trait GraphKind: Clone + PartialEq + std::fmt::Debug {
+    /// Stable identifier, as serialized.
+    fn id(&self) -> &'static str;
+    fn label(&self) -> &'static str;
+    /// Extra words the add-node search matches.
+    fn keywords(&self) -> &'static str {
+        ""
+    }
+    fn category(&self) -> Category;
+    fn inputs(&self) -> &'static [SocketDef];
+    /// Output sockets. `interface` lists the graph's exposed inputs, which a
+    /// group input node offers as outputs; other nodes ignore it.
+    fn outputs_with(&self, interface: &[GraphInput]) -> Cow<'static, [SocketDef]>;
+    /// Whether the editor shows `input` for the current settings.
+    fn input_visible(&self, _name: &str) -> bool {
+        true
+    }
+    fn output_visible(&self, _name: &str) -> bool {
+        true
+    }
+    /// Small nodes are drawn narrower.
+    fn compact(&self) -> bool {
+        false
+    }
+    /// Whether the node shows a preview thumbnail by default.
+    fn previews(&self) -> bool {
+        false
+    }
+    /// The node's dropdown settings: label, choices and the current index.
+    fn options(&self) -> Vec<(&'static str, Vec<&'static str>, usize)> {
+        Vec::new()
+    }
+    fn set_option(&mut self, _option: usize, _choice: usize) {}
+    /// Inputs that take any number of links (Join Geometry).
+    fn multi_input(&self, _name: &str) -> bool {
+        false
+    }
+    /// Nodes a graph holds once (its outputs): not duplicated or deleted
+    /// from the editor.
+    fn singular(&self) -> bool {
+        false
+    }
+    /// Inputs set on the node itself that take no link (the Value node's
+    /// number, for example). The editor draws no socket for them.
+    fn socketless(&self, _name: &str) -> bool {
+        false
+    }
+    /// Every node the editor can add, with default settings, in menu order.
+    fn catalog() -> Vec<Self>;
+}
+
+impl GraphKind for NodeKind {
+    fn id(&self) -> &'static str {
+        NodeKind::id(self)
+    }
+    fn label(&self) -> &'static str {
+        NodeKind::label(self)
+    }
+    fn keywords(&self) -> &'static str {
+        NodeKind::keywords(self)
+    }
+    fn category(&self) -> Category {
+        NodeKind::category(self)
+    }
+    fn inputs(&self) -> &'static [SocketDef] {
+        NodeKind::inputs(self)
+    }
+    fn outputs_with(&self, _: &[GraphInput]) -> Cow<'static, [SocketDef]> {
+        Cow::Borrowed(NodeKind::outputs(self))
+    }
+    fn input_visible(&self, name: &str) -> bool {
+        NodeKind::input_visible(self, name)
+    }
+    fn output_visible(&self, name: &str) -> bool {
+        NodeKind::output_visible(self, name)
+    }
+    fn compact(&self) -> bool {
+        NodeKind::compact(self)
+    }
+    fn previews(&self) -> bool {
+        NodeKind::previews(self)
+    }
+    fn options(&self) -> Vec<(&'static str, Vec<&'static str>, usize)> {
+        NodeKind::options(self)
+    }
+    fn set_option(&mut self, option: usize, choice: usize) {
+        NodeKind::set_option(self, option, choice)
+    }
+    fn singular(&self) -> bool {
+        matches!(self, Self::MaterialOutput | Self::OpenPbrSurface)
+    }
+    fn catalog() -> Vec<Self> {
+        NodeKind::catalog()
+    }
+}
+
+/// Most inputs a graph exposes (geometry nodes show them on the modifier).
+pub const MAX_GRAPH_INPUTS: usize = 16;
+/// Socket names of exposed inputs on a group input node, by position.
+pub const INPUT_SLOTS: [&str; MAX_GRAPH_INPUTS] = [
+    "input_0", "input_1", "input_2", "input_3", "input_4", "input_5", "input_6", "input_7",
+    "input_8", "input_9", "input_10", "input_11", "input_12", "input_13", "input_14", "input_15",
+];
+/// Longest exposed input name, in bytes.
+pub const MAX_INPUT_NAME: usize = 64;
+
+/// The position of an exposed input given its socket name (`input_3` is 3).
+pub fn input_slot(name: &str) -> Option<usize> {
+    INPUT_SLOTS.iter().position(|slot| *slot == name)
+}
+
+/// An input the graph exposes to its user: a geometry nodes modifier shows
+/// it as a field on its row. The group input node offers it as an output
+/// named [`INPUT_SLOTS`]`[i]`, and `value` is what that output carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Node {
+pub struct GraphInput {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: SocketType,
+    pub value: Value,
+    #[serde(default = "default_min")]
+    pub min: f32,
+    #[serde(default = "default_max")]
+    pub max: f32,
+}
+
+fn default_min() -> f32 {
+    -1.0e4
+}
+fn default_max() -> f32 {
+    1.0e4
+}
+
+impl GraphInput {
+    /// The output socket a group input node shows for slot `index`.
+    pub fn socket(&self, index: usize) -> SocketDef {
+        SocketDef {
+            name: INPUT_SLOTS[index.min(MAX_GRAPH_INPUTS - 1)],
+            label: "Input",
+            ty: self.ty,
+            fallback: Fallback::Value(self.value),
+            min: self.min,
+            max: self.max,
+            group: None,
+        }
+    }
+
+    /// The value clamped to the input's range, as its type stores it
+    /// (whole numbers for integers, 0 or 1 for booleans).
+    pub fn clamped(&self, value: Value) -> Value {
+        let fix = |v: f32| {
+            let v = if v.is_finite() { v } else { 0.0 };
+            let v = v.clamp(self.min.min(self.max), self.max.max(self.min));
+            match self.ty {
+                SocketType::Integer => v.round(),
+                SocketType::Boolean => f32::from(v > 0.5),
+                _ => v,
+            }
+        };
+        match (self.ty, value) {
+            (SocketType::Vector | SocketType::Color, v) => Value::Vec3(v.vec3().map(fix)),
+            (_, v) => Value::Float(fix(v.float())),
+        }
+    }
+}
+
+/// A node: its type, place on the canvas and constants. Shader graphs use
+/// [`Node`] (`GraphNode<NodeKind>`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GraphNode<K = NodeKind> {
     pub id: u32,
-    pub kind: NodeKind,
+    pub kind: K,
+    /// A unique name scripts address the node by (geometry nodes). Empty
+    /// in shader graphs, which address nodes by id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Top-left corner on the canvas, in logical pixels at 100% zoom.
     pub position: [f32; 2],
     /// Constants of unlinked inputs that differ from their defaults.
@@ -1354,21 +1577,29 @@ pub struct Node {
     pub preview: bool,
 }
 
-impl Node {
-    pub fn new(id: u32, kind: NodeKind, position: [f32; 2]) -> Self {
+/// A shader graph node.
+pub type Node = GraphNode<NodeKind>;
+
+impl<K: GraphKind> GraphNode<K> {
+    pub fn new(id: u32, kind: K, position: [f32; 2]) -> Self {
         let preview = kind.previews();
         Self {
             id,
             kind,
+            name: String::new(),
             position,
             values: BTreeMap::new(),
             collapsed: false,
             preview,
         }
     }
+    /// The definition of input `name`.
+    pub fn input_def(&self, name: &str) -> Option<&'static SocketDef> {
+        self.kind.inputs().iter().find(|d| d.name == name)
+    }
     /// The constant an unlinked input uses: stored, or the socket default.
     pub fn value(&self, input: &str) -> Option<Value> {
-        let def = self.kind.input(input)?;
+        let def = self.input_def(input)?;
         match def.fallback {
             Fallback::Value(default) => Some(
                 self.values
@@ -1398,10 +1629,385 @@ pub struct GraphIssue {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ShaderGraph {
-    pub nodes: Vec<Node>,
+/// Nodes and the links between them. Shader graphs are
+/// [`ShaderGraph`] (`NodeGraph<NodeKind>`); geometry node graphs use the same
+/// container with [`crate::geometry_nodes::GeoNodeKind`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeGraph<K = NodeKind> {
+    pub nodes: Vec<GraphNode<K>>,
     pub links: Vec<Link>,
+    /// Inputs the graph exposes (see [`GraphInput`]). Shader graphs have
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<GraphInput>,
+}
+
+impl<K> Default for NodeGraph<K> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            links: Vec::new(),
+            inputs: Vec::new(),
+        }
+    }
+}
+
+/// A material node graph.
+pub type ShaderGraph = NodeGraph<NodeKind>;
+
+impl<K: GraphKind> NodeGraph<K> {
+    pub fn node(&self, id: u32) -> Option<&GraphNode<K>> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+    pub fn node_mut(&mut self, id: u32) -> Option<&mut GraphNode<K>> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+    fn next_id(&self) -> u32 {
+        self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn add_node(&mut self, kind: K, position: [f32; 2]) -> u32 {
+        let id = self.next_id();
+        self.nodes.push(GraphNode::new(id, kind, position));
+        id
+    }
+
+    /// The output sockets of `node`, with the graph's exposed inputs on
+    /// group input nodes.
+    pub fn outputs_of(&self, node: &GraphNode<K>) -> Cow<'static, [SocketDef]> {
+        node.kind.outputs_with(&self.inputs)
+    }
+
+    /// The definition of output `name` of `node`.
+    pub fn output_def(&self, node: &GraphNode<K>, name: &str) -> Option<SocketDef> {
+        self.outputs_of(node).iter().find(|d| d.name == name).copied()
+    }
+
+    /// The label the editor shows for a socket: an exposed input's name, or
+    /// the socket's own label.
+    pub fn socket_label<'a>(&'a self, def: &'a SocketDef) -> &'a str {
+        match input_slot(def.name).and_then(|slot| self.inputs.get(slot)) {
+            Some(input) => &input.name,
+            None => def.label,
+        }
+    }
+
+    /// Remove nodes and every link that touches them.
+    pub fn remove_nodes(&mut self, ids: &[u32]) {
+        self.nodes.retain(|n| !ids.contains(&n.id));
+        self.links
+            .retain(|l| !ids.contains(&l.from) && !ids.contains(&l.to));
+    }
+
+    /// Copy nodes and the links among them, offset on the canvas. Returns
+    /// the new ids in the order given. Singular nodes (outputs) are not
+    /// copied. Copies of named nodes get unique names.
+    pub fn duplicate(&mut self, ids: &[u32], offset: [f32; 2]) -> Vec<u32> {
+        let mut map = Vec::new();
+        for id in ids {
+            let Some(node) = self.node(*id).cloned() else {
+                continue;
+            };
+            if node.kind.singular() {
+                continue;
+            }
+            let new = self.next_id();
+            let name = if node.name.is_empty() {
+                String::new()
+            } else {
+                self.unique_node_name(&node.name)
+            };
+            self.nodes.push(GraphNode {
+                id: new,
+                name,
+                position: [node.position[0] + offset[0], node.position[1] + offset[1]],
+                ..node
+            });
+            map.push((*id, new));
+        }
+        let copies: Vec<Link> = self
+            .links
+            .iter()
+            .filter_map(|l| {
+                let from = map.iter().find(|(old, _)| *old == l.from)?.1;
+                let to = map.iter().find(|(old, _)| *old == l.to)?.1;
+                Some(Link {
+                    from,
+                    to,
+                    ..l.clone()
+                })
+            })
+            .collect();
+        self.links.extend(copies);
+        map.into_iter().map(|(_, new)| new).collect()
+    }
+
+    /// `name`, or `name.001`, `name.002`, ... so no other node has it.
+    pub fn unique_node_name(&self, name: &str) -> String {
+        let taken = |candidate: &str| self.nodes.iter().any(|n| n.name == candidate);
+        if !taken(name) {
+            return name.to_owned();
+        }
+        let stem = match name.rsplit_once('.') {
+            Some((stem, suffix))
+                if suffix.len() == 3 && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                stem
+            }
+            _ => name,
+        };
+        (1..10_000)
+            .map(|n| format!("{stem}.{n:03}"))
+            .find(|candidate| !taken(candidate))
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    pub fn set_value(&mut self, node: u32, input: &str, value: Value) {
+        if let Some(n) = self.node_mut(node)
+            && n.input_def(input).is_some()
+        {
+            n.values.insert(input.to_string(), value);
+        }
+    }
+
+    /// The link into `input` of `node`, if any (the last one into a
+    /// multi-input socket).
+    pub fn link_into(&self, node: u32, input: &str) -> Option<&Link> {
+        self.links
+            .iter()
+            .rev()
+            .find(|l| l.to == node && l.input == input)
+    }
+
+    /// Whether `from` can link into `to` without making a cycle.
+    pub fn can_connect(&self, from: u32, output: &str, to: u32, input: &str) -> Result<()> {
+        let (Some(a), Some(b)) = (self.node(from), self.node(to)) else {
+            bail!("That node no longer exists");
+        };
+        let out = self
+            .output_def(a, output)
+            .ok_or_else(|| anyhow::anyhow!("{} has no output '{output}'", a.kind.label()))?;
+        let inp = b
+            .input_def(input)
+            .filter(|_| !b.kind.socketless(input))
+            .ok_or_else(|| anyhow::anyhow!("{} has no input '{input}'", b.kind.label()))?;
+        ensure!(
+            out.ty.connects_to(inp.ty),
+            "A {} output cannot drive a {} input",
+            out.ty.label().to_lowercase(),
+            inp.ty.label().to_lowercase()
+        );
+        ensure!(from != to, "A node cannot feed itself");
+        ensure!(
+            !self.reaches(to, from),
+            "That link would make a loop; nodes must flow one way"
+        );
+        Ok(())
+    }
+
+    /// Link an output to an input, replacing any link into that input
+    /// (multi-input sockets keep theirs and gain one more).
+    pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<()> {
+        self.can_connect(from, output, to, input)?;
+        let multi = self.node(to).is_some_and(|n| n.kind.multi_input(input));
+        if multi {
+            self.links
+                .retain(|l| !(l.to == to && l.input == input && l.from == from && l.output == output));
+        } else {
+            self.links.retain(|l| !(l.to == to && l.input == input));
+        }
+        ensure!(
+            self.links.len() < MAX_LINKS,
+            "Graphs hold at most {MAX_LINKS} links"
+        );
+        self.links.push(Link {
+            from,
+            output: output.to_string(),
+            to,
+            input: input.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Remove every link into `input` of `to`.
+    pub fn disconnect(&mut self, to: u32, input: &str) -> bool {
+        let before = self.links.len();
+        self.links.retain(|l| !(l.to == to && l.input == input));
+        before != self.links.len()
+    }
+
+    /// Remove one link (one of several into a multi-input socket).
+    pub fn disconnect_link(&mut self, link: &Link) -> bool {
+        let before = self.links.len();
+        self.links.retain(|l| l != link);
+        before != self.links.len()
+    }
+
+    /// Whether data flows from `start` to `target` through links.
+    fn reaches(&self, start: u32, target: u32) -> bool {
+        let mut stack = vec![start];
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.insert(id) {
+                stack.extend(self.links.iter().filter(|l| l.from == id).map(|l| l.to));
+            }
+        }
+        false
+    }
+
+    /// Problems every graph kind shares: limits, ids, positions, stored
+    /// values, links and loops.
+    pub fn structure_issues(&self) -> Vec<GraphIssue> {
+        let mut issues = Vec::new();
+        let mut issue =
+            |node: Option<u32>, message: String| issues.push(GraphIssue { node, message });
+        if self.nodes.len() > MAX_NODES {
+            issue(None, format!("Graphs hold at most {MAX_NODES} nodes"));
+        }
+        if self.links.len() > MAX_LINKS {
+            issue(None, format!("Graphs hold at most {MAX_LINKS} links"));
+        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for node in &self.nodes {
+            if !ids.insert(node.id) {
+                issue(Some(node.id), format!("Node id {} is used twice", node.id));
+            }
+            if !node.name.is_empty() && !names.insert(node.name.as_str()) {
+                issue(
+                    Some(node.id),
+                    format!("Node name '{}' is used twice", node.name),
+                );
+            }
+            if node.name.len() > MAX_INPUT_NAME || node.name.chars().any(char::is_control) {
+                issue(
+                    Some(node.id),
+                    format!("Node names must be at most {MAX_INPUT_NAME} printable bytes"),
+                );
+            }
+            if !node
+                .position
+                .iter()
+                .all(|v| v.is_finite() && v.abs() < 1.0e6)
+            {
+                issue(Some(node.id), "Node position is not finite".into());
+            }
+            for (name, value) in &node.values {
+                match node.input_def(name) {
+                    None => issue(
+                        Some(node.id),
+                        format!("{} has no input '{name}'", node.kind.label()),
+                    ),
+                    Some(def)
+                        if !value.is_finite()
+                            || matches!(def.ty, SocketType::Shader | SocketType::Geometry) =>
+                    {
+                        issue(Some(node.id), format!("{} has an invalid value", def.label))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.inputs.len() > MAX_GRAPH_INPUTS {
+            issue(
+                None,
+                format!("Graphs expose at most {MAX_GRAPH_INPUTS} inputs"),
+            );
+        }
+        for input in &self.inputs {
+            if input.name.trim().is_empty()
+                || input.name.len() > MAX_INPUT_NAME
+                || input.name.chars().any(char::is_control)
+            {
+                issue(
+                    None,
+                    format!("Input names must be 1 to {MAX_INPUT_NAME} printable bytes"),
+                );
+            }
+            if !input.value.is_finite()
+                || !input.min.is_finite()
+                || !input.max.is_finite()
+                || matches!(input.ty, SocketType::Shader)
+            {
+                issue(None, format!("Input '{}' has an invalid value", input.name));
+            }
+        }
+        let mut inputs = HashSet::new();
+        for link in &self.links {
+            let (Some(a), Some(b)) = (self.node(link.from), self.node(link.to)) else {
+                issue(None, "A link points at a missing node".into());
+                continue;
+            };
+            if !inputs.insert((link.to, link.input.as_str(), link.from, link.output.as_str()))
+                || (!b.kind.multi_input(&link.input)
+                    && self
+                        .links
+                        .iter()
+                        .filter(|l| l.to == link.to && l.input == link.input)
+                        .count()
+                        > 1)
+            {
+                issue(
+                    Some(link.to),
+                    format!("Input '{}' has two links", link.input),
+                );
+            }
+            match (self.output_def(a, &link.output), b.input_def(&link.input)) {
+                (Some(o), Some(i)) if o.ty.connects_to(i.ty) => {}
+                (Some(o), Some(i)) => issue(
+                    Some(link.to),
+                    format!(
+                        "A {} output cannot drive {} ({})",
+                        o.ty.label().to_lowercase(),
+                        i.label,
+                        i.ty.label().to_lowercase()
+                    ),
+                ),
+                _ => issue(Some(link.to), "A link names a missing socket".into()),
+            }
+        }
+        if let Some(node) = self.cycle() {
+            issue(
+                Some(node),
+                "The graph has a loop; nodes must flow one way".into(),
+            );
+        }
+        issues
+    }
+
+    /// A node on a cycle, if the links form one.
+    fn cycle(&self) -> Option<u32> {
+        // Kahn's algorithm: nodes never freed lie on or behind a cycle.
+        let mut indegree: BTreeMap<u32, usize> = self.nodes.iter().map(|n| (n.id, 0)).collect();
+        for l in &self.links {
+            if let Some(d) = indegree.get_mut(&l.to) {
+                *d += 1;
+            }
+        }
+        let mut ready: Vec<u32> = indegree
+            .iter()
+            .filter(|(_, d)| **d == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut done = 0;
+        while let Some(id) = ready.pop() {
+            done += 1;
+            for l in self.links.iter().filter(|l| l.from == id) {
+                if let Some(d) = indegree.get_mut(&l.to) {
+                    *d -= 1;
+                    if *d == 0 {
+                        ready.push(l.to);
+                    }
+                }
+            }
+        }
+        (done < indegree.len())
+            .then(|| indegree.iter().find(|(_, d)| **d > 0).map(|(id, _)| *id))
+            .flatten()
+    }
 }
 
 impl ShaderGraph {
@@ -1502,147 +2108,6 @@ impl ShaderGraph {
         graph
     }
 
-    pub fn node(&self, id: u32) -> Option<&Node> {
-        self.nodes.iter().find(|n| n.id == id)
-    }
-    pub fn node_mut(&mut self, id: u32) -> Option<&mut Node> {
-        self.nodes.iter_mut().find(|n| n.id == id)
-    }
-    fn next_id(&self) -> u32 {
-        self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
-    }
-
-    pub fn add_node(&mut self, kind: NodeKind, position: [f32; 2]) -> u32 {
-        let id = self.next_id();
-        self.nodes.push(Node::new(id, kind, position));
-        id
-    }
-
-    /// Remove nodes and every link that touches them.
-    pub fn remove_nodes(&mut self, ids: &[u32]) {
-        self.nodes.retain(|n| !ids.contains(&n.id));
-        self.links
-            .retain(|l| !ids.contains(&l.from) && !ids.contains(&l.to));
-    }
-
-    /// Copy nodes and the links among them, offset on the canvas. Returns
-    /// the new ids in the order given. Output and surface nodes are unique
-    /// and are not copied.
-    pub fn duplicate(&mut self, ids: &[u32], offset: [f32; 2]) -> Vec<u32> {
-        let mut map = Vec::new();
-        for id in ids {
-            let Some(node) = self.node(*id).cloned() else {
-                continue;
-            };
-            if matches!(
-                node.kind,
-                NodeKind::MaterialOutput | NodeKind::OpenPbrSurface
-            ) {
-                continue;
-            }
-            let new = self.next_id();
-            self.nodes.push(Node {
-                id: new,
-                position: [node.position[0] + offset[0], node.position[1] + offset[1]],
-                ..node
-            });
-            map.push((*id, new));
-        }
-        let copies: Vec<Link> = self
-            .links
-            .iter()
-            .filter_map(|l| {
-                let from = map.iter().find(|(old, _)| *old == l.from)?.1;
-                let to = map.iter().find(|(old, _)| *old == l.to)?.1;
-                Some(Link {
-                    from,
-                    to,
-                    ..l.clone()
-                })
-            })
-            .collect();
-        self.links.extend(copies);
-        map.into_iter().map(|(_, new)| new).collect()
-    }
-
-    pub fn set_value(&mut self, node: u32, input: &str, value: Value) {
-        if let Some(n) = self.node_mut(node)
-            && n.kind.input(input).is_some()
-        {
-            n.values.insert(input.to_string(), value);
-        }
-    }
-
-    /// The link into `input` of `node`, if any.
-    pub fn link_into(&self, node: u32, input: &str) -> Option<&Link> {
-        self.links.iter().find(|l| l.to == node && l.input == input)
-    }
-
-    /// Whether `from` can link into `to` without making a cycle.
-    pub fn can_connect(&self, from: u32, output: &str, to: u32, input: &str) -> Result<()> {
-        let (Some(a), Some(b)) = (self.node(from), self.node(to)) else {
-            bail!("That node no longer exists");
-        };
-        let out = a
-            .kind
-            .output(output)
-            .ok_or_else(|| anyhow::anyhow!("{} has no output '{output}'", a.kind.label()))?;
-        let inp = b
-            .kind
-            .input(input)
-            .ok_or_else(|| anyhow::anyhow!("{} has no input '{input}'", b.kind.label()))?;
-        ensure!(
-            out.ty.connects_to(inp.ty),
-            "A {} output cannot drive a {} input",
-            out.ty.label().to_lowercase(),
-            inp.ty.label().to_lowercase()
-        );
-        ensure!(from != to, "A node cannot feed itself");
-        ensure!(
-            !self.reaches(to, from),
-            "That link would make a loop; nodes must flow one way"
-        );
-        Ok(())
-    }
-
-    /// Link an output to an input, replacing any link into that input.
-    pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<()> {
-        self.can_connect(from, output, to, input)?;
-        self.links.retain(|l| !(l.to == to && l.input == input));
-        ensure!(
-            self.links.len() < MAX_LINKS,
-            "Graphs hold at most {MAX_LINKS} links"
-        );
-        self.links.push(Link {
-            from,
-            output: output.to_string(),
-            to,
-            input: input.to_string(),
-        });
-        Ok(())
-    }
-
-    pub fn disconnect(&mut self, to: u32, input: &str) -> bool {
-        let before = self.links.len();
-        self.links.retain(|l| !(l.to == to && l.input == input));
-        before != self.links.len()
-    }
-
-    /// Whether data flows from `start` to `target` through links.
-    fn reaches(&self, start: u32, target: u32) -> bool {
-        let mut stack = vec![start];
-        let mut seen = HashSet::new();
-        while let Some(id) = stack.pop() {
-            if id == target {
-                return true;
-            }
-            if seen.insert(id) {
-                stack.extend(self.links.iter().filter(|l| l.from == id).map(|l| l.to));
-            }
-        }
-        false
-    }
-
     pub fn output_node(&self) -> Option<u32> {
         self.nodes
             .iter()
@@ -1666,39 +2131,10 @@ impl ShaderGraph {
 
     /// Every problem, for the editor. Empty when the graph compiles.
     pub fn issues(&self) -> Vec<GraphIssue> {
-        let mut issues = Vec::new();
+        let mut issues = self.structure_issues();
         let mut issue =
             |node: Option<u32>, message: String| issues.push(GraphIssue { node, message });
-        if self.nodes.len() > MAX_NODES {
-            issue(None, format!("Graphs hold at most {MAX_NODES} nodes"));
-        }
-        if self.links.len() > MAX_LINKS {
-            issue(None, format!("Graphs hold at most {MAX_LINKS} links"));
-        }
-        let mut ids = HashSet::new();
         for node in &self.nodes {
-            if !ids.insert(node.id) {
-                issue(Some(node.id), format!("Node id {} is used twice", node.id));
-            }
-            if !node
-                .position
-                .iter()
-                .all(|v| v.is_finite() && v.abs() < 1.0e6)
-            {
-                issue(Some(node.id), "Node position is not finite".into());
-            }
-            for (name, value) in &node.values {
-                match node.kind.input(name) {
-                    None => issue(
-                        Some(node.id),
-                        format!("{} has no input '{name}'", node.kind.label()),
-                    ),
-                    Some(def) if !value.is_finite() || def.ty == SocketType::Shader => {
-                        issue(Some(node.id), format!("{} has an invalid value", def.label))
-                    }
-                    _ => {}
-                }
-            }
             if let NodeKind::ColorRamp { stops, .. } = &node.kind {
                 if stops.is_empty() || stops.len() > MAX_RAMP_STOPS {
                     issue(
@@ -1726,38 +2162,6 @@ impl ShaderGraph {
                 "A graph holds one OpenPBR Surface; it is the material".into(),
             );
         }
-        let mut inputs = HashSet::new();
-        for link in &self.links {
-            let (Some(a), Some(b)) = (self.node(link.from), self.node(link.to)) else {
-                issue(None, "A link points at a missing node".into());
-                continue;
-            };
-            if !inputs.insert((link.to, link.input.as_str())) {
-                issue(
-                    Some(link.to),
-                    format!("Input '{}' has two links", link.input),
-                );
-            }
-            match (a.kind.output(&link.output), b.kind.input(&link.input)) {
-                (Some(o), Some(i)) if o.ty.connects_to(i.ty) => {}
-                (Some(o), Some(i)) => issue(
-                    Some(link.to),
-                    format!(
-                        "A {} output cannot drive {} ({})",
-                        o.ty.label().to_lowercase(),
-                        i.label,
-                        i.ty.label().to_lowercase()
-                    ),
-                ),
-                _ => issue(Some(link.to), "A link names a missing socket".into()),
-            }
-        }
-        if let Some(node) = self.cycle() {
-            issue(
-                Some(node),
-                "The graph has a loop; nodes must flow one way".into(),
-            );
-        }
         if let Some(output) = self.output_node()
             && let Some(link) = self.link_into(output, "surface")
             && self
@@ -1777,37 +2181,6 @@ impl ShaderGraph {
             bail!("Invalid node graph: {}", first.message);
         }
         Ok(())
-    }
-
-    /// A node on a cycle, if the links form one.
-    fn cycle(&self) -> Option<u32> {
-        // Kahn's algorithm: nodes never freed lie on or behind a cycle.
-        let mut indegree: BTreeMap<u32, usize> = self.nodes.iter().map(|n| (n.id, 0)).collect();
-        for l in &self.links {
-            if let Some(d) = indegree.get_mut(&l.to) {
-                *d += 1;
-            }
-        }
-        let mut ready: Vec<u32> = indegree
-            .iter()
-            .filter(|(_, d)| **d == 0)
-            .map(|(id, _)| *id)
-            .collect();
-        let mut done = 0;
-        while let Some(id) = ready.pop() {
-            done += 1;
-            for l in self.links.iter().filter(|l| l.from == id) {
-                if let Some(d) = indegree.get_mut(&l.to) {
-                    *d -= 1;
-                    if *d == 0 {
-                        ready.push(l.to);
-                    }
-                }
-            }
-        }
-        (done < indegree.len())
-            .then(|| indegree.iter().find(|(_, d)| **d > 0).map(|(id, _)| *id))
-            .flatten()
     }
 
     /// The WGSL surface body for this graph. See the module documentation.

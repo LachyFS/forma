@@ -51,6 +51,10 @@ pub(crate) fn category_color(category: Category) -> u32 {
         Category::Converter => 0x9ca3ad,
         Category::Shader => 0x6fd39a,
         Category::Output => 0xf2757a,
+        Category::Geometry | Category::Mesh => 0x2fc4a8,
+        Category::Primitive => 0x4fb6c9,
+        Category::Point | Category::Instances => 0x6aa8d8,
+        Category::Utilities => 0x9ca3ad,
     }
 }
 
@@ -60,6 +64,9 @@ pub(crate) fn socket_color(ty: SocketType) -> u32 {
         SocketType::Color => 0xe3c35a,
         SocketType::Vector => 0x5f9ff5,
         SocketType::Shader => 0x6fd39a,
+        SocketType::Geometry => 0x2fc4a8,
+        SocketType::Integer => 0x6a9f6e,
+        SocketType::Boolean => 0xd88ca8,
     }
 }
 
@@ -3172,11 +3179,7 @@ fn row_element(
                             .h(px(ROW * z))
                             .right(px(12. * z))
                             .text_color(rgb(t.text_faint))
-                            .child(match coord {
-                                sg::Coord::Generated => "Generated",
-                                sg::Coord::Uv => "UV",
-                                sg::Coord::Normal => "Normal",
-                            }),
+                            .child(coord.label()),
                     )
                     .into_any_element(),
                 _ => container
