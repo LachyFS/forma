@@ -479,29 +479,9 @@ pub fn concat_meshes(meshes: &[(&Mesh, Mat4)], limit: usize) -> Result<Mesh> {
         vertices <= limit && faces <= limit,
         "The joined mesh would have {vertices} vertices and {faces} faces, over the limit of {limit}"
     );
-    let mut out = Mesh::new(Vec::with_capacity(vertices), Vec::with_capacity(faces));
-    for (mesh, transform) in meshes {
-        let offset = out.positions.len() as u32;
-        if *transform == Mat4::IDENTITY {
-            out.positions.extend_from_slice(&mesh.positions);
-        } else {
-            out.positions.extend(
-                mesh.positions
-                    .iter()
-                    .map(|&p| transform.transform_point3(p)),
-            );
-        }
-        let reflect = transform.determinant() < 0.0;
-        out.faces.extend(mesh.faces.iter().map(|face| {
-            let mut shifted = Vec::with_capacity(face.len());
-            if reflect {
-                shifted.extend(face.iter().rev().map(|&v| v + offset));
-            } else {
-                shifted.extend(face.iter().map(|&v| v + offset));
-            }
-            shifted
-        }));
-    }
+    let mut out = Mesh::new(vec![Vec3::ZERO; vertices], Vec::new());
+    out.faces.resize_with(faces, Vec::new);
+    fill_parallel(meshes, &mut out.positions, &mut out.faces);
     if meshes.iter().all(|(m, _)| m.has_groups()) {
         let mut base = 0;
         for (mesh, _) in meshes {
@@ -513,6 +493,80 @@ pub fn concat_meshes(meshes: &[(&Mesh, Mat4)], limit: usize) -> Result<Mesh> {
         out.attributes = merge_attributes(meshes);
     }
     Ok(out)
+}
+
+/// Write `meshes` into `positions` and `faces`, sized for them exactly.
+fn fill(meshes: &[(&Mesh, Mat4)], first: u32, positions: &mut [Vec3], faces: &mut [Vec<u32>]) {
+    let (mut vertex, mut face) = (0, 0);
+    let mut offset = first;
+    for (mesh, transform) in meshes {
+        let count = mesh.positions.len();
+        let target = &mut positions[vertex..vertex + count];
+        if *transform == Mat4::IDENTITY {
+            target.copy_from_slice(&mesh.positions);
+        } else {
+            for (out, &p) in target.iter_mut().zip(&mesh.positions) {
+                *out = transform.transform_point3(p);
+            }
+        }
+        let reflect = transform.determinant() < 0.0;
+        for (out, source) in faces[face..face + mesh.faces.len()]
+            .iter_mut()
+            .zip(&mesh.faces)
+        {
+            let mut shifted = Vec::with_capacity(source.len());
+            if reflect {
+                shifted.extend(source.iter().rev().map(|&v| v + offset));
+            } else {
+                shifted.extend(source.iter().map(|&v| v + offset));
+            }
+            *out = shifted;
+        }
+        vertex += count;
+        face += mesh.faces.len();
+        offset += count as u32;
+    }
+}
+
+/// [`fill`], split across threads for large outputs on native targets
+/// (allocating millions of small faces dominates realizing instances).
+/// The browser build has no threads and fills in one pass.
+fn fill_parallel(meshes: &[(&Mesh, Mat4)], positions: &mut [Vec3], faces: &mut [Vec<u32>]) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8);
+        if threads > 1 && faces.len() >= 100_000 && meshes.len() >= threads {
+            let per = faces.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let (mut positions, mut faces) = (positions, faces);
+                let mut start = 0;
+                let mut first = 0u32;
+                while start < meshes.len() {
+                    let mut end = start;
+                    let (mut v, mut f) = (0, 0);
+                    while end < meshes.len() && (f < per || end == start) {
+                        v += meshes[end].0.positions.len();
+                        f += meshes[end].0.faces.len();
+                        end += 1;
+                    }
+                    let (chunk_positions, rest_positions) =
+                        std::mem::take(&mut positions).split_at_mut(v);
+                    let (chunk_faces, rest_faces) = std::mem::take(&mut faces).split_at_mut(f);
+                    positions = rest_positions;
+                    faces = rest_faces;
+                    let chunk = &meshes[start..end];
+                    let base = first;
+                    scope.spawn(move || fill(chunk, base, chunk_positions, chunk_faces));
+                    first += v as u32;
+                    start = end;
+                }
+            });
+            return;
+        }
+    }
+    fill(meshes, 0, positions, faces);
 }
 
 fn merge_attributes(meshes: &[(&Mesh, Mat4)]) -> MeshAttributes {

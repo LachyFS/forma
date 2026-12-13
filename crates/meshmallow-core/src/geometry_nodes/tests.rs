@@ -688,3 +688,46 @@ fn subdivision_extrude_and_math_nodes() {
     assert_eq!(out.faces.len(), 30 * 4);
     out.validate().unwrap();
 }
+
+#[test]
+fn large_realize_matches_sequential_append() {
+    // Enough faces to take the threaded path on native targets.
+    let sphere = primitives::uv_sphere(24, 12, 0.1).unwrap();
+    let transforms: Vec<Mat4> = (0..400)
+        .map(|i| {
+            let scale = if i % 5 == 0 { -1.0 } else { 1.0 };
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(scale, 1.0, 1.0),
+                glam::Quat::from_rotation_y(i as f32),
+                Vec3::new(i as f32, 0.0, 0.0),
+            )
+        })
+        .collect();
+    let set = GeometrySet::from_instances(Instances {
+        instances: transforms
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Instance {
+                transform: *t,
+                reference: 0,
+                id: i as u32,
+            })
+            .collect(),
+        references: vec![GeometrySet::from_mesh(sphere.clone())],
+    });
+    let realized = set.realize(MAX_REALIZED_ELEMENTS).unwrap();
+    let mut expected = Mesh::default();
+    for t in &transforms {
+        expected.append(&sphere, *t).unwrap();
+    }
+    let mesh = realized.mesh().unwrap();
+    assert!(mesh.faces.len() >= 100_000);
+    assert_eq!(mesh.positions, expected.positions);
+    // Mesh::append keeps the first corner when reversing; compare as cycles.
+    for (a, b) in mesh.faces.iter().zip(&expected.faces) {
+        let mut a = a.clone();
+        let start = a.iter().position(|v| *v == b[0]).unwrap();
+        a.rotate_left(start);
+        assert_eq!(&a, b);
+    }
+}
