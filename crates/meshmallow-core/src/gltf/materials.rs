@@ -509,6 +509,8 @@ pub(super) fn export_material(
         let mut volume = Map::new();
         if !material.geometry_thin_walled {
             volume.insert("thicknessFactor".into(), json!(SOLID_THICKNESS));
+            // A volume has an inside, so the spec wants single-sided faces.
+            def.double_sided = false;
         }
         if material.transmission_depth > 0.0 {
             volume.insert(
@@ -557,7 +559,6 @@ pub(super) fn export_material(
             json!({
                 "iridescenceFactor": material.thin_film_weight,
                 "iridescenceIor": material.thin_film_ior,
-                "iridescenceThicknessMinimum": 0.0,
                 "iridescenceThicknessMaximum": material.thin_film_thickness * 1000.0,
             }),
         );

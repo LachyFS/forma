@@ -24,6 +24,10 @@ use std::sync::Arc;
 /// renderer (`meshmallow-render`'s BVH builder).
 const SMOOTH_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
+/// The widest spot cone glTF allows, pi / 2, rounded down: the nearest f32
+/// lies just above it and fails validation.
+const MAX_CONE: f32 = std::f32::consts::FRAC_PI_2.next_down();
+
 fn correction(object: &Object) -> Quat {
     if matches!(object.data, ObjectData::Light { .. }) {
         LIGHT_CORRECTION
@@ -433,7 +437,7 @@ impl Writer<'_> {
                         "name": object.name, "type": "point", "color": color, "intensity": point,
                     }),
                     LightKind::Spot => {
-                        let outer = (light.spot_angle * 0.5).min(std::f32::consts::FRAC_PI_2);
+                        let outer = (light.spot_angle * 0.5).min(MAX_CONE);
                         let inner = outer * (1.0 - light.spot_blend.max(1.0e-4));
                         json!({
                             "name": object.name, "type": "spot", "color": color, "intensity": point,
@@ -458,7 +462,7 @@ impl Writer<'_> {
                             "intensity": light.energy / std::f32::consts::PI * LUMENS_PER_WATT,
                             "spot": {
                                 "innerConeAngle": 0.0,
-                                "outerConeAngle": std::f32::consts::FRAC_PI_2,
+                                "outerConeAngle": MAX_CONE,
                             },
                         })
                     }
