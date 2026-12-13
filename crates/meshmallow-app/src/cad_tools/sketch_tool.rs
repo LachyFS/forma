@@ -1494,6 +1494,7 @@ impl Studio {
     /// previews, its candidate with the worker's result once it arrives.
     pub(crate) fn render_scene(&self) -> Scene {
         let mut scene = self.scene.clone();
+        self.sculpt_render_scene(&mut scene);
         if let Some(Tool::Sketch(tool)) = self.cad_tool.tool.as_ref()
             && let Some(preview) = tool.preview.as_ref()
             && preview.key == tool.preview_key()

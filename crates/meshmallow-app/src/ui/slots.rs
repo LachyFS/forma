@@ -41,6 +41,9 @@ pub(crate) fn viewport_dock(
     if let Some(hud) = studio.model_tool_hud(t, cx) {
         return Some(hud);
     }
+    if let Some(dock) = studio.sculpt_dock(t, cx) {
+        return Some(dock);
+    }
     super::timeline::timeline(studio, t, cx)
 }
 

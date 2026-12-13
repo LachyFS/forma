@@ -178,7 +178,7 @@ pub(crate) enum NavigationMode {
 }
 
 impl NavigationMode {
-    fn from_modifiers(modifiers: gpui::Modifiers) -> Self {
+    pub(crate) fn from_modifiers(modifiers: gpui::Modifiers) -> Self {
         if modifiers.control {
             Self::Zoom
         } else if modifiers.shift {
@@ -1292,6 +1292,7 @@ impl Studio {
         let tool_overlay = self.cad_tool_overlay();
         let light_glyphs = crate::viewport_lights::glyphs(&self.scene, &self.selected_ids());
         let model_overlay = self.model_overlay();
+        let sculpt_overlay = self.sculpt_overlay();
         let canvas = canvas(
             move |bounds, _, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
@@ -1420,6 +1421,9 @@ impl Studio {
                 );
                 if let Some(overlay) = model_overlay.as_ref() {
                     crate::edit_tools::overlay::paint_over(overlay, matrix, bounds, window, cx);
+                }
+                if let Some(overlay) = sculpt_overlay.as_ref() {
+                    crate::sculpt::overlay::paint(overlay, matrix, bounds, window, cx);
                 }
                 if let Some(center) = &geometry
                     && tool != Tool::Select
@@ -1679,6 +1683,9 @@ impl Studio {
         if self.draw_mouse_down(event, window, cx) {
             return;
         }
+        if self.sculpt_mouse_down(event, window, cx) {
+            return;
+        }
         if let Some(selection) = self.box_select.as_mut() {
             if event.button == MouseButton::Left {
                 selection.start = Some(self.last_mouse);
@@ -1864,6 +1871,10 @@ impl Studio {
             return;
         }
         self.model_mouse_move(position, cx);
+        if self.sculpt_mouse_move(event, cx) {
+            self.last_mouse = position;
+            return;
+        }
         if self.draw_mouse_move(event, cx) {
             self.last_mouse = position;
             return;

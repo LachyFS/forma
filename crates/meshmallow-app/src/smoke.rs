@@ -1564,6 +1564,7 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
     crate::cad_tools::smoke::check_cad_tools_workflow(window, cx).await?;
     crate::cad_tools::smoke::check_cad_tools_regressions(window, &output, cx).await?;
     crate::edit_tools::smoke::check_edit_tools_workflow(window, cx).await?;
+    crate::sculpt::smoke::check_sculpt_workflow(window, cx).await?;
     keys(window, &["0"], cx).await?;
     let (id, before_x) = window.update(cx, |s, w, cx| {
         s.execute(Command::Add(Primitive::Cube), w, cx);

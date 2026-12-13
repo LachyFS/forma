@@ -957,6 +957,10 @@ fn object_page(
         };
         return col().child(empty_state(t, Icon::Select, message.0, message.1));
     };
+    // Sculpt mode keeps the page to the brush and the mesh's detail.
+    if let Some(sculpt) = s.sculpt_section(t, cx) {
+        return col().child(sculpt);
+    }
     // Parts lead with their history: the selected feature's values belong
     // at the top, where selecting it in the timeline can be seen.
     let part = s.scene.object_part(object.id).map(|part| {
