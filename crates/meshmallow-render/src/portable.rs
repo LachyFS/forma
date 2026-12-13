@@ -76,7 +76,7 @@ pub(crate) struct Renderer {
     traversal: Traversal,
     render_pipeline: wgpu::ComputePipeline,
     preview_pipeline: wgpu::ComputePipeline,
-    custom_pipelines: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
+    custom_pipelines: Option<CustomPipelines>,
     compiled_codes: Vec<(ShaderLanguage, String)>,
     shader_error: Option<String>,
     bindings: wgpu::BindGroupLayout,
@@ -105,6 +105,15 @@ pub(crate) struct Renderer {
 
 /// Most Rendered samples one submission carries (`render_batch_async`).
 pub(crate) const MAX_BATCH: u32 = 32;
+
+/// The module of the scene's custom surface code. Each entry point's
+/// pipeline compiles the first time a mode draws with it: an offline
+/// Rendered image never waits for Material Preview's.
+struct CustomPipelines {
+    module: wgpu::ShaderModule,
+    render: Option<wgpu::ComputePipeline>,
+    preview: Option<wgpu::ComputePipeline>,
+}
 
 impl Renderer {
     /// Adapter and device requests are asynchronous on every platform; the
@@ -243,46 +252,55 @@ impl Renderer {
         })
     }
 
-    fn compile_custom(
-        &self,
-        scene: &Scene,
-    ) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline)> {
+    fn compile_custom(&self, scene: &Scene) -> Result<wgpu::ShaderModule> {
         validate_language(scene, ShaderLanguage::Wgsl)?;
         checked_gpu(&self.device, "Compile custom WGSL surfaces", || {
-            let module = self
+            Ok(self
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Custom surface code"),
                     source: wgpu::ShaderSource::Wgsl(
                         wgsl_kernels(&custom_sources(scene), self.traversal).into(),
                     ),
-                });
-            let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
-                self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Custom surface layout"),
-                        bind_group_layouts: groups,
-                        immediate_size: 0,
-                    })
+                }))
+        })
+    }
+
+    /// The custom module's pipeline for Rendered (`preview` false) or
+    /// Material Preview.
+    fn custom_pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        preview: bool,
+    ) -> Result<wgpu::ComputePipeline> {
+        checked_gpu(&self.device, "Compile custom WGSL surfaces", || {
+            let groups: &[Option<&wgpu::BindGroupLayout>] = if preview {
+                &[Some(&self.bindings), Some(&self.preview_resources.bindings)]
+            } else {
+                &[Some(&self.bindings)]
             };
-            let render = pipeline(
-                &self.device,
-                &module,
-                &layout(&[Some(&self.bindings)]),
-                "render_main",
-            );
-            let preview = pipeline(
-                &self.device,
-                &module,
-                &layout(&[Some(&self.bindings), Some(&self.preview_resources.bindings)]),
-                "preview_main",
-            );
-            Ok((render, preview))
+            let layout = self
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Custom surface layout"),
+                    bind_group_layouts: groups,
+                    immediate_size: 0,
+                });
+            let entry = if preview {
+                "preview_main"
+            } else {
+                "render_main"
+            };
+            Ok(pipeline(&self.device, module, &layout, entry))
         })
     }
 
     pub fn validate_custom_shaders(&self, scene: &Scene) -> Result<()> {
-        self.compile_custom(scene).map(|_| ())
+        let module = self.compile_custom(scene)?;
+        for preview in [false, true] {
+            self.custom_pipeline(&module, preview)?;
+        }
+        Ok(())
     }
 
     pub fn device_name(&self) -> String {
@@ -403,8 +421,12 @@ impl Renderer {
             let codes = custom_cache_key(scene);
             if codes != self.compiled_codes {
                 match self.compile_custom(scene) {
-                    Ok(pipelines) => {
-                        self.custom_pipelines = Some(pipelines);
+                    Ok(module) => {
+                        self.custom_pipelines = Some(CustomPipelines {
+                            module,
+                            render: None,
+                            preview: None,
+                        });
                         self.shader_error = None;
                     }
                     Err(error) => {
@@ -586,6 +608,36 @@ impl Renderer {
             && settings.gpu_denoise
             && !settings.edit_wireframe
             && !settings.edit_vertices;
+        // The custom pipeline this mode draws with, compiled on first use.
+        let custom_preview = if environment_key.is_some() {
+            Some(true)
+        } else {
+            (settings.mode == RenderMode::Rendered).then_some(false)
+        };
+        if let (Some(preview), Some(custom)) = (custom_preview, &self.custom_pipelines)
+            && (if preview {
+                custom.preview.is_none()
+            } else {
+                custom.render.is_none()
+            })
+        {
+            match self.custom_pipeline(&custom.module, preview) {
+                Ok(pipeline) => {
+                    if let Some(custom) = &mut self.custom_pipelines {
+                        *if preview {
+                            &mut custom.preview
+                        } else {
+                            &mut custom.render
+                        } = Some(pipeline);
+                    }
+                }
+                Err(error) => {
+                    self.custom_pipelines = None;
+                    self.shader_error =
+                        Some(format!("Custom shader: {error:#} · Using PBR fallback"));
+                }
+            }
+        }
         let film = self.film.as_ref().context("Missing GPU film")?;
         let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
         let environment_view = match &render_environment {
@@ -674,14 +726,15 @@ impl Renderer {
                         label: Some("Meshmallow viewport sample"),
                         timestamp_writes: self.timer.as_ref().map(|timer| timer.writes(sample)),
                     });
+                    let custom = self.custom_pipelines.as_ref();
                     pass.set_pipeline(if environment_key.is_some() {
-                        self.custom_pipelines
-                            .as_ref()
-                            .map_or(&self.preview_pipeline, |p| &p.1)
+                        custom
+                            .and_then(|custom| custom.preview.as_ref())
+                            .unwrap_or(&self.preview_pipeline)
                     } else if settings.mode == RenderMode::Rendered {
-                        self.custom_pipelines
-                            .as_ref()
-                            .map_or(&self.render_pipeline, |p| &p.0)
+                        custom
+                            .and_then(|custom| custom.render.as_ref())
+                            .unwrap_or(&self.render_pipeline)
                     } else {
                         &self.render_pipeline
                     });

@@ -291,7 +291,7 @@ pub fn render_with(
         setup,
         seconds,
         gpu_ms,
-        kernel_ms,
+        kernel_ms_per_sample,
     } = sample(renderer, revision, scene, options)?;
     let mode = options.mode.render_mode();
     let writing = Instant::now();
@@ -323,7 +323,7 @@ pub fn render_with(
         seconds: round(seconds),
         setup_seconds: round(setup + writing.elapsed().as_secs_f64()),
         gpu_ms_per_sample: round(gpu_ms / f64::from(frame.samples.max(1))),
-        kernel_ms_per_sample: kernel_ms.map(|ms| round(ms / f64::from(frame.samples.max(1)))),
+        kernel_ms_per_sample: kernel_ms_per_sample.map(round),
         backend: renderer.backend().to_string(),
         traversal: renderer.traversal().map(|traversal| traversal.label()),
         device: renderer.device_name(),
@@ -346,8 +346,9 @@ struct Sampled {
     /// Wall time of the sampling loop.
     seconds: f64,
     gpu_ms: f64,
-    /// Summed GPU timestamps of the sampling passes, when every frame had them.
-    kernel_ms: Option<f64>,
+    /// GPU time of a sampling pass, averaged over the frames with
+    /// timestamps.
+    kernel_ms_per_sample: Option<f64>,
 }
 
 /// Prepare the scene and sample it to the sample count or time limit.
@@ -400,7 +401,8 @@ fn sample(
     let setup = started.elapsed().as_secs_f64();
     let sampling = Instant::now();
     let mut gpu_ms = 0.0;
-    let mut kernel_ms = Some(0.0);
+    // Timestamped GPU milliseconds and the samples they cover.
+    let mut kernel = (0.0, 0);
     let mut batch = 1;
     let mut taken = 0;
     let frame = loop {
@@ -412,7 +414,9 @@ fn sample(
             frame.elapsed_ms / f64::from(sampled),
             time_limit.map(|limit| limit.saturating_sub(sampling.elapsed())),
         );
-        kernel_ms = kernel_ms.zip(frame.gpu_ms).map(|(sum, ms)| sum + ms);
+        if let Some(ms) = frame.gpu_ms {
+            kernel = (kernel.0 + ms, kernel.1 + sampled);
+        }
         if frame.samples >= target
             || frame.converged
             || time_limit.is_some_and(|limit| sampling.elapsed() >= limit)
@@ -431,7 +435,7 @@ fn sample(
         setup,
         seconds,
         gpu_ms,
-        kernel_ms,
+        kernel_ms_per_sample: (kernel.1 > 0).then(|| kernel.0 / f64::from(kernel.1)),
     })
 }
 
