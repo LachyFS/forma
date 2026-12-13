@@ -6,7 +6,7 @@ description: Drive the Meshmallow Studio running in a Chrome tab through its Web
 # Meshmallow in the browser (WebMCP)
 
 The web build of Meshmallow is the real Studio compiled to WebAssembly. When
-it starts it registers 24 tools with the page's WebMCP API
+it starts it registers 29 tools with the page's WebMCP API
 (`document.modelContext`). An agent calls them to edit the open scene, read
 it, and capture the viewport. Every edit goes through the Studio itself:
 it is one undo step, it redraws the viewport, and the user sees it happen.

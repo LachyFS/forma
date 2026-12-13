@@ -7,7 +7,7 @@ in `meshmallow-app`), drawn by GPUI 0.3's web platform. The viewport is
 rendered by `meshmallow-render` on WebGPU in all three shading modes
 (Solid, Material Preview and Rendered), as is the Material tab's preview
 ball. The truck B-rep kernel regenerates
-CAD parts in WebAssembly. The page offers 24 WebMCP tools to in-browser
+CAD parts in WebAssembly. The page offers 29 WebMCP tools to in-browser
 agents ([WEBMCP.md](WEBMCP.md), and the `meshmallow-web` skill).
 
 ![The Studio in Chrome 158, Rendered mode](images/web-studio.png)
@@ -81,19 +81,42 @@ install.
 
 ## Size
 
-Release build, Rust 1.100.0, `lto = "thin"`, `codegen-units = 1`, with the
-modelling tools (modifier stack, edit tools, UV editor) included:
+`scripts/build-web.sh` builds the `web` profile (workspace `Cargo.toml`):
+opt-level `"z"`, fat LTO and `panic = "abort"`, then runs `wasm-opt -Oz`.
+The truck kernel, `cgmath`, `spade`, `robust`, `glam` and the
+`meshmallow-core`, `meshmallow-cad` and `meshmallow-render` crates stay at
+opt-level 3: with everything at `"z"`, a profiled page load took 18.7 s
+to a settled first frame instead of 4.3 s, almost all of it regenerating
+the bracket in truck. With the
+geometry code at 3, page load to a settled first frame is within 3% of a
+build at opt-level 3 throughout (2.75 to 3.15 s against 2.71 to 3.05 s).
 
-| Stage | Raw | gzip -9 | brotli -q 11 |
+Rust 1.100.0, wasm-opt 117, with the modelling tools included:
+
+| Build | Raw | gzip -9 | brotli -q 11 |
 | --- | --- | --- | --- |
-| `cargo build` output | 25.56 MiB | | |
-| after wasm-bindgen and `wasm-opt -O2` (shipped) | 18.43 MiB | 6.76 MiB | 4.46 MiB |
-| `meshmallow_web.js` glue | 166 KiB | 24 KiB | |
+| Before: `release` (opt-level 3, thin LTO), `wasm-opt -O2` | 21.19 MiB | 7.69 MiB | 5.03 MiB |
+| `web` profile at opt-level 3, `wasm-opt -O2` | 21.33 MiB | 7.75 MiB | 5.08 MiB |
+| `web` profile at opt-level 3, `wasm-opt -Oz` | 20.71 MiB | 7.73 MiB | 5.08 MiB |
+| `web` profile at `"s"`, `wasm-opt -Oz` (CAD 4x slower) | 17.28 MiB | 6.69 MiB | 4.48 MiB |
+| `web` profile at `"z"`, `wasm-opt -Oz` (CAD 4x slower) | 15.55 MiB | 6.03 MiB | 4.11 MiB |
+| Shipped: `web` profile, geometry at 3, `wasm-opt -Oz` | 17.17 MiB | 6.62 MiB | 4.49 MiB |
+| `meshmallow_web.js` glue | 170 KiB | 25 KiB | 21 KiB |
 
-The bulk is GPUI with wgpu and naga, the Studio itself, meshmallow-render
-with its WGSL, the truck kernel, and the embedded fonts and icons. Serving
-brotli is the cheapest lever; an `opt-level = "s"` profile for the web
-build is the next.
+Fat LTO and `panic = "abort"` change almost nothing on their own
+(`wasm32-unknown-unknown` already aborts on panic); the opt-level does the
+work. `strip = true` is left out because it removes the `target_features`
+section wasm-bindgen reads, and wasm-opt drops the names anyway.
+
+Of the 18.5 MiB of code in the opt-level 3 build before wasm-opt, the
+largest parts are the Studio (2.4 MiB), `core` and `alloc` generics
+(2.8 MiB), `meshmallow-core`
+(1.6 MiB), GPUI (1.1 MiB), naga (0.9 MiB), wgpu, the font stack
+(read-fonts, skrifa, harfrust: 1.6 MiB), serde and serde_json (0.9 MiB),
+the STEP reader and writer (0.5 MiB) and the image codecs (1.0 MiB). GPUI
+turns on every `image` codec itself, so trimming them needs a GPUI patch;
+naga stays because GPUI's WebGL2 fallback translates its shaders with it. Serving brotli is
+still the largest single saving (17.17 MiB down to 4.49 MiB on the wire).
 
 ## Startup and frame times
 

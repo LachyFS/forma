@@ -349,7 +349,7 @@ try {
   check("viewport drew its first frame", startup.viewport?.settled && !startup.viewport?.error, startup.viewport);
   report.early = await evaluate("globalThis.meshmallowEarly ?? null");
   check("tools register before the Studio is up, and an early call waits for it",
-    report.early?.tools >= 24 && report.early.state !== "running" && report.early.objects > 0, report.early);
+    report.early?.tools >= 29 && report.early.state !== "running" && report.early.objects > 0, report.early);
 
   if (harness) {
     // The harness edits the scene (and undoes it) as soon as the page is up;
@@ -408,7 +408,7 @@ try {
     const tools = await evaluate(`document.modelContext.getTools().then((tools) =>
       tools.map(({ name, annotations }) => ({ name, annotations })))`, true);
     report.tools = tools.map((tool) => tool.name);
-    check("WebMCP lists every tool", tools.length >= 24, report.tools);
+    check("WebMCP lists every tool", tools.length >= 29, report.tools);
     check("read tools are marked read-only",
       tools.find((tool) => tool.name === "get_scene_info")?.annotations?.readOnlyHint === true &&
       tools.find((tool) => tool.name === "add")?.annotations?.readOnlyHint === false);
@@ -513,7 +513,7 @@ try {
         const output = response?.params.output;
         const result = typeof output === "string" ? JSON.parse(output) : output;
         report.devtools = { tools: listed.length, status: response?.params.status, selection: result?.active?.name };
-        check("DevTools WebMCP domain lists and calls the tools", listed.length >= 24 && response?.params.status === "Completed", report.devtools);
+        check("DevTools WebMCP domain lists and calls the tools", listed.length >= 29 && response?.params.status === "Completed", report.devtools);
         // A failing call completes with { ok: false, error } as its output.
         const batch = listed.find((candidate) => candidate.name === "run_batch");
         const failed = await send("WebMCP.invokeTool", {
