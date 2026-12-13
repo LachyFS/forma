@@ -523,6 +523,12 @@ fn export_converts_lights_like_blender() {
             .unwrap()
             .starts_with("Meshmallow")
     );
+    // Frame 1 is at 1/24 s: glTF time 0 is frame 0, as in Blender.
+    let input = json["animations"][0]["samplers"][0]["input"]
+        .as_u64()
+        .unwrap() as usize;
+    let first = json["accessors"][input]["min"][0].as_f64().unwrap() as f32;
+    close(first, 1.0 / 24.0, 1.0e-7, "first key time");
 }
 
 #[test]
@@ -912,22 +918,22 @@ fn spline_step_and_linear_channels_import_exactly() {
     assert_eq!(report.animated, 1);
     let mover = by_name(&scene, "Mover").id;
     let curve = |path: &str| scene.animation.curve(mover, path).unwrap().clone();
-    // Hermite at t = 0.5: 0.125 * 3 + 0.5 * 1.
+    // glTF time 0 is frame 0. Hermite at t = 0.5 s (frame 12): 0.125 * 3 + 0.5 * 1.
     close(
-        curve("transform.translation.x").evaluate(13.0),
+        curve("transform.translation.x").evaluate(12.0),
         0.875,
         1.0e-4,
         "spline x",
     );
     close(
-        curve("transform.translation.z").evaluate(25.0),
+        curve("transform.translation.z").evaluate(24.0),
         3.0,
         1.0e-6,
         "spline z",
     );
     let scale = curve("transform.scale.y");
-    close(scale.evaluate(12.9), 1.0, 0.0, "step before");
-    close(scale.evaluate(13.0), 2.0, 0.0, "step at key");
+    close(scale.evaluate(11.9), 1.0, 0.0, "step before");
+    close(scale.evaluate(12.0), 2.0, 0.0, "step at key");
     let z: Vec<f32> = curve("transform.rotation.z")
         .keys
         .iter()

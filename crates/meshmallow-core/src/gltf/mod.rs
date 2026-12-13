@@ -10,6 +10,9 @@
 //!   every world transform stays the same.
 //! - UV V runs down in glTF and up in Meshmallow (and Blender): `v' = 1 - v`.
 //!
+//! Animation time 0 is frame 0 both ways, as in Blender's add-on, so keys
+//! land on the same frames in either app.
+//!
 //! What maps to what:
 //!
 //! | glTF | Meshmallow |

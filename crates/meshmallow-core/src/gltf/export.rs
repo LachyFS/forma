@@ -590,11 +590,12 @@ impl Writer<'_> {
                 curves.curves().map(|c| c.keys[0].frame).collect::<Vec<_>>()
             })
             .fold(f32::INFINITY, f32::min);
-        let start = scene.animation.frame_start as f32;
-        let origin = start.min(first_key);
-        if origin < start {
+        // glTF time 0 is frame 0, as in Blender, so frames line up both
+        // ways. glTF times cannot be negative: earlier keys shift.
+        let origin = first_key.min(0.0);
+        if origin < 0.0 {
             self.notes.push(format!(
-                "Keys before the start frame: glTF time 0 is frame {origin}"
+                "Keys before frame 0: glTF time 0 is frame {origin}"
             ));
         }
         let mut channels = Vec::new();

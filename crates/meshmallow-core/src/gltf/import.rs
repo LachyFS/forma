@@ -973,7 +973,8 @@ impl Importer<'_> {
             return;
         }
         let fps = self.scene.animation.fps;
-        let origin = self.scene.animation.frame_start as f32;
+        // glTF time 0 is frame 0, as in Blender's importer and exporter.
+        let origin = 0.0;
         let mut claimed: HashSet<(usize, String)> = HashSet::new();
         let mut animated: BTreeSet<u64> = BTreeSet::new();
         let mut last_frame = f32::NEG_INFINITY;
