@@ -28,6 +28,8 @@ pub struct Request {
     pub settings: RenderSettings,
     pub revision: u64,
     pub generation: u64,
+    /// The mesh being sculpted, drawn in place of the scene's copy.
+    pub live: Option<Arc<meshmallow_render::LiveMesh>>,
 }
 
 #[derive(Default)]

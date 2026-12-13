@@ -93,6 +93,8 @@ pub enum Field {
     Prop(crate::props::Prop),
     /// Edit tool, modifier and proportional editing values.
     Model(crate::edit_tools::ModelField),
+    /// Sculpt brush and remesh values.
+    Sculpt(crate::sculpt::SculptField),
 }
 
 impl Field {
@@ -189,6 +191,7 @@ pub enum Command {
     Prop(crate::props::PropCommand),
     Model(crate::edit_tools::ModelCommand),
     Dock(crate::ui::dock::DockCommand),
+    Sculpt(crate::sculpt::SculptCommand),
 }
 
 pub(crate) struct TransformDrag {
@@ -302,6 +305,8 @@ pub struct Studio {
     pub(crate) cad_tool: crate::cad_tools::CadToolState,
     /// Polygon modelling tools, menus, modifier stack and UV editor.
     pub(crate) model: crate::edit_tools::ModelState,
+    /// Sculpt mode: brush settings and the open session.
+    pub(crate) sculpt: crate::sculpt::SculptState,
     /// Set at launch while the startup scene's part regenerates: the first
     /// presented frame waits for it (briefly) so the scene appears complete.
     startup_hold: Option<crate::platform::Instant>,
@@ -451,10 +456,7 @@ impl Studio {
                 exposure: 0.,
                 show_grid: true,
                 selected,
-                preview: PreviewSettings {
-                    scene_lights: true,
-                    ..Default::default()
-                },
+                preview: default_preview(),
                 denoise: Default::default(),
                 path_tracing: Default::default(),
                 view_transform: meshmallow_render::ViewTransform::Agx,
@@ -534,6 +536,7 @@ impl Studio {
             cad: crate::cad::CadState::new(cx),
             cad_tool: Default::default(),
             model: Default::default(),
+            sculpt: Default::default(),
             startup_hold: Some(crate::platform::Instant::now()),
             anim: Default::default(),
         };
@@ -802,6 +805,7 @@ impl Studio {
             settings,
             revision: self.scene_revision,
             generation: self.generation,
+            live: self.sculpt_live(),
         }
     }
 
@@ -827,7 +831,8 @@ impl Studio {
         self.generation += 1;
         self.denoised_generation = None;
         self.denoise_error = None;
-        self.settings.selected = self.selected;
+        // Sculpting shows the surface itself, without a selection outline.
+        self.settings.selected = self.selected.filter(|_| !self.is_sculpting());
         self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
         self.samples = 0;
@@ -1041,6 +1046,10 @@ impl Studio {
         if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
             self.palette_open = false;
             self.help_open = false;
+        }
+        if self.sculpt_before_command(command, cx) {
+            cx.notify();
+            return;
         }
         if self.draw_before_command(command, cx) {
             cx.notify();
@@ -1657,10 +1666,7 @@ impl Studio {
             Command::ResetPreview => {
                 self.preview_load_id += 1;
                 self.preview_loading = false;
-                self.settings.preview = PreviewSettings {
-                    scene_lights: true,
-                    ..Default::default()
-                };
+                self.settings.preview = default_preview();
                 self.status = "Preview lighting reset".into();
                 self.invalidate(false, cx);
             }
@@ -1671,7 +1677,7 @@ impl Studio {
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
             Command::Anim(command) => self.execute_anim(command, window, cx),
             Command::Prop(command) => self.execute_prop(command, window, cx),
-            Command::Model(_) => {}
+            Command::Model(_) | Command::Sculpt(_) => {}
             Command::Dock(command) => self.execute_dock(command, window, cx),
         }
         cx.notify();
@@ -2236,6 +2242,9 @@ impl Studio {
         if let Field::Model(model) = field {
             return self.model_field_text(model).unwrap_or_else(|| "—".into());
         }
+        if let Field::Sculpt(sculpt) = field {
+            return self.sculpt_field_text(sculpt).unwrap_or_else(|| "—".into());
+        }
         self.field_numeric_value(field)
             .map(|value| match field {
                 Field::Translation(_)
@@ -2307,6 +2316,7 @@ impl Studio {
             Field::Feature(field) => self.feature_field_value(field),
             Field::Prop(prop) => prop.value(self),
             Field::Model(field) => self.model_field_value(field),
+            Field::Sculpt(field) => self.sculpt_field_value(field),
         }
     }
 
@@ -2368,6 +2378,7 @@ impl Studio {
             Field::Name => "Object name · Enter apply · Esc cancel",
             Field::Feature(field) => field.entry_hint(),
             Field::Prop(prop) => prop.hint(),
+            Field::Sculpt(field) => field.hint(),
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }.into();
         cx.notify();
@@ -2493,6 +2504,10 @@ impl Studio {
         }
         if let Field::Model(field) = field {
             self.commit_model_field(field, &text, cx);
+            return;
+        }
+        if let Field::Sculpt(field) = field {
+            self.commit_sculpt_field(field, &text, cx);
             return;
         }
         if field == Field::Name {
@@ -2968,6 +2983,10 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
+        if self.sculpt_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.model_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -3193,6 +3212,7 @@ impl Render for Studio {
                     s.draw_mouse_up(event, cx);
                     s.cad_tool_mouse_up(event, cx);
                     s.model_mouse_up(event, cx);
+                    s.sculpt_mouse_up(event, cx);
                     if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
                         s.finish_transform(false, cx);
                     }
@@ -3203,6 +3223,16 @@ impl Render for Studio {
                 }),
             )
             .child(chrome)
+    }
+}
+
+/// The app's preview lighting at startup and after Reset: the renderer's
+/// default with the scene's own lights on, so lamps placed in the scene show
+/// in Material Preview.
+pub(crate) fn default_preview() -> PreviewSettings {
+    PreviewSettings {
+        scene_lights: true,
+        ..Default::default()
     }
 }
 
@@ -3597,6 +3627,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
     .into_iter()
     .chain(crate::anim::palette_commands())
     .chain(crate::edit_tools::palette_commands())
+    .chain(crate::sculpt::hud::palette_commands())
     .filter(|(label, _, _)| {
         query
             .split_whitespace()

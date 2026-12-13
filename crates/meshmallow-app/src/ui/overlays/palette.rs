@@ -278,6 +278,19 @@ impl Studio {
         if self.is_drawing() {
             return (FOR_SELECTION, vec![Command::Draw(DrawCommand::Finish)]);
         }
+        if self.is_sculpting() {
+            use crate::sculpt::SculptCommand;
+            use meshmallow_core::sculpt::MaskEdit;
+            return (
+                FOR_SELECTION,
+                vec![
+                    Command::Sculpt(SculptCommand::Remesh),
+                    Command::Sculpt(SculptCommand::Mask(MaskEdit::Invert)),
+                    Command::Sculpt(SculptCommand::Mask(MaskEdit::Clear)),
+                    Command::Sculpt(SculptCommand::Exit),
+                ],
+            );
+        }
         if self.part_editing().is_some() {
             return (
                 FOR_SELECTION,

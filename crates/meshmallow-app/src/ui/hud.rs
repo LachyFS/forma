@@ -22,6 +22,9 @@ pub(crate) const HUD_INSET: f32 = 12.;
 const TOOL: f32 = H_LG;
 
 fn tool_palette(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    if s.is_sculpting() {
+        return crate::sculpt::hud::rail(t, s, cx);
+    }
     // Only the + that opened the Add menu lights up; the Scene panel has one too.
     let menu_open = s
         .panels
@@ -932,7 +935,8 @@ pub(super) fn viewport_area(
                         .gap(px(SP_2))
                         .when(stacked, |d| d.flex_col())
                         .children(filter)
-                        .children(s.edit_chips(t, chips_compact, cx)),
+                        .children(s.edit_chips(t, chips_compact, cx))
+                        .children(s.sculpt_chips(t, chips_compact, cx)),
                 ),
         )
         .child(

@@ -1,0 +1,7 @@
+<!-- Meshmallow icon, drawn on the Lucide 24-unit grid. Part of Meshmallow (MIT OR Apache-2.0). -->
+<!-- Smooth brush: a jagged line relaxed into a gentle wave. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 15c3.3-2.7 6.7-2.7 10 0s6.7 2.7 10 0V21H2Z" fill="currentColor" stroke="none" opacity=".3"/>
+  <path d="M2 15c3.3-2.7 6.7-2.7 10 0s6.7 2.7 10 0"/>
+  <path d="m2 7 2.5-2.5L7 7l2.5-2.5L12 7l2.5-2.5L17 7l2.5-2.5L22 7" opacity=".45"/>
+</svg>

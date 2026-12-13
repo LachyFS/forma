@@ -39,6 +39,7 @@ mod remesh;
 mod render_settings;
 mod scene;
 mod scene_modifiers;
+pub mod sculpt;
 mod select_ops;
 mod selection;
 pub mod shader_code;
@@ -101,7 +102,7 @@ pub use misc_ops::{Axis, MirrorOptions, PokeCenter, PokeOptions};
 pub use camera::{Camera, Ray};
 pub use edit::MeshElement;
 pub use glam::{Mat4, Vec2, Vec3};
-pub use history::History;
+pub use history::{History, Restored, VertexDelta};
 pub use mesh::{Mesh, Primitive};
 pub use modifiers::{
     EvalMode, Modifier, ModifierContext, ModifierIssue, ModifierKind, ObjectResolver,

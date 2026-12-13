@@ -1,13 +1,102 @@
 use crate::Scene;
+use glam::Vec3;
 use std::collections::VecDeque;
 
-/// Whole-scene transactions. Call `checkpoint` immediately before an edit, once
-/// per drag or command. Both snapshot count and estimated geometry memory are
-/// bounded so a large imported model does not retain dozens of copies. At least
-/// the latest transaction is retained, even if that one scene exceeds the budget.
+/// New positions (and optionally sculpt mask values) for some vertices of
+/// one mesh object: a cheap undo step for a sculpt stroke, which stores only
+/// the vertices it touched instead of a copy of the scene.
+///
+/// Applying a delta swaps its values with the mesh's, so afterwards the
+/// delta holds what it replaced and applying it again reverts the change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VertexDelta {
+    pub object: u64,
+    pub indices: Vec<u32>,
+    pub positions: Vec<Vec3>,
+    /// Values of the [`crate::sculpt::MASK_LAYER`] weight layer, one per
+    /// index, or `None` when the stroke left the mask alone.
+    pub mask: Option<Vec<f32>>,
+}
+
+impl VertexDelta {
+    /// Swap the delta's values with the object's mesh. Fails, changing
+    /// nothing, when the object has no editable mesh or an index is out of
+    /// range.
+    pub fn swap(&mut self, scene: &mut Scene) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.indices.len() == self.positions.len()
+                && self
+                    .mask
+                    .as_ref()
+                    .is_none_or(|mask| mask.len() == self.indices.len()),
+            "Vertex delta lengths disagree"
+        );
+        let mesh = scene
+            .object_mesh_mut(self.object)
+            .ok_or_else(|| anyhow::anyhow!("The sculpted object no longer has a mesh"))?;
+        let count = mesh.positions.len();
+        anyhow::ensure!(
+            self.indices.iter().all(|&index| (index as usize) < count),
+            "The sculpted mesh changed its vertex count"
+        );
+        if let Some(mask) = &mut self.mask {
+            if mesh.weight_layer(crate::sculpt::MASK_LAYER).is_none() {
+                mesh.add_weight_layer(crate::sculpt::MASK_LAYER, 0.0)?;
+            }
+            let layer = mesh
+                .weight_layer_mut(crate::sculpt::MASK_LAYER)
+                .expect("mask layer exists");
+            layer.weights.resize(count, 0.0);
+            for (&index, value) in self.indices.iter().zip(mask.iter_mut()) {
+                std::mem::swap(&mut layer.weights[index as usize], value);
+            }
+        }
+        for (&index, position) in self.indices.iter().zip(&mut self.positions) {
+            std::mem::swap(&mut mesh.positions[index as usize], position);
+        }
+        Ok(())
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.indices.len() * std::mem::size_of::<u32>()
+            + self.positions.len() * std::mem::size_of::<Vec3>()
+            + self.mask.as_ref().map_or(0, |mask| mask.len() * 4)
+    }
+}
+
+/// What an undo or redo restored.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Restored {
+    /// A whole scene: anything may have changed.
+    Scene,
+    /// Only these vertices of one mesh object moved or changed mask.
+    Vertices { object: u64, indices: Vec<u32> },
+}
+
+/// One undo step.
+enum Step {
+    Scene(Box<Scene>),
+    Vertices(VertexDelta),
+}
+
+impl Step {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Scene(scene) => scene_bytes(scene),
+            Self::Vertices(delta) => delta.bytes(),
+        }
+    }
+}
+
+/// Whole-scene transactions plus cheap per-stroke vertex steps. Call
+/// `checkpoint` immediately before an edit, once per drag or command. Both
+/// step count and estimated memory are bounded so a large imported model
+/// does not retain dozens of copies. At least the latest transaction is
+/// retained, even if that one scene exceeds the budget.
 pub struct History {
-    undo: VecDeque<Scene>,
-    redo: VecDeque<Scene>,
+    undo: VecDeque<Step>,
+    redo: VecDeque<Step>,
     limit: usize,
     byte_limit: usize,
     /// Bumped by every checkpoint, undo and redo (see [`History::version`]).
@@ -37,30 +126,75 @@ impl History {
     pub fn checkpoint_owned(&mut self, mut before: Scene) {
         // Evaluated modifier results are derived data; do not retain them.
         before.clear_modifier_caches();
+        self.push(Step::Scene(Box::new(before)));
+    }
+
+    /// Records an edit that was already applied to the scene, as the values
+    /// it replaced: `delta` holds the old positions (and mask values) of the
+    /// vertices the edit changed.
+    pub fn checkpoint_vertices(&mut self, delta: VertexDelta) {
+        self.push(Step::Vertices(delta));
+    }
+
+    fn push(&mut self, step: Step) {
         self.version += 1;
         self.redo.clear();
-        self.undo.push_back(before);
+        self.undo.push_back(step);
         Self::trim(&mut self.undo, self.limit, self.byte_limit);
     }
 
     pub fn undo(&mut self, scene: &mut Scene) -> bool {
-        let Some(previous) = self.undo.pop_back() else {
-            return false;
-        };
-        self.version += 1;
-        self.redo.push_back(std::mem::replace(scene, previous));
-        Self::trim(&mut self.redo, self.limit, self.byte_limit);
-        true
+        self.undo_step(scene).is_some()
     }
 
     pub fn redo(&mut self, scene: &mut Scene) -> bool {
-        let Some(next) = self.redo.pop_back() else {
-            return false;
-        };
+        self.redo_step(scene).is_some()
+    }
+
+    /// Undo one step and say what it restored.
+    pub fn undo_step(&mut self, scene: &mut Scene) -> Option<Restored> {
+        let restored = Self::apply(&mut self.undo, &mut self.redo, scene)?;
         self.version += 1;
-        self.undo.push_back(std::mem::replace(scene, next));
+        Self::trim(&mut self.redo, self.limit, self.byte_limit);
+        Some(restored)
+    }
+
+    /// Redo one step and say what it restored.
+    pub fn redo_step(&mut self, scene: &mut Scene) -> Option<Restored> {
+        let restored = Self::apply(&mut self.redo, &mut self.undo, scene)?;
+        self.version += 1;
         Self::trim(&mut self.undo, self.limit, self.byte_limit);
-        true
+        Some(restored)
+    }
+
+    /// Move the newest step of `from` onto `to`, applying it. A vertex step
+    /// that no longer fits its mesh (a linear history never produces one)
+    /// is dropped and the step below it is tried.
+    fn apply(
+        from: &mut VecDeque<Step>,
+        to: &mut VecDeque<Step>,
+        scene: &mut Scene,
+    ) -> Option<Restored> {
+        loop {
+            match from.pop_back()? {
+                Step::Scene(other) => {
+                    let current = std::mem::replace(scene, *other);
+                    to.push_back(Step::Scene(Box::new(current)));
+                    return Some(Restored::Scene);
+                }
+                Step::Vertices(mut delta) => {
+                    if delta.swap(scene).is_err() {
+                        continue;
+                    }
+                    let restored = Restored::Vertices {
+                        object: delta.object,
+                        indices: delta.indices.clone(),
+                    };
+                    to.push_back(Step::Vertices(delta));
+                    return Some(restored);
+                }
+            }
+        }
     }
 
     /// Changes with every checkpoint, undo and redo, so callers can tell
@@ -77,11 +211,11 @@ impl History {
         !self.redo.is_empty()
     }
 
-    fn trim(stack: &mut VecDeque<Scene>, limit: usize, byte_limit: usize) {
-        let mut bytes: usize = stack.iter().map(scene_bytes).sum();
+    fn trim(stack: &mut VecDeque<Step>, limit: usize, byte_limit: usize) {
+        let mut bytes: usize = stack.iter().map(Step::bytes).sum();
         while stack.len() > limit || (stack.len() > 1 && bytes > byte_limit) {
-            if let Some(scene) = stack.pop_front() {
-                bytes = bytes.saturating_sub(scene_bytes(&scene));
+            if let Some(step) = stack.pop_front() {
+                bytes = bytes.saturating_sub(step.bytes());
             }
         }
     }

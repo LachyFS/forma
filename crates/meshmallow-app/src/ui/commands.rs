@@ -50,6 +50,7 @@ pub(crate) const SKETCH_DETAIL: &str = "Profiles to extrude";
 pub(crate) fn command_info(command: Command) -> CommandInfo {
     match command {
         Command::Model(command) => crate::edit_tools::shell_info(command),
+        Command::Sculpt(command) => crate::sculpt::hud::command_info(command),
         Command::CheckForUpdates => info("Check for updates"),
         Command::ToggleUpdates => info("Updates and download preferences"),
         Command::DownloadUpdate => info("Download the available update"),
@@ -415,6 +416,9 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
     if let Command::Model(command) = command {
         return crate::edit_tools::command_icon(command);
     }
+    if let Command::Sculpt(command) = command {
+        return crate::sculpt::hud::command_glyph(command);
+    }
     Some(match command {
         Command::New => Icon::Plus,
         Command::Open => Icon::Open,
@@ -550,9 +554,10 @@ pub(crate) fn shading_icon(mode: RenderMode) -> Icon {
 
 /// Palette sections, in the order the unfiltered palette lists them:
 /// making geometry first, then editing, viewing and files.
-pub(crate) const PALETTE_GROUPS: [&str; 14] = [
+pub(crate) const PALETTE_GROUPS: [&str; 15] = [
     "Add",
     "Draw",
+    "Sculpt",
     "Part",
     "Mesh",
     "Object",
@@ -588,6 +593,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         | Command::Cad(CadCommand::ExportStep) => "Export",
         Command::Add(_) | Command::Cad(CadCommand::AddPart(_)) => "Add",
         Command::Draw(_) => "Draw",
+        Command::Sculpt(_) => "Sculpt",
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
         Command::Anim(_) => "Animation",
@@ -639,6 +645,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
 pub(crate) fn command_keywords(command: Command) -> &'static str {
     match command {
         Command::Model(command) => crate::edit_tools::command_keywords(command),
+        Command::Sculpt(command) => crate::sculpt::hud::command_keywords(command),
         Command::Add(_) => "mesh primitive polygon",
         Command::Cad(CadCommand::AddPart(_)) => "solid primitive parametric brep cad",
         Command::Cad(CadCommand::Combine(FeatureOperation::Join)) => "combine union merge",

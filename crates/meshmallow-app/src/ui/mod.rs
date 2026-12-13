@@ -54,9 +54,10 @@ pub(crate) enum PanelSection {
     Display,
     Sketch,
     Part,
+    Sculpt,
 }
 
-const SECTION_COUNT: usize = 10;
+const SECTION_COUNT: usize = 11;
 
 impl PanelSection {
     fn contains_field(self, field: Field) -> bool {
@@ -81,7 +82,9 @@ impl PanelSection {
 
     fn tab(self) -> InspectorTab {
         match self {
-            Self::Transform | Self::Geometry | Self::Sketch | Self::Part => InspectorTab::Object,
+            Self::Transform | Self::Geometry | Self::Sketch | Self::Part | Self::Sculpt => {
+                InspectorTab::Object
+            }
             Self::Surface | Self::Textures => InspectorTab::Material,
             Self::Render | Self::Denoise | Self::Lighting | Self::Display => InspectorTab::Render,
         }
@@ -220,6 +223,7 @@ impl Default for PanelState {
             PanelSection::Display,
             PanelSection::Sketch,
             PanelSection::Part,
+            PanelSection::Sculpt,
         ] {
             open[section as usize] = true;
         }
@@ -518,6 +522,7 @@ fn scrub_step(field: Field) -> (f32, usize) {
         Field::CadAdjust(param) => param.scrub_step(),
         Field::Prop(prop) => prop.scrub_step(),
         Field::Model(field) => field.scrub_step(),
+        Field::Sculpt(field) => field.scrub_step(),
     }
 }
 

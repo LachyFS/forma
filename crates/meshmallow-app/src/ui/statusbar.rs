@@ -23,6 +23,9 @@ pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
     if let Some(hints) = s.model_hints() {
         return hints;
     }
+    if let Some(hints) = s.sculpt_hints() {
+        return hints;
+    }
     if let Some(drag) = &s.transform_drag {
         if drag.mesh_tool.is_some() {
             return vec![

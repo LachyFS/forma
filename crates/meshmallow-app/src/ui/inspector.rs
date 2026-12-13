@@ -1001,6 +1001,10 @@ fn object_page(
         };
         return col().child(empty_state(t, Icon::Select, message.0, message.1));
     };
+    // Sculpt mode keeps the page to the brush and the mesh's detail.
+    if let Some(sculpt) = s.sculpt_section(t, cx) {
+        return col().child(sculpt);
+    }
     let part = s.scene.object_part(object.id).map(|part| {
         let (contents, detail) =
             super::feature_inspector::part_section(t, s, object.id, part, stacked, cx);

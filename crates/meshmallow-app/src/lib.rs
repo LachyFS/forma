@@ -30,6 +30,7 @@ mod props;
 // event loop with the same API.
 #[cfg_attr(target_family = "wasm", path = "platform/render_worker_web.rs")]
 mod render_worker;
+mod sculpt;
 mod shading_pie;
 mod sketch;
 #[cfg(not(target_family = "wasm"))]
