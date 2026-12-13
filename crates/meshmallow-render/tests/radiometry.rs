@@ -527,10 +527,14 @@ fn point_light_in_fog_matches_single_scattering() {
     // passes 0.5 m below a light inside it. With two bounces (in through the
     // cube, then one scattering) its radiance is the single-scattering
     // integral of sigma_s / (4 pi) * I / d^2 * exp(-sigma_t (t + d)) over
-    // the 2 m inside. Scattering differs per channel and the fog absorbs,
-    // which exercises spectral free flights, equi-angular sampling, its MIS
-    // with phase sampling and the medium's transmittance on shadow rays.
+    // the 2 m inside, divided by IOR^2 as the radiance leaves through the
+    // cube's surface (Cycles leaves that factor out of its BTDF, which only
+    // shows with lights inside). Scattering differs per channel and the fog
+    // absorbs, which exercises spectral free flights, equi-angular sampling,
+    // its MIS with phase sampling and the medium's transmittance on shadow
+    // rays.
     const POWER: f32 = 100.0;
+    const IOR: f32 = 1.01;
     let scatter = Vec3::new(0.6, 0.3, 0.1);
     let sigma_a = -0.8_f32.ln();
     let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
@@ -557,6 +561,7 @@ fn point_light_in_fog_matches_single_scattering() {
         let tr = (-sigma_t * (t + d2.sqrt())).exp();
         expected += scatter / (4.0 * PI) * POWER / (4.0 * PI * d2) * tr * (2.0 / steps as f32);
     }
+    expected /= IOR * IOR;
     for (revision, (name, kind, radius)) in [
         ("point, radius 0", LightKind::Point, 0.0),
         ("point, radius 0.02", LightKind::Point, 0.02),
@@ -570,7 +575,7 @@ fn point_light_in_fog_matches_single_scattering() {
         let material = scene.object_material_mut(id).unwrap();
         material.transmission_weight = 1.0;
         material.specular_roughness = 0.0;
-        material.specular_ior = 1.01;
+        material.specular_ior = IOR;
         material.transmission_color = Vec3::splat(0.8);
         material.transmission_depth = 1.0;
         material.transmission_scatter = scatter;
@@ -592,7 +597,9 @@ fn point_light_in_fog_matches_single_scattering() {
         scene.camera.yaw = 0.0;
         scene.camera.fov_y = 0.01;
         for _ in 0..settings.max_samples {
-            renderer.render(&scene, &settings, revision as u64 + 1).unwrap();
+            renderer
+                .render(&scene, &settings, revision as u64 + 1)
+                .unwrap();
         }
         let mean = mean_linear(&renderer);
         let error = (mean / expected - Vec3::ONE).abs().max_element();
