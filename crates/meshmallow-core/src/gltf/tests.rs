@@ -966,3 +966,49 @@ fn spline_step_and_linear_channels_import_exactly() {
         export.notes
     );
 }
+
+#[test]
+fn fine_linear_rotation_keys_stay_one_to_one() {
+    // An eased quarter-ish turn about Y, keyed every frame like Blender's
+    // sampled export. Tiny steps must not read as off the slerp path.
+    let mut buffer = Buffer::default();
+    let times: Vec<f32> = (0..24).map(|i| i as f32 / 24.0).collect();
+    let mut values = Vec::new();
+    for i in 0..24 {
+        let s = i as f32 / 23.0;
+        let angle = 1.5 * s * s * (3.0 - 2.0 * s);
+        let q = glam::Quat::from_rotation_y(angle);
+        values.extend_from_slice(&q.to_array());
+    }
+    let input = buffer.floats(&times, "SCALAR", 1);
+    let output = buffer.floats(&values, "VEC4", 4);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Spinner" }],
+        "animations": [{
+            "channels": [{ "sampler": 0, "target": { "node": 0, "path": "rotation" } }],
+            "samplers": [{ "input": input, "output": output }]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    scene.import_gltf_bytes("spin.gltf", &bytes).unwrap();
+    let spinner = by_name(&scene, "Spinner").id;
+    let curve = scene
+        .animation
+        .curve(spinner, "transform.rotation.y")
+        .unwrap();
+    assert_eq!(curve.keys.len(), 24);
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary: false,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    assert!(export.notes.is_empty(), "{:?}", export.notes);
+    let json: Value = serde_json::from_slice(&export.bytes).unwrap();
+    let sampler = &json["animations"][0]["samplers"][0];
+    assert_eq!(sampler["interpolation"], "LINEAR");
+    let count = json["accessors"][sampler["input"].as_u64().unwrap() as usize]["count"].clone();
+    assert_eq!(count, 24);
+}

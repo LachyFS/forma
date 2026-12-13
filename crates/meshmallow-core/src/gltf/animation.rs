@@ -55,6 +55,14 @@ pub(super) fn quat(e: Vec3) -> Quat {
     Quat::from_euler(EulerRot::XYZ, e.x, e.y, e.z)
 }
 
+/// The angle between two rotations, accurate near zero. `angle_between`
+/// takes the arccosine of a dot product, whose f32 rounding alone reads
+/// as several tenths of a milliradian.
+fn angle(a: Quat, b: Quat) -> f32 {
+    let d = b * a.inverse();
+    2.0 * d.xyz().length().atan2(d.w.abs())
+}
+
 fn wrap_near(value: f32, target: f32) -> f32 {
     value + TAU * ((target - value) / TAU).round()
 }
@@ -280,7 +288,7 @@ fn subdivide(
         .into_iter()
         .map(|s| {
             let slerp = (q0.slerp(q1, s) * correction).normalize();
-            quat(e0.lerp(e1, s)).angle_between(slerp)
+            angle(quat(e0.lerp(e1, s)), slerp)
         })
         .fold(0.0_f32, f32::max);
     if deviation <= SLERP_TOLERANCE || depth >= 8 || t1 - t0 < 1.0e-5 {
@@ -519,7 +527,7 @@ pub(super) fn rotation_channel(
                 let (q0, q1) = (quat(e0), quat(e1));
                 [0.25_f32, 0.5, 0.75]
                     .into_iter()
-                    .all(|s| quat(e0.lerp(e1, s)).angle_between(q0.slerp(q1, s)) <= SLERP_TOLERANCE)
+                    .all(|s| angle(quat(e0.lerp(e1, s)), q0.slerp(q1, s)) <= SLERP_TOLERANCE)
             });
             slerps.then_some((frames, Interp::Linear))
         }
