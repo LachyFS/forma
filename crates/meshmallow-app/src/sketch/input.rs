@@ -322,6 +322,7 @@ impl Studio {
             | Command::ResetPreview
             | Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_) => false,
             Command::FrameSelected => {
                 self.frame_sketch(cx);

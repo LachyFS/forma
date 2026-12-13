@@ -220,8 +220,12 @@ async fn run(
             continue;
         };
         let started = web_time::Instant::now();
+        // Without Open Image Denoise, the fast GPU denoiser is the browser's
+        // viewport denoising.
+        let mut settings = request.settings.clone();
+        settings.gpu_denoise = settings.denoise.viewport && settings.denoise.fast_preview;
         let rendered = renderer
-            .render_async(scene.as_ref().unwrap(), &request.settings, request.revision)
+            .render_async(scene.as_ref().unwrap(), &settings, request.revision)
             .await;
         let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
         let rendered = rendered.and_then(|frame| {
@@ -236,6 +240,7 @@ async fn run(
                 record_frame(
                     started.elapsed().as_secs_f64() * 1000.,
                     gpu_ms,
+                    frame.gpu_denoise_ms(),
                     request.settings.mode.label(),
                     frame.samples,
                     frame.width(),
@@ -281,7 +286,17 @@ async fn run(
 /// (the last 240 as `[milliseconds, timestamp, gpu milliseconds]`). The
 /// total covers rendering, readback and preparing the image for GPUI; the
 /// GPU part ends when the pixels are back in WebAssembly memory.
-fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, height: u32) {
+/// `denoise_ms` is the fast denoiser's GPU time, where the browser has
+/// timestamp queries.
+fn record_frame(
+    ms: f64,
+    gpu_ms: f64,
+    denoise_ms: Option<f64>,
+    mode: &str,
+    samples: u32,
+    width: u32,
+    height: u32,
+) {
     use js_sys::{Array, Object, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
     let scope = js_sys::global();
@@ -307,6 +322,10 @@ fn record_frame(ms: f64, gpu_ms: f64, mode: &str, samples: u32, width: u32, heig
     for (name, value) in [
         ("ms", JsValue::from(ms)),
         ("gpu_ms", JsValue::from(gpu_ms)),
+        (
+            "denoise_ms",
+            denoise_ms.map_or(JsValue::NULL, JsValue::from),
+        ),
         ("mode", JsValue::from_str(mode)),
         ("samples", samples.into()),
         ("width", width.into()),

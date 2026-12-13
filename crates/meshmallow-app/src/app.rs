@@ -156,6 +156,7 @@ pub enum Command {
     ToggleMeasurements,
     ToggleViewportDenoise,
     ToggleRenderDenoise,
+    ToggleFastDenoise,
     SetDenoiseQuality(DenoiseQuality),
     SetShader(ShaderKind),
     SetTextureMapping(TextureMapping),
@@ -1530,6 +1531,7 @@ impl Studio {
             }
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_) => {
                 self.history.checkpoint(&self.scene);
                 match command {
@@ -1538,6 +1540,9 @@ impl Studio {
                     }
                     Command::ToggleRenderDenoise => {
                         self.settings.denoise.render = !self.settings.denoise.render
+                    }
+                    Command::ToggleFastDenoise => {
+                        self.settings.denoise.fast_preview = !self.settings.denoise.fast_preview
                     }
                     Command::SetDenoiseQuality(quality) => self.settings.denoise.quality = quality,
                     _ => unreachable!(),
@@ -3536,6 +3541,11 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             "Toggle render export AI denoising",
             "",
             Command::ToggleRenderDenoise,
+        ),
+        (
+            "Toggle fast GPU denoising preview",
+            "",
+            Command::ToggleFastDenoise,
         ),
         // View
         ("Frame selected", "F", Command::FrameSelected),
