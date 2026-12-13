@@ -192,3 +192,32 @@ fn blender_script_embeds_the_scene() {
     let text = std::fs::read_to_string(&script).unwrap();
     assert!(text.contains("post hook ran") && text.contains("sunset"));
 }
+
+#[test]
+fn gltf_export_and_import_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene]);
+    json(&["add", &scene, "cube", "--name", "Box", "--at", "0,1,0"]);
+    json(&["add", &scene, "light", "--name", "Lamp", "--at", "2,4,2"]);
+    json(&["parent", &scene, "Box", "Lamp"]);
+
+    for name in ["out.glb", "out.gltf"] {
+        let file = path(dir.path(), name);
+        let exported = json(&["export", &scene, &file]);
+        assert_eq!(exported["exported"]["format"], &name[4..]);
+        let names = exported["exported"]["objects"].as_array().unwrap();
+        assert_eq!(names.len(), 2, "{exported}");
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes.starts_with(b"glTF"), name.ends_with(".glb"));
+
+        let target = path(dir.path(), &format!("{name}.mallow"));
+        json(&["new", &target]);
+        let imported = json(&["import", &target, &file]);
+        assert_eq!(imported["imported"]["name"], "Lamp", "{imported}");
+        assert_eq!(imported["imported"]["objects"].as_array().unwrap().len(), 2);
+        let info = json(&["info", &target]);
+        assert_eq!(info["stats"]["objects"], 2);
+        assert_eq!(info["lights"].as_array().unwrap().len(), 1);
+    }
+}

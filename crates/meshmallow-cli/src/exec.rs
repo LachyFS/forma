@@ -45,7 +45,7 @@ pub enum ExecOp {
     Render(RenderOp),
 }
 
-/// Import an .obj, .stl or .step file as a new object.
+/// Import an .obj, .stl, .step, .gltf or .glb file as new objects.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportOp {
@@ -56,7 +56,8 @@ pub struct ImportOp {
     pub unit: exchange::Unit,
 }
 
-/// Export visible geometry (or `selected` objects) to .obj, .stl or .step.
+/// Export visible geometry (or `selected` objects) to .obj, .stl, .step,
+/// .gltf or .glb.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportOp {
