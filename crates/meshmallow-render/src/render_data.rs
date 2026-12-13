@@ -58,9 +58,11 @@ impl Uniforms {
                 },
             ],
             // Spare lanes: feature edge opacity, and the light backdrop flag.
+            // Sculpting reads form from the matcap alone, so ink is off.
             cam_right: with_w(
                 vector(Vec3::X),
                 if settings.show_edges
+                    && !settings.sculpt_matcap
                     && matches!(
                         settings.mode,
                         RenderMode::Solid | RenderMode::MaterialPreview

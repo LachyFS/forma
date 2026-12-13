@@ -691,9 +691,11 @@ fn matcap_shading(s: Surface, ray: Ray) -> vec3<f32> {
     let wrap = max(0.0, (dot(n, key) + 0.3) / 1.3);
     let fill = max(0.0, dot(n, normalize(vec3(0.75, -0.25, 0.45)))) * 0.14;
     let facing = clamp(n.z, 0.0, 1.0);
-    let rim = pow(1.0 - facing, 3.0) * 0.28 * smoothstep(-0.4, 0.5, n.y);
-    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0) * 0.2;
-    let base = select(vec3(0.56, 0.565, 0.58), vec3(0.6, 0.605, 0.62), light_viewport());
+    let rim = pow(1.0 - facing, 3.0) * 0.22 * smoothstep(-0.4, 0.5, n.y);
+    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0) * 0.12;
+    // Mid grey clay: the brightest highlight stays well short of white, so
+    // shallow strokes still read on the lit side.
+    let base = select(vec3(0.46, 0.465, 0.48), vec3(0.5, 0.505, 0.52), light_viewport());
     return base * (0.2 + 0.86 * wrap * wrap + fill) + vec3(rim + specular);
 }
 fn solid_shading(s: Surface, ray: Ray) -> vec3<f32> {
