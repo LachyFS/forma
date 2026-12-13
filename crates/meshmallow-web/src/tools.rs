@@ -15,15 +15,18 @@
 //!   layer, because it waits for the GPU).
 //! - **Actions**: `select`, `set_mode`, `undo`, `redo`, `frame_all`,
 //!   `set_view`, `run_batch`, `new_scene`, `load_scene_json`,
-//!   `save_scene_json`.
+//!   `save_scene_json`, and `import_gltf` and `export_gltf`, which carry
+//!   glTF 2.0 files as base64.
 //! - `ping`, to check the page answers.
 //!
 //! Every edit is one undo step in the Studio and redraws the viewport.
-use meshmallow_core::Scene;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use meshmallow_core::ops::{
     self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, Outcome,
     ParentOp, RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
 };
+use meshmallow_core::{GltfExportOptions, Scene};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -691,6 +694,103 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "import_gltf",
+        title: "Import a glTF file",
+        description: "Add a glTF 2.0 file to the open scene, as File > Import glTF does: \
+            objects with their hierarchy, meshes, PBR materials and textures, cameras, lights \
+            and transform animation. Pass the file as base64 in data (a .glb, or a .gltf whose \
+            buffers and images are data: URIs; a data: URL works too) or a .gltf document as \
+            gltf. Unsupported features are skipped and listed in notes; files the document \
+            references by URI cannot be read here. The new objects are selected and the view \
+            is framed on them. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "data": {
+                        "type": "string",
+                        "description": "The .glb or .gltf file as base64, or as a base64 data: URL."
+                    },
+                    "gltf": {
+                        "type": ["object", "string"],
+                        "description": "A .gltf JSON document (or its text) with embedded data, instead of data."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "The file name, which names the import when the file has no names (default model.glb or model.gltf)."
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            let count = json!({ "type": "integer", "minimum": 0 });
+            let ids = json!({ "type": "array", "items": { "type": "integer" } });
+            json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "objects": ids,
+                    "roots": ids,
+                    "meshes": count,
+                    "lights": count,
+                    "cameras": count,
+                    "animated": count,
+                    "textures": count,
+                    "textures_skipped": count,
+                    "notes": { "type": "array", "items": { "type": "string" } },
+                    "selection": selection_schema(),
+                    "status": { "type": "string" }
+                },
+                "required": ["ok", "objects", "roots", "notes"]
+            })
+        },
+    },
+    Tool {
+        name: "export_gltf",
+        title: "Export glTF",
+        description: "The visible scene as a glTF 2.0 file, as File > Export glTF writes it: \
+            meshes with modifiers applied, CAD parts as their tessellation, the hierarchy, \
+            materials as metallic-roughness PBR with KHR extensions, cameras, lights and \
+            keyframe animation. A binary .glb by default, or a .gltf with embedded data. The \
+            file comes back as base64 in data; nothing is written to disk.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "format": { "enum": ["glb", "gltf"], "default": "glb" },
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0 },
+                        "description": "Export only these objects (default: every visible object)."
+                    },
+                    "animation": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include keyframe animation."
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "format": { "enum": ["glb", "gltf"] },
+                    "mime_type": { "type": "string" },
+                    "bytes": { "type": "integer" },
+                    "data": { "type": "string", "description": "The file as base64." },
+                    "objects": { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["format", "mime_type", "bytes", "data", "objects", "notes"]
+            })
+        },
+    },
+    Tool {
         name: "ping",
         title: "Ping Meshmallow",
         description: "Check that the Meshmallow page is running and answering tool calls. \
@@ -742,6 +842,9 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 20_000;
 pub const MAX_BATCH: usize = 1000;
 /// Largest scene `load_scene_json` takes, as JSON text.
 pub const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
+/// Largest glTF file `import_gltf` takes and `export_gltf` returns, before
+/// base64.
+pub const MAX_GLTF_BYTES: usize = 64 * 1024 * 1024;
 
 // ----------------------------------------------------------------- host
 
@@ -810,6 +913,10 @@ pub trait ToolHost {
     ) -> Result<(), String>;
     fn new_scene(&mut self, empty: bool) -> Result<(), String>;
     fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String>;
+    /// Replace the scene with an edited copy of it (one a file was imported
+    /// into) as one undo step, select `selected` and show `status`. The
+    /// project keeps its name.
+    fn commit(&mut self, scene: Scene, selected: &[u64], status: &str) -> Result<(), String>;
     /// The project name and the scene as a `.mallow` document.
     fn save_scene(&mut self) -> Result<(String, Vec<u8>), String>;
     fn project_name(&mut self) -> Result<String, String>;
@@ -902,6 +1009,8 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "new_scene" => new_scene(host, input),
         "load_scene_json" => load_scene_json(host, input),
         "save_scene_json" => save_scene_json(host, input),
+        "import_gltf" => import_gltf(host, input),
+        "export_gltf" => export_gltf(host, input),
         "ping" => ping(input),
         "render_viewport_png" => Err(ToolError(
             "render_viewport_png is answered by the browser layer".into(),
@@ -1239,6 +1348,159 @@ fn save_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
     Ok(json!({ "name": name, "bytes": bytes.len(), "scene": scene }))
 }
 
+fn import_gltf(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        gltf: Option<Value>,
+        #[serde(default)]
+        name: Option<String>,
+    }
+    let Input { data, gltf, name } = parse("import_gltf", input)?;
+    let bytes = match (data, gltf) {
+        (Some(data), None) => decode_base64(&data)?,
+        (None, Some(Value::String(text))) => text.into_bytes(),
+        (None, Some(document @ Value::Object(_))) => {
+            serde_json::to_vec(&document).unwrap_or_default()
+        }
+        (None, Some(_)) => {
+            return Err(ToolError(
+                "gltf must be a .gltf document object or its JSON text".into(),
+            ));
+        }
+        (Some(_), Some(_)) => {
+            return Err(ToolError(
+                "Pass the file in data or in gltf, not both".into(),
+            ));
+        }
+        (None, None) => {
+            return Err(ToolError(
+                "Pass the file as base64 in data, or a .gltf document in gltf".into(),
+            ));
+        }
+    };
+    if bytes.len() > MAX_GLTF_BYTES {
+        return Err(too_large("The file"));
+    }
+    let name = name.unwrap_or_else(|| {
+        if bytes.starts_with(b"glTF") {
+            "model.glb".into()
+        } else {
+            "model.gltf".into()
+        }
+    });
+    let mut current = None;
+    host.read_scene(&mut |scene| current = Some(scene.clone()))?;
+    let mut scene = current.ok_or_else(|| ToolError("The scene is not available".into()))?;
+    let report = scene
+        .import_gltf_bytes(&name, &bytes)
+        .map_err(|error| ToolError(format!("Could not import {name}: {error:#}")))?;
+    if let Some((center, radius)) = scene.bounds_of(&report.objects) {
+        scene.camera.frame(center, radius);
+    }
+    host.commit(scene, &report.roots, &format!("Agent · imported {name}"))?;
+    let mut output = serde_json::to_value(&report).unwrap_or_default();
+    output["ok"] = json!(true);
+    output["selection"] = selection_json(host)?;
+    output["status"] = json!(host.status()?);
+    Ok(output)
+}
+
+fn export_gltf(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        format: Option<String>,
+        #[serde(default)]
+        ids: Option<Vec<u64>>,
+        #[serde(default)]
+        animation: Option<bool>,
+    }
+    let Input {
+        format,
+        ids,
+        animation,
+    } = parse("export_gltf", input)?;
+    let binary = match format.as_deref() {
+        None | Some("glb") => true,
+        Some("gltf") => false,
+        Some(other) => {
+            return Err(ToolError(format!(
+                "Unknown format `{other}` · use glb or gltf"
+            )));
+        }
+    };
+    let options = GltfExportOptions {
+        binary,
+        selection: ids.map(|ids| ids.into_iter().collect()),
+        animation: animation.unwrap_or(true),
+    };
+    let mut result = None;
+    host.read_scene(&mut |scene| {
+        let missing = options
+            .selection
+            .iter()
+            .flatten()
+            .find(|id| scene.object(**id).is_none());
+        result = Some(match missing {
+            Some(id) => Err(ToolError(format!("There is no object #{id}"))),
+            None => scene
+                .export_gltf_bytes(&options)
+                .map_err(|error| ToolError(format!("{error:#}"))),
+        });
+    })?;
+    let export = result.ok_or_else(|| ToolError("The scene is not available".into()))??;
+    if export.bytes.len() > MAX_GLTF_BYTES {
+        return Err(too_large("The glTF file"));
+    }
+    let (format, mime_type) = if binary {
+        ("glb", "model/gltf-binary")
+    } else {
+        ("gltf", "model/gltf+json")
+    };
+    Ok(json!({
+        "format": format,
+        "mime_type": mime_type,
+        "bytes": export.bytes.len(),
+        "data": BASE64.encode(&export.bytes),
+        "objects": export.objects,
+        "notes": export.notes,
+    }))
+}
+
+fn too_large(what: &str) -> ToolError {
+    ToolError(format!(
+        "{what} is larger than {} MiB; use File > Import or Export glTF for big files",
+        MAX_GLTF_BYTES / (1024 * 1024)
+    ))
+}
+
+/// Bytes from base64 text or a base64 `data:` URL, ignoring whitespace.
+fn decode_base64(data: &str) -> Result<Vec<u8>, ToolError> {
+    let data = data.trim();
+    let encoded = match data.strip_prefix("data:") {
+        Some(url) => match url.split_once(',') {
+            Some((header, encoded)) if header.ends_with(";base64") => encoded,
+            _ => return Err(ToolError("data: URLs must be base64 encoded".into())),
+        },
+        None => data,
+    };
+    if encoded.len() / 4 * 3 > MAX_GLTF_BYTES + 3 {
+        return Err(too_large("The file"));
+    }
+    let compact: Vec<u8> = encoded
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    BASE64
+        .decode(compact)
+        .map_err(|error| ToolError(format!("data is not valid base64: {error}")))
+}
+
 fn ping(input: &Value) -> Answer {
     let echo = match input_object(input)?.get("message") {
         None | Some(Value::Null) => None,
@@ -1327,6 +1589,20 @@ pub fn summarize_output(tool: &str, output: &Value) -> String {
             output["samples"]
         ),
         "save_scene_json" => format!("{} bytes", output["bytes"]),
+        "import_gltf" => format!(
+            "{} objects{}",
+            output["objects"].as_array().map_or(0, Vec::len),
+            match output["notes"].as_array().map_or(0, Vec::len) {
+                0 => String::new(),
+                1 => " · 1 note".into(),
+                notes => format!(" · {notes} notes"),
+            }
+        ),
+        "export_gltf" => format!(
+            "{} bytes of {}",
+            output["bytes"],
+            output["format"].as_str().unwrap_or("glTF")
+        ),
         "get_scene_info" => format!("{} objects", output["stats"]["objects"]),
         "run_batch" => format!(
             "{} ops{}",
@@ -1472,6 +1748,14 @@ mod tests {
             self.name = name.unwrap_or("Untitled").into();
             Ok(())
         }
+        fn commit(&mut self, scene: Scene, selected: &[u64], _: &str) -> Result<(), String> {
+            scene.validate().map_err(|e| format!("{e:#}"))?;
+            self.history.checkpoint(&self.scene);
+            self.scene = scene;
+            self.selection.objects = selected.to_vec();
+            self.selection.active = selected.first().copied();
+            Ok(())
+        }
         fn save_scene(&mut self) -> Result<(String, Vec<u8>), String> {
             Ok((
                 self.name.clone(),
@@ -1539,6 +1823,8 @@ mod tests {
             "new_scene",
             "load_scene_json",
             "save_scene_json",
+            "import_gltf",
+            "export_gltf",
         ] {
             assert!(names.contains(name), "{name} is missing");
         }
@@ -1560,6 +1846,7 @@ mod tests {
                 "get_selection",
                 "render_viewport_png",
                 "save_scene_json",
+                "export_gltf",
                 "ping"
             ]
         );
@@ -1763,6 +2050,89 @@ mod tests {
         );
         assert!(host.undo().unwrap());
         assert!(host.scene.objects.is_empty(), "load was one undo step");
+    }
+
+    #[test]
+    fn gltf_files_round_trip_as_base64_and_import_undoably() {
+        let mut host = studio_host();
+        let before = host.scene.objects.len();
+        let glb = call(&mut host, "export_gltf", &json!({})).unwrap();
+        assert_eq!(glb["format"], "glb");
+        assert_eq!(glb["mime_type"], "model/gltf-binary");
+        let bytes = BASE64.decode(glb["data"].as_str().unwrap()).unwrap();
+        assert!(bytes.starts_with(b"glTF"));
+        assert_eq!(glb["bytes"], bytes.len());
+        let exported = glb["objects"].as_array().unwrap().len();
+        assert!(exported > 0);
+
+        let imported = call(
+            &mut host,
+            "import_gltf",
+            &json!({ "data": format!("data:model/gltf-binary;base64,{}", glb["data"].as_str().unwrap()) }),
+        )
+        .unwrap();
+        assert_eq!(imported["ok"], true);
+        let objects = imported["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), exported);
+        assert_eq!(host.scene.objects.len(), before + exported);
+        let roots: Vec<u64> = imported["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_u64().unwrap())
+            .collect();
+        assert_eq!(host.selection.objects, roots, "the import is selected");
+        assert!(host.undo().unwrap());
+        assert_eq!(host.scene.objects.len(), before, "import was one undo step");
+
+        // A .gltf comes back as base64 JSON and goes in as a document.
+        let gltf = call(
+            &mut host,
+            "export_gltf",
+            &json!({ "format": "gltf", "animation": false }),
+        )
+        .unwrap();
+        assert_eq!(gltf["mime_type"], "model/gltf+json");
+        let text = BASE64.decode(gltf["data"].as_str().unwrap()).unwrap();
+        let document: Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(document["asset"]["version"], "2.0");
+        let again = call(
+            &mut host,
+            "import_gltf",
+            &json!({ "gltf": document, "name": "Copy.gltf" }),
+        )
+        .unwrap();
+        assert_eq!(again["objects"].as_array().unwrap().len(), exported);
+        assert!(
+            summarize_output("import_gltf", &again).starts_with(&format!("{exported} objects"))
+        );
+        assert!(!summarize_output("export_gltf", &gltf).contains("base64"));
+    }
+
+    #[test]
+    fn gltf_tools_reject_bad_input_without_changing_the_scene() {
+        let mut host = studio_host();
+        let before = host.scene.clone();
+        for input in [
+            json!({}),
+            json!({ "data": "not base64!" }),
+            json!({ "data": "data:model/gltf+json,{}" }),
+            json!({ "data": BASE64.encode(b"glTF broken") }),
+            json!({ "gltf": { "asset": { "version": "1.0" } } }),
+            json!({ "gltf": 7 }),
+            json!({ "data": "", "gltf": {} }),
+            json!({ "path": "model.glb" }),
+        ] {
+            assert!(call(&mut host, "import_gltf", &input).is_err(), "{input}");
+        }
+        assert_eq!(host.scene, before);
+        assert!(!host.history().unwrap().0);
+        let missing = call(&mut host, "export_gltf", &json!({ "ids": [999_999] })).unwrap_err();
+        assert!(missing.0.contains("#999999"), "{missing}");
+        assert!(call(&mut host, "export_gltf", &json!({ "format": "obj" })).is_err());
+        call(&mut host, "new_scene", &json!({ "template": "empty" })).unwrap();
+        let empty = call(&mut host, "export_gltf", &json!({})).unwrap_err();
+        assert!(empty.0.contains("Nothing to export"), "{empty}");
     }
 
     #[test]

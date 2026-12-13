@@ -1942,7 +1942,7 @@ impl Studio {
                         (report.roots, report.objects, report.notes)
                     }
                 };
-                if let Some((center, radius)) = framing(&scene, &framed) {
+                if let Some((center, radius)) = scene.bounds_of(&framed) {
                     scene.camera.frame(center, radius);
                 }
                 Ok::<_, anyhow::Error>((scene, Some((selected, notes))))
@@ -3352,29 +3352,6 @@ fn with_notes(status: String, notes: &[String]) -> String {
         [note] => format!("{status} · {note}"),
         [note, rest @ ..] => format!("{status} · {note} (+{} more)", rest.len()),
     }
-}
-
-/// A view of every imported object with geometry: the center and radius of
-/// a sphere around their bounding spheres.
-fn framing(scene: &Scene, ids: &[u64]) -> Option<(Vec3, f32)> {
-    let spheres: Vec<(Vec3, f32)> = ids.iter().filter_map(|id| scene.bounds(*id)).collect();
-    if let [only] = spheres[..] {
-        return Some(only);
-    }
-    let min = spheres
-        .iter()
-        .map(|(c, r)| *c - Vec3::splat(*r))
-        .reduce(Vec3::min)?;
-    let max = spheres
-        .iter()
-        .map(|(c, r)| *c + Vec3::splat(*r))
-        .reduce(Vec3::max)?;
-    let center = (min + max) * 0.5;
-    let radius = spheres
-        .iter()
-        .map(|(c, r)| c.distance(center) + r)
-        .fold(0.0_f32, f32::max);
-    Some((center, radius))
 }
 
 fn file_stem(path: &std::path::Path) -> String {

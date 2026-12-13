@@ -84,7 +84,7 @@ fn mutated(name: &str, output: &Value) -> bool {
     match name {
         "undo" | "redo" => output["changed"] == true,
         "run_batch" => output["dry_run"] != true,
-        "new_scene" | "load_scene_json" => true,
+        "new_scene" | "load_scene_json" | "import_gltf" => true,
         _ => {
             tools::tool(name).is_some_and(|tool| tool.effect != Effect::Read)
                 && output.get("outcome").is_some_and(|outcome| {
@@ -264,6 +264,12 @@ impl ToolHost for StudioHost<'_> {
     fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
         self.studio
             .load_scene(self.cx, bytes, name)
+            .map_err(message)
+    }
+
+    fn commit(&mut self, scene: Scene, selected: &[u64], status: &str) -> Result<(), String> {
+        self.studio
+            .commit_scene(self.cx, scene, selected, status)
             .map_err(message)
     }
 

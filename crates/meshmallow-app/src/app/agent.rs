@@ -364,6 +364,21 @@ impl StudioHandle {
         })?
     }
 
+    /// Replace the scene with an edited copy of it, such as one a file was
+    /// imported into, as one undo step: the project keeps its name and file,
+    /// `selected` becomes the selection and `status` the status line.
+    pub fn commit_scene(
+        &self,
+        cx: &mut App,
+        scene: Scene,
+        selected: &[u64],
+        status: &str,
+    ) -> Result<()> {
+        self.update(cx, |studio, _, cx| {
+            studio.agent_commit_scene(scene, selected, status, cx)
+        })?
+    }
+
     /// The scene as a `.mallow` document (JSON bytes), as Save writes it.
     pub fn save_scene(&self, cx: &mut App) -> Result<Vec<u8>> {
         self.read_scene(cx, Scene::to_bytes)?
@@ -581,6 +596,44 @@ impl Studio {
         self.navigation = None;
         self.path = None;
         self.project_name = name.into();
+        self.dirty = true;
+        self.status = status.into();
+        self.invalidate(true, cx);
+        Ok(())
+    }
+
+    /// Swap in an edited copy of the scene as one undo step, keeping the
+    /// document's name and file.
+    fn agent_commit_scene(
+        &mut self,
+        scene: Scene,
+        selected: &[u64],
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
+        scene.validate()?;
+        if scene == self.scene {
+            return Ok(());
+        }
+        self.history.checkpoint(&self.scene);
+        let render_changed = scene.render != self.scene.render;
+        self.scene = scene;
+        if render_changed {
+            self.restore_render_preferences();
+        }
+        if self.edit_mode.is_component() && selected.len() != 1 {
+            self.edit_mode = EditMode::Object;
+        }
+        let selected: Vec<u64> = selected
+            .iter()
+            .copied()
+            .filter(|id| self.scene.object(*id).is_some())
+            .collect();
+        self.select_objects(
+            selected.iter().copied().collect(),
+            selected.first().copied(),
+        );
         self.dirty = true;
         self.status = status.into();
         self.invalidate(true, cx);
