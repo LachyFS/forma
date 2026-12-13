@@ -399,6 +399,11 @@ pub(crate) fn wgsl_custom_function(index: usize, code: &str) -> (String, String)
 /// The complete portable renderer module with `codes` as its custom
 /// surface functions, in dispatch order.
 pub fn wgsl_source(codes: &[&str]) -> String {
+    wgsl_kernels(codes, crate::Traversal::Wide)
+}
+
+/// The portable module with the given custom surfaces and ray traversal.
+pub fn wgsl_kernels(codes: &[&str], traversal: crate::Traversal) -> String {
     // The mm_ library only serves custom surfaces; the plain module skips it.
     let mut functions = String::new();
     if !codes.is_empty() {
@@ -419,13 +424,15 @@ pub fn wgsl_source(codes: &[&str]) -> String {
     }
     functions.push_str("default: { return surface; }\n}\n}\n");
     format!(
-        "{}\n{}\n{}",
+        "{}{}\n{}\n{}\n{}",
+        traversal.prefix(),
         include_str!("shader.wgsl").replace(
             "fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface { return surface; }",
             &functions
         ),
         include_str!("pathtrace.wgsl"),
-        include_str!("preview.wgsl")
+        include_str!("preview.wgsl"),
+        traversal.source()
     )
 }
 

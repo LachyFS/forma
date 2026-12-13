@@ -6,7 +6,6 @@ struct Triangle {
     base_color: vec4<f32>, emission: vec4<f32>, params: vec4<f32>,
     generated0: vec4<f32>, generated1: vec4<f32>, generated2: vec4<f32>,
 }
-struct BvhNode { minimum: vec4<f32>, maximum: vec4<f32>, data: vec4<u32> }
 struct Uniforms {
     cam_origin: vec4<f32>, cam_right: vec4<f32>, cam_up: vec4<f32>, cam_forward: vec4<f32>,
     world: vec4<f32>, camera: vec4<f32>, image: vec4<u32>, scene: vec4<u32>,
@@ -48,7 +47,9 @@ struct Basis { tangent: vec3<f32>, bitangent: vec3<f32> }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> triangles: array<Triangle>;
-@group(0) @binding(2) var<storage, read> nodes: array<BvhNode>;
+// Binding 2 (the acceleration structure) and trace_scene come from the
+// traversal source the renderer appends: traverse_wide.wgsl,
+// traverse_hardware.wgsl or the reference traverse_binary.wgsl.
 // Light table for Rendered; see lights.rs for its layout.
 @group(0) @binding(3) var<storage, read> light_data: array<u32>;
 @group(0) @binding(4) var<storage, read_write> accumulation: array<vec4<f32>>;
@@ -127,14 +128,6 @@ fn inverse_component(v: f32) -> f32 {
     if abs(v) < 1e-30 { return select(1e30, -1e30, v < 0.0); }
     return 1.0 / v;
 }
-fn box_distance(ray: Ray, inverse_dir: vec3<f32>, node: BvhNode, limit: f32) -> f32 {
-    let a = (node.minimum.xyz - ray.origin) * inverse_dir;
-    let b = (node.maximum.xyz - ray.origin) * inverse_dir;
-    let lo = min(a, b); let hi = max(a, b);
-    let near_t = max(0.0, max_component(lo));
-    let far_t = min(hi.x, min(hi.y, hi.z));
-    return select(FAR, near_t, far_t >= near_t && near_t < limit);
-}
 fn triangle_hit(ray: Ray, tri: Triangle, hit: ptr<function, Hit>, index: u32) -> bool {
     let e1 = tri.v1.xyz - tri.v0.xyz; let e2 = tri.v2.xyz - tri.v0.xyz;
     let p = cross(ray.direction, e2);
@@ -152,46 +145,6 @@ fn triangle_hit(ray: Ray, tri: Triangle, hit: ptr<function, Hit>, index: u32) ->
     if distance <= 1e-7 || distance >= (*hit).distance { return false; }
     *hit = Hit(distance, vec2(bary_u, bary_v), index);
     return true;
-}
-fn trace_scene(ray: Ray, limit: f32, any_hit: bool, selected_only: bool) -> Hit {
-    var hit = Hit(limit, vec2(0.0), NO_HIT);
-    if u.scene.x == 0u || u.scene.y == 0u { return hit; }
-    let inverse_dir = vec3(inverse_component(ray.direction.x), inverse_component(ray.direction.y), inverse_component(ray.direction.z));
-    var stack: array<u32, 64>;
-    var stack_size = 1u; stack[0] = 0u;
-    var overflow = false;
-    while stack_size > 0u {
-        stack_size -= 1u;
-        let index = stack[stack_size];
-        if index >= u.scene.y { continue; }
-        let node = nodes[index];
-        if box_distance(ray, inverse_dir, node, hit.distance) == FAR { continue; }
-        if node.data.z != 0u {
-            let end = min(u.scene.x, node.data.x + node.data.y);
-            for (var i = node.data.x; i < end; i += 1u) {
-                if selected_only && abs(triangles[i].params.z - u.settings.z) >= 0.25 { continue; }
-                if triangle_hit(ray, triangles[i], &hit, i) && any_hit { return hit; }
-            }
-        } else {
-            let left = node.data.x; let right = node.data.y;
-            var dl = FAR; var dr = FAR;
-            if left < u.scene.y { dl = box_distance(ray, inverse_dir, nodes[left], hit.distance); }
-            if right < u.scene.y { dr = box_distance(ray, inverse_dir, nodes[right], hit.distance); }
-            let near_node = select(right, left, dl < dr); let far_node = select(left, right, dl < dr);
-            let near_dist = min(dl, dr); let far_dist = max(dl, dr);
-            let needed = u32(near_dist != FAR) + u32(far_dist != FAR);
-            if stack_size + needed > 64u { overflow = true; break; }
-            if far_dist != FAR { stack[stack_size] = far_node; stack_size += 1u; }
-            if near_dist != FAR { stack[stack_size] = near_node; stack_size += 1u; }
-        }
-    }
-    if overflow {
-        for (var i = 0u; i < u.scene.x; i += 1u) {
-            if selected_only && abs(triangles[i].params.z - u.settings.z) >= 0.25 { continue; }
-            if triangle_hit(ray, triangles[i], &hit, i) && any_hit { break; }
-        }
-    }
-    return hit;
 }
 fn trace(ray: Ray, limit: f32, any_hit: bool) -> Hit {
     return trace_scene(ray, limit, any_hit, false);
@@ -883,6 +836,20 @@ fn wireframe_shading(ray: Ray, pixel: vec2<f32>, primary: Hit) -> vec3<f32> {
     }
     return color;
 }
+// Film pixel of the current Rendered sample, for its denoising guides.
+var<private> mm_guide_pixel: u32;
+// Accumulate one sample of the denoising guides at mm_guide_pixel.
+fn record_guides(albedo: vec3<f32>, normal: vec3<f32>) {
+    var a = vec4(albedo, 1.0); var n = vec4(normal, 1.0);
+    if u.image.z != 0u {
+        a += denoise_guides[mm_guide_pixel].albedo;
+        n += vec4(denoise_guides[mm_guide_pixel].normal.xyz, 1.0);
+    }
+    denoise_guides[mm_guide_pixel].albedo = a;
+    denoise_guides[mm_guide_pixel].normal = n;
+}
+// path_trace calls this with the camera ray's first evaluated surface.
+fn record_primary_guides(s: Surface) { record_guides(denoise_albedo(s), s.normal); }
 @compute @workgroup_size(8, 8)
 fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let gid = global_id.xy;
@@ -904,20 +871,11 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let total = accumulation[index];
         color = total.xyz / max(1.0, total.w);
     } else if progressive {
-        // Use the beauty ray's jitter, hit and weight for antialiased OIDN guides.
-        var albedo = vec4(1.0); // environment has no surface normal
-        var normal = vec4(0.0, 0.0, 0.0, 1.0);
-        if primary.triangle != NO_HIT {
-            let surface = evaluate_surface(ray, primary);
-            albedo = vec4(denoise_albedo(surface), 1.0);
-            normal = vec4(surface.normal, 1.0);
-        }
-        if u.image.z != 0u {
-            albedo += denoise_guides[index].albedo;
-            normal += vec4(denoise_guides[index].normal.xyz, 1.0);
-        }
-        denoise_guides[index].albedo = albedo;
-        denoise_guides[index].normal = normal;
+        // Use the beauty ray's jitter, hit and weight for antialiased OIDN
+        // guides. path_trace records a surface hit's guides from the surface
+        // it evaluates anyway (record_primary_guides).
+        mm_guide_pixel = index;
+        if primary.triangle == NO_HIT { record_guides(vec3(1.0), vec3(0.0)); } // environment has no surface normal
         var total = vec4(path_trace(ray, primary, &rng), 1.0);
         if u.image.z != 0u { total += accumulation[index]; }
         accumulation[index] = total;

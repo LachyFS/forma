@@ -171,8 +171,8 @@ Renders through Meshmallow's renderer and prints timing.
   scene's frame rate. It needs `ffmpeg` on the PATH; without it the PNGs are
   kept and a note says so.
 JSON: `render {output, width, height, mode, samples, seconds,
-setup_seconds, gpu_ms_per_sample, backend, device, camera, world,
-indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
+setup_seconds, gpu_ms_per_sample, kernel_ms_per_sample, backend, traversal,
+device, camera, world, indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
 end, count, pattern, fps, seconds, files, render (the first frame's
 report), mp4}`.
 

@@ -8,6 +8,7 @@
 // Denoising guides and composition helpers serve the native OIDN path only.
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
+mod accel;
 mod bvh;
 mod custom_check;
 pub use custom_check::{ShaderDiagnostic, check_custom_wgsl};
@@ -15,12 +16,14 @@ mod denoise;
 pub use denoise::{DenoiseInput, Denoiser};
 pub use meshmallow_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
+mod gpu_denoise;
+mod gpu_timer;
 mod lights;
 mod material;
 pub use material::load_texture;
 /// For shader tests: the portable module with the given custom surfaces.
 #[doc(hidden)]
-pub use material::wgsl_source;
+pub use material::{wgsl_kernels, wgsl_source};
 #[cfg(target_os = "macos")]
 mod native;
 mod portable;
@@ -29,6 +32,7 @@ mod portable_preview;
 mod preview;
 mod render_data;
 mod view_transform;
+mod wide_bvh;
 
 mod backend;
 #[cfg(not(target_family = "wasm"))]
@@ -66,6 +70,25 @@ impl RenderMode {
     pub fn progressive(self) -> bool {
         matches!(self, Self::Rendered)
     }
+}
+
+/// How the wgpu renderer finds ray hits. Every choice renders the same
+/// image up to floating-point rounding; they differ in speed and in where
+/// they run. `MESHMALLOW_TRAVERSAL` overrides the default (`Auto`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Traversal {
+    /// Hardware ray queries where the device has them (native only), else
+    /// the wide BVH.
+    #[default]
+    Auto,
+    /// The GPU's ray tracing units through wgpu's ray queries: Apple M3 and
+    /// later, and ray tracing GPUs on Vulkan and DirectX 12.
+    Hardware,
+    /// A compressed 8-wide BVH traversed in WGSL; every device and the web.
+    Wide,
+    /// The binary BVH traversal the renderer used before the wide BVH, kept
+    /// as the reference the others are tested against.
+    Binary,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -189,6 +212,14 @@ pub struct RenderSettings {
     /// While drawing, Material Preview shades the scene as matte clay, so
     /// reflections never compete with the sketch drawn over it.
     pub ghost_scene: bool,
+    /// Material Preview paints the UV editor's checker over the selected
+    /// object's UV-mapped surfaces, or every UV-mapped surface when nothing
+    /// is selected (wgpu backends).
+    pub uv_checker: bool,
+    /// Rendered displays each sample through the fast GPU denoiser
+    /// (gpu_denoise.rs): an edge-aware a-trous filter guided by albedo and
+    /// normals. The film and exports stay unfiltered (wgpu backends).
+    pub gpu_denoise: bool,
     /// Selection outline as display-space 0xRRGGBB, normally the UI accent.
     /// Zero keeps the built-in blue.
     pub selection_rgb: u32,
@@ -220,6 +251,8 @@ impl Default for RenderSettings {
             show_edges: true,
             light_viewport: false,
             ghost_scene: false,
+            uv_checker: false,
+            gpu_denoise: false,
             selection_rgb: 0,
             preview: PreviewSettings::default(),
             denoise: DenoiseSettings::default(),

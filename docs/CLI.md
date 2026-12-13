@@ -73,7 +73,14 @@ Parts are regenerated in-process through `meshmallow_cad::worker::handle`
 Rendered, Material Preview, Solid and Wireframe modes do, accumulating
 samples until the target (or `--time-limit SECONDS` of sampling) and
 writing a PNG (`--denoise` uses Open Image Denoise). It reports wall time,
-setup time and GPU milliseconds per sample.
+setup time and GPU milliseconds per sample: `gpu_ms_per_sample` is wall time
+of the sampling loop, and `kernel_ms_per_sample` the sampling passes alone
+from GPU timestamps, where the adapter has them. Rendered submits up to 32
+samples at once (about a second of work), with one readback each, so the
+loop is not limited by round trips; images match one sample per submission.
+`traversal` names the wgpu ray traversal: `hardware` ray queries where the
+GPU has them, else the eight-wide BVH `wide`; `MESHMALLOW_TRAVERSAL=binary`
+(or `wide`, `hardware`) overrides it for comparisons.
 
 The scene renders as saved. Rendered mode lights it from light objects
 (next-event estimation, invisible to camera rays, visible to reflections),

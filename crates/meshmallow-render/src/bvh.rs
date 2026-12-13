@@ -324,6 +324,21 @@ impl MeshGeometry {
 
 impl Geometry {
     pub fn from_scene(scene: &Scene) -> Self {
+        Self::build(Self::collect(scene))
+    }
+
+    /// Triangles in the order of `triangles` with no BVH, for traversals
+    /// that build their own (`accel.rs`).
+    pub fn unsorted(triangles: Vec<Triangle>) -> Self {
+        Self {
+            lights: emissive(&triangles),
+            triangles,
+            nodes: Vec::new(),
+        }
+    }
+
+    /// Every visible triangle of the scene in world space, in object order.
+    pub fn collect(scene: &Scene) -> Vec<Triangle> {
         let mut triangles = Vec::new();
         let mut mesh_users = HashMap::<u64, usize>::new();
         for object in &scene.objects {
@@ -435,20 +450,25 @@ impl Geometry {
             .iter()
             .map(|item| triangles[item.index as usize])
             .collect();
-        let lights = triangles
-            .iter()
-            .enumerate()
-            .filter(|(_, tri)| {
-                Vec3::from_slice(&tri.emission).max_element() > 0.0 || tri.emission[3] > 0.0
-            })
-            .map(|(i, _)| i as u32)
-            .collect();
+        let lights = emissive(&triangles);
         Self {
             triangles,
             nodes,
             lights,
         }
     }
+}
+
+/// Indices of the triangles that emit (or may, through custom code).
+fn emissive(triangles: &[Triangle]) -> Vec<u32> {
+    triangles
+        .iter()
+        .enumerate()
+        .filter(|(_, tri)| {
+            Vec3::from_slice(&tri.emission).max_element() > 0.0 || tri.emission[3] > 0.0
+        })
+        .map(|(i, _)| i as u32)
+        .collect()
 }
 
 /// Binned SAH partitions reduce ray traversal cost without expensive full sorting.

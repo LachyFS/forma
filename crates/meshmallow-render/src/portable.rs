@@ -18,12 +18,14 @@ use meshmallow_core::{Scene, ShaderLanguage};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Backend, Instant, RenderMode, RenderSettings,
-    bvh::Geometry,
+    Backend, Instant, RenderMode, RenderSettings, Traversal,
+    accel::SceneAccel,
     environment::EnvironmentKey,
+    gpu_denoise::{self, FilmBindings, GpuDenoiser},
+    gpu_timer::{GpuTimer, TIMER_BYTES},
     lights::{EmissiveGeometry, EnvironmentLight, light_table},
     material::{
-        MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_source,
+        MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_kernels,
     },
     portable_preview::PreviewResources,
     render_data::{Uniforms, geometry_hash},
@@ -36,6 +38,12 @@ pub(crate) struct Frame {
     pub rgba: Arc<[u8]>,
     pub samples: u32,
     pub elapsed_ms: f64,
+    /// GPU time of the frame's sample passes, where timestamps are supported.
+    pub gpu_ms: Option<f64>,
+    /// The fast viewport denoiser filtered the display.
+    pub gpu_denoised: bool,
+    /// GPU time of the fast viewport denoiser, when it ran and is measured.
+    pub denoise_ms: Option<f64>,
     pub shader_error: Option<String>,
 }
 
@@ -53,7 +61,7 @@ struct Film {
 
 struct GpuGeometry {
     triangles: wgpu::Buffer,
-    nodes: wgpu::Buffer,
+    accel: SceneAccel,
     emissive: EmissiveGeometry,
     materials: wgpu::Buffer,
     texture_pixels: wgpu::Buffer,
@@ -65,13 +73,17 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    traversal: Traversal,
     render_pipeline: wgpu::ComputePipeline,
     preview_pipeline: wgpu::ComputePipeline,
     custom_pipelines: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
     compiled_codes: Vec<(ShaderLanguage, String)>,
     shader_error: Option<String>,
     bindings: wgpu::BindGroupLayout,
+    /// `MAX_BATCH` uniform slots, one per sample of a batch.
     uniforms: wgpu::Buffer,
+    /// Byte stride of the uniform slots.
+    uniform_slot: u64,
     preview_resources: PreviewResources,
     /// Directional albedo tables of the OpenPBR lobes, baked once.
     bsdf_tables: wgpu::TextureView,
@@ -79,6 +91,8 @@ pub(crate) struct Renderer {
     no_environment: wgpu::TextureView,
     /// Light table of the last frame and its key.
     light_table: Option<(u64, wgpu::Buffer)>,
+    timer: Option<GpuTimer>,
+    denoiser: GpuDenoiser,
     geometry: Option<GpuGeometry>,
     geometry_hash: Option<u64>,
     checked_revision: Option<u64>,
@@ -89,10 +103,13 @@ pub(crate) struct Renderer {
     frame: Option<Frame>,
 }
 
+/// Most Rendered samples one submission carries (`render_batch_async`).
+pub(crate) const MAX_BATCH: u32 = 32;
+
 impl Renderer {
     /// Adapter and device requests are asynchronous on every platform; the
     /// browser cannot block on them, so this is the only constructor there.
-    pub(crate) async fn new_async(backends: wgpu::Backends) -> Result<Self> {
+    pub(crate) async fn new_async(backends: wgpu::Backends, traversal: Traversal) -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backends;
         let instance = wgpu::Instance::new(descriptor);
@@ -106,16 +123,22 @@ impl Renderer {
             .await
             .with_context(|| format!("No compatible GPU adapter is available for {backends:?}"))?;
         let adapter_info = adapter.get_info();
+        let traversal = traversal.resolve(&adapter)?;
         let supported = adapter.limits();
-        let limits = wgpu::Limits {
-            max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
-            max_buffer_size: supported.max_buffer_size,
-            ..wgpu::Limits::default().using_resolution(supported)
-        };
+        let limits = traversal.limits(
+            wgpu::Limits {
+                max_storage_buffer_binding_size: supported.max_storage_buffer_binding_size,
+                max_buffer_size: supported.max_buffer_size,
+                ..wgpu::Limits::default().using_resolution(supported.clone())
+            },
+            &supported,
+        );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Meshmallow portable rendering device"),
+                required_features: GpuTimer::feature(&adapter) | traversal.features(),
                 required_limits: limits,
+                experimental_features: traversal.experimental(),
                 ..Default::default()
             })
             .await
@@ -127,16 +150,19 @@ impl Renderer {
             })?;
         let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources, module) =
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
+                // The built-in module also carries the fast viewport denoiser.
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Meshmallow viewport and path tracer"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl_source(&[]).into()),
+                    source: wgpu::ShaderSource::Wgsl(
+                        format!("{}\n{}", wgsl_kernels(&[], traversal), gpu_denoise::SOURCE).into(),
+                    ),
                 });
                 let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("Meshmallow scene and film bindings"),
                     entries: &[
                         buffer_layout(0, wgpu::BufferBindingType::Uniform),
                         buffer_layout(1, wgpu::BufferBindingType::Storage { read_only: true }),
-                        buffer_layout(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                        traversal.binding(),
                         buffer_layout(3, wgpu::BufferBindingType::Storage { read_only: true }),
                         buffer_layout(4, wgpu::BufferBindingType::Storage { read_only: false }),
                         storage_texture_layout(5, wgpu::TextureFormat::Rgba8Unorm),
@@ -165,7 +191,7 @@ impl Renderer {
                 let preview_pipeline = pipeline(&device, &module, &preview_layout, "preview_main");
                 let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Meshmallow camera and render settings"),
-                    size: std::mem::size_of::<Uniforms>() as u64,
+                    size: uniform_slot(&device) * u64::from(MAX_BATCH),
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -182,21 +208,30 @@ impl Renderer {
             checked_gpu(&device, "Bake OpenPBR albedo tables", || {
                 Ok(bake_bsdf_tables(&device, &queue, &module))
             })?;
+        let timer = GpuTimer::new(&device, &queue);
+        let denoiser = checked_gpu(&device, "Initialize the viewport denoiser", || {
+            Ok(GpuDenoiser::new(&device, &module))
+        })?;
+        let uniform_slot = uniform_slot(&device);
         Ok(Self {
             device,
             queue,
             adapter_info,
+            traversal,
             custom_pipelines: None,
             compiled_codes: Vec::new(),
             shader_error: None,
             render_pipeline,
             preview_pipeline,
             bindings,
+            uniform_slot,
             uniforms,
             preview_resources,
             bsdf_tables,
             no_environment,
             light_table: None,
+            timer,
+            denoiser,
             geometry: None,
             geometry_hash: None,
             checked_revision: None,
@@ -218,7 +253,9 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Custom surface code"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl_source(&custom_sources(scene)).into()),
+                    source: wgpu::ShaderSource::Wgsl(
+                        wgsl_kernels(&custom_sources(scene), self.traversal).into(),
+                    ),
                 });
             let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
                 self.device
@@ -252,6 +289,11 @@ impl Renderer {
         self.adapter_info.name.clone()
     }
 
+    /// The traversal this device runs (`Auto` resolved).
+    pub fn traversal(&self) -> Traversal {
+        self.traversal
+    }
+
     pub fn backend(&self) -> Backend {
         match self.adapter_info.backend {
             wgpu::Backend::Metal => Backend::Metal,
@@ -262,15 +304,19 @@ impl Renderer {
         }
     }
 
-    /// One progressive sample per call. The stopping target can be increased
+    /// Progressive samples: up to `batch` Rendered samples in one submission,
+    /// read back once, so offline rendering keeps the GPU busy instead of
+    /// waiting on a readback per sample. A batch stops at the sample target
+    /// and, with adaptive sampling, at the next power-of-two checkpoint.
+    /// Other modes draw one frame. The stopping target can be increased
     /// without discarding the existing estimator, just as with native Metal.
-    /// The GPU sample is submitted immediately; the future resolves once the
-    /// display film has been read back.
-    pub async fn render_async(
+    /// The future resolves once the display film has been read back.
+    pub async fn render_batch_async(
         &mut self,
         scene: &Scene,
         settings: &RenderSettings,
         revision: u64,
+        batch: u32,
     ) -> Result<Frame> {
         ensure!(
             settings.width > 0
@@ -371,16 +417,24 @@ impl Renderer {
             }
             let hash = geometry_hash(scene);
             if self.geometry_hash != Some(hash) {
-                let geometry = Geometry::from_scene(scene);
+                let (geometry, wide) = self.traversal.prepare(scene);
                 let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
+                    let (accel, nodes) = SceneAccel::new(
+                        &self.device,
+                        &self.queue,
+                        self.traversal,
+                        &geometry,
+                        wide.as_ref(),
+                        |words, label| upload(&self.device, words, label),
+                    )?;
                     Ok(GpuGeometry {
                         triangles: upload(
                             &self.device,
                             &geometry.triangles,
                             "Meshmallow triangles",
                         )?,
-                        nodes: upload(&self.device, &geometry.nodes, "Meshmallow BVH")?,
+                        accel,
                         emissive: EmissiveGeometry::new(&geometry.triangles, &geometry.lights),
                         materials: upload(
                             &self.device,
@@ -399,7 +453,7 @@ impl Renderer {
                         )?,
                         counts: [
                             geometry.triangles.len() as u32,
-                            geometry.nodes.len() as u32,
+                            nodes,
                             geometry.lights.len() as u32,
                         ],
                     })
@@ -518,7 +572,20 @@ impl Renderer {
             }
             uniforms.settings[3] = 1.0;
         }
-        uniforms.image[2] = self.samples;
+        let mut count = 1;
+        if settings.mode == RenderMode::Rendered && !refresh {
+            count = batch.clamp(1, MAX_BATCH).min(limit - self.samples);
+            if settings.path_tracing.noise_threshold > 0.0 {
+                // Adaptive sampling reads the film at powers of two.
+                count = count.min((self.samples + 1).next_power_of_two() - self.samples);
+            }
+        }
+        // The fast viewport denoiser filters what Rendered displays, not the
+        // film, and yields to edit overlays as Open Image Denoise does.
+        let denoise = settings.mode == RenderMode::Rendered
+            && settings.gpu_denoise
+            && !settings.edit_wireframe
+            && !settings.edit_vertices;
         let film = self.film.as_ref().context("Missing GPU film")?;
         let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
         let environment_view = match &render_environment {
@@ -532,119 +599,184 @@ impl Renderer {
             None => &self.no_environment,
         };
         checked_gpu(&self.device, "Render viewport sample", || {
-            self.queue
-                .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Meshmallow scene and film"),
-                layout: &self.bindings,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: geometry.triangles.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: geometry.nodes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: light_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: film.accumulation.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&film.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: geometry.materials.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: geometry.texture_pixels.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: geometry.texture_levels.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: film.guides.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(&self.bsdf_tables),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: wgpu::BindingResource::TextureView(environment_view),
-                    },
-                ],
-            });
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Meshmallow viewport sample and frame readback"),
+            let mut commands = Vec::with_capacity(count as usize);
+            for sample in 0..count {
+                let last = sample + 1 == count;
+                let offset = u64::from(sample) * self.uniform_slot;
+                uniforms.image[2] = self.samples + sample;
+                self.queue
+                    .write_buffer(&self.uniforms, offset, bytemuck::bytes_of(&uniforms));
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Meshmallow scene and film"),
+                    layout: &self.bindings,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.uniforms,
+                                offset,
+                                size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: geometry.triangles.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: geometry.accel.resource(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: light_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: film.accumulation.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&film.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: geometry.materials.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: geometry.texture_pixels.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: geometry.texture_levels.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: film.guides.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(&self.bsdf_tables),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(environment_view),
+                        },
+                    ],
                 });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Meshmallow viewport sample"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(if environment_key.is_some() {
-                    self.custom_pipelines
-                        .as_ref()
-                        .map_or(&self.preview_pipeline, |p| &p.1)
-                } else if settings.mode == RenderMode::Rendered {
-                    self.custom_pipelines
-                        .as_ref()
-                        .map_or(&self.render_pipeline, |p| &p.0)
-                } else {
-                    &self.render_pipeline
-                });
-                pass.set_bind_group(0, &group, &[]);
-                if let Some(key) = &environment_key {
-                    let environment = self
-                        .preview_resources
-                        .get(key)
-                        .context("Missing prepared preview environment")?;
-                    pass.set_bind_group(1, &environment.group, &[]);
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Meshmallow viewport sample and frame readback"),
+                        });
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("Meshmallow viewport sample"),
+                        timestamp_writes: self.timer.as_ref().map(|timer| timer.writes(sample)),
+                    });
+                    pass.set_pipeline(if environment_key.is_some() {
+                        self.custom_pipelines
+                            .as_ref()
+                            .map_or(&self.preview_pipeline, |p| &p.1)
+                    } else if settings.mode == RenderMode::Rendered {
+                        self.custom_pipelines
+                            .as_ref()
+                            .map_or(&self.render_pipeline, |p| &p.0)
+                    } else {
+                        &self.render_pipeline
+                    });
+                    pass.set_bind_group(0, &group, &[]);
+                    if let Some(key) = &environment_key {
+                        let environment = self
+                            .preview_resources
+                            .get(key)
+                            .context("Missing prepared preview environment")?;
+                        pass.set_bind_group(1, &environment.group, &[]);
+                    }
+                    pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
                 }
-                pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-            }
-            encoder.copy_texture_to_buffer(
-                film.rgba.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &film.readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(film.stride),
-                        rows_per_image: Some(height),
+                // Every pass ends its command buffer: Apple GPUs drop the
+                // timestamps of a compute pass that a copy follows in the
+                // same one.
+                commands.push(encoder.finish());
+                if !last {
+                    continue;
+                }
+                let encoder = |label| {
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some(label),
+                        })
+                };
+                if denoise {
+                    let mut encoder = encoder("Meshmallow viewport denoiser");
+                    self.denoiser.encode(
+                        &self.device,
+                        &mut encoder,
+                        FilmBindings {
+                            uniforms: wgpu::BufferBinding {
+                                buffer: &self.uniforms,
+                                offset,
+                                size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                            },
+                            accumulation: &film.accumulation,
+                            guides: &film.guides,
+                            display: &film.view,
+                            width,
+                            height,
+                        },
+                        self.timer.as_ref().map(|timer| (timer, count)),
+                    );
+                    commands.push(encoder.finish());
+                }
+                let mut encoder = encoder("Meshmallow frame readback");
+                encoder.copy_texture_to_buffer(
+                    film.rgba.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &film.readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(film.stride),
+                            rows_per_image: Some(height),
+                        },
                     },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.queue.submit([encoder.finish()]);
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                if let Some(timer) = &self.timer {
+                    timer.resolve(
+                        &mut encoder,
+                        &film.readback,
+                        film.image_bytes(),
+                        count + if denoise { gpu_denoise::PASSES } else { 0 },
+                    );
+                }
+                commands.push(encoder.finish());
+            }
+            // One command buffer per sample keeps each well under GPU watchdogs.
+            self.queue.submit(commands);
             Ok(())
         })?;
         let padded = read_buffer_async(&self.device, &film.readback).await?;
+        let (image, stamps) = padded.split_at(film.image_bytes() as usize);
+        let gpu_ms = self
+            .timer
+            .as_ref()
+            .and_then(|timer| timer.repeated_milliseconds(stamps, 0..count));
+        let denoise_ms = self
+            .timer
+            .as_ref()
+            .filter(|_| denoise)
+            .and_then(|timer| timer.milliseconds(stamps, count..count + gpu_denoise::PASSES));
         let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for row in padded.chunks_exact(film.stride as usize) {
+        for row in image.chunks_exact(film.stride as usize) {
             pixels.extend_from_slice(&row[..width as usize * 4]);
         }
         if !refresh {
-            self.samples += 1;
+            self.samples += count;
         }
         self.overlay_selection = Some(uniforms.settings[2]);
         let frame = Frame {
@@ -653,6 +785,9 @@ impl Renderer {
             rgba: pixels.into(),
             samples: self.samples,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            gpu_ms,
+            gpu_denoised: denoise,
+            denoise_ms,
             shader_error: self.shader_error.clone(),
         };
         self.frame = Some(frame.clone());
@@ -739,6 +874,11 @@ impl Renderer {
 }
 
 impl Film {
+    /// Bytes of padded image rows at the start of the readback buffer.
+    fn image_bytes(&self) -> u64 {
+        u64::from(self.stride) * u64::from(self.height)
+    }
+
     fn new(device: &wgpu::Device, width: u32, height: u32, has_guides: bool) -> Self {
         let rgba = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Meshmallow RGBA film"),
@@ -779,7 +919,8 @@ impl Film {
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Meshmallow RGBA frame readback"),
-            size: u64::from(stride) * u64::from(height),
+            // The pass timestamps follow the image rows.
+            size: u64::from(stride) * u64::from(height) + TIMER_BYTES,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -795,6 +936,12 @@ impl Film {
             stride,
         }
     }
+}
+
+/// Uniform slot stride: the uniforms rounded up to the offset alignment.
+fn uniform_slot(device: &wgpu::Device) -> u64 {
+    let align = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+    (std::mem::size_of::<Uniforms>() as u64).div_ceil(align) * align
 }
 
 fn upload<T: Pod>(device: &wgpu::Device, values: &[T], label: &str) -> Result<wgpu::Buffer> {
