@@ -3,7 +3,9 @@
 //!
 //! Icons are Lucide (ISC, `assets/icons/LICENSE-lucide.txt`) plus `meshmallow-*`
 //! icons drawn on the same 24-unit grid and stroke. Inter is licensed under
-//! the SIL Open Font License 1.1 (`assets/fonts/LICENSE-Inter.txt`).
+//! the SIL Open Font License 1.1 (`assets/fonts/LICENSE-Inter.txt`); the
+//! browser build's DejaVu Sans Mono under the Bitstream Vera license
+//! (`assets/fonts/LICENSE-DejaVu.txt`).
 use gpui::{App, AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
 use std::borrow::Cow;
 
@@ -211,10 +213,21 @@ const INTER: [&[u8]; 3] = [
     include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
-/// Register Inter before the first window opens. If a platform rejects the
-/// fonts, GPUI falls back to the system UI face and the editor still works.
+/// The code editor's face in the browser, which has no system fonts to fall
+/// back on. Menlo, the macOS face, is derived from DejaVu Sans Mono and
+/// shares its metrics. Subset to Latin, punctuation, arrows, math operators
+/// and box drawing.
+#[cfg(target_family = "wasm")]
+const MONO: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSansMono.ttf");
+
+/// Register Inter (and, in the browser, the code editor's monospace face)
+/// before the first window opens. If a platform rejects the fonts, GPUI
+/// falls back to the system UI face and the editor still works.
 pub(crate) fn register_fonts(cx: &mut App) {
-    let fonts = INTER.iter().map(|font| Cow::Borrowed(*font)).collect();
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
+    let mut fonts: Vec<_> = INTER.iter().map(|font| Cow::Borrowed(*font)).collect();
+    #[cfg(target_family = "wasm")]
+    fonts.push(Cow::Borrowed(MONO));
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("Inter could not be registered; using the system font: {error:#}");
     }

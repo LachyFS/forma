@@ -167,6 +167,22 @@ thread_local! {
     static FILES: RefCell<HashMap<PathBuf, Vec<u8>>> = RefCell::new(HashMap::new());
 }
 
+/// Text in the browser is rasterized by swash rather than Core Text, which
+/// draws Inter heavier: upstream's settings leave panel text with about 80%
+/// of the native app's ink. Unhinted outlines (Core Text does not hint
+/// either) emboldened by 0.12 logical pixels match it; this was the closest
+/// of the settings compared against a native capture of the same window
+/// (ink within 1% for panel labels, gamma and contrast left at GPUI's
+/// defaults).
+pub(crate) fn tune_text() {
+    gpui_renderer_wgpu::set_text_tuning(gpui_renderer_wgpu::TextTuning {
+        hinting: false,
+        embolden: 0.12,
+        gamma: None,
+        grayscale_contrast: None,
+    });
+}
+
 /// The browser has no smoke harness.
 pub(crate) fn smoke_session() -> bool {
     false

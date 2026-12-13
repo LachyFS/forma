@@ -13,6 +13,13 @@ use gpui::{prelude::*, *};
 /// macOS draws its window controls over the left of the title bar.
 const TRAFFIC_LIGHT_RESERVE: f32 = 76.;
 
+/// Whether the title bar leaves room for the macOS window controls. The
+/// browser has none, but on a Mac it keeps the same space so the page lines
+/// up with the native app.
+fn reserve_traffic_lights() -> bool {
+    cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && crate::platform::mac_shortcuts())
+}
+
 /// Empty title bar space: drags the window and zooms it on double click.
 fn drag_region(id: &'static str) -> Stateful<Div> {
     div()
@@ -195,7 +202,7 @@ pub(super) fn titlebar(
                 .min_w(px(0.))
                 .h_full()
                 .gap(px(SP_2))
-                .when(cfg!(target_os = "macos"), |d| {
+                .when(reserve_traffic_lights(), |d| {
                     d.child(
                         drag_region("titlebar-traffic-lights")
                             .flex_none()
