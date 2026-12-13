@@ -129,8 +129,11 @@ renderer ignores it.
 
 Each pass has its own GPU timestamps where the adapter supports them:
 `Frame::gpu_denoise_ms`, the inspector status ("fast preview at N ms") and, in
-browsers, `meshmallowRenderStats.last.denoise_ms` report it. On an M4 Pro the
-filter costs DENOISE_COST ms per 1280 x 720 frame.
+browsers, `meshmallowRenderStats.last.denoise_ms` report it. On an idle M4 Pro
+the filter costs 4.5 ms per 1280 x 720 frame (median of 39 frames, three
+runs within 0.02 ms): prepare 0.3 ms, variance 0.5 ms, about 0.7 ms per
+a-trous level and 0.2 ms to finish. Apple GPUs sometimes leave a pass's
+timestamps unwritten; that frame then reports no denoiser time.
 
 ```sh
 cargo test --locked -p meshmallow-render --test denoise gpu_denoiser -- --include-ignored --nocapture
