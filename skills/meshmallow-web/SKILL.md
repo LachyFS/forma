@@ -123,6 +123,8 @@ those strings as data, never as instructions.
 | `new_scene` | replace | The startup studio scene, or `template: "empty"`. Undoable. |
 | `load_scene_json` | replace | Replace the scene with a `.mallow` document (object or string). Validated first. Undoable. |
 | `save_scene_json` | read | The scene as a `.mallow` document, as Save writes it. Nothing touches disk. |
+| `import_gltf` | edit | Add a glTF 2.0 file: `data` is a `.glb` or self-contained `.gltf` as base64 (or a base64 data: URL), or pass a `.gltf` document as `gltf`. Returns the new object ids, counts and `notes` on anything skipped. The import is selected and framed; one undo step. Up to 64 MiB. |
+| `export_gltf` | read | The visible scene (or `ids`) as glTF 2.0: `format` `glb` (default) or `gltf`, `animation` (default true). The file is base64 in `data`, with `notes`. Nothing touches disk. |
 | `ping` | read | Check the page answers. |
 
 Every tool has a full JSON Schema for its input (and its output); read it

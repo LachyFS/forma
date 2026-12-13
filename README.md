@@ -60,6 +60,8 @@ part, each step still lands on the timeline as a feature. See
 - **Exchange.** STEP imports and exports parts as exact B-rep solids; OBJ and
   STL carry everything as triangles (part tessellations included); PNG exports
   the current render mode.
+  glTF 2.0 (`.glb`, `.gltf`) carries whole scenes: hierarchy, PBR materials,
+  cameras, lights and keyframe animation.
 
 The kernel runs in a separate worker process, so a slow or crashing boolean
 never freezes or takes down the editor. Its limits are listed honestly under
@@ -211,8 +213,8 @@ Meshmallow's **Y up** convention; there is no automatic conversion to Z up. STL 
 geometry without materials. Invalid imports leave the scene intact, and failed
 exports preserve an existing destination file.
 
-Open the chevron beside **Export** in the title bar to choose PNG, OBJ, STL or
-STEP. A format with nothing to write stays listed, dimmed, with the reason
+Open the chevron beside **Export** in the title bar to choose PNG, OBJ, STL, glTF
+or STEP. A format with nothing to write stays listed, dimmed, with the reason
 (“Needs a CAD part”, “Every part is hidden”). **Export** itself exports a PNG
 image directly; at narrower window widths it shows only its icon.
 

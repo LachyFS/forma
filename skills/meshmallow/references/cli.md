@@ -123,16 +123,23 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 `mallow import <file> <path> [--name N] [--unit mm|cm|m|in]`
 
 `.obj` (geometry only; .mtl materials are ignored), `.stl` (binary or
-ASCII; `--unit` gives the file's unit, default mm) and `.step`/`.stp`
-(becomes a part with a feature history).
+ASCII; `--unit` gives the file's unit, default mm), `.step`/`.stp`
+(becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
+node hierarchy, meshes, PBR materials and textures, cameras, lights and
+transform animation; skipped features are listed as notes, and `--json`
+lists every new object in `objects`).
 
 ### export
 `mallow export <file> <out> [--selected A,B] [--unit mm|cm|m|in]`
 
 The extension picks the format: `.obj` (world-space polygons, one `o` per
-object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`.
+object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`, `.glb`
+(binary glTF 2.0) or `.gltf` (JSON with embedded data).
 Exports effectively visible objects, or only `--selected`. STEP contains
 parts and closed-manifold meshes; open meshes are skipped with a note.
+glTF keeps the hierarchy, materials, cameras, lights and keyframes; meshes
+are written with modifiers applied, and area lights become hemisphere spot
+lights with the original light kept in `extras`.
 
 ### render
 `mallow render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--time-limit SECONDS] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--world constant|studio|courtyard|sunset|hdri:PATH] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--grid] [--edges]`

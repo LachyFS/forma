@@ -29,8 +29,8 @@ op vocabulary and the Blender bridge.
 | `material <file> <obj> [--preset] [--single-user] [k=v...]` | Presets and material fields |
 | `presets` | List material presets |
 | `view <file> [--from --to --yaw --pitch --fov --ortho --frame]` | Move the view camera |
-| `import <file> <obj\|stl\|step>` | Add geometry from a file |
-| `export <file> <out.obj\|.stl\|.step> [--selected a,b]` | Write visible geometry |
+| `import <file> <obj\|stl\|step\|gltf\|glb>` | Add geometry, or a whole glTF scene, from a file |
+| `export <file> <out.obj\|.stl\|.step\|.glb\|.gltf> [--selected a,b]` | Write visible geometry, or the visible scene as glTF |
 | `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --view-transform --noise-threshold --backend --denoise]` | Render a PNG and report timing |
 | `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
 | `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |
@@ -170,6 +170,35 @@ In `exec`, the animation ops are:
 
 `mallow info --json` reports an `animation` block (range, fps, frame, key
 frames and each animated object's channels) when the scene has keys.
+
+## glTF
+
+`mallow import scene.mallow model.glb` and `mallow export scene.mallow
+out.glb` read and write glTF 2.0, binary `.glb` or JSON `.gltf` (export
+embeds buffers and images as data URIs; import also reads `.bin` and image
+files beside a `.gltf`, but never outside its folder). The code is
+`meshmallow-core/src/gltf/`, which works on bytes, so the app, the CLI and
+the browser's `import_gltf` and `export_gltf` tools share it.
+
+| glTF | Meshmallow |
+| --- | --- |
+| Node hierarchy and TRS or matrix | Objects with parents and transforms |
+| Mesh positions, normals, `TEXCOORD_0`, indices | Mesh objects; a mesh with several materials becomes an empty with one child per material |
+| `pbrMetallicRoughness`, emissive and `KHR_materials_emissive_strength`, `_transmission`, `_ior`, `_volume`, `_clearcoat`, `_sheen`, `_specular`, `_iridescence` | OpenPBR material fields; textures become image texture nodes |
+| Perspective and orthographic cameras | Cameras (vertical field of view, orthographic scale) |
+| `KHR_lights_punctual` | Point, spot and sun lights, at 683 lm/W as Blender converts them |
+| TRS animation, `LINEAR`, `STEP` and `CUBICSPLINE` | Keyframes; time 0 is frame 0, as in Blender |
+
+Export writes evaluated meshes (modifiers applied), CAD parts as their
+tessellation, the hierarchy, materials, cameras, lights and keyframe
+animation. Area lights have no glTF type: they are written as hemisphere
+spot lights with the same on-axis intensity, and the full light rides in
+the light's `extras`, so a Meshmallow round trip restores it. Curves glTF
+cannot carry (Bezier handles, easing) are sampled once per frame.
+Unsupported features never fail an import: skins, morph targets, occlusion
+maps and compressed data (Draco, KTX2, WebP) are skipped, and the import
+reports each skip as a note (`"notes"` with `--json`). Imports with several
+top-level objects report every new object in `"objects"`.
 
 ## Blender bridge
 
