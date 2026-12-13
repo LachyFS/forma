@@ -695,8 +695,11 @@ ray traversal per device (`accel.rs`): hardware ray queries over one triangle
 acceleration structure where the adapter has them, otherwise an eight-wide
 compressed BVH (`wide_bvh.rs`) collapsed from the binned-SAH binary BVH, which
 `MESHMALLOW_TRAVERSAL=binary` keeps as the reference. Every traversal returns
-the reference closest hit, so films match: the wide BVH bit for bit, ray
-queries up to intersection rounding. Browsers use the wide BVH. Geometry validation, triangulation, BVH construction,
+the reference closest hit, so films match within noise. The wide BVH matches
+bit for bit in the regression test; on the shots, a few paths past the fourth
+bounce diverge where the shader compiler rounds the inlined triangle test
+differently. Ray queries match up to intersection rounding. Browsers use the
+wide BVH. Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
 run on background executors. Snapshot cloning, picking, subdivision and transform
 validation still run on the UI thread and can pause on large meshes. B-rep
