@@ -10,9 +10,12 @@
 //!   `remove`, `duplicate`, `rename`, `parent`, `material`, `view`). The
 //!   input is the op's JSON without its `op` tag, exactly as in
 //!   `mallow exec`, and the input schema is generated from the op's type.
+//!   Geometry node ops (`add_geometry_nodes`, `add_node`, `link_nodes`...)
+//!   follow the same rule.
 //! - **Reads**: `get_scene_info`, `get_object`, `list_materials`,
-//!   `get_selection` and `render_viewport_png` (answered by the browser
-//!   layer, because it waits for the GPU).
+//!   `get_selection`, `get_node_graph`, `list_node_kinds` and
+//!   `render_viewport_png` (answered by the browser layer, because it waits
+//!   for the GPU).
 //! - **Actions**: `select`, `set_mode`, `undo`, `redo`, `frame_all`,
 //!   `set_view`, `run_batch`, `new_scene`, `load_scene_json`,
 //!   `save_scene_json`.
@@ -21,8 +24,10 @@
 //! Every edit is one undo step in the Studio and redraws the viewport.
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, Outcome,
-    ParentOp, RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
+    self, AddGeometryNodesOp, AddNodeOp, AddOp, DeleteKeyframeOp, DuplicateOp, ExposeInputOp,
+    InsertKeyframeOp, LinkNodesOp, MaterialOp, Op, Outcome, ParentOp, RemoveNodeOp, RemoveOp,
+    RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp, SetNodeOp,
+    SetOp, UnlinkNodesOp, ViewOp,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -363,6 +368,105 @@ pub const TOOLS: &[Tool] = &[
         input_schema: schema_of::<SetInterpolationOp>,
         output_schema: op_output,
     },
+    // Geometry node ops, shared with `mallow nodes` and `mallow exec`.
+    Tool {
+        name: "add_geometry_nodes",
+        title: "Add geometry nodes",
+        description: "Add a Geometry Nodes modifier to a mesh object. `preset`: passthrough \
+            (Group Input to Group Output, the default) or scatter_on_surface (small ico spheres \
+            scattered over the surface with random size and rotation, exposing Density, Seed \
+            and Size). The outcome notes list exposed inputs and the evaluated size. Then build \
+            the graph with add_node, link_nodes and set_node, and inspect it with \
+            get_node_graph. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddGeometryNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "add_node",
+        title: "Add a geometry node",
+        description: "Add a node to an object's Geometry Nodes modifier (the last one unless \
+            `modifier` names it). `kind` is a type id from list_node_kinds: uv_sphere, \
+            ico_sphere, mesh_cube, grid, transform_geometry, join_geometry, set_position, \
+            distribute_points_on_faces, instance_on_points, realize_instances, math, \
+            random_value, noise_texture, object_info and more. `settings` pick options \
+            ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}); `values` set unlinked inputs \
+            by socket name ({\"radius\": 0.2}, vectors as [x, y, z]). Rotations are XYZ degrees \
+            and +Y is up. The node gets a unique name to address it by. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "remove_node",
+        title: "Remove a geometry node",
+        description: "Remove a node (by name or `#id`) and its links from a Geometry Nodes \
+            modifier. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<RemoveNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "link_nodes",
+        title: "Link geometry nodes",
+        description: "Link an output of node `from` to an input of node `to`. Without `output` \
+            the first output that fits is used, without `input` the first free input that \
+            accepts it. Geometry links only to geometry; numbers, vectors and booleans convert \
+            freely. A link replaces the input's old link, except Join Geometry's `geometry`, \
+            which takes many. The outcome notes report the evaluated result or the node that \
+            failed. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<LinkNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "unlink_nodes",
+        title: "Unlink geometry nodes",
+        description: "Remove the links into `input` of node `to`, or only the one from node \
+            `from`. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<UnlinkNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_node",
+        title: "Set geometry node inputs",
+        description: "Change a node: `values` set unlinked inputs by socket name, `settings` \
+            change options (setting keys are also accepted in values), `name` renames it and \
+            `at` moves it on the canvas. Field inputs such as Position read their implicit \
+            value and take links instead of values. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "expose_input",
+        title: "Expose a node input",
+        description: "Expose a node input as a field on the modifier (Blender's group input): \
+            it is linked from the Group Input node, shown on the modifier row in the editor and \
+            set with set_modifier_input. `name` defaults to the input's label. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<ExposeInputOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_modifier_input",
+        title: "Set modifier inputs",
+        description: "Set a Geometry Nodes modifier's exposed inputs by name, for example \
+            {\"values\": {\"Density\": 25, \"Seed\": 3}}. Values are clamped to each input's \
+            range. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetModifierInputOp>,
+        output_schema: op_output,
+    },
     // Reads.
     Tool {
         name: "get_scene_info",
@@ -462,6 +566,63 @@ pub const TOOLS: &[Tool] = &[
         untrusted_output: true,
         input_schema: empty_input,
         output_schema: selection_schema,
+    },
+    Tool {
+        name: "get_node_graph",
+        title: "Get a geometry node graph",
+        description: "An object's Geometry Nodes modifier (the last one unless `modifier` \
+            names it): exposed inputs, every node with its settings, inputs (values, implicit \
+            fields and links) and outputs, the links as `From:output -> To:input`, and the \
+            evaluation result or the error naming the node that failed.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "target": { "type": "string", "description": TARGET },
+                    "modifier": { "type": "string", "description": "Modifier name (default: the last Geometry Nodes modifier)." }
+                }),
+                &["target"],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "object": { "type": "string" },
+                    "modifier": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "inputs": { "type": "array" },
+                    "nodes": { "type": "array" },
+                    "links": { "type": "array", "items": { "type": "string" } },
+                    "error": { "type": "string" },
+                    "result": { "type": "object" }
+                },
+                "required": ["object", "modifier", "nodes", "links"]
+            })
+        },
+    },
+    Tool {
+        name: "list_node_kinds",
+        title: "List geometry node types",
+        description: "Every geometry node type add_node accepts: id, label, category, settings \
+            with their choices, inputs (snake_case names, types, defaults, implicit fields) and \
+            outputs. `kind` limits the answer to one type.",
+        effect: Effect::Read,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({ "kind": { "type": "string", "description": "One node type id, e.g. instance_on_points." } }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": { "kinds": { "type": "array" } },
+                "required": ["kinds"]
+            })
+        },
     },
     Tool {
         name: "render_viewport_png",
@@ -871,6 +1032,16 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "set_frame" => op(host, Op::SetFrame(parse(name, input)?)),
         "set_frame_range" => op(host, Op::SetFrameRange(parse(name, input)?)),
         "set_interpolation" => op(host, Op::SetInterpolation(parse(name, input)?)),
+        "add_geometry_nodes" => op(host, Op::AddGeometryNodes(parse(name, input)?)),
+        "add_node" => op(host, Op::AddNode(parse(name, input)?)),
+        "remove_node" => op(host, Op::RemoveNode(parse(name, input)?)),
+        "link_nodes" => op(host, Op::LinkNodes(parse(name, input)?)),
+        "unlink_nodes" => op(host, Op::UnlinkNodes(parse(name, input)?)),
+        "set_node" => op(host, Op::SetNode(parse(name, input)?)),
+        "expose_input" => op(host, Op::ExposeInput(parse(name, input)?)),
+        "set_modifier_input" => op(host, Op::SetModifierInput(parse(name, input)?)),
+        "get_node_graph" => get_node_graph(host, input),
+        "list_node_kinds" => list_node_kinds(input),
         "get_scene_info" => scene_info(host, input),
         "get_object" => get_object(host, input),
         "list_materials" => list_materials(host, input),
@@ -1042,6 +1213,43 @@ fn get_object(host: &mut dyn ToolHost, input: &Value) -> Answer {
             "data": data,
         }))
     })?
+}
+
+fn get_node_graph(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        target: String,
+        #[serde(default)]
+        modifier: Option<String>,
+    }
+    let Input { target, modifier } = parse("get_node_graph", input)?;
+    with_scene(host, |scene| -> Answer {
+        let graph = ops::node_graph(scene, &target, modifier.as_deref())
+            .map_err(|error| ToolError(format!("{error:#}")))?;
+        Ok(serde_json::to_value(graph).unwrap_or_default())
+    })?
+}
+
+fn list_node_kinds(input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        kind: Option<String>,
+    }
+    let Input { kind } = parse("list_node_kinds", input)?;
+    let kinds: Vec<_> = ops::node_kinds()
+        .into_iter()
+        .filter(|k| kind.as_deref().is_none_or(|id| k.id == id))
+        .collect();
+    if kinds.is_empty() {
+        return Err(ToolError(format!(
+            "Unknown node kind `{}`",
+            kind.unwrap_or_default()
+        )));
+    }
+    Ok(json!({ "kinds": kinds }))
 }
 
 fn list_materials(host: &mut dyn ToolHost, input: &Value) -> Answer {
@@ -1558,6 +1766,8 @@ mod tests {
                 "get_object",
                 "list_materials",
                 "get_selection",
+                "get_node_graph",
+                "list_node_kinds",
                 "render_viewport_png",
                 "save_scene_json",
                 "ping"
@@ -1789,6 +1999,76 @@ mod tests {
         assert_eq!(summarize_input(&json!({})), "");
         let output = json!({ "ok": true, "outcome": { "op": "add", "id": 7, "name": "Ball" } });
         assert_eq!(summarize_output("add", &output), "add Ball #7");
+    }
+
+    #[test]
+    fn geometry_node_tools_build_and_report_a_graph() {
+        let mut host = SceneHost::new(Scene::empty());
+        call(&mut host, "add", &json!({ "kind": "cube", "name": "Rock" })).unwrap();
+        let added = call(
+            &mut host,
+            "add_geometry_nodes",
+            &json!({ "target": "Rock", "preset": "scatter_on_surface" }),
+        )
+        .unwrap();
+        let notes = added["outcome"]["notes"].to_string();
+        assert!(notes.contains("Density, Seed, Size"), "{notes}");
+        assert!(notes.contains("Result:"), "{notes}");
+        call(
+            &mut host,
+            "set_modifier_input",
+            &json!({ "target": "Rock", "values": { "Density": 2, "Seed": 4 } }),
+        )
+        .unwrap();
+        // Swap the pebble for a cone, then break the graph on purpose.
+        call(
+            &mut host,
+            "add_node",
+            &json!({ "target": "Rock", "kind": "cone", "name": "Spike", "values": { "radius_bottom": 0.05, "depth": 0.2 } }),
+        )
+        .unwrap();
+        call(
+            &mut host,
+            "link_nodes",
+            &json!({ "target": "Rock", "from": "Spike", "to": "Instance", "input": "instance" }),
+        )
+        .unwrap();
+        let graph = call(&mut host, "get_node_graph", &json!({ "target": "Rock" })).unwrap();
+        assert!(graph["error"].is_null(), "{graph}");
+        assert!(graph["result"]["faces"].as_u64().unwrap() > 6);
+        assert!(
+            graph["links"]
+                .to_string()
+                .contains("Spike:mesh -> Instance:instance")
+        );
+        call(
+            &mut host,
+            "add_node",
+            &json!({ "target": "Rock", "kind": "position", "name": "Where" }),
+        )
+        .unwrap();
+        let failed = call(
+            &mut host,
+            "link_nodes",
+            &json!({ "target": "Rock", "from": "Where", "to": "Spike", "input": "depth" }),
+        )
+        .unwrap();
+        assert!(
+            failed["outcome"]["notes"]
+                .to_string()
+                .contains("Node 'Spike': Depth must be a single value"),
+            "{failed}"
+        );
+        let kinds = call(&mut host, "list_node_kinds", &json!({ "kind": "math" })).unwrap();
+        assert_eq!(kinds["kinds"][0]["settings"][0]["key"], "operation");
+        assert!(
+            call(
+                &mut host,
+                "add_node",
+                &json!({ "target": "Rock", "kind": "warp" })
+            )
+            .is_err()
+        );
     }
 
     #[test]

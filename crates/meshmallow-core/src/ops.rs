@@ -29,9 +29,15 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod keyframes;
+mod nodes;
 pub use keyframes::{
     AnimationInfo, DeleteKeyframeOp, InsertKeyframeOp, SetFrameOp, SetFrameRangeOp,
     SetInterpolationOp,
+};
+pub use nodes::{
+    AddGeometryNodesOp, AddNodeOp, ExposeInputOp, GroupInputInfo, LinkNodesOp, NodeGraphInfo,
+    NodeInfo, NodeKindInfo, RemoveNodeOp, SetModifierInputOp, SetNodeOp, SettingInfo, SocketInfo,
+    UnlinkNodesOp, node_graph, node_kinds,
 };
 
 /// Dotted-path values for `set`, `material` and `add`.
@@ -59,6 +65,14 @@ pub enum Op {
     SetFrame(SetFrameOp),
     SetFrameRange(SetFrameRangeOp),
     SetInterpolation(SetInterpolationOp),
+    AddGeometryNodes(AddGeometryNodesOp),
+    AddNode(AddNodeOp),
+    RemoveNode(RemoveNodeOp),
+    LinkNodes(LinkNodesOp),
+    UnlinkNodes(UnlinkNodesOp),
+    SetNode(SetNodeOp),
+    ExposeInput(ExposeInputOp),
+    SetModifierInput(SetModifierInputOp),
 }
 
 impl Op {
@@ -78,6 +92,14 @@ impl Op {
             Self::SetFrame(_) => "set_frame",
             Self::SetFrameRange(_) => "set_frame_range",
             Self::SetInterpolation(_) => "set_interpolation",
+            Self::AddGeometryNodes(_) => "add_geometry_nodes",
+            Self::AddNode(_) => "add_node",
+            Self::RemoveNode(_) => "remove_node",
+            Self::LinkNodes(_) => "link_nodes",
+            Self::UnlinkNodes(_) => "unlink_nodes",
+            Self::SetNode(_) => "set_node",
+            Self::ExposeInput(_) => "expose_input",
+            Self::SetModifierInput(_) => "set_modifier_input",
         }
     }
 
@@ -93,14 +115,22 @@ impl Op {
             | Self::Material(MaterialOp { target, .. })
             | Self::InsertKeyframe(InsertKeyframeOp { target, .. })
             | Self::DeleteKeyframe(DeleteKeyframeOp { target, .. })
-            | Self::SetInterpolation(SetInterpolationOp { target, .. }) => Some(target),
+            | Self::SetInterpolation(SetInterpolationOp { target, .. })
+            | Self::AddGeometryNodes(AddGeometryNodesOp { target, .. })
+            | Self::AddNode(AddNodeOp { target, .. })
+            | Self::RemoveNode(RemoveNodeOp { target, .. })
+            | Self::LinkNodes(LinkNodesOp { target, .. })
+            | Self::UnlinkNodes(UnlinkNodesOp { target, .. })
+            | Self::SetNode(SetNodeOp { target, .. })
+            | Self::ExposeInput(ExposeInputOp { target, .. })
+            | Self::SetModifierInput(SetModifierInputOp { target, .. }) => Some(target),
             Self::View(_) | Self::SetFrame(_) | Self::SetFrameRange(_) => None,
         }
     }
 }
 
 /// Every `op` tag understood by [`apply`], in documentation order.
-pub const OP_NAMES: [&str; 13] = [
+pub const OP_NAMES: [&str; 21] = [
     "add",
     "set",
     "remove",
@@ -114,6 +144,14 @@ pub const OP_NAMES: [&str; 13] = [
     "set_frame",
     "set_frame_range",
     "set_interpolation",
+    "add_geometry_nodes",
+    "add_node",
+    "remove_node",
+    "link_nodes",
+    "unlink_nodes",
+    "set_node",
+    "expose_input",
+    "set_modifier_input",
 ];
 
 /// A length or scale given as one number (uniform) or `[x, y, z]`.
@@ -542,6 +580,14 @@ pub fn apply_staged(scene: &mut Scene, op: &Op) -> Result<Outcome> {
         Op::SetFrame(op) => keyframes::set_frame(scene, op),
         Op::SetFrameRange(op) => keyframes::set_frame_range(scene, op),
         Op::SetInterpolation(op) => keyframes::set_interpolation(scene, op),
+        Op::AddGeometryNodes(op) => nodes::add_geometry_nodes(scene, op),
+        Op::AddNode(op) => nodes::add_node(scene, op),
+        Op::RemoveNode(op) => nodes::remove_node(scene, op),
+        Op::LinkNodes(op) => nodes::link_nodes(scene, op),
+        Op::UnlinkNodes(op) => nodes::unlink_nodes(scene, op),
+        Op::SetNode(op) => nodes::set_node(scene, op),
+        Op::ExposeInput(op) => nodes::expose_input(scene, op),
+        Op::SetModifierInput(op) => nodes::set_modifier_input(scene, op),
     }?;
     scene
         .validate()
