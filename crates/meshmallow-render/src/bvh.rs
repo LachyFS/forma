@@ -8,9 +8,11 @@ use meshmallow_core::{Mesh, Scene};
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 pub(crate) struct Triangle {
+    /// Corner positions; `w` is the corner's U of the active UV map.
     pub v0: [f32; 4],
     pub v1: [f32; 4],
     pub v2: [f32; 4],
+    /// Corner normals; `w` is the corner's V of the active UV map.
     pub n0: [f32; 4],
     pub n1: [f32; 4],
     pub n2: [f32; 4],
@@ -19,7 +21,29 @@ pub(crate) struct Triangle {
     pub params: [f32; 4],
     pub generated0: [f32; 4],
     pub generated1: [f32; 4],
+    /// `w` is 1 when the corners carry UVs (see `Triangle::set_uvs`).
     pub generated2: [f32; 4],
+}
+
+impl Triangle {
+    /// Store the active UV map's corner coordinates in the spare lanes, as
+    /// `mesh_corner_uvs` in shader.wgsl reads them. Native Metal ignores them.
+    pub fn set_uvs(&mut self, uvs: [glam::Vec2; 3]) {
+        for (corner, uv) in uvs.into_iter().enumerate() {
+            [&mut self.v0, &mut self.v1, &mut self.v2][corner][3] = uv.x;
+            [&mut self.n0, &mut self.n1, &mut self.n2][corner][3] = uv.y;
+        }
+        self.generated2[3] = 1.0;
+    }
+
+    /// The corner UVs, when the triangle has them.
+    #[cfg(test)]
+    pub fn uvs(&self) -> Option<[glam::Vec2; 3]> {
+        (self.generated2[3] > 0.5).then(|| {
+            [(self.v0, self.n0), (self.v1, self.n1), (self.v2, self.n2)]
+                .map(|(v, n)| glam::Vec2::new(v[3], n[3]))
+        })
+    }
 }
 
 impl Triangle {
@@ -100,6 +124,27 @@ struct MeshTriangle {
     /// creases and open boundaries of meshes. Same corner convention as
     /// `edge_bits`.
     feature_bits: u32,
+    /// Corner coordinates in the active UV map, if the mesh has one.
+    uvs: Option<[glam::Vec2; 3]>,
+}
+
+/// UVs of the triangulated corners `triangle` of polygon `polygon`.
+fn corner_uvs(
+    mesh: &Mesh,
+    map: &meshmallow_core::UvMap,
+    polygon: usize,
+    triangle: [u32; 3],
+) -> Option<[glam::Vec2; 3]> {
+    let vertices = mesh.faces.get(polygon)?;
+    let corners = map.uvs.get(polygon)?;
+    if corners.len() != vertices.len() {
+        return None;
+    }
+    let mut uvs = [glam::Vec2::ZERO; 3];
+    for (uv, vertex) in uvs.iter_mut().zip(triangle) {
+        *uv = corners[vertices.iter().position(|&v| v == vertex)?];
+    }
+    uvs.iter().all(|uv| uv.is_finite()).then_some(uvs)
 }
 
 /// Dihedral angle above which a mesh edge reads as a crease, as in CAD views.
@@ -222,7 +267,9 @@ impl MeshGeometry {
             .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         let span = (max - min).max(Vec3::splat(1e-6));
         let generated = mesh.positions.iter().map(|p| (*p - min) / span).collect();
-        let indices = mesh.triangles();
+        let (indices, polygons): (Vec<[u32; 3]>, Vec<usize>) =
+            mesh.triangles_with_faces().into_iter().unzip();
+        let uv_map = mesh.active_uv_map();
         // Grouped meshes (CAD part tessellations) draw only edges between
         // groups, never the diagonals inside a tessellated B-rep face.
         let edges: HashSet<_> = if mesh.has_groups() {
@@ -281,7 +328,7 @@ impl MeshGeometry {
             })
             .collect();
         let mut triangles = Vec::with_capacity(indices.len());
-        for (face, geometric) in indices.into_iter().zip(face_normals) {
+        for ((face, geometric), polygon) in indices.into_iter().zip(face_normals).zip(polygons) {
             if geometric.length_squared() < 0.5 {
                 continue;
             }
@@ -313,6 +360,7 @@ impl MeshGeometry {
                 normals,
                 edge_bits,
                 feature_bits,
+                uvs: uv_map.and_then(|map| corner_uvs(mesh, map, polygon, face)),
             });
         }
         Self {
@@ -389,7 +437,7 @@ impl Geometry {
                         .transform_vector3(normal)
                         .normalize_or_zero()
                 });
-                triangles.push(Triangle {
+                let mut gpu = Triangle {
                     generated0: prepared.generated[face[0] as usize]
                         .extend(material_index as f32)
                         .to_array(),
@@ -419,13 +467,17 @@ impl Geometry {
                         (object_index + 1) as f32,
                         triangle.edge_bits as f32,
                     ],
-                });
+                };
+                if let Some(uvs) = triangle.uvs {
+                    gpu.set_uvs(uvs);
+                }
+                triangles.push(gpu);
             }
         }
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
         drop(shared);
-        Self::build(triangles)
+        triangles
     }
 
     fn build(triangles: Vec<Triangle>) -> Self {
@@ -728,6 +780,36 @@ mod tests {
                 .triangles
                 .iter()
                 .all(|triangle| (triangle.params[3] as u32).count_ones() == 3)
+        );
+    }
+
+    #[test]
+    fn triangles_carry_the_active_uv_map_per_corner() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        let id = scene.add(Primitive::Plane);
+        let mesh = scene.object_mesh(id).unwrap().clone();
+        let map = mesh.active_uv_map().unwrap();
+        let triangles = Geometry::collect(&scene);
+        assert_eq!(triangles.len(), 2);
+        for (triangle, (corners, polygon)) in triangles.iter().zip(mesh.triangles_with_faces()) {
+            let uvs = triangle.uvs().unwrap();
+            for (uv, vertex) in uvs.into_iter().zip(corners) {
+                let corner = mesh.faces[polygon].iter().position(|&v| v == vertex);
+                assert_eq!(uv, map.uvs[polygon][corner.unwrap()]);
+            }
+        }
+        // A mesh without a UV map leaves the lanes empty.
+        scene
+            .object_mesh_mut(id)
+            .unwrap()
+            .attributes
+            .uv_maps
+            .clear();
+        assert!(
+            Geometry::collect(&scene)
+                .iter()
+                .all(|triangle| triangle.uvs().is_none())
         );
     }
 

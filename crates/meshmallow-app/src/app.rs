@@ -817,6 +817,8 @@ impl Studio {
         self.settings.selected = self.selected;
         self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
+        // The UV editor's checker also shows on the mesh in Material Preview.
+        self.settings.uv_checker = self.uv_editor_visible() && self.model.uv.checker;
         self.samples = 0;
         if !self.needs_render {
             self.needs_render = true;

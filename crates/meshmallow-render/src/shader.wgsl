@@ -338,6 +338,40 @@ fn generated_uv(p: vec3<f32>, face_normal: vec3<f32>, mapping: u32) -> vec2<f32>
     if a.y >= a.z { return vec2(p.x, select(p.z, 1.0 - p.z, face_normal.y >= 0.0)); }
     return vec2(select(1.0 - p.x, p.x, face_normal.z >= 0.0), 1.0 - p.y);
 }
+// Mesh UVs: bvh.rs stores corner i's active UV map coordinate in vi.w and
+// ni.w, and flags triangles that have them in generated2.w.
+fn has_mesh_uvs(tri: Triangle) -> bool { return tri.generated2.w > 0.5; }
+fn mesh_corner_uvs(tri: Triangle) -> array<vec2<f32>, 3> {
+    return array(vec2(tri.v0.w, tri.n0.w), vec2(tri.v1.w, tri.n1.w), vec2(tri.v2.w, tri.n2.w));
+}
+// UV mapping (3) on a mesh with a UV map; without one it falls back to Box.
+fn uses_mesh_uvs(tri: Triangle, mapping: u32) -> bool { return mapping == 3u && has_mesh_uvs(tri); }
+fn interpolate_uv(corners: array<vec2<f32>, 3>, weights: vec3<f32>) -> vec2<f32> {
+    return corners[0] * weights.x + corners[1] * weights.y + corners[2] * weights.z;
+}
+// Unscaled texture coordinates of the triangle's corners, for derivatives.
+fn texture_corner_uvs(tri: Triangle, face: vec3<f32>, mapping: u32) -> array<vec2<f32>, 3> {
+    if uses_mesh_uvs(tri, mapping) { return mesh_corner_uvs(tri); }
+    let uv0 = generated_uv(tri.generated0.xyz, face, mapping);
+    var uv1 = generated_uv(tri.generated1.xyz, face, mapping); var uv2 = generated_uv(tri.generated2.xyz, face, mapping);
+    if mapping == 1u { uv1.x -= round(uv1.x - uv0.x); uv2.x -= round(uv2.x - uv0.x); }
+    return array(uv0, uv1, uv2);
+}
+// Material Preview's UV checker (the UV editor's Checker option): 8 x 8
+// cells per unit square on the selected object's UV-mapped surface.
+fn uv_checker_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 32u) != 0u; }
+fn uv_checker(s: Surface, hit: Hit) -> Surface {
+    let tri = triangles[hit.triangle];
+    if !uv_checker_enabled() || !has_mesh_uvs(tri) || (u.settings.z > 0.0 && tri.params.z != u.settings.z) { return s; }
+    let weights = vec3(1.0 - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
+    let cell = vec2<i32>(floor(interpolate_uv(mesh_corner_uvs(tri), weights) * 8.0));
+    var c = default_surface();
+    c.position = s.position; c.normal = s.normal; c.geometric_normal = s.geometric_normal;
+    c.front_face = s.front_face; c.tangent = s.tangent; c.material = s.material;
+    c.color = select(vec3(0.62), vec3(0.16), ((cell.x + cell.y) & 1) != 0);
+    c.roughness = 0.6; c.specular_weight = 0.5;
+    return c;
+}
 fn wrap_texel(p: i32, size: u32) -> u32 { let n = i32(size); return u32((p % n + n) % n); }
 fn bilinear_texture(desc: vec4<u32>, uv: vec2<f32>) -> vec4<f32> {
     let p = fract(uv) * vec2<f32>(desc.yz) - vec2(0.5);
@@ -367,11 +401,11 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
         let q0 = tri.generated0.xyz; let q1 = tri.generated1.xyz; let q2 = tri.generated2.xyz;
         let generated = q0 * weights.x + q1 * weights.y + q2 * weights.z;
         let face = safe_normalize(cross(q1 - q0, q2 - q0), vec3(0.0, 1.0, 0.0));
-        let uv = generated_uv(generated, face, m.info.y) * m.mapping.xy + m.mapping.zw;
-        let uv0 = generated_uv(q0, face, m.info.y);
-        var uv1 = generated_uv(q1, face, m.info.y); var uv2 = generated_uv(q2, face, m.info.y);
-        if m.info.y == 1u { uv1.x -= round(uv1.x - uv0.x); uv2.x -= round(uv2.x - uv0.x); }
-        let d1 = (uv1 - uv0) * m.mapping.xy; let d2 = (uv2 - uv0) * m.mapping.xy;
+        let corners = texture_corner_uvs(tri, face, m.info.y);
+        var uv = generated_uv(generated, face, m.info.y);
+        if uses_mesh_uvs(tri, m.info.y) { uv = interpolate_uv(corners, weights); }
+        uv = uv * m.mapping.xy + m.mapping.zw;
+        let d1 = (corners[1] - corners[0]) * m.mapping.xy; let d2 = (corners[2] - corners[0]) * m.mapping.xy;
         let e1 = tri.v1.xyz - tri.v0.xyz; let e2 = tri.v2.xyz - tri.v0.xyz;
         let density = max(length(d1) / max(length(e1), 1e-6), length(d2) / max(length(e2), 1e-6));
         let pixel_width = 2.0 * select(hit.distance * u.camera.x, u.camera.z, u.camera.w > 0.5) / f32(u.image.y);

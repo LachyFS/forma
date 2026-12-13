@@ -146,7 +146,7 @@ fn preview_surface(initial_ray: Ray, initial_hit: Hit, ao: f32) -> vec3<f32> {
             return color + throughput * background;
         }
         mm_ray_depth = depth;
-        let s = evaluate_surface(ray, hit);
+        let s = uv_checker(evaluate_surface(ray, hit), hit);
         let surface_ao = select(1.0, ao, depth == 0u);
         if !s.glass { return color + throughput * preview_pbr(s, ray, surface_ao); }
         // Transmission tint: Beer-Lambert over the distance travelled inside

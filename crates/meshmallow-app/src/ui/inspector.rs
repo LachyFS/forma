@@ -772,14 +772,9 @@ fn textures(
             )
         })
         .collect::<Vec<_>>();
-    let mappings = segmented(t).flex_1().children(
-        [
-            TextureMapping::Box,
-            TextureMapping::Sphere,
-            TextureMapping::Plane,
-        ]
-        .into_iter()
-        .map(|mapping| {
+    let mappings = segmented(t)
+        .flex_1()
+        .children(TextureMapping::ALL.into_iter().map(|mapping| {
             on_command(
                 segment(
                     t,
@@ -793,8 +788,7 @@ fn textures(
                 Command::SetTextureMapping(mapping),
                 cx,
             )
-        }),
-    );
+        }));
     let pair = |label: &'static str,
                 ids: [&'static str; 2],
                 fields: [Field; 2],

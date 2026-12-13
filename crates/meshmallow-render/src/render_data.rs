@@ -69,7 +69,8 @@ impl Uniforms {
                 },
             ),
             // Display flags: 1 light backdrop, 2 ghosted scene while drawing,
-            // bits 2-3 the view transform, 16 scene lights in Material Preview.
+            // bits 2-3 the view transform, 16 scene lights and 32 the UV
+            // checker in Material Preview.
             cam_up: with_w(
                 vector(Vec3::Y),
                 (u32::from(settings.light_viewport)
@@ -78,7 +79,10 @@ impl Uniforms {
                     | u32::from(
                         settings.mode == RenderMode::MaterialPreview
                             && settings.preview.scene_lights,
-                    ) << 4) as f32,
+                    ) << 4
+                    | u32::from(
+                        settings.mode == RenderMode::MaterialPreview && settings.uv_checker,
+                    ) << 5) as f32,
             ),
             // 24-bit RGB is exact in an f32 lane.
             cam_forward: with_w(
@@ -217,6 +221,16 @@ pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
             }
         }
         instance.mesh.faces.hash(&mut hasher);
+        // Triangles carry the active UV map's corner coordinates.
+        if let Some(map) = instance.mesh.active_uv_map() {
+            for corners in &map.uvs {
+                corners.len().hash(&mut hasher);
+                for uv in corners {
+                    uv.x.to_bits().hash(&mut hasher);
+                    uv.y.to_bits().hash(&mut hasher);
+                }
+            }
+        }
         for n in instance.world_transform.to_cols_array() {
             n.to_bits().hash(&mut hasher);
         }
