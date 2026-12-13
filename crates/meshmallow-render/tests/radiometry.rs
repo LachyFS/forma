@@ -516,3 +516,90 @@ fn preview_scene_lights_match_closed_form_irradiance() {
         .unwrap();
     assert!(mean_linear(&renderer).max_element() < 1e-4);
 }
+
+#[test]
+fn point_light_in_fog_matches_single_scattering() {
+    use meshmallow_core::{Light, LightKind};
+    use meshmallow_render::{Backend, PathTracingSettings};
+    use std::f32::consts::PI;
+
+    // A camera ray along -z through the 2 m fog cube centred on the origin
+    // passes 0.5 m below a light inside it. With two bounces (in through the
+    // cube, then one scattering) its radiance is the single-scattering
+    // integral of sigma_s / (4 pi) * I / d^2 * exp(-sigma_t (t + d)) over
+    // the 2 m inside. Scattering differs per channel and the fog absorbs,
+    // which exercises spectral free flights, equi-angular sampling, its MIS
+    // with phase sampling and the medium's transmittance on shadow rays.
+    const POWER: f32 = 100.0;
+    let scatter = Vec3::new(0.6, 0.3, 0.1);
+    let sigma_a = -0.8_f32.ln();
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let settings = RenderSettings {
+        width: 8,
+        height: 8,
+        mode: RenderMode::Rendered,
+        max_samples: 256,
+        max_bounces: 2,
+        show_grid: false,
+        path_tracing: PathTracingSettings {
+            environment: None,
+            indirect_clamp: 0.0,
+            noise_threshold: 0.0,
+        },
+        ..Default::default()
+    };
+    let mut expected = Vec3::ZERO;
+    let steps = 2000;
+    for i in 0..steps {
+        let t = 2.0 * (i as f32 + 0.5) / steps as f32;
+        let d2 = (1.0 - t) * (1.0 - t) + 0.25;
+        let sigma_t = scatter + Vec3::splat(sigma_a);
+        let tr = (-sigma_t * (t + d2.sqrt())).exp();
+        expected += scatter / (4.0 * PI) * POWER / (4.0 * PI * d2) * tr * (2.0 / steps as f32);
+    }
+    for (revision, (name, kind, radius)) in [
+        ("point, radius 0", LightKind::Point, 0.0),
+        ("point, radius 0.02", LightKind::Point, 0.02),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut scene = Scene::empty();
+        scene.world.strength = 0.0;
+        let id = scene.add(Primitive::Cube);
+        let material = scene.object_material_mut(id).unwrap();
+        material.transmission_weight = 1.0;
+        material.specular_roughness = 0.0;
+        material.specular_ior = 1.01;
+        material.transmission_color = Vec3::splat(0.8);
+        material.transmission_depth = 1.0;
+        material.transmission_scatter = scatter;
+        let light = scene
+            .add_light(
+                "Light",
+                Light {
+                    kind,
+                    energy: POWER,
+                    radius,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.object_mut(light).unwrap().transform.translation = Vec3::new(0.0, 0.5, 0.0);
+        scene.camera.target = Vec3::ZERO;
+        scene.camera.distance = 4.0;
+        scene.camera.pitch = 0.0;
+        scene.camera.yaw = 0.0;
+        scene.camera.fov_y = 0.01;
+        for _ in 0..settings.max_samples {
+            renderer.render(&scene, &settings, revision as u64 + 1).unwrap();
+        }
+        let mean = mean_linear(&renderer);
+        let error = (mean / expected - Vec3::ONE).abs().max_element();
+        println!(
+            "{name:24} {mean:.4} expected {expected:.4} error {:.2}%",
+            100.0 * error
+        );
+        assert!(error < 0.02, "{name}: {mean} expected {expected}");
+    }
+}

@@ -58,8 +58,8 @@ fn preview_scene_lights(s: Surface, ray: Ray) -> vec3<f32> {
         let origin = offset_origin(s.position, s.geometric_normal, ls.direction);
         var limit = ls.distance;
         if limit < FAR { limit = max(0.0, length(s.position + ls.direction * ls.distance - origin) * (1.0 - 1e-5)); }
-        let visible = shadow_transmittance(origin, ls.direction, limit);
-        total += e.f * abs(dot(c.n, ls.direction)) * ls.radiance * (visible / ls.pdf);
+        let visible = shadow_transmittance(origin, ls.direction, limit, 0u);
+        total += e.f * abs(dot(c.n, ls.direction)) * ls.radiance * visible / ls.pdf;
     }
     return total;
 }
@@ -85,7 +85,7 @@ fn preview_pbr(s: Surface, ray: Ray, ao: f32) -> vec3<f32> {
     // Fuzz on top.
     var top = vec3(0.0); var below = vec3(1.0);
     if s.fuzz_weight > 0.0 {
-        let e = min(single_table(nv, clamp(s.fuzz_roughness, FUZZ_ROUGHNESS_MIN, 1.0)).z, 1.0);
+        let e = fuzz_albedo(nv, clamp(s.fuzz_roughness, FUZZ_ROUGHNESS_MIN, 1.0));
         top += s.fuzz_weight * e * s.fuzz_color * irradiance;
         below *= 1.0 - s.fuzz_weight * e;
     }

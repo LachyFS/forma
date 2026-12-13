@@ -139,6 +139,22 @@ fn cases() -> Vec<(&'static str, Material)> {
             },
         ),
         (
+            "thin-walled glass, roughness 0 (transparent)",
+            Material {
+                geometry_thin_walled: true,
+                ..glass(0.0)
+            },
+        ),
+        (
+            "thin-walled glass with thin film",
+            Material {
+                geometry_thin_walled: true,
+                thin_film_weight: 1.0,
+                thin_film_thickness: 0.38,
+                ..glass(0.0)
+            },
+        ),
+        (
             "thin-walled glass, roughness 0.2",
             Material {
                 geometry_thin_walled: true,
