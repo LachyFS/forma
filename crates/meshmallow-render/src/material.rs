@@ -397,7 +397,7 @@ pub(crate) fn wgsl_custom_function(index: usize, code: &str) -> (String, String)
 }
 
 /// The complete portable renderer module with `codes` as its custom
-/// surface functions, in dispatch order.
+/// surface functions, in dispatch order, and every path tracer feature.
 pub fn wgsl_source(codes: &[&str]) -> String {
     // The mm_ library only serves custom surfaces; the plain module skips it.
     let mut functions = String::new();
@@ -429,6 +429,55 @@ pub fn wgsl_source(codes: &[&str]) -> String {
     )
 }
 
+/// wgsl_source with only the path tracer features in `features`.
+pub(crate) fn specialized_wgsl_source(codes: &[&str], features: ShaderFeatures) -> String {
+    let mut source = wgsl_source(codes);
+    for (name, on) in features.flags() {
+        if !on {
+            let line = format!("const {name}: bool = true;");
+            debug_assert!(source.contains(&line), "{name} is not in pathtrace.wgsl");
+            source = source.replacen(&line, &format!("const {name}: bool = false;"), 1);
+        }
+    }
+    source
+}
+
+/// Path tracer features a scene uses: the feature constants of pathtrace.wgsl
+/// (MM_MEDIA and the rest). Code for a feature the scene lacks compiles
+/// away. Custom surfaces may set any field anywhere, so they use them all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShaderFeatures {
+    pub media: bool,
+    pub thin_walls: bool,
+    pub subsurface: bool,
+    pub thin_film: bool,
+}
+
+impl ShaderFeatures {
+    pub(crate) fn of(scene: &Scene) -> Self {
+        let mut features = Self::default();
+        for data in &scene.materials {
+            let m = &data.material;
+            let custom = m.shader == ShaderKind::Custom;
+            let transmits = custom || m.resolved_transmission().0 > 0.0;
+            features.media |= transmits && m.transmission_depth > 0.0;
+            features.thin_walls |= custom || (transmits && m.geometry_thin_walled);
+            features.subsurface |= custom || m.subsurface_weight > 0.0;
+            features.thin_film |= custom || m.thin_film_weight > 0.0;
+        }
+        features
+    }
+
+    fn flags(self) -> [(&'static str, bool); 4] {
+        [
+            ("MM_MEDIA", self.media),
+            ("MM_THIN_WALLS", self.thin_walls),
+            ("MM_SUBSURFACE", self.subsurface),
+            ("MM_THIN_FILM", self.thin_film),
+        ]
+    }
+}
+
 pub(crate) fn custom_cache_key(scene: &Scene) -> Vec<(ShaderLanguage, String)> {
     let mut result: Vec<_> = scene
         .materials
@@ -446,6 +495,30 @@ mod tests {
     use super::*;
     use meshmallow_core::{Material, Primitive};
     use std::sync::Arc;
+
+    #[test]
+    fn scenes_without_media_or_thin_walls_compile_without_that_code() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        assert_eq!(ShaderFeatures::of(&scene), ShaderFeatures::default());
+        let lean = specialized_wgsl_source(&[], ShaderFeatures::default());
+        assert!(lean.contains("const MM_MEDIA: bool = false;"));
+        assert!(lean.contains("const MM_THIN_WALLS: bool = false;"));
+        assert!(lean.contains("const MM_SUBSURFACE: bool = false;"));
+        assert!(lean.contains("const MM_THIN_FILM: bool = false;"));
+        let m = scene.object_material_mut(id).unwrap();
+        m.transmission_weight = 1.0;
+        m.transmission_depth = 0.5;
+        let features = ShaderFeatures::of(&scene);
+        assert!(features.media && !features.thin_walls);
+        let m = scene.object_material_mut(id).unwrap();
+        m.geometry_thin_walled = true;
+        m.subsurface_weight = 0.5;
+        m.thin_film_weight = 1.0;
+        assert!(ShaderFeatures::of(&scene).thin_walls);
+        let full = specialized_wgsl_source(&[], ShaderFeatures::of(&scene));
+        assert_eq!(full, wgsl_source(&[]));
+    }
 
     #[test]
     fn texture_mips_decode_color_before_filtering_and_keep_data_linear() {

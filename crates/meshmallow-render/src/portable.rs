@@ -23,7 +23,8 @@ use crate::{
     environment::EnvironmentKey,
     lights::{EmissiveGeometry, EnvironmentLight, light_table},
     material::{
-        MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_source,
+        MaterialResources, ShaderFeatures, custom_cache_key, custom_sources,
+        specialized_wgsl_source, validate_language,
     },
     portable_preview::PreviewResources,
     render_data::{Uniforms, geometry_hash},
@@ -65,10 +66,14 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    /// Path tracer without media and transparent thin walls: the pipelines of
+    /// scenes that use neither, and of every mode but Rendered.
     render_pipeline: wgpu::ComputePipeline,
     preview_pipeline: wgpu::ComputePipeline,
+    /// Render and preview pipelines of the scene when it has custom surfaces
+    /// or uses features the lean pipelines leave out, and their key.
     custom_pipelines: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
-    compiled_codes: Vec<(ShaderLanguage, String)>,
+    compiled_key: (Vec<(ShaderLanguage, String)>, ShaderFeatures),
     shader_error: Option<String>,
     bindings: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -129,7 +134,9 @@ impl Renderer {
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Meshmallow viewport and path tracer"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl_source(&[]).into()),
+                    source: wgpu::ShaderSource::Wgsl(
+                        specialized_wgsl_source(&[], ShaderFeatures::default()).into(),
+                    ),
                 });
                 let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("Meshmallow scene and film bindings"),
@@ -187,7 +194,7 @@ impl Renderer {
             queue,
             adapter_info,
             custom_pipelines: None,
-            compiled_codes: Vec::new(),
+            compiled_key: Default::default(),
             shader_error: None,
             render_pipeline,
             preview_pipeline,
@@ -208,22 +215,27 @@ impl Renderer {
         })
     }
 
-    fn compile_custom(
+    /// Render and preview pipelines with the custom surfaces `codes` and the
+    /// path tracer `features`.
+    fn scene_pipelines(
         &self,
-        scene: &Scene,
+        label: &str,
+        codes: &[&str],
+        features: ShaderFeatures,
     ) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline)> {
-        validate_language(scene, ShaderLanguage::Wgsl)?;
-        checked_gpu(&self.device, "Compile custom WGSL surfaces", || {
+        checked_gpu(&self.device, label, || {
             let module = self
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Custom surface code"),
-                    source: wgpu::ShaderSource::Wgsl(wgsl_source(&custom_sources(scene)).into()),
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(
+                        specialized_wgsl_source(codes, features).into(),
+                    ),
                 });
             let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
                 self.device
                     .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Custom surface layout"),
+                        label: Some("Scene path tracer layout"),
                         bind_group_layouts: groups,
                         immediate_size: 0,
                     })
@@ -244,8 +256,22 @@ impl Renderer {
         })
     }
 
+    fn compile_custom(
+        &self,
+        scene: &Scene,
+        features: ShaderFeatures,
+    ) -> Result<(wgpu::ComputePipeline, wgpu::ComputePipeline)> {
+        validate_language(scene, ShaderLanguage::Wgsl)?;
+        self.scene_pipelines(
+            "Compile custom WGSL surfaces",
+            &custom_sources(scene),
+            features,
+        )
+    }
+
     pub fn validate_custom_shaders(&self, scene: &Scene) -> Result<()> {
-        self.compile_custom(scene).map(|_| ())
+        self.compile_custom(scene, ShaderFeatures::of(scene))
+            .map(|_| ())
     }
 
     pub fn device_name(&self) -> String {
@@ -354,20 +380,24 @@ impl Renderer {
 
         if self.checked_revision != Some(revision) {
             scene.validate().context("Cannot render invalid scene")?;
-            let codes = custom_cache_key(scene);
-            if codes != self.compiled_codes {
-                match self.compile_custom(scene) {
-                    Ok(pipelines) => {
-                        self.custom_pipelines = Some(pipelines);
-                        self.shader_error = None;
-                    }
-                    Err(error) => {
-                        self.custom_pipelines = None;
-                        self.shader_error =
-                            Some(format!("Custom shader: {error:#} · Using PBR fallback"));
+            let key = (custom_cache_key(scene), ShaderFeatures::of(scene));
+            if key != self.compiled_key {
+                self.custom_pipelines = None;
+                self.shader_error = None;
+                if !key.0.is_empty() {
+                    match self.compile_custom(scene, key.1) {
+                        Ok(pipelines) => self.custom_pipelines = Some(pipelines),
+                        Err(error) => {
+                            self.shader_error =
+                                Some(format!("Custom shader: {error:#} · Using PBR fallback"));
+                        }
                     }
                 }
-                self.compiled_codes = codes;
+                if self.custom_pipelines.is_none() && key.1 != ShaderFeatures::default() {
+                    self.custom_pipelines =
+                        Some(self.scene_pipelines("Specialize the path tracer", &[], key.1)?);
+                }
+                self.compiled_key = key;
             }
             let hash = geometry_hash(scene);
             if self.geometry_hash != Some(hash) {

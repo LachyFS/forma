@@ -12,7 +12,20 @@ const PATH_TRACER: &str = include_str!("../src/pathtrace.wgsl");
 const PREVIEW: &str = include_str!("../src/preview.wgsl");
 const IBL: &str = include_str!("../src/ibl.wgsl");
 
+/// Translate `source` with every path tracer feature on, and with every
+/// feature off as the portable renderer compiles it for simple scenes.
 fn validate_and_translate(source: &str, expected_entries: &[&str]) {
+    let mut lean = source.to_string();
+    for name in ["MM_MEDIA", "MM_THIN_WALLS", "MM_SUBSURFACE", "MM_THIN_FILM"] {
+        let line = format!("const {name}: bool = true;");
+        assert!(lean.contains(&line), "{name}");
+        lean = lean.replace(&line, &format!("const {name}: bool = false;"));
+    }
+    translate(source, expected_entries);
+    translate(&lean, expected_entries);
+}
+
+fn translate(source: &str, expected_entries: &[&str]) {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
