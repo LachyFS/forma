@@ -98,8 +98,8 @@ largest component, at least 0.05. The finite bounce limit (at most 32)
 includes the final emission/escape evaluation, so direct-light estimates keep
 their complementary MIS sample. `PathTracingSettings::indirect_clamp`
 (default 10, as Cycles' Clamp Indirect) scales down any contribution that has
-taken at least one bounce so its largest channel is at most the limit; 0
-disables it. Direct light is never clamped.
+taken at least one bounce so the sum of its channels is at most the limit,
+as Cycles does; 0 disables it. Direct light is never clamped.
 
 ### Lights
 
@@ -370,8 +370,7 @@ SPIR-V, MSL and HLSL without a GPU. See [platform validation](../../docs/PLATFOR
 This is not yet Cycles feature parity. Not implemented: a light tree or
 many-light sampling, path guiding, nested dielectric media, heterogeneous or
 standalone volumes, displacement, alpha cutouts, adaptive sampling, motion
-blur and animation. Fuzz uses a Charlie sheen lobe rather than the LTC sheen
-of the OpenPBR reference. Dispersion collapses a path to one wavelength, so
+blur and animation. Dispersion collapses a path to one wavelength, so
 dispersive glass converges more slowly than clear glass. Very smooth
 roughness values are bounded at 0.025 to avoid a delta BSDF singularity.
 Rendered uses a software BVH in GPU compute; native preview acceleration does
