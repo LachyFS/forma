@@ -1,21 +1,46 @@
 # Meshmallow
 
-Meshmallow is a native 3D modeller where polygon meshes and parametric CAD parts live
-in the same scene. Shape freeform objects with Blender-style mesh editing, build
-precise parts from sketches with a Fusion-style feature timeline, or push and
-pull faces directly — and move geometry between the two whenever the work calls
-for it. It is written in Rust with a GPUI interface, a B-rep kernel on
-[truck](https://github.com/ricosjp/truck) and a GPU path tracer (Metal or wgpu),
-and runs on macOS, Windows and Linux.
+Meshmallow is a 3D creation suite written in Rust. Polygon meshes, sculpts and
+parametric CAD parts share one scene. Materials are node graphs or WGSL code,
+modifiers and geometry nodes stay live, keyframes animate any number, and a GPU
+path tracer renders the result with volumes, subsurface scattering and an AI
+denoiser. The same app runs natively on macOS, Windows and Linux and in the
+browser on WebGPU. The headless `mallow` CLI, agent skills and WebMCP tools let
+scripts and AI agents do what a person can do in the app.
+
+The interface is [GPUI](https://crates.io/crates/gpui) 0.3, the B-rep kernel is
+[truck](https://github.com/ricosjp/truck), and the renderer is WGSL on
+[wgpu](https://wgpu.rs) (Metal, DirectX 12, Vulkan or WebGPU).
 
 ![Meshmallow: polygon meshes and a parametric bracket in one scene](docs/images/workspace.png)
 
-Meshmallow opens on a small studio: a torus, a copper sphere and a rounded cube are
-polygon meshes; the machined bracket beside them is a CAD part with a real
-history — an L profile sketched and extruded, a gusset, mounting holes cut from
-sketches on two faces, and chamfered corners. The bracket starts selected, so
-its timeline sits at the bottom of the viewport: click any step to change it and
-the part regenerates. **New project** (`⌘N`) opens the same scene.
+Meshmallow opens on a small studio. The torus, the copper sphere and the
+rounded cube are polygon meshes. The machined bracket beside them is a CAD
+part with a real history: an L profile sketched and extruded, a gusset,
+mounting holes cut from sketches on two faces, and chamfered corners. The
+bracket starts selected, so its timeline sits at the bottom of the viewport:
+click any step to change it and the part regenerates. **New project** (`⌘N`)
+opens the same scene.
+
+## What it does
+
+| Area | What you get | More |
+| --- | --- | --- |
+| Mesh modelling | Object and Edit modes with vertex, edge and face selection. Loop cut and slide, knife, bridge, bisect, bevel with segments and profile, spin, screw, inset, extrude, merge, dissolve, grid fill, proportional editing, select similar and shortest path. | [Modelling guide](docs/MODELLING.md) |
+| Modifiers | 16 non-destructive modifiers, Geometry Nodes among them: mirror, array, subdivision surface, solidify, bevel, boolean, voxel remesh, decimate, displace, screw, wireframe and more. Each has viewport and render switches. | [Modifier stack](docs/MODELLING.md#modifier-stack) |
+| Geometry nodes | 36 node types: mesh primitives, distribute points on faces, instance on points, fields, math, noise and object info. Scatter counts match Blender 5.0.1. | [Geometry nodes](#modifiers-and-geometry-nodes) |
+| Sculpting | Nine brushes, six falloffs, X, Y and Z symmetry, a mask that saves with the file, and voxel remesh. Each dab patches only the triangles it moved. | [Sculpt](#sculpt) |
+| UV editing | Angle-based (ABF++) and conformal unwrapping, Smart UV Project, cube, cylinder and sphere projection, island packing, seams, and a UV editor with a checker preview. | [UV editing](#uv-editing) |
+| CAD parts | Sketches, a feature timeline, booleans, push/pull and chamfers on a B-rep kernel. STEP in and out. | [Parts](#parts) |
+| Materials | OpenPBR surfaces, a node editor that generates WGSL, and a code tab with live compiler diagnostics and procedural presets. | [Materials and shader code](#materials-and-shader-code) |
+| Rendering | A progressive path tracer: OpenPBR lobes, light sampling with multiple importance sampling, homogeneous volumes, subsurface scattering, dispersion, adaptive sampling, hardware ray queries where the GPU has them, and AI denoising. | [Render modes](#render-modes) |
+| Animation | Keyframes on any number, Blender's F-curve model (Bezier handles and Penner easings), a dope sheet with a curve view, and auto keying. | [Animation](#animation) |
+| Exchange | glTF 2.0 scenes with materials, cameras, lights and animation. STEP, OBJ, STL and PNG. | [Meshes and parts together](#meshes-and-parts-together) |
+| Browser | The same Studio in Chrome on WebGPU, CAD kernel included, with WebMCP tools for agents in the browser. | [In the browser](#in-the-browser) |
+| Automation | `mallow` edits, renders and exports `.mallow` files from scripts, runs batches of ops as one transaction, ships with agent skills, and writes a Blender script for reference renders. | [Headless CLI and agents](#headless-cli-and-agents) |
+
+How it measures against Blender, and what it does not do yet, is under
+[compared with Blender](#compared-with-blender).
 
 ## Three ways to make geometry
 
@@ -25,9 +50,10 @@ the part regenerates. **New project** (`⌘N`) opens the same scene.
 
 **Mesh editing.** Polygon meshes with Object and Edit modes in the Blender
 mould: vertex, edge and face selection; move, rotate and scale with axis and
-plane constraints and typed expressions (`25mm`, `(2+3)*10cm`); extrude, inset,
-Catmull–Clark subdivision, convex bevel, triangulation and normal repair; PBR,
-glass and custom-shader materials. See [meshes and the workspace](#meshes-and-the-workspace).
+plane constraints and typed expressions (`25mm`, `(2+3)*10cm`); loop cuts,
+knife, bridge, bevel, extrude, inset and the rest of the
+[edit operators](docs/MODELLING.md#edit-operators); a live modifier stack;
+node and code materials. See [meshes and the workspace](#meshes-and-the-workspace).
 
 **Draw, then features.** [Draw mode](#draw-mode) sketches exact 2D geometry on
 the ground, a view plane or any flat face, with snapping, inference and typed
@@ -57,11 +83,11 @@ part, each step still lands on the timeline as a feature. See
   and each tool keeps its own history inside the new feature.
 - **Push/pull on both.** On a part it adds a feature; on a mesh the polygon
   slides with its neighbours or extrudes.
-- **Exchange.** STEP imports and exports parts as exact B-rep solids; OBJ and
-  STL carry everything as triangles (part tessellations included); PNG exports
-  the current render mode.
-  glTF 2.0 (`.glb`, `.gltf`) carries whole scenes: hierarchy, PBR materials,
-  cameras, lights and keyframe animation.
+- **Exchange.** glTF 2.0 (`.glb`, `.gltf`) carries whole scenes: hierarchy,
+  PBR materials with their textures, cameras, lights and keyframe animation
+  (see [the glTF mapping](docs/CLI.md#gltf)). STEP imports and exports parts
+  as exact B-rep solids; OBJ and STL carry everything as triangles (part
+  tessellations included); PNG exports the current render mode.
 
 The kernel runs in a separate worker process, so a slow or crashing boolean
 never freezes or takes down the editor. Its limits are listed honestly under
@@ -143,9 +169,10 @@ cargo run --locked --release -p meshmallow
 ## Meshes and the workspace
 
 - Add cubes, spheres, cylinders, tori and planes from the **Add** menu on the
-  tool rail (which also adds part primitives and imports OBJ, STL and STEP);
+  tool rail (which also adds part primitives and lights, and imports
+  glTF, OBJ, STL and STEP);
   select objects in the viewport or outliner, duplicate, hide and delete them.
-  An empty scene offers the same starts — mesh, part, a sketch on the ground —
+  An empty scene offers the same starts (mesh, part, a sketch on the ground)
   in the middle of the viewport.
 - Move, rotate and scale object groups and component selections with global/local axis and plane constraints,
   arithmetic and unit input, and viewport handles. Set exact local dimensions in the inspector;
@@ -153,17 +180,19 @@ cargo run --locked --release -p meshmallow
   edge lengths with `Shift+M`.
 - Apply object scale or rotation and scale, or center origins on geometry, from the Transform panel.
   Meshes and their descendants keep their world positions; other linked instances are preserved.
-- Interactively extrude face regions or inset coplanar regions with exact thickness. Apply Catmull–Clark
-  subdivision, or bevel every edge of a closed convex mesh with one segment. Triangulate selected
-  faces or objects, reverse face winding, and recalculate consistent normals from the Geometry panel.
+- Edit meshes with loop cut and slide, knife, bridge edge loops, bevel (edges or vertices, with
+  segments and a profile), extrude, inset, merge, dissolve, spin, poke and grid fill, with
+  proportional editing for soft moves. Select loops, rings, similar elements and shortest paths.
+  Triangulate, reverse face winding and recalculate normals from the Geometry panel. Every operator
+  is listed in the [modelling guide](docs/MODELLING.md#edit-operators).
 - Sketch precise 2D geometry in [Draw mode](#draw-mode) on a face, a view plane or the ground:
   lines, tangent arcs, rectangles, circles, arcs and polygons with snapping, inference and typed
   dimensions. Closed regions are shaded as profiles for CAD features.
 - Frame the selection or all visible geometry, and choose any of six orthographic views
   through the clickable axis gizmo, command panel or keyboard shortcuts.
-- Choose PBR, Glass or Custom surface shaders, select PNG/JPEG image textures,
-  and edit Metal/WGSL surface code with compile diagnostics. Adjust roughness, IOR, metallic response, emission,
-  world strength and exposure. Enter arbitrary sRGB base colors and rename objects.
+- Pick a material preset or edit every OpenPBR value in the Material tab; open the bottom dock
+  for its [node graph or WGSL code](#materials-and-shader-code). Enter arbitrary sRGB base colors
+  and rename objects.
   Set the progressive sample and bounce limits, with AI denoising for the
   viewport and PNG renders. See [denoising controls and setup](docs/DENOISING.md).
 - Save `.mallow` projects with a versioned object graph, reusable mesh/material
@@ -187,7 +216,7 @@ cargo run --locked --release -p meshmallow
 - The viewport fills the window. Floating controls hold the tools and **Add** menu
   (left), the Vertex/Edge/Face filter while editing, and the views menu,
   projection, framing, grid, measurements and shading modes (top right). The title
-  bar switches between **Object**, **Edit** and **Draw** modes.
+  bar switches between **Object**, **Edit**, **Draw** and **Sculpt** modes.
 - Drag any numeric inspector field left or right to adjust it (hold `Shift` for
   fine steps; one undo step per drag), or click it to type an exact expression.
   Double-click an object in the scene list to rename it in place.
@@ -218,6 +247,117 @@ or STEP. A format with nothing to write stays listed, dimmed, with the reason
 (“Needs a CAD part”, “Every part is hidden”). **Export** itself exports a PNG
 image directly; at narrower window widths it shows only its icon.
 
+## Modifiers and geometry nodes
+
+Mesh objects carry a modifier stack that is evaluated live and saved with the
+file: Mirror, Array, Subdivision Surface, Solidify, Bevel, Boolean, Remesh,
+Decimate, Displace, Screw, Weld, Wireframe, Triangulate, Smooth, Laplacian
+Smooth and Geometry Nodes. Each has viewport and render switches; a failing
+modifier is skipped and reported on its row instead of breaking the object.
+Settings, limits and timings are in the
+[modelling guide](docs/MODELLING.md#modifier-stack).
+
+The Geometry Nodes modifier runs a node graph in the same editor the
+materials use. Its 36 node types cover mesh primitives, transforms, join,
+set position, delete, merge by distance, subdivision, extrude, distribute
+points on faces, instance on points, realize, math, vector math, compare,
+random value, map range, noise and object info, with lazily evaluated fields.
+Exposed inputs appear as fields on the modifier row. Scattering is
+deterministic, and its point counts match Blender 5.0.1 on the same surfaces
+and settings (a 4 m plane at density 10 gives 160 points in both; on a UV
+sphere at density 100 the means are 1,242.4 and 1,254.6 against an expected
+1,246.6). The release build scatters about 10,000 pebbles of 80 faces in
+3.6 ms. Every count is checked before anything is allocated, so a graph that
+would make millions of points fails with a message naming the node.
+
+## Sculpt
+
+Select a mesh and press `Ctrl+Tab` (or **Sculpt** in the title bar). The
+viewport switches to a matcap so the surface reads clearly.
+
+| Brush | Key | Does (`Ctrl` inverts) |
+| --- | --- | --- |
+| Draw | `1` | Pushes the surface out along the average normal, or carves in. |
+| Clay Strips | `2` | Lays flat strips of clay, like a spatula. |
+| Inflate | `3` | Swells the surface along each vertex's own normal. |
+| Smooth | `4` | Relaxes bumps and noise; inverted, it sharpens. Hold `Shift` with any brush to smooth. |
+| Flatten | `5` | Levels towards the average plane; inverted, adds contrast. |
+| Crease | `6` | Cuts a sharp groove or ridge and pinches its sides together. |
+| Grab | `7` | Drags a region with the pointer. |
+| Pinch | `8` | Pulls the surface towards the brush centre. |
+| Mask | `9` | Paints a mask that protects the surface from the other brushes. |
+
+`F` sets the radius and `Shift+F` the strength by moving the pointer (click
+keeps, `Esc` cancels); `[` and `]` step the radius. The top bar holds six
+falloff curves and X, Y and Z symmetry. The mask is a weight layer, so it
+saves with the file; the inspector clears, inverts or fills it, and `Alt+A`
+clears it. Meshes under 20,000 triangles are too coarse to hold detail, so
+the dock offers a voxel remesh to even faces first.
+
+A bounding volume hierarchy keeps each dab's cost in proportion to the
+vertices under the brush, and the renderer patches only the triangles a dab
+moved, so strokes stay smooth on dense meshes in every shading mode. Each
+stroke is one undo step that stores only the vertices it touched. Object
+and mesh tools wait until you leave Sculpt mode (`Ctrl+Tab` again).
+
+## UV editing
+
+Mark seams in Edit mode (`⌘E`), then unwrap with the angle-based method
+(ABF++, Blender's default, falling back to conformal) or conformal (LSCM),
+or use Smart UV Project or a cube, cylinder or sphere projection. Islands are
+packed with margins that hold after scaling. Open the UV editor in Edit mode
+and the viewport splits with the UV canvas on the left: islands on a
+checker, seams in red, and a selection that stays in sync with the 3D view.
+Its rail moves, rotates and scales islands and holds the island actions.
+Unwrapping a 10,000-triangle sphere takes 344 ms angle-based and
+108 ms conformal; Smart UV Project takes 3.1 ms. Details are in
+[UV unwrapping](docs/MODELLING.md#uv-unwrapping).
+
+## Animation
+
+Any number in an object's transform, material, light or camera can be
+keyed. Press `I` in Object mode to key location, rotation and scale at the
+playhead (`Alt+I` deletes those keys), or turn on auto keying so edits at
+the playhead record keys. Keyed inspector fields show their state.
+`Shift+Space` plays.
+
+The timeline above the status bar has the transport, a frame ruler with the
+playhead and playback range, a dope sheet of every animated object that
+expands to property groups and channels, and a curve view of one channel
+that widens to the full strip. Curves follow Blender's F-curve model and
+were checked against curves exported from Blender 5: constant, linear and
+Bezier interpolation, the Penner easings (back, bounce, elastic and the
+rest) with in, out and in-out, and auto clamped, auto, vector, aligned and
+free handles. Animation goes out to glTF and through the Blender bridge, and
+the CLI keys and renders frames headlessly
+([animation in the CLI guide](docs/CLI.md#animation)).
+
+## Materials and shader code
+
+Every material is an [OpenPBR Surface 1.1](https://academysoftwarefoundation.github.io/OpenPBR/)
+parameter set: base, specular, metalness, transmission with dispersion and
+absorption depth, subsurface, coat, fuzz, thin film, emission and thin
+walls. The Material tab edits the common values and offers presets; the
+bottom dock holds two more ways to build a surface.
+
+- **Nodes.** A node editor with 27 node types: noise, Voronoi, wave, checker,
+  gradient, brick and ridged noise textures, image textures, color ramp,
+  mix color with 18 blend modes, mapping, math (30 operations), vector math
+  (20), map range, bump, normal map, Fresnel, layer weight and the OpenPBR
+  Surface itself. Each node shows a live preview. The graph compiles to WGSL
+  300 ms after an edit settles, and each edit is one undo step.
+- **Code.** The WGSL surface body with syntax highlighting. Every edit is
+  wrapped in the real surface function and validated in the background;
+  problems are underlined, marked in the gutter and listed with their line
+  and column. With **Live** on, code that checks clean applies at once. The
+  presets are a template, Marble, Wood, Brushed metal, Carbon fibre, Toon,
+  Hologram and Procedural tiles.
+
+Custom code runs in both Material Preview and Rendered, so a procedural
+surface is path traced like any preset. The shader contract, the library
+functions and the node reference are in the
+[materials guide](docs/MATERIALS.md).
+
 ## Draw mode
 
 Draw mode sketches 2D curves on a plane. Closed regions become **profiles**,
@@ -234,8 +374,8 @@ a sketch, double-click its curves, or select it and press `Return`, or use
 **Edit sketch** in the inspector.
 
 **Finish** with `Return`, the **Finish** button, `D`, or `Esc` when no tool step
-is in progress. Every completed operation — a segment, a rectangle, a trim, a
-drag — is committed as it happens and is one undo step, so finishing never
+is in progress. Every completed operation (a segment, a rectangle, a trim, a
+drag) is committed as it happens and is one undo step, so finishing never
 discards work and `⌘Z` works while drawing. `Esc` during a step cancels only
 that step. A sketch with no curves is not kept.
 
@@ -284,8 +424,8 @@ curves selects it.
 
 **Parts** are parametric B-rep solids, built on the
 [truck](https://github.com/ricosjp/truck) CAD kernel, that live in the same
-scene as meshes. A part keeps an ordered feature history — primitives, sketch
-extrusions and revolutions, joins/cuts/intersections, push/pull and chamfers —
+scene as meshes. A part keeps an ordered feature history (primitives, sketch
+extrusions and revolutions, joins/cuts/intersections, push/pull and chamfers)
 and shows a tessellation regenerated from it: flat faces stay flat with crisp
 edges, curved faces shade smoothly, and Wireframe, picking and selection
 outlines follow the real B-rep faces and edges rather than triangles. Parts
@@ -313,8 +453,8 @@ instead (see [part edit mode](#part-edit-mode)).
 ![Push/Pull on a part face: the ghost shows the pulled face and its distance](docs/images/push-pull.png)
 
 The same direct tools work on sketches, parts and meshes. Every tool previews
-instantly with a ghost drawn in the viewport — neutral for a new part, accent
-for **Join**, red for **Cut**, amber for **Intersect** — and only the finished
+instantly with a ghost drawn in the viewport (neutral for a new part, accent
+for **Join**, red for **Cut**, amber for **Intersect**), and only the finished
 feature goes to the kernel worker, so dragging stays at frame rate however
 complex the part. Each commit is one undo step; `Esc` (or the HUD's ×) cancels
 without leaving anything behind. While a tool runs, its HUD sits at the bottom
@@ -351,8 +491,8 @@ the sketch, or press `X` / `Y` for the sketch's own axes. Drag the round handle
 around the axis (angles snap to 15°) or type an angle; a profile that crosses
 its axis is refused before the kernel sees it.
 
-**Push/Pull** (`P`, or the rail). Hover a flat face — a whole B-rep face on a
-part, a polygon on a mesh — and drag it along its normal; releasing applies it.
+**Push/Pull** (`P`, or the rail). Hover a flat face (a whole B-rep face on a
+part, a polygon on a mesh) and drag it along its normal; releasing applies it.
 Click a face instead to select it and type an exact distance with `Return`.
 On a part this adds a push/pull feature (pulling out joins, pushing in cuts);
 on a mesh the face slides when its neighbours run along the move (the sides of
@@ -376,13 +516,13 @@ click or `Return` applies). With straight edges selected, **Chamfer** (`⌘B`)
 follows the pointer the same way with a ghost of the chamfer faces (the part
 must be evenly scaled; apply an uneven scale first). `D`
 sketches on the selected face. Faces and edges cannot be deleted or moved
-directly — `Delete`, `G`, `R` and `S` explain what to use instead. Selections
+directly: `Delete`, `G`, `R` and `S` explain what to use instead. Selections
 are stored by position, so they survive regeneration.
 
 #### Adjust last operation
 
 After any of these tools commits, a small panel at the bottom left keeps its key
-values editable — distance or angle, the boolean of a feature added to an
+values editable: distance or angle, the boolean of a feature added to an
 existing part, **Symmetric** and **Flip**. Changes amend that operation within
 its own undo step (one `⌘Z` still removes it) and regenerate; they go through
 the same rules as the inspector's feature fields, so both always agree. The
@@ -412,7 +552,7 @@ last regeneration took.
 | Roll back | Drag the accent marker between chips, click a gap, use **⇧ ←** / **⇧ →**, or **Roll back to here**. Features after the marker are dimmed and not evaluated; **›** rolls to the end. |
 | Suppress, rename, delete | Right-click a chip, or **F2** (rename) and **Delete** with a feature selected. **Esc** deselects. |
 
-Every change is one undo step — including a whole marker drag or value scrub —
+Every change is one undo step, including a whole marker drag or value scrub,
 and the part regenerates live while you drag. The timeline gives way to the Draw
 toolbar while you sketch.
 
@@ -427,18 +567,18 @@ direction and operation; revolutions their angle; push/pull and chamfers their
 distance; combines their tools. Failures and warnings appear inline with a
 suggestion, and **Suppress**, **Roll back here** and **Delete** sit beneath.
 
-With no feature selected, the section summarises the part — status, feature,
+With no feature selected, the section summarises the part: status, feature,
 face and triangle counts, the last regeneration time, any issues (click one to
-jump to its feature) and the history — with **Convert to mesh** (which bakes the
-history away; undo restores it) and **Export STEP…**. Selecting several parts or
+jump to its feature) and the history. **Convert to mesh** (which bakes the
+history away; undo restores it) and **Export STEP…** sit below. Selecting several parts or
 meshes adds a **Combine** row (Join, Cut, Intersect into the active object), and
 a mesh's Geometry section checks whether it is closed and manifold before
 offering **Convert to part**.
 
 ### Sketches stay linked
 
-Features made from a sketch remember it. Editing that sketch in Draw — any
-committed change, not just finishing — updates every feature made from it, in
+Features made from a sketch remember it. Editing that sketch in Draw (any
+committed change, not just finishing) updates every feature made from it, in
 the same undo step, so the part follows as you draw. Region picks follow the
 regions they chose: a circle drawn inside a picked plate makes a hole rather than
 stealing the pick. If the part and the sketch still sit where they were when the
@@ -522,28 +662,119 @@ These preview controls are session settings and do not change the document or un
 
 ![Material Preview lighting](docs/images/material-preview-lighting.png)
 
-Rendered mode traces full light paths. The renderer implements Lambert
-diffuse, GGX reflection and rough dielectric glass transmission, direct emitter/environment sampling, multiple
-importance sampling, Russian roulette, linear accumulation, exposure and an
-ACES-style display curve. Native Metal display stays on the GPU through
-IOSurface-backed CoreVideo NV12 buffers consumed by GPUI. wgpu computes the same
-film on the selected GPU and hands immutable RGBA pixels to GPUI for display;
-this path includes a readback and UI texture upload. PNG exports retain full RGB
-chroma on every backend.
+Rendered mode is a progressive OpenPBR path tracer written in WGSL. Every
+lobe of the material model is sampled: diffuse, GGX specular and metal, rough
+dielectric transmission with total internal reflection, dispersion from a
+continuous spectrum, coat, fuzz, thin film, thin walls and random-walk
+subsurface scattering. Homogeneous media inside closed transmissive meshes absorb and scatter
+light, with equi-angular light sampling in the medium. Every bounce samples
+one light (points, spots, suns, rectangle and disk area lights, emissive
+meshes, the world or an importance-sampled HDR environment) and combines it
+with BSDF sampling by multiple importance sampling. Indirect light is clamped
+the way Cycles clamps it, adaptive sampling stops converged pixels early,
+and Open Image Denoise cleans the viewport and PNG renders on the desktop.
+The view transform is AgX by default, with ACES and Standard available.
+Rays use the GPU's hardware ray queries where wgpu exposes them, and an
+eight-wide BVH otherwise.
 
-This is an initial surface renderer, with no claim of Blender or Cycles
-feature parity. Volumes, subsurface scattering and adaptive sampling
-are not implemented. Image textures use generated box, sphere or planar coordinates;
-there is no UV editor. See [surface shaders and textures](docs/MATERIALS.md) for
-custom code, image controls, glass behavior and limits. Rendered mode uses
-Open Image Denoise for the viewport and PNG exports. HDR environment
-imports currently support Radiance `.hdr` files for Material Preview. Animation,
-sculpting, a modifier stack (subdivision is destructive), UV editing and mesh
-tools such as loop cut, knife, merge, bridge and per-edge bevel are not
-implemented yet. See the [renderer notes](crates/meshmallow-render/README.md) for
-transport details and limits.
+Material Preview and Rendered share one material evaluator, so image
+textures, node graphs and custom WGSL look the same in both. See
+[surface shaders and textures](docs/MATERIALS.md) for materials and the
+[renderer notes](crates/meshmallow-render/README.md) for transport details,
+light units and validation.
 
 ![Rendered mode: the studio scene path traced and denoised](docs/images/rendered.png)
+
+### Against Cycles
+
+Six procedural test scenes in `docs/shots/` are rendered by both renderers:
+`mallow render` for Meshmallow, and Blender 5.0.1's Cycles on the GPU
+through the script `mallow blender` writes, both through the same ACES view
+transform. On an Apple M4 Pro at 1280 × 720, with Meshmallow at 1024 samples
+and Cycles at 4096:
+
+| Scene | Meshmallow, ms per sample | Cycles, ms per sample | Whole frame, saturation and value (ours minus Cycles) |
+| --- | --- | --- | --- |
+| S01 the 14 material presets | 51.2 | 25.5 | +0.3, +0.3 |
+| S02 Cornell-style interior | 51.3 | 30.7 | +0.2, −0.4 |
+| S03 V8 engine, three lights, studio HDR | 25.6 | 24.6 | +0.2, −0.2 |
+| S04 spot light through fog | 42.4 | 50.6 | +0.2, −0.7 |
+| S05 prism and glass ball, small sun | 25.0 | 19.5 | +0.7, −0.9 |
+| S06 custom WGSL surfaces | 29.5 | 22.7 | −0.0, −0.1 |
+
+Saturation and value are HSV, in percentage points, measured by
+`scripts/shots/render-shots.sh`, which also checks a 4 × 4 grid of cells.
+Every cell is within 2.2 points except S05's caustic (−6.4), which is darker
+at 1024 samples because its fireflies clip on screen; at Cycles' render time
+the two agree. Per sample, Meshmallow is about as fast as Cycles on the
+engine scene, faster in fog, and up to twice as slow on the material lineup,
+where subsurface walks dominate. Reproduce it with
+`scripts/shots/render-shots.sh`; the remaining differences and their causes
+are listed in [the CLI guide](docs/CLI.md#verification).
+
+## Compared with Blender
+
+Meshmallow follows Blender's conventions where people already know them
+(modes, `G` `R` `S`, `Tab`, the shading pie, modifier and node semantics,
+F-curves, Cycles' light units) and is checked against Blender where the
+two can be measured: render colour and speed above, scatter counts in
+[geometry nodes](#modifiers-and-geometry-nodes) and F-curve samples in
+[animation](#animation).
+
+What it adds:
+
+- **Parametric CAD in the same scene.** Sketches, a feature timeline,
+  B-rep booleans, push/pull, chamfers and STEP, next to polygon meshes, with
+  conversion both ways. The kernel runs in its own process, so a failing
+  boolean never takes the editor down.
+- **Materials as code.** WGSL surface functions with live validation that
+  run in Material Preview and in the path tracer, and node graphs that
+  compile to the same code.
+- **The same app in a browser tab,** on WebGPU, with tools an in-browser
+  agent can call.
+- **Built for scripts and agents.** Every edit is a JSON op; `mallow exec`
+  applies a batch as one transaction with a dry run; every command answers
+  in JSON. The same ops back the WebMCP tools.
+
+Not in Meshmallow yet:
+
+- Rigging and deformation: armatures, skinning, weight painting, shape keys.
+- Simulation: rigid and soft bodies, cloth, fluids, smoke, particles and hair.
+- Grease Pencil, curve, text and metaball objects.
+- Texture and vertex painting; dynamic topology and multiresolution sculpting.
+- Node groups. Geometry Nodes has 36 node types and the material editor 27,
+  a fraction of Blender's.
+- In the renderer: a light tree or many-light sampling, path guiding,
+  depth of field, motion blur, displacement and heterogeneous volumes. The
+  material lineup renders up to twice as slowly per sample as Cycles.
+- A compositor and a video sequencer.
+
+## In the browser
+
+`scripts/build-web.sh` builds the real Studio for WebAssembly. The window,
+panels, inspector, command palette, node and code editors and viewport are
+the same code as the desktop app, drawn by GPUI 0.3's web platform, and the
+viewport renders on WebGPU in Solid, Material Preview and Rendered. The
+truck kernel regenerates CAD parts in the page. Open and Save use the
+browser's file pickers, and the scene autosaves to the browser and comes
+back on reload.
+
+![The Studio in Chrome, Rendered mode](docs/images/web-studio.png)
+
+In Chrome 158 on an Apple silicon Mac at 1512 × 884, the first viewport
+frame appears 2.9 s after page load. A Solid orbit frame takes about 37 ms
+against 25 ms on the desktop, and a Rendered sample 6 to 8 ms against
+7.3 ms. The download is 4.8 MiB with brotli (18.6 MiB uncompressed).
+Rendered shows the raw path-traced image, because the AI denoiser runs only
+on the desktop. Only Chrome on macOS has been checked so far.
+
+The page registers 41 tools with the browser's
+[WebMCP](https://webmachinelearning.github.io/webmcp/) API, so an agent in
+the browser can build and edit scenes, edit node graphs, key animation,
+render the viewport to a PNG and import or export glTF through the app's
+own logic. `node scripts/verify-web.mjs` builds a scene through those tools
+in Chrome and checks every step. See [the browser build](docs/WEB.md) and
+[WebMCP](docs/WEBMCP.md).
 
 ## Controls
 
@@ -647,17 +878,29 @@ cargo install --path crates/meshmallow-cli
 mallow new scene.mallow --template studio
 mallow add scene.mallow sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
 mallow set scene.mallow Ball material.roughness=0.15
+mallow key insert scene.mallow Ball --frame 1               # location, rotation, scale
+mallow key insert scene.mallow Ball transform.translation.y=2 --frame 48
+mallow add scene.mallow plane --name Ground --size 6
+mallow nodes modifier scene.mallow Ground --preset scatter  # geometry nodes
 mallow render scene.mallow -o scene.png --samples 256
-mallow export scene.mallow scene.step
+mallow render scene.mallow -o frames/ball_####.png --frames 1-48
+mallow export scene.mallow scene.glb
 mallow blender scene.mallow -o scene.py   # then: blender -b -P scene.py -- --out ref.png
 ```
+
+Edits go through one op vocabulary (`mallow schema` prints it), so a batch
+for `mallow exec`, a CLI command and a WebMCP tool call in the browser do
+the same thing.
 
 `mallow blender` writes a self-contained Blender 5 script that rebuilds the
 scene for Cycles, with the renderer's own shading normals, a Principled BSDF
 mapping, matching light units and Meshmallow's tone curve, as a reference
 render. See [the CLI guide](docs/CLI.md) for commands, the op vocabulary,
 the Blender mapping and how closely the two renderers agree. Agent skills
-are in [skills/meshmallow](skills/meshmallow/SKILL.md).
+are in [skills/meshmallow](skills/meshmallow/SKILL.md) for the CLI, with
+references for materials, geometry nodes and scripting, and in
+[skills/meshmallow-web](skills/meshmallow-web/SKILL.md) for the browser's
+WebMCP tools.
 
 ## Verify
 
@@ -675,6 +918,12 @@ cargo run --locked -p meshmallow -- --smoke-test artifacts/native-smoke
 
 # Render all four modes through the selected GPU backend, without opening a window.
 cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/render 128
+
+# The six test scenes against Cycles (needs Blender 5 on PATH or in BLENDER).
+MALLOW=target/release/mallow scripts/shots/render-shots.sh 01
+
+# Build the browser version and drive it in Chrome, WebMCP agent session included.
+scripts/build-web.sh && node scripts/verify-web.mjs --out artifacts/web
 ```
 
 The native smoke test opens its own GPUI window without taking keyboard focus.
