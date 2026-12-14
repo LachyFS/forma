@@ -956,12 +956,13 @@ fn closure_eval(c: Closure, wi_world: vec3<f32>) -> ClosureEval {
 
 struct ClosureSample { direction: vec3<f32>, weight: vec3<f32>, pdf: f32, lobe: u32 }
 
-// Reflectance of a thin wall at cos theta mu: the slab's 2F / (1 + F) with
-// its interreflections, or the thin film's where there is one. The wall
-// transmits the rest.
+// Reflectance of a thin wall at cos theta mu: a slab whose two faces each
+// reflect R (the Fresnel F, or the thin film's reflectance where there is
+// one) reflects 2R / (1 + R) with its interreflections and transmits the
+// rest, so a film as dense as the wall leaves the plain slab.
 fn thin_reflectance(c: Closure, mu: f32) -> vec3<f32> {
-    let f = dielectric_fresnel(mu, c.eta);
-    return film_mix(vec3(2.0 * f / (1.0 + f)), c, mu, vec3(dielectric_f0(c.eta)));
+    let r = film_mix(vec3(dielectric_fresnel(mu, c.eta)), c, mu, vec3(dielectric_f0(c.eta)));
+    return 2.0 * r / (vec3(1.0) + r);
 }
 // Straight-through transmittance of a transparent thin wall at wo, under
 // fuzz and coat: without a film the slab's (1 - F) / (1 + F). Shadow rays

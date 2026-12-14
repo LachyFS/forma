@@ -184,6 +184,28 @@ def build_material(spec):
         transparent = nodes.new("ShaderNodeBsdfTransparent")
         links.new(scale.outputs["Vector"], transparent.inputs["Color"])
         surface = add_shader(nodes, links, surface, transparent.outputs["BSDF"])
+        # The far face reflects too: the slab reflects F + F (1 - F) / (1 + F)
+        # = 2F / (1 + F), so a reflection-only copy of the surface is added
+        # at that ratio times the transmission weight, and the wall loses no
+        # light.
+        mirror_inputs = dict(spec["inputs"], **{
+            "Base Color": [0.0, 0.0, 0.0], "Metallic": 0.0, "Transmission Weight": 0.0,
+            "Subsurface Weight": 0.0, "Coat Weight": 0.0, "Sheen Weight": 0.0,
+            "Emission Strength": 0.0})
+        mirrors = [principled(nodes, spec, mirror_inputs)]
+        if film is not None:
+            mirrors.append(principled(nodes, spec, dict(mirror_inputs, **{"Thin Film Thickness": 0.0})))
+        if spec.get("tangent"):
+            for node in mirrors:
+                links.new(tangent.outputs["Tangent"], node.inputs["Tangent"])
+        mirror = mirrors[0].outputs["BSDF"]
+        if film is not None:
+            mirror = mix_shader(nodes, links, film, mirrors[1].outputs["BSDF"], mirror)
+        far = nodes.new("ShaderNodeMixShader")
+        links.new(math_node(nodes, links, "MULTIPLY_ADD", ratio, -thin["weight"], 1.0),
+                  far.inputs["Fac"])
+        links.new(mirror, far.inputs[1])
+        surface = add_shader(nodes, links, surface, far.outputs["Shader"])
     dispersion = spec.get("dispersion")
     if dispersion:
         # One glass lobe per channel; each carries only its channel, so a
