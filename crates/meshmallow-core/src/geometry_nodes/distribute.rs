@@ -143,13 +143,13 @@ pub fn poisson(
             'search: for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        if let Some(list) = grid.get(&(home + IVec3::new(dx, dy, dz))) {
-                            if list.iter().any(|&j| {
+                        if let Some(list) = grid.get(&(home + IVec3::new(dx, dy, dz)))
+                            && list.iter().any(|&j| {
                                 candidates.positions[j as usize].distance_squared(p) < limit
-                            }) {
-                                close = true;
-                                break 'search;
-                            }
+                            })
+                        {
+                            close = true;
+                            break 'search;
                         }
                     }
                 }
