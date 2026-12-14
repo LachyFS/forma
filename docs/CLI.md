@@ -406,60 +406,54 @@ with Blender 5.0.1 at 1280 × 720, Meshmallow at 1024 samples and Cycles at
 | S05 prism and glass ball, small sun | 32.7 s (32 ms/spp) | 85.0 s (21 ms/spp) | 2722 spp | +0.8, −1.0 |
 | S06 custom WGSL and presets | 39.9 s (39 ms/spp) | 93.8 s (23 ms/spp) | 2452 spp | −0.1, +0.2 |
 
-S and V are HSV saturation and value in percentage points. S01, S02, S03,
-S05 and S06 match within about 2 points in every cell of the 4 × 4 grid
-except where listed below. Cycles times exclude its first-run kernel
-compile (about 70 s).
+S and V are HSV saturation and value in percentage points. Cycles times
+exclude its first-run kernel compile (about 70 s).
+
+Round 95, after the render speed work, with both renderers through the
+ACES curve (`"view_transform": "aces"` in `docs/shots/shots.json`):
+
+| Shot | Meshmallow | Cycles | Meshmallow in Cycles' time | Whole-frame S, V | Largest cell gap in V |
+| --- | --- | --- | --- | --- | --- |
+| S01 material lineup | 54.2 s (53 ms/spp) | 106.3 s (26 ms/spp) | 1678 spp | +0.3, +0.3 | +2.2, the soap bubble |
+| S02 Cornell box | 55.0 s (54 ms/spp) | 133.5 s (33 ms/spp) | 2486 spp | +0.2, −0.4 | −0.8 |
+| S04 spot light through fog | 44.3 s (43 ms/spp) | 204.3 s (50 ms/spp) | 4946 spp | +0.2, −0.7 | −1.7, the beam |
+
+Light sampling in media, transparent shadows through thin walls, the
+microfiber sheen, the GGX subsurface entry, hit points rebuilt from
+barycentrics and Cycles' scale for the indirect clamp closed the gaps
+round 02 listed. Before the ACES pin, round 94 measured S03 at +0.2, −0.2,
+S05 at +0.5, −0.8 and S06 at −0.1, 0.0, every cell within 2 points except
+S05's caustic.
 
 Bright, firefly-driven regions such as caustics read darker at fewer
-samples because each pixel clips on screen: S05's caustic core is 0.23
-(display-linear) at 1024 samples against Cycles' 0.57 at 4096, but 0.51
-when Meshmallow also takes 4096. Compare caustics at equal samples.
+samples because each pixel clips on screen: in round 94 S05's caustic was
+0.21 (display-linear) at 1024 samples against Cycles' 0.47 at 4096, but
+0.46 when Meshmallow took Cycles' time (5500 samples). Compare caustics at
+equal samples.
 
 Differences that are the renderers, not the bridge, by visual impact:
 
-1. **Volumes are not lit by light sampling (S04, the beam and its glow).**
-   At a medium scatter event Meshmallow samples a new direction and
-   continues without next-event estimation, so in-scattered light only
-   arrives when a path happens to hit the 0.3 m spot light. The beam is a
-   cloud of fireflies even at 4528 samples; Cycles' is smooth. Top cells
-   are up to 26 points darker.
-2. **Shadow rays ignore media (S04, the floor pool).** `shadow_transmittance`
-   applies no exp(−σt d), so light inside the fog reaches the floor
-   unattenuated: about 4 times too bright at 5 m with σt = 0.27 /m. The
-   bottom-right cells are 23 points brighter and the pool's edge is hard.
-3. **Self-intersection on long thin triangles (S03, streaks on the
-   backdrop left and right of the engine).** Thin lines up to 10% darker
-   follow rows of the sweep's 5.5 × 0.25 m triangles. They stay with every
-   light off under a uniform white world, vanish when the sweep has 44
-   columns instead of 8 (1 × 0.25 m triangles) and get worse with 128 arc
-   rows (5.5 × 0.06 m). Suspected cause: Möller-Trumbore's distance loses
-   precision when the two edges are nearly parallel, and `surface_at`
-   rebuilds the hit point as origin + t × direction, so it can land below
-   the plane by more than `offset_origin`'s nudge and the next ray hits the
-   same surface. Rebuilding the point from barycentrics would avoid it.
-4. **Opaque shadows from transmissive surfaces (S01, under the soap
-   bubble).** `shadow_transmittance` only passes `geometry_opacity`, so a
-   thin-walled transmissive shell blocks light sampling and its light
-   arrives only through MIS-weighted BSDF samples: a dark, noisy shadow (175
-   against Cycles' 196 in sRGB). Cycles traces transparent shadows.
-5. **Sheen model (S01 velvet).** Meshmallow's Charlie fuzz is lighter and
-   pinker at grazing angles than Cycles' microfiber sheen: (133, 34, 56)
-   against (124, 23, 46).
-6. **Subsurface entry (S01 jade, skin).** With the radius matched, jade is
-   still slightly paler in Meshmallow ((212, 223, 216) against (205, 222,
-   212)). Cycles enters through a GGX refraction at the specular roughness
-   and uses a newer albedo fit; Meshmallow enters cosine-weighted.
-7. **Small overall offsets.** S02 is 0.2 to 0.9 points darker everywhere
-   (the ceiling most); gold and copper are about 3 levels darker in
-   Meshmallow.
-8. **Speed.** Per sample Meshmallow is 1.5 to 3 times slower than Cycles
-   on S01, S02, S03, S05 and S06 and 1.25 times faster on S04. In Cycles'
-   4096-sample time it reaches 1300 to 2700 samples (4500 on S04).
+1. **Lamp shape (S04).** The spot's cone hides its 0.3 m sphere from the
+   camera, so both renderers show the lamp only through the fog inside
+   it. Cycles' disc has one side cut straight, a D; Meshmallow's is round.
+   Not yet traced.
+2. **Lights inside a refracting volume (S04).** Meshmallow's BTDF carries
+   radiance's 1/η² through a refraction and Cycles' does not, so light
+   emitted inside a dielectric leaves it 1/η² dimmer than in Cycles: 2%
+   for S04's fog, whose IOR is 1.01, most of that frame's −0.7.
+3. **Speed.** Per sample Meshmallow is about twice as slow as Cycles on
+   S01, 1.6 times on S02 and 15% faster on S04. Subsurface walks are the
+   largest share on S01: before the speed work, compiling them out took it
+   from 94 to 66 ms per sample.
 
-S06's marble differs by design: its WGSL value noise is approximated with
-Blender's Noise Texture in `docs/shots/S06-post.py`. The checker and wood
-are exact ports, and the shot is scored on quality rather than match.
+Thin walls differ through the bridge: Cycles has no thin-walled mode, so
+the soap bubble is Principled's one-interface reflection F plus a
+transparent (1 − F) / (1 + F) lobe. Meshmallow's slab also reflects off
+its far face, 2F / (1 + F) in all, so the bubble reads about 5 levels
+brighter in sRGB, most at its rim.
+
+S06's marble, checker and wood are node-for-node ports of their WGSL in
+`docs/shots/S06-post.py`, and the marble matches vein for vein.
 
 Partly metallic materials: Meshmallow scales the diffuse lobe by (1 − F)
 with the metal-tinted F0, so at `base_metalness` 0.5 it is about 5% darker
