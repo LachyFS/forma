@@ -268,7 +268,7 @@ fn bench_live_patches_on_a_million_triangles() {
     println!("six dabs + live update: {}", summary(&mut dabs));
     if !gpu.is_empty() {
         println!(
-            "sculpt frame GPU passes (timestamps): {}",
+            "sculpt frame sample pass alone (GPU timestamps): {}",
             summary(&mut gpu)
         );
     }

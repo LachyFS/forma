@@ -150,7 +150,7 @@ pub struct Frame {
     storage: FrameStorage,
     pub samples: u32,
     pub elapsed_ms: f64,
-    /// GPU time of the frame's sampling pass, where the adapter supports
+    /// GPU time of the frame's sample passes, where the adapter supports
     /// timestamp queries (wgpu only).
     pub gpu_ms: Option<f64>,
     pub shader_error: Option<String>,
