@@ -1188,7 +1188,19 @@ fn subsurface_entry(s: Surface, wo: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     return cosine_sample(u, -s.geometric_normal);
 }
 // Random walk inside a closed mesh, after Cycles: albedo inversion and
-// distances from Chiang, Kutz and Burley 2016, spectral MIS free flights.
+// distances from Chiang, Kutz and Burley 2016, spectral MIS free flights,
+// and Cycles' Dwivedi guiding: half the directions (fewer under strong
+// anisotropy) are drawn toward the entry surface, or toward the opposite
+// one when the first segment found it close, with distances stretched to
+// match, all combined by the balance heuristic. Guided walks reach the
+// surface in fewer steps with less variance. After ten steps the walk turns
+// isotropic by the similarity relation, as in Cycles.
+// Free-flight pdf of a segment of length t under sigma_t, ending in a
+// scattering event or (hit) at the surface.
+fn walk_pdf(sigma_t: vec3<f32>, t: f32, hit: bool) -> vec3<f32> {
+    let tr = exp(-sigma_t * t);
+    return select(sigma_t * tr, tr, hit);
+}
 fn subsurface_walk(s: Surface, wo: vec3<f32>, rng: ptr<function, u32>) -> Walk {
     var walk = Walk(false, s.position, s.normal, s.geometric_normal, vec3(1.0));
     let a = clamp(s.subsurface_color, vec3(0.0), vec3(1.0));
@@ -1198,32 +1210,93 @@ fn subsurface_walk(s: Surface, wo: vec3<f32>, rng: ptr<function, u32>) -> Walk {
     let alpha = vec3(1.0) - exp(a * (-5.09406 + a * (2.61188 - a * 4.31805))) + 0.0011126 * a4 * a4;
     let scale = vec3(1.9) - a + 3.5 * (a - vec3(0.8)) * (a - vec3(0.8));
     let reduced_t = 1.0 / max(s.subsurface_radius * scale, vec3(1e-5));
-    let g = clamp(s.subsurface_scatter_anisotropy, -0.9, 0.9);
-    let sigma_s = min(alpha, vec3(1.0)) * reduced_t / (1.0 - g);
+    let g_org = clamp(s.subsurface_scatter_anisotropy, -0.9, 0.9);
+    let sigma_s_org = min(alpha, vec3(1.0)) * reduced_t / (1.0 - g_org);
     let sigma_a = (vec3(1.0) - min(alpha, vec3(1.0))) * reduced_t;
-    let sigma_t = sigma_s + sigma_a;
+    let sigma_t_org = sigma_s_org + sigma_a;
+    // Dwivedi's diffusion length for the highest single-scattering albedo
+    // (d'Eon and Krivanek 2020, eq. 67).
+    let albedo = max_component(sigma_s_org / sigma_t_org);
+    let v = 1.0 / sqrt(max(1.0 - pow(albedo, 2.44294 - 0.0215813 * albedo + 0.578637 / max(albedo, 1e-4)), 1e-12));
+    // A medium that barely scatters has no useful diffusion length.
+    let guiding = v > 1.0001 && v < 1e6;
+    let phase_log = select(1.0, log((v + 1.0) / (v - 1.0)), guiding);
+    let guided_org = select(0.0, 1.0 - max(0.5, pow(abs(g_org), 0.125)), guiding);
+    let n = s.geometric_normal;
     var direction = subsurface_entry(s, wo, random_pair(rng));
-    var position = offset_origin(s.position, s.geometric_normal, direction);
+    let start = offset_origin(s.position, n, direction);
+    var position = start;
     var weight = vec3(1.0);
+    var opposite = -1.0;
     for (var step = 0u; step < 256u; step += 1u) {
+        var g = g_org; var sigma_s = sigma_s_org; var sigma_t = sigma_t_org; var guided_fraction = guided_org;
+        if step > 9u {
+            g = 0.0; sigma_s = sigma_s_org * (1.0 - g_org); sigma_t = sigma_a + sigma_s;
+            guided_fraction = select(0.0, 0.75, guiding);
+        }
         let probs = channel_probabilities(weight);
         let channel = pick_channel(probs, random_float(rng));
-        let t = -log(max(1.0 - random_float(rng), 1e-10)) / sigma_t[channel];
+        let u_distance = random_float(rng);
+        var sample_sigma = sigma_t[channel];
+        var backward = 0.0; var forward_factor = 0.0; var backward_factor = 0.0;
+        var forward_stretch = 1.0; var backward_stretch = 1.0;
+        if step > 0u {
+            let guided = random_float(rng) < guided_fraction;
+            if opposite >= 0.0 {
+                let x = clamp(dot(position - start, -n), 0.0, opposite);
+                backward = 1.0 / (1.0 + exp((opposite - 2.0 * x) / v));
+            }
+            let guide_backward = random_float(rng) < backward;
+            let u = random_pair(rng);
+            var cos_n: f32; var next: vec3<f32>;
+            if guided {
+                cos_n = v - (v + 1.0) * exp(-u.x * phase_log);
+                if guide_backward { cos_n = -cos_n; }
+                let sin_n = sqrt(max(0.0, 1.0 - cos_n * cos_n)); let phi = 2.0 * PI_F * u.y;
+                next = local_to_world(vec3(sin_n * cos(phi), sin_n * sin(phi), cos_n), n);
+            } else {
+                next = sample_hg(direction, g, u);
+                cos_n = dot(next, n);
+            }
+            let hg = max(hg_phase(dot(direction, next), g), 1e-20);
+            direction = next;
+            forward_factor = INV_TWO_PI / ((v - cos_n) * phase_log) / hg;
+            backward_factor = INV_TWO_PI / ((v + cos_n) * phase_log) / hg;
+            forward_stretch = 1.0 - cos_n / v;
+            backward_stretch = 1.0 + cos_n / v;
+            if guided { sample_sigma *= select(forward_stretch, backward_stretch, guide_backward); }
+        }
+        var t = -log(max(1.0 - u_distance, 1e-10)) / sample_sigma;
+        // The first segment looks further, for a nearby opposite surface
+        // that backward guiding can aim at.
+        var reach = t;
+        if step == 0u { reach = max(t, 10.0 / min(sigma_t.x, min(sigma_t.y, sigma_t.z))); }
         let ray = Ray(position, direction);
-        let hit = trace(ray, t, false);
-        if hit.triangle != NO_HIT {
-            let tr = exp(-sigma_t * hit.distance);
-            weight *= tr / max(dot(probs, tr), 1e-20);
-            let exit = surface_at(ray, hit);
+        let found = trace(ray, reach, false);
+        if step == 0u && found.triangle != NO_HIT {
+            opposite = dot(direction * found.distance + position - start, -n);
+        }
+        let hit = found.triangle != NO_HIT && found.distance < t;
+        if hit { t = found.distance; }
+        var pdf = walk_pdf(sigma_t, t, hit);
+        if step > 0u && guided_fraction > 0.0 {
+            var guided_pdf = walk_pdf(forward_stretch * sigma_t, t, hit) * forward_factor;
+            if opposite >= 0.0 {
+                guided_pdf = mix(guided_pdf, walk_pdf(backward_stretch * sigma_t, t, hit) * backward_factor, backward);
+            }
+            pdf = mix(pdf, guided_pdf, guided_fraction);
+        }
+        let tr = exp(-sigma_t * t);
+        weight *= select(sigma_s * tr, tr, hit) / max(dot(probs, pdf), 1e-20);
+        if hit {
+            let exit = surface_at(ray, found);
             walk.ok = true; walk.position = exit.position;
             walk.normal = -exit.normal; walk.geometric = -exit.geometric_normal;
             walk.weight = weight;
             return walk;
         }
-        let tr = exp(-sigma_t * t);
-        weight *= sigma_s * tr / max(dot(probs, sigma_t * tr), 1e-20);
+        if !finite3(weight) { return walk; }
         position += direction * t;
-        direction = sample_hg(direction, g, random_pair(rng));
         if step >= 8u {
             let survive = clamp(max_component(weight), 0.05, 1.0);
             if random_float(rng) >= survive { return walk; }
