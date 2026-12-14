@@ -3,7 +3,7 @@ use std::{fmt, path::Path, str::FromStr, sync::Arc};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::{Scene, ShaderLanguage};
 
-use crate::{DenoiseInput, RenderMode, RenderSettings};
+use crate::{DenoiseInput, RenderMode, RenderSettings, Traversal};
 #[cfg(not(target_family = "wasm"))]
 use crate::{DenoiseQuality, Denoiser};
 
@@ -150,6 +150,9 @@ pub struct Frame {
     storage: FrameStorage,
     pub samples: u32,
     pub elapsed_ms: f64,
+    /// GPU time of the frame's sample passes, where the adapter supports
+    /// timestamp queries (wgpu only).
+    pub gpu_ms: Option<f64>,
     pub shader_error: Option<String>,
     pub denoised: bool,
     pub denoise_device: Option<String>,
@@ -174,14 +177,37 @@ impl Frame {
                 samples: input.samples,
                 elapsed_ms,
                 gpu_ms: None,
+                gpu_denoised: false,
+                denoise_ms: None,
                 shader_error: input.shader_error.clone(),
             }),
             samples: input.samples,
             elapsed_ms,
+            gpu_ms: None,
             shader_error: input.shader_error.clone(),
             denoised: true,
             denoise_device: Some(device),
             converged: false,
+        }
+    }
+
+    /// The fast viewport denoiser (`RenderSettings::gpu_denoise`) filtered
+    /// this frame's display.
+    pub fn gpu_denoised(&self) -> bool {
+        match &self.storage {
+            FrameStorage::Rgba(frame) => frame.gpu_denoised,
+            #[cfg(target_os = "macos")]
+            FrameStorage::Native(_) => false,
+        }
+    }
+
+    /// GPU time of the fast viewport denoiser on this frame, when
+    /// `RenderSettings::gpu_denoise` ran it and the adapter has timestamps.
+    pub fn gpu_denoise_ms(&self) -> Option<f64> {
+        match &self.storage {
+            FrameStorage::Rgba(frame) => frame.denoise_ms,
+            #[cfg(target_os = "macos")]
+            FrameStorage::Native(_) => None,
         }
     }
 
@@ -236,16 +262,6 @@ impl Frame {
                 Some(texture) => texture.read_rgba().await,
                 None => Ok(frame.rgba.to_vec()),
             },
-        }
-    }
-
-    /// GPU time of the sample's compute pass, where the device can time it
-    /// (frames presented in place on a device with timestamp queries).
-    pub fn gpu_ms(&self) -> Option<f64> {
-        match &self.storage {
-            #[cfg(target_os = "macos")]
-            FrameStorage::Native(_) => None,
-            FrameStorage::Rgba(frame) => frame.gpu_ms,
         }
     }
 
@@ -376,6 +392,18 @@ impl Renderer {
     /// Device creation is asynchronous in WebGPU. Natively the future
     /// completes without waiting on anything but the driver.
     pub async fn with_backend_async(backend: Backend) -> Result<Self> {
+        Self::with_traversal_async(backend, Traversal::from_env()?).await
+    }
+
+    /// A renderer with an explicit ray traversal (wgpu backends; native
+    /// Metal keeps its own).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn with_traversal(backend: Backend, traversal: Traversal) -> Result<Self> {
+        pollster::block_on(Self::with_traversal_async(backend, traversal))
+    }
+
+    /// `with_traversal` for callers that cannot block.
+    pub async fn with_traversal_async(backend: Backend, traversal: Traversal) -> Result<Self> {
         let selected = match backend {
             Backend::Auto | Backend::Wgpu => Backend::platform_wgpu()?,
             explicit => explicit,
@@ -386,7 +414,7 @@ impl Renderer {
                 Implementation::Native(Box::new(crate::native::Renderer::new()?))
             }
             _ => Implementation::Portable(Box::new(
-                crate::portable::Renderer::new_async(selected.wgpu_backends()?).await?,
+                crate::portable::Renderer::new_async(selected.wgpu_backends()?, traversal).await?,
             )),
         };
         Ok(Self::from_implementation(implementation))
@@ -427,6 +455,15 @@ impl Renderer {
         }
     }
 
+    /// The ray traversal in use; `None` for native Metal's own.
+    pub fn traversal(&self) -> Option<Traversal> {
+        match &self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => None,
+            Implementation::Portable(renderer) => Some(renderer.traversal()),
+        }
+    }
+
     /// Render one sample (Rendered) or one complete frame (other modes),
     /// blocking until the GPU finishes. Call from a render worker.
     #[cfg(not(target_family = "wasm"))]
@@ -447,28 +484,65 @@ impl Renderer {
         settings: &RenderSettings,
         revision: u64,
     ) -> Result<Frame> {
+        self.render_samples_async(scene, settings, revision, 1)
+            .await
+    }
+
+    /// Up to `batch` Rendered samples submitted together and read back once,
+    /// for offline rendering: the GPU never idles on a per-sample readback.
+    /// The batch ends early at the sample target and at adaptive sampling's
+    /// checkpoints, so `Frame::converged` behaves as with single samples.
+    /// Native Metal and the other modes take one sample or frame per call.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn render_samples(
+        &mut self,
+        scene: &Scene,
+        settings: &RenderSettings,
+        revision: u64,
+        batch: u32,
+    ) -> Result<Frame> {
+        pollster::block_on(self.render_samples_async(scene, settings, revision, batch))
+    }
+
+    /// `render_samples` without blocking.
+    pub async fn render_samples_async(
+        &mut self,
+        scene: &Scene,
+        settings: &RenderSettings,
+        revision: u64,
+        batch: u32,
+    ) -> Result<Frame> {
         let storage = match &mut self.implementation {
             #[cfg(target_os = "macos")]
             Implementation::Native(renderer) => {
                 FrameStorage::Native(renderer.render(scene, settings, revision)?)
             }
-            Implementation::Portable(renderer) => {
-                FrameStorage::Rgba(renderer.render_async(scene, settings, revision).await?)
-            }
+            Implementation::Portable(renderer) => FrameStorage::Rgba(
+                renderer
+                    .render_batch_async(scene, settings, revision, batch)
+                    .await?,
+            ),
         };
-        let (samples, elapsed_ms, shader_error) = match &storage {
+        let (samples, elapsed_ms, gpu_ms, shader_error) = match &storage {
             #[cfg(target_os = "macos")]
-            FrameStorage::Native(frame) => {
-                (frame.samples, frame.elapsed_ms, frame.shader_error.clone())
-            }
-            FrameStorage::Rgba(frame) => {
-                (frame.samples, frame.elapsed_ms, frame.shader_error.clone())
-            }
+            FrameStorage::Native(frame) => (
+                frame.samples,
+                frame.elapsed_ms,
+                None,
+                frame.shader_error.clone(),
+            ),
+            FrameStorage::Rgba(frame) => (
+                frame.samples,
+                frame.elapsed_ms,
+                frame.gpu_ms,
+                frame.shader_error.clone(),
+            ),
         };
         let mut frame = Frame {
             storage,
             samples,
             elapsed_ms,
+            gpu_ms,
             shader_error,
             denoised: false,
             denoise_device: None,

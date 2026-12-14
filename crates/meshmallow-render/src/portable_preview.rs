@@ -69,10 +69,12 @@ impl PreviewResources {
             label: Some("Meshmallow IBL preparation"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     include_str!("shader.wgsl"),
                     include_str!("pathtrace.wgsl"),
-                    include_str!("ibl.wgsl")
+                    include_str!("ibl.wgsl"),
+                    // Unused by the bake, but shader.wgsl calls trace_scene.
+                    include_str!("traverse_binary.wgsl")
                 )
                 .into(),
             ),

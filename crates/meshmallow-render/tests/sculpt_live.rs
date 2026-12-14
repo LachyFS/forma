@@ -223,6 +223,7 @@ fn bench_live_patches_on_a_million_triangles() {
     let mut changed = Vec::new();
     let mut frames = Vec::new();
     let mut dabs = Vec::new();
+    let mut gpu = Vec::new();
     sculpt.begin_stroke();
     for step in 0..60 {
         // Six dabs per frame: a fast stroke at 60 frames a second.
@@ -244,8 +245,11 @@ fn bench_live_patches_on_a_million_triangles() {
         );
         dabs.push(start.elapsed().as_secs_f64() * 1e3);
         let start = Instant::now();
-        render(&mut renderer, &scene, &settings, 1);
+        let frame = renderer.render(&scene, &settings, 1).unwrap();
         frames.push(start.elapsed().as_secs_f64() * 1e3);
+        if let Some(ms) = frame.gpu_ms {
+            gpu.push(ms);
+        }
     }
     let start = Instant::now();
     let delta = sculpt.end_stroke(id).unwrap();
@@ -262,4 +266,10 @@ fn bench_live_patches_on_a_million_triangles() {
         summary(&mut frames)
     );
     println!("six dabs + live update: {}", summary(&mut dabs));
+    if !gpu.is_empty() {
+        println!(
+            "sculpt frame sample pass alone (GPU timestamps): {}",
+            summary(&mut gpu)
+        );
+    }
 }

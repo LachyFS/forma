@@ -9,22 +9,37 @@ use naga::{
 
 const SHADER: &str = include_str!("../src/shader.wgsl");
 const PATH_TRACER: &str = include_str!("../src/pathtrace.wgsl");
-const PREVIEW: &str = include_str!("../src/preview.wgsl");
 const IBL: &str = include_str!("../src/ibl.wgsl");
+/// The reference traversal, which the environment bake module appends.
+const BINARY: &str = include_str!("../src/traverse_binary.wgsl");
+/// The fast viewport denoiser, which the built-in render module appends.
+const DENOISER: &str = include_str!("../src/gpu_denoise.wgsl");
 
 fn validate_and_translate(source: &str, expected_entries: &[&str]) {
+    // Hardware traversal needs ray queries: Metal 2.4 and Shader Model 6.5.
+    let ray_query = source.contains("enable wgpu_ray_query;");
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
-    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+    let capabilities = if ray_query {
+        Capabilities::RAY_QUERY
+    } else {
+        Capabilities::empty()
+    };
+    let info = Validator::new(ValidationFlags::all(), capabilities)
         .validate(&module)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
     let mut msl_options = msl::Options {
-        lang_version: (2, 1),
+        lang_version: if ray_query { (2, 4) } else { (2, 1) },
         fake_missing_bindings: false,
         ..Default::default()
     };
     let mut hlsl_options = hlsl::Options {
         fake_missing_bindings: false,
+        shader_model: if ray_query {
+            hlsl::ShaderModel::V6_5
+        } else {
+            hlsl::Options::default().shader_model
+        },
         ..Default::default()
     };
     let mut resources = msl::EntryPointResources {
@@ -109,16 +124,36 @@ fn validate_and_translate(source: &str, expected_entries: &[&str]) {
 
 #[test]
 fn render_and_preview_compile_for_vulkan_metal_and_dx12() {
+    use meshmallow_render::Traversal;
+    for traversal in [Traversal::Binary, Traversal::Wide, Traversal::Hardware] {
+        validate_and_translate(
+            &meshmallow_render::wgsl_kernels(&[], traversal),
+            &["render_main", "bake_bsdf_tables", "preview_main"],
+        );
+    }
+    // wgpu fixes the a-trous spacing per pipeline; translate one of them.
+    let denoiser = DENOISER.replace("override DENOISE_STEP", "const DENOISE_STEP");
     validate_and_translate(
-        &format!("{SHADER}\n{PATH_TRACER}\n{PREVIEW}"),
-        &["render_main", "bake_bsdf_tables", "preview_main"],
+        &format!(
+            "{}\n{denoiser}",
+            meshmallow_render::wgsl_kernels(&[], Traversal::Binary)
+        ),
+        &[
+            "render_main",
+            "bake_bsdf_tables",
+            "preview_main",
+            "denoise_prepare",
+            "denoise_variance",
+            "denoise_atrous",
+            "denoise_finish",
+        ],
     );
 }
 
 #[test]
 fn environment_bake_compiles_for_vulkan_metal_and_dx12() {
     validate_and_translate(
-        &format!("{SHADER}\n{PATH_TRACER}\n{IBL}"),
+        &format!("{SHADER}\n{PATH_TRACER}\n{IBL}\n{BINARY}"),
         &[
             "render_main",
             "bake_bsdf_tables",
@@ -131,7 +166,8 @@ fn environment_bake_compiles_for_vulkan_metal_and_dx12() {
 
 #[test]
 fn shader_structs_preserve_native_scene_buffer_layouts() {
-    let module = naga::front::wgsl::parse_str(&format!("{SHADER}\n{PATH_TRACER}")).unwrap();
+    let module =
+        naga::front::wgsl::parse_str(&format!("{SHADER}\n{PATH_TRACER}\n{BINARY}")).unwrap();
     for (name, expected_span, expected_offsets) in [
         ("Triangle", 192, (0..12).map(|i| i * 16).collect::<Vec<_>>()),
         (

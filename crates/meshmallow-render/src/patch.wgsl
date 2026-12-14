@@ -1,6 +1,7 @@
-// Scatter a live mesh patch into the scene arrays: rewrite the positions and
-// normals of changed triangles (12 vectors each, the first 6 replaced) and
-// the boxes of refitted BVH nodes (3 vectors each, the first 2 replaced).
+// Scatter a live mesh patch into the scene arrays: rewrite the positions,
+// normals, UV lanes and mask of changed triangles (12 vectors each, the first
+// 7 replaced, live.rs PATCHED) and the boxes of refitted BVH nodes (3 vectors
+// each, the first 2 replaced).
 struct PatchCounts { triangles: u32, nodes: u32, pad0: u32, pad1: u32 }
 
 @group(0) @binding(0) var<uniform> counts: PatchCounts;
@@ -16,8 +17,8 @@ fn patch_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 4194240u; // 65535 workgroups of 64 per row
     if i < counts.triangles {
         let base = triangle_slots[i] * 12u;
-        for (var k = 0u; k < 6u; k += 1u) {
-            triangles[base + k] = triangle_data[i * 6u + k];
+        for (var k = 0u; k < 7u; k += 1u) {
+            triangles[base + k] = triangle_data[i * 7u + k];
         }
     }
     if i < counts.nodes {

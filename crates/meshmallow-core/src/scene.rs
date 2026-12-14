@@ -481,6 +481,10 @@ pub struct DenoiseSettings {
     pub render: bool,
     pub start_sample: u32,
     pub quality: DenoiseQuality,
+    /// With `viewport`, filter progressive frames with the fast GPU
+    /// denoiser until an Open Image Denoise pass is on screen. Browsers,
+    /// without Open Image Denoise, show it alone.
+    pub fast_preview: bool,
 }
 
 impl Default for DenoiseSettings {
@@ -490,6 +494,7 @@ impl Default for DenoiseSettings {
             render: true,
             start_sample: 8,
             quality: DenoiseQuality::Balanced,
+            fast_preview: true,
         }
     }
 }

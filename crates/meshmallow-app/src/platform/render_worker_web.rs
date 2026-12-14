@@ -280,8 +280,12 @@ async fn run(
             continue;
         };
         let started = web_time::Instant::now();
+        // Without Open Image Denoise, the fast GPU denoiser is the browser's
+        // viewport denoising.
+        let mut settings = request.settings.clone();
+        settings.gpu_denoise = settings.denoise.viewport && settings.denoise.fast_preview;
         let rendered = renderer
-            .render_async(scene.as_ref().unwrap(), &request.settings, request.revision)
+            .render_async(scene.as_ref().unwrap(), &settings, request.revision)
             .await;
         let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
         let rendered = rendered.and_then(|frame| {
@@ -299,11 +303,8 @@ async fn run(
                 record_frame(
                     started.elapsed().as_secs_f64() * 1000.,
                     gpu_ms,
-                    frame.gpu_ms(),
+                    &frame,
                     request.settings.mode.label(),
-                    frame.samples,
-                    frame.width(),
-                    frame.height(),
                 );
                 complete = !request.settings.mode.progressive()
                     || frame.samples >= request.settings.max_samples;
@@ -362,17 +363,10 @@ async fn denoise(
 /// milliseconds]`). The total covers rendering and handing the frame to
 /// GPUI; the GPU part ends when the GPU has finished the frame (and, for a
 /// frame read back, when its pixels are in WebAssembly memory). The pass is
-/// the compute pass alone, timed on the GPU where the browser allows it
-/// (`null` otherwise).
-fn record_frame(
-    ms: f64,
-    gpu_ms: f64,
-    pass_ms: Option<f64>,
-    mode: &str,
-    samples: u32,
-    width: u32,
-    height: u32,
-) {
+/// the frame's sample passes alone (`frame.gpu_ms`), timed on the GPU where
+/// the browser allows it (`null` otherwise). `last.denoise_ms` is the fast
+/// denoiser's GPU time, on the same condition.
+fn record_frame(ms: f64, gpu_ms: f64, frame: &Frame, mode: &str) {
     use js_sys::{Array, Object, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
     let scope = js_sys::global();
@@ -394,16 +388,20 @@ fn record_frame(
     let now = web_sys::window()
         .and_then(|window| window.performance())
         .map_or(0., |performance| performance.now());
-    let pass_ms = pass_ms.map_or(JsValue::NULL, JsValue::from);
+    let pass_ms = frame.gpu_ms.map_or(JsValue::NULL, JsValue::from);
     let last = Object::new();
     for (name, value) in [
         ("ms", JsValue::from(ms)),
         ("gpu_ms", JsValue::from(gpu_ms)),
         ("pass_ms", pass_ms.clone()),
+        (
+            "denoise_ms",
+            frame.gpu_denoise_ms().map_or(JsValue::NULL, JsValue::from),
+        ),
         ("mode", JsValue::from_str(mode)),
-        ("samples", samples.into()),
-        ("width", width.into()),
-        ("height", height.into()),
+        ("samples", frame.samples.into()),
+        ("width", frame.width().into()),
+        ("height", frame.height().into()),
         ("at", now.into()),
     ] {
         let _ = Reflect::set(&last, &name.into(), &value);

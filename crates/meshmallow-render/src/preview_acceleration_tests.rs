@@ -311,8 +311,11 @@ fn native_and_wgpu_frame_time_breakdown() {
     let Some((mut hardware, mut software)) = renderer_pair() else {
         return;
     };
-    let mut portable =
-        pollster::block_on(crate::portable::Renderer::new_async(wgpu::Backends::METAL)).unwrap();
+    let mut portable = pollster::block_on(crate::portable::Renderer::new_async(
+        wgpu::Backends::METAL,
+        crate::Traversal::from_env().unwrap(),
+    ))
+    .unwrap();
     let full = Scene::default();
     let mut empty = Scene::default();
     empty.objects.clear();
@@ -350,7 +353,7 @@ fn native_and_wgpu_frame_time_breakdown() {
                     0 => hardware.render(&scene, &settings, 1).unwrap().elapsed_ms,
                     1 => software.render(&scene, &settings, 1).unwrap().elapsed_ms,
                     _ => {
-                        pollster::block_on(portable.render_async(&scene, &settings, 1))
+                        pollster::block_on(portable.render_batch_async(&scene, &settings, 1, 1))
                             .unwrap()
                             .elapsed_ms
                     }

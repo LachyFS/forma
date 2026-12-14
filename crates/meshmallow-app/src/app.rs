@@ -160,6 +160,7 @@ pub enum Command {
     ToggleMeasurements,
     ToggleViewportDenoise,
     ToggleRenderDenoise,
+    ToggleFastDenoise,
     SetDenoiseQuality(DenoiseQuality),
     SetShader(ShaderKind),
     SetTextureMapping(TextureMapping),
@@ -839,6 +840,8 @@ impl Studio {
         self.settings.selected = self.selected.filter(|_| !self.is_sculpting());
         self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
+        // The UV editor's checker also shows on the mesh in Material Preview.
+        self.settings.uv_checker = self.uv_editor_visible() && self.model.uv.checker;
         self.samples = 0;
         self.render_progress.restart();
         if !self.needs_render {
@@ -1564,6 +1567,7 @@ impl Studio {
             }
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_) => {
                 self.history.checkpoint(&self.scene);
                 match command {
@@ -1572,6 +1576,9 @@ impl Studio {
                     }
                     Command::ToggleRenderDenoise => {
                         self.settings.denoise.render = !self.settings.denoise.render
+                    }
+                    Command::ToggleFastDenoise => {
+                        self.settings.denoise.fast_preview = !self.settings.denoise.fast_preview
                     }
                     Command::SetDenoiseQuality(quality) => self.settings.denoise.quality = quality,
                     _ => unreachable!(),
@@ -3737,6 +3744,11 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             "Toggle render export AI denoising",
             "",
             Command::ToggleRenderDenoise,
+        ),
+        (
+            "Toggle fast GPU denoising preview",
+            "",
+            Command::ToggleFastDenoise,
         ),
         // View
         ("Frame selected", "F", Command::FrameSelected),

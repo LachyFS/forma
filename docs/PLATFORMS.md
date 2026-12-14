@@ -38,8 +38,8 @@ selectable with `--renderer native-metal` as a legacy option; it keeps its
 existing transport and Material Preview and does not gain new features.
 Native Metal keeps the existing IOSurface/CoreVideo NV12 display and hardware
 preview ray tracing where available. wgpu runs the same transport and preview
-algorithms as GPU compute, traversing the shared BVH without requiring hardware
-ray tracing. It uses float32 accumulation, HDR diffuse/specular convolution and
+algorithms as GPU compute, with hardware ray queries where the adapter offers
+them and an eight-wide BVH otherwise, so hardware ray tracing is optional. It uses float32 accumulation, HDR diffuse/specular convolution and
 BRDF baking, antialiasing, original polygon wire edges, AO and selection overlays.
 
 wgpu display currently reads the RGBA8 film back once per frame and uploads a

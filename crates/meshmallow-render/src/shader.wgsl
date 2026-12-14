@@ -6,7 +6,6 @@ struct Triangle {
     base_color: vec4<f32>, emission: vec4<f32>, params: vec4<f32>,
     generated0: vec4<f32>, generated1: vec4<f32>, generated2: vec4<f32>,
 }
-struct BvhNode { minimum: vec4<f32>, maximum: vec4<f32>, data: vec4<u32> }
 struct Uniforms {
     cam_origin: vec4<f32>, cam_right: vec4<f32>, cam_up: vec4<f32>, cam_forward: vec4<f32>,
     world: vec4<f32>, camera: vec4<f32>, image: vec4<u32>, scene: vec4<u32>,
@@ -50,7 +49,9 @@ struct Basis { tangent: vec3<f32>, bitangent: vec3<f32> }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> triangles: array<Triangle>;
-@group(0) @binding(2) var<storage, read> nodes: array<BvhNode>;
+// Binding 2 (the acceleration structure) and trace_scene come from the
+// traversal source the renderer appends: traverse_wide.wgsl,
+// traverse_hardware.wgsl or the reference traverse_binary.wgsl.
 // Light table for Rendered; see lights.rs for its layout.
 @group(0) @binding(3) var<storage, read> light_data: array<u32>;
 @group(0) @binding(4) var<storage, read_write> accumulation: array<vec4<f32>>;
@@ -134,14 +135,6 @@ fn inverse_component(v: f32) -> f32 {
     if abs(v) < 1e-30 { return select(1e30, -1e30, v < 0.0); }
     return 1.0 / v;
 }
-fn box_distance(ray: Ray, inverse_dir: vec3<f32>, node: BvhNode, limit: f32) -> f32 {
-    let a = (node.minimum.xyz - ray.origin) * inverse_dir;
-    let b = (node.maximum.xyz - ray.origin) * inverse_dir;
-    let lo = min(a, b); let hi = max(a, b);
-    let near_t = max(0.0, max_component(lo));
-    let far_t = min(hi.x, min(hi.y, hi.z));
-    return select(FAR, near_t, far_t >= near_t && near_t < limit);
-}
 fn triangle_hit(ray: Ray, tri: Triangle, hit: ptr<function, Hit>, index: u32) -> bool {
     let e1 = tri.v1.xyz - tri.v0.xyz; let e2 = tri.v2.xyz - tri.v0.xyz;
     let p = cross(ray.direction, e2);
@@ -159,46 +152,6 @@ fn triangle_hit(ray: Ray, tri: Triangle, hit: ptr<function, Hit>, index: u32) ->
     if distance <= 1e-7 || distance >= (*hit).distance { return false; }
     *hit = Hit(distance, vec2(bary_u, bary_v), index);
     return true;
-}
-fn trace_scene(ray: Ray, limit: f32, any_hit: bool, selected_only: bool) -> Hit {
-    var hit = Hit(limit, vec2(0.0), NO_HIT);
-    if u.scene.x == 0u || u.scene.y == 0u { return hit; }
-    let inverse_dir = vec3(inverse_component(ray.direction.x), inverse_component(ray.direction.y), inverse_component(ray.direction.z));
-    var stack: array<u32, 64>;
-    var stack_size = 1u; stack[0] = 0u;
-    var overflow = false;
-    while stack_size > 0u {
-        stack_size -= 1u;
-        let index = stack[stack_size];
-        if index >= u.scene.y { continue; }
-        let node = nodes[index];
-        if box_distance(ray, inverse_dir, node, hit.distance) == FAR { continue; }
-        if node.data.z != 0u {
-            let end = min(u.scene.x, node.data.x + node.data.y);
-            for (var i = node.data.x; i < end; i += 1u) {
-                if selected_only && abs(triangles[i].params.z - u.settings.z) >= 0.25 { continue; }
-                if triangle_hit(ray, triangles[i], &hit, i) && any_hit { return hit; }
-            }
-        } else {
-            let left = node.data.x; let right = node.data.y;
-            var dl = FAR; var dr = FAR;
-            if left < u.scene.y { dl = box_distance(ray, inverse_dir, nodes[left], hit.distance); }
-            if right < u.scene.y { dr = box_distance(ray, inverse_dir, nodes[right], hit.distance); }
-            let near_node = select(right, left, dl < dr); let far_node = select(left, right, dl < dr);
-            let near_dist = min(dl, dr); let far_dist = max(dl, dr);
-            let needed = u32(near_dist != FAR) + u32(far_dist != FAR);
-            if stack_size + needed > 64u { overflow = true; break; }
-            if far_dist != FAR { stack[stack_size] = far_node; stack_size += 1u; }
-            if near_dist != FAR { stack[stack_size] = near_node; stack_size += 1u; }
-        }
-    }
-    if overflow {
-        for (var i = 0u; i < u.scene.x; i += 1u) {
-            if selected_only && abs(triangles[i].params.z - u.settings.z) >= 0.25 { continue; }
-            if triangle_hit(ray, triangles[i], &hit, i) && any_hit { break; }
-        }
-    }
-    return hit;
 }
 fn trace(ray: Ray, limit: f32, any_hit: bool) -> Hit {
     return trace_scene(ray, limit, any_hit, false);
@@ -392,6 +345,40 @@ fn generated_uv(p: vec3<f32>, face_normal: vec3<f32>, mapping: u32) -> vec2<f32>
     if a.y >= a.z { return vec2(p.x, select(p.z, 1.0 - p.z, face_normal.y >= 0.0)); }
     return vec2(select(1.0 - p.x, p.x, face_normal.z >= 0.0), 1.0 - p.y);
 }
+// Mesh UVs: bvh.rs stores corner i's active UV map coordinate in vi.w and
+// ni.w, and flags triangles that have them in generated2.w.
+fn has_mesh_uvs(tri: Triangle) -> bool { return tri.generated2.w > 0.5; }
+fn mesh_corner_uvs(tri: Triangle) -> array<vec2<f32>, 3> {
+    return array(vec2(tri.v0.w, tri.n0.w), vec2(tri.v1.w, tri.n1.w), vec2(tri.v2.w, tri.n2.w));
+}
+// UV mapping (3) on a mesh with a UV map; without one it falls back to Box.
+fn uses_mesh_uvs(tri: Triangle, mapping: u32) -> bool { return mapping == 3u && has_mesh_uvs(tri); }
+fn interpolate_uv(corners: array<vec2<f32>, 3>, weights: vec3<f32>) -> vec2<f32> {
+    return corners[0] * weights.x + corners[1] * weights.y + corners[2] * weights.z;
+}
+// Unscaled texture coordinates of the triangle's corners, for derivatives.
+fn texture_corner_uvs(tri: Triangle, face: vec3<f32>, mapping: u32) -> array<vec2<f32>, 3> {
+    if uses_mesh_uvs(tri, mapping) { return mesh_corner_uvs(tri); }
+    let uv0 = generated_uv(tri.generated0.xyz, face, mapping);
+    var uv1 = generated_uv(tri.generated1.xyz, face, mapping); var uv2 = generated_uv(tri.generated2.xyz, face, mapping);
+    if mapping == 1u { uv1.x -= round(uv1.x - uv0.x); uv2.x -= round(uv2.x - uv0.x); }
+    return array(uv0, uv1, uv2);
+}
+// Material Preview's UV checker (the UV editor's Checker option): 8 x 8
+// cells per unit square on the selected object's UV-mapped surface.
+fn uv_checker_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 128u) != 0u; }
+fn uv_checker(s: Surface, hit: Hit) -> Surface {
+    let tri = triangles[hit.triangle];
+    if !uv_checker_enabled() || !has_mesh_uvs(tri) || (u.settings.z > 0.0 && tri.params.z != u.settings.z) { return s; }
+    let weights = vec3(1.0 - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
+    let cell = vec2<i32>(floor(interpolate_uv(mesh_corner_uvs(tri), weights) * 8.0));
+    var c = default_surface();
+    c.position = s.position; c.normal = s.normal; c.geometric_normal = s.geometric_normal;
+    c.front_face = s.front_face; c.tangent = s.tangent; c.material = s.material;
+    c.color = select(vec3(0.62), vec3(0.16), ((cell.x + cell.y) & 1) != 0);
+    c.roughness = 0.6; c.specular_weight = 0.5;
+    return c;
+}
 fn wrap_texel(p: i32, size: u32) -> u32 { let n = i32(size); return u32((p % n + n) % n); }
 fn bilinear_texture(desc: vec4<u32>, uv: vec2<f32>) -> vec4<f32> {
     let p = fract(uv) * vec2<f32>(desc.yz) - vec2(0.5);
@@ -421,11 +408,11 @@ fn evaluate_surface(ray: Ray, hit: Hit) -> Surface {
         let q0 = tri.generated0.xyz; let q1 = tri.generated1.xyz; let q2 = tri.generated2.xyz;
         let generated = q0 * weights.x + q1 * weights.y + q2 * weights.z;
         let face = safe_normalize(cross(q1 - q0, q2 - q0), vec3(0.0, 1.0, 0.0));
-        let uv = generated_uv(generated, face, m.info.y) * m.mapping.xy + m.mapping.zw;
-        let uv0 = generated_uv(q0, face, m.info.y);
-        var uv1 = generated_uv(q1, face, m.info.y); var uv2 = generated_uv(q2, face, m.info.y);
-        if m.info.y == 1u { uv1.x -= round(uv1.x - uv0.x); uv2.x -= round(uv2.x - uv0.x); }
-        let d1 = (uv1 - uv0) * m.mapping.xy; let d2 = (uv2 - uv0) * m.mapping.xy;
+        let corners = texture_corner_uvs(tri, face, m.info.y);
+        var uv = generated_uv(generated, face, m.info.y);
+        if uses_mesh_uvs(tri, m.info.y) { uv = interpolate_uv(corners, weights); }
+        uv = uv * m.mapping.xy + m.mapping.zw;
+        let d1 = (corners[1] - corners[0]) * m.mapping.xy; let d2 = (corners[2] - corners[0]) * m.mapping.xy;
         let e1 = tri.v1.xyz - tri.v0.xyz; let e2 = tri.v2.xyz - tri.v0.xyz;
         let density = max(length(d1) / max(length(e1), 1e-6), length(d2) / max(length(e2), 1e-6));
         let pixel_width = 2.0 * select(hit.distance * u.camera.x, u.camera.z, u.camera.w > 0.5) / f32(u.image.y);
@@ -514,11 +501,14 @@ fn light_viewport() -> bool { return (u32(u.cam_up.w + 0.5) & 1u) != 0u; }
 fn ghost_scene() -> bool { return (u32(u.cam_up.w + 0.5) & 2u) != 0u; }
 fn sculpt_matcap() -> bool { return (u32(u.cam_up.w + 0.5) & 32u) != 0u; }
 fn show_mask() -> bool { return (u32(u.cam_up.w + 0.5) & 64u) != 0u; }
-// The sculpt mask rides in the spare normal lanes, per corner.
+// The sculpt mask rides in base_color.w, a byte per corner (bvh.rs
+// `pack_mask`): the normal lanes carry the UV map's V.
 fn mask_at(hit: Hit) -> f32 {
-    let tri = triangles[hit.triangle];
+    // An exact integer below 2^24: adding 0.5 would round the top value up.
+    let bits = u32(triangles[hit.triangle].base_color.w);
+    let corners = vec3(f32(bits & 255u), f32((bits >> 8u) & 255u), f32((bits >> 16u) & 255u)) / 255.0;
     let w = vec3(1.0 - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
-    return clamp(w.x * tri.n0.w + w.y * tri.n1.w + w.z * tri.n2.w, 0.0, 1.0);
+    return clamp(dot(w, corners), 0.0, 1.0);
 }
 fn viewport_background(ray: Ray) -> vec3<f32> {
     let t = smoothstep(-0.5, 0.7, ray.direction.y);
@@ -924,6 +914,20 @@ fn wireframe_shading(ray: Ray, pixel: vec2<f32>, primary: Hit) -> vec3<f32> {
     }
     return color;
 }
+// Film pixel of the current Rendered sample, for its denoising guides.
+var<private> mm_guide_pixel: u32;
+// Accumulate one sample of the denoising guides at mm_guide_pixel.
+fn record_guides(albedo: vec3<f32>, normal: vec3<f32>) {
+    var a = vec4(albedo, 1.0); var n = vec4(normal, 1.0);
+    if u.image.z != 0u {
+        a += denoise_guides[mm_guide_pixel].albedo;
+        n += vec4(denoise_guides[mm_guide_pixel].normal.xyz, 1.0);
+    }
+    denoise_guides[mm_guide_pixel].albedo = a;
+    denoise_guides[mm_guide_pixel].normal = n;
+}
+// path_trace calls this with the camera ray's first evaluated surface.
+fn record_primary_guides(s: Surface) { record_guides(denoise_albedo(s), s.normal); }
 @compute @workgroup_size(8, 8)
 fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let gid = global_id.xy;
@@ -946,20 +950,11 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let total = accumulation[index];
         color = total.xyz / max(1.0, total.w);
     } else if progressive {
-        // Use the beauty ray's jitter, hit and weight for antialiased OIDN guides.
-        var albedo = vec4(1.0); // environment has no surface normal
-        var normal = vec4(0.0, 0.0, 0.0, 1.0);
-        if primary.triangle != NO_HIT {
-            let surface = evaluate_surface(ray, primary);
-            albedo = vec4(denoise_albedo(surface), 1.0);
-            normal = vec4(surface.normal, 1.0);
-        }
-        if u.image.z != 0u {
-            albedo += denoise_guides[index].albedo;
-            normal += vec4(denoise_guides[index].normal.xyz, 1.0);
-        }
-        denoise_guides[index].albedo = albedo;
-        denoise_guides[index].normal = normal;
+        // Use the beauty ray's jitter, hit and weight for antialiased OIDN
+        // guides. path_trace records a surface hit's guides from the surface
+        // it evaluates anyway (record_primary_guides).
+        mm_guide_pixel = index;
+        if primary.triangle == NO_HIT { record_guides(vec3(1.0), vec3(0.0)); } // environment has no surface normal
         var total = vec4(path_trace(ray, primary, &rng), 1.0);
         if u.image.z != 0u { total += accumulation[index]; }
         accumulation[index] = total;

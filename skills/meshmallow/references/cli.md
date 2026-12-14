@@ -178,8 +178,8 @@ Renders through Meshmallow's renderer and prints timing.
   scene's frame rate. It needs `ffmpeg` on the PATH; without it the PNGs are
   kept and a note says so.
 JSON: `render {output, width, height, mode, samples, seconds,
-setup_seconds, gpu_ms_per_sample, backend, device, camera, world,
-indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
+setup_seconds, gpu_ms_per_sample, kernel_ms_per_sample, backend, traversal,
+device, camera, world, indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
 end, count, pattern, fps, seconds, files, render (the first frame's
 report), mp4}`.
 
@@ -245,12 +245,15 @@ JSON: `file`, `dry_run`, `saved`, `steps` (one per op), `outputs` (exports
 and renders written after saving).
 
 ### blender
-`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world ...] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--post FILE.py] [--view-transform meshmallow|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
+`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world ...] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--post FILE.py] [--view-transform meshmallow|agx|aces|standard|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
 
 Writes a self-contained Blender 5 script. Run it with
 `blender -b -P scene.py -- --out ref.png --samples 128`. Pass the same
 `--camera`, `--world*` and `--indirect-clamp` as to `render` so both
-renderers see the same scene. `--post FILE.py` embeds Python that runs
+renderers see the same scene. `--view-transform` follows the scene by
+default (`meshmallow`); pass the same `agx`, `aces` or `standard` as to
+`render` to pin one on both sides (`aces` applies Meshmallow's exact curve to
+Cycles' linear output). `--post FILE.py` embeds Python that runs
 after the scene is built (with `bpy` in scope), for node setups such as
 custom-shader approximations. Script arguments after `--`: `--out`,
 `--samples`, `--width`, `--height`, `--denoise/--no-denoise`, `--device`,

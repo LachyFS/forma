@@ -76,7 +76,14 @@ Parts are regenerated in-process through `meshmallow_cad::worker::handle`
 Rendered, Material Preview, Solid and Wireframe modes do, accumulating
 samples until the target (or `--time-limit SECONDS` of sampling) and
 writing a PNG (`--denoise` uses Open Image Denoise). It reports wall time,
-setup time and GPU milliseconds per sample.
+setup time and GPU milliseconds per sample: `gpu_ms_per_sample` is wall time
+of the sampling loop, and `kernel_ms_per_sample` the sampling passes alone
+from GPU timestamps, where the adapter has them. Rendered submits up to 32
+samples at once (about a second of work), with one readback each, so the
+loop is not limited by round trips; images match one sample per submission.
+`traversal` names the wgpu ray traversal: `hardware` ray queries where the
+GPU has them, else the eight-wide BVH `wide`; `MESHMALLOW_TRAVERSAL=binary`
+(or `wide`, `hardware`) overrides it for comparisons.
 
 The scene renders as saved. Rendered mode lights it from light objects
 (next-event estimation, invisible to camera rays, visible to reflections),
@@ -344,6 +351,17 @@ By default (`--view-transform meshmallow`) the script follows the scene's
 `render.view_transform`. New scenes use AgX, which Blender's own AgX view
 matches (mean error 0.30 of 255 over 3,598 test colours), and Standard maps
 to Blender's Standard. Older scenes keep the ACES-style curve below.
+`--view-transform agx`, `aces` or `standard` pins one of Meshmallow's
+transforms whatever the scene saves, as `mallow render --view-transform`
+does; any other value is passed to Blender as a view name.
+
+The render shots pin `aces` for both renderers (`view_transform` in
+`docs/shots/shots.json`). It is the one transform where both images go
+through the same function: Cycles writes linear light and the script applies
+Meshmallow's curve to it, so a difference in the side-by-sides is a
+difference in light, never in tone mapping. AgX through Blender's OCIO
+lookup table is close but not identical, and the shot scenes save a mix of
+AgX and ACES.
 
 Meshmallow's display transform is exposure, then
 `x(2.51x + 0.03) / (x(2.43x + 0.59) + 0.14)` (Narkowicz's ACES fit,

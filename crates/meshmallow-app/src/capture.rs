@@ -620,6 +620,28 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
             leave: |s, w, cx| s.execute(Command::SetMode(RenderMode::MaterialPreview), w, cx),
         },
         Scenario {
+            // Rendered before its first AI denoising pass: the fast GPU
+            // preview filters the frame and the Denoise section shows its
+            // cost. Only the view's settings change, not the scene.
+            name: "rendered-fast-denoise",
+            enter: |s, w, cx| {
+                s.settings.max_samples = 4096;
+                s.settings.denoise.viewport = true;
+                s.settings.denoise.fast_preview = true;
+                s.settings.denoise.start_sample = 4096;
+                s.execute(Command::SetMode(RenderMode::Rendered), w, cx);
+                s.set_inspector_tab(InspectorTab::Render, cx);
+                s.panels.scroll_inspector_to(620.);
+                s.invalidate(false, cx);
+            },
+            leave: |s, w, cx| {
+                s.restore_render_preferences();
+                s.panels.scroll_inspector_to(0.);
+                s.execute(Command::SetMode(RenderMode::MaterialPreview), w, cx);
+                s.set_inspector_tab(InspectorTab::Object, cx);
+            },
+        },
+        Scenario {
             // A mesh's surface: the torus selected in Material Preview.
             name: "material-preview",
             enter: |s, _, cx| {

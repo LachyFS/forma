@@ -477,7 +477,8 @@ impl Studio {
             }
             M::ToggleUvChecker => {
                 self.model.uv.checker = !self.model.uv.checker;
-                cx.notify();
+                // Material Preview shows the checker on the mesh too.
+                self.invalidate(false, cx);
             }
             M::ToggleUvSync => {
                 self.model.uv.sync = !self.model.uv.sync;

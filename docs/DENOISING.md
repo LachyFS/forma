@@ -51,8 +51,9 @@ and Intel. Other architectures require a source-built OIDN runtime.
 
 OIDN selects its likely fastest supported device and falls back to CPU if GPU
 initialization fails. CPU inference uses half the available CPU threads to leave
-capacity for the editor. An unavailable runtime leaves the viewport rendering
-original samples and reports its status in the inspector. A requested denoised
+capacity for the editor. An unavailable runtime leaves the viewport showing the
+fast GPU preview below (or original samples, with it off) and reports its status
+in the inspector. A requested denoised
 export fails explicitly instead of silently saving an undenoised image. Install
 or repair the runtime and restart Meshmallow, or disable Render export denoising to
 save original samples.
@@ -99,6 +100,49 @@ optimization. The current filter is spatial, not temporally stabilized, and can
 soften reflections, details seen through glass, or small details at very low
 sample counts. Guide capture uses the first surface hit. More samples still
 improve quality; adaptive sampling and temporal denoising are not implemented.
+
+## Fast GPU preview
+
+Between the first samples and the first Open Image Denoise pass, and in browsers,
+which have no OIDN runtime, Rendered frames go through a fast GPU denoiser
+(`gpu_denoise.wgsl`, the **Fast preview** switch under Viewport, on by default).
+It is an edge-aware a-trous wavelet filter (Dammertz et al. 2010) with SVGF's
+variance-guided luminance weights (Schied et al. 2017):
+
+1. Prepare divides the film's color by its albedo guide (floored at 0.02) and
+   packs albedo and an octahedral normal into 8 bytes per pixel.
+2. Variance estimates the luminance variance of that irradiance over a 5 x 5
+   window of the same surface.
+3. Five a-trous levels (spacing 1, 2, 4, 8 and 16 pixels) apply a 5 x 5
+   B3-spline kernel whose taps stop at normal (cosine to the 64th power) and
+   albedo edges and at luminance differences beyond four standard deviations
+   of the local noise. Variance propagates through each level.
+4. Finish multiplies the albedo back, tone maps and composites the selection
+   outline into the display texture.
+
+Only the display changes: the film keeps accumulating, and exports, OIDN and
+`read_linear_pixels` see original samples. On native, the render worker stops
+the preview once an OIDN pass of the current view is on screen, so it costs
+nothing after that; without the OIDN runtime it keeps running. Edit overlays
+(component wireframes) turn it off as they do OIDN. The legacy native Metal
+renderer ignores it.
+
+Each pass has its own GPU timestamps where the adapter supports them:
+`Frame::gpu_denoise_ms`, the inspector status ("Fast preview N ms") and, in
+browsers, `meshmallowRenderStats.last.denoise_ms` report it. On an idle M4 Pro
+the filter costs 4.5 ms per 1280 x 720 frame (median of 39 frames, three
+runs within 0.02 ms): prepare 0.3 ms, variance 0.5 ms, about 0.7 ms per
+a-trous level and 0.2 ms to finish. Apple GPUs sometimes leave a pass's
+timestamps unwritten; that frame then reports no denoiser time.
+
+```sh
+cargo test --locked -p meshmallow-render --test denoise gpu_denoiser -- --include-ignored --nocapture
+```
+
+`gpu_denoiser_smooths_the_display_and_never_the_film` requires that the filter
+leaves the film bit-identical, cuts the 4-sample display's error against a
+512-sample reference and removes most of its excess high-frequency energy. The
+ignored `gpu_denoiser_cost_per_frame` prints the cost at 1280 x 720.
 
 ## Reproducible checks
 

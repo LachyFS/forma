@@ -6,6 +6,12 @@
 //! worker instead. The renderer remembers where the object's triangles went
 //! in its GPU arrays ([`Tracking`]) and, for each frame, rewrites only the
 //! triangles around changed vertices and refits the BVH nodes above them.
+//!
+//! The refitted nodes are the binary BVH's, so while a live mesh is attached
+//! the renderer traces with the binary traversal (`Renderer::set_live_mesh`):
+//! wgpu cannot refit a hardware acceleration structure, and the wide BVH's
+//! compressed nodes have no refit pass. Each triangle keeps its UVs and base
+//! colour through patches; the mask rides in `base_color.w` ([`pack_mask`]).
 use std::{
     collections::VecDeque,
     sync::{
@@ -17,7 +23,7 @@ use std::{
 use glam::{Mat4, Vec3};
 
 use crate::{
-    bvh::{Geometry, Node, TrackedObject, Triangle},
+    bvh::{Geometry, Node, TrackedObject, Triangle, pack_mask},
     render_data::Uniforms,
 };
 
@@ -146,7 +152,8 @@ fn resized<T: Copy>(values: &[T], count: usize, fill: T) -> Vec<T> {
 #[derive(Default)]
 pub(crate) struct Patch {
     pub triangle_slots: Vec<u32>,
-    /// Six vectors per patched triangle: v0, v1, v2, n0, n1, n2.
+    /// `PATCHED` vectors per patched triangle: v0, v1, v2, n0, n1, n2 and
+    /// base_color (whose `w` carries the mask).
     pub triangle_data: Vec<[f32; 4]>,
     pub node_slots: Vec<u32>,
     /// Two vectors per patched node: min and max.
@@ -162,6 +169,8 @@ impl Patch {
 }
 
 const NONE: u32 = u32::MAX;
+/// Leading vectors of a GPU triangle a patch rewrites (patch.wgsl).
+pub(crate) const PATCHED: usize = 7;
 /// Node boxes are padded like `bvh::build_node`'s.
 const PAD: f32 = 1e-5;
 
@@ -177,6 +186,11 @@ pub(crate) struct Tracking {
     vertex_count: usize,
     slots: Vec<u32>,
     corners: Vec<[u32; 3]>,
+    /// Lanes a patch keeps: each tracked triangle's UV coordinates (the `w`
+    /// of its corners and normals, empty without a UV map) and the object's
+    /// base color.
+    uv_lanes: Vec<[f32; 6]>,
+    base_color: [f32; 3],
     /// Vertex to tracked triangle lists.
     offsets: Vec<u32>,
     items: Vec<u32>,
@@ -239,6 +253,22 @@ impl Tracking {
             .iter()
             .map(|t| [t.v0, t.v1, t.v2].map(|v| Vec3::from_slice(&v)))
             .collect();
+        let tracked_triangles = || {
+            tracked
+                .slots
+                .iter()
+                .map(|&slot| &geometry.triangles[slot as usize])
+        };
+        let uv_lanes = if tracked_triangles().any(|t| t.generated2[3] > 0.5) {
+            tracked_triangles()
+                .map(|t| [t.v0[3], t.v1[3], t.v2[3], t.n0[3], t.n1[3], t.n2[3]])
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let base_color = tracked_triangles().next().map_or([0.0; 3], |t| {
+            [t.base_color[0], t.base_color[1], t.base_color[2]]
+        });
         Self {
             session,
             object: tracked.object,
@@ -247,6 +277,8 @@ impl Tracking {
             transform: tracked.transform,
             vertex_count: count,
             triangle_marks: vec![0; tracked.slots.len()],
+            uv_lanes,
+            base_color,
             slots: tracked.slots,
             corners: tracked.corners,
             offsets,
@@ -265,22 +297,27 @@ impl Tracking {
         live.object == self.object && state.positions.len() == self.vertex_count
     }
 
-    fn corner_data(&self, corners: [u32; 3], state: &LiveState) -> [[f32; 4]; 6] {
+    /// The patched vectors of tracked triangle `index`.
+    fn corner_data(&self, index: usize, state: &LiveState) -> [[f32; 4]; PATCHED] {
+        let corners = self.corners[index];
         let world = corners.map(|v| self.transform.transform_point3(state.positions[v as usize]));
         let normals = corners.map(|v| {
             self.normal_transform
                 .transform_vector3(state.normals[v as usize])
                 .normalize_or_zero()
-                .extend(state.mask[v as usize].clamp(0.0, 1.0))
-                .to_array()
         });
+        let uv = self.uv_lanes.get(index).copied().unwrap_or_default();
+        let mask = corners.map(|v| state.mask[v as usize]);
         [
-            world[0].extend(0.0).to_array(),
-            world[1].extend(0.0).to_array(),
-            world[2].extend(0.0).to_array(),
-            normals[0],
-            normals[1],
-            normals[2],
+            world[0].extend(uv[0]).to_array(),
+            world[1].extend(uv[1]).to_array(),
+            world[2].extend(uv[2]).to_array(),
+            normals[0].extend(uv[3]).to_array(),
+            normals[1].extend(uv[4]).to_array(),
+            normals[2].extend(uv[5]).to_array(),
+            Vec3::from(self.base_color)
+                .extend(pack_mask(mask))
+                .to_array(),
         ]
     }
 
@@ -289,7 +326,7 @@ impl Tracking {
     pub fn apply_all(&mut self, geometry: &mut Geometry, state: &LiveState) {
         for index in 0..self.slots.len() {
             let slot = self.slots[index] as usize;
-            let data = self.corner_data(self.corners[index], state);
+            let data = self.corner_data(index, state);
             write_triangle(&mut geometry.triangles[slot], &data);
             self.positions[slot] = [data[0], data[1], data[2]].map(|v| Vec3::from_slice(&v));
         }
@@ -323,7 +360,7 @@ impl Tracking {
                 }
                 self.triangle_marks[t] = pass;
                 let slot = self.slots[t];
-                let data = self.corner_data(self.corners[t], state);
+                let data = self.corner_data(t, state);
                 let new = [data[0], data[1], data[2]].map(|v| Vec3::from_slice(&v));
                 let old = std::mem::replace(&mut self.positions[slot as usize], new);
                 let (mut min, mut max) = patch
@@ -468,13 +505,14 @@ pub(crate) fn screen_region(
     Some(region)
 }
 
-fn write_triangle(triangle: &mut Triangle, data: &[[f32; 4]; 6]) {
+fn write_triangle(triangle: &mut Triangle, data: &[[f32; 4]; PATCHED]) {
     triangle.v0 = data[0];
     triangle.v1 = data[1];
     triangle.v2 = data[2];
     triangle.n0 = data[3];
     triangle.n1 = data[4];
     triangle.n2 = data[5];
+    triangle.base_color = data[6];
 }
 
 #[cfg(test)]
@@ -492,6 +530,12 @@ mod tests {
         let mesh = scene.object_mesh(id).unwrap();
         let normals: Vec<Vec3> = mesh.positions.iter().map(|p| p.normalize()).collect();
         LiveMesh::new(id, &mesh.positions, &normals, &[])
+    }
+
+    fn fresh_base_color(scene: &Scene, id: u64) -> [f32; 3] {
+        let (geometry, tracked) = Geometry::from_scene_tracking(scene, Some(id));
+        let t = &geometry.triangles[tracked.unwrap().slots[0] as usize];
+        [t.base_color[0], t.base_color[1], t.base_color[2]]
     }
 
     /// Every leaf box encloses its triangles and every parent its children.
@@ -545,7 +589,7 @@ mod tests {
         assert!(!patch.triangle_slots.is_empty());
         assert!(!patch.node_slots.is_empty(), "the root grows");
         for (index, &slot) in patch.triangle_slots.iter().enumerate() {
-            let data = &patch.triangle_data[index * 6..index * 6 + 6];
+            let data = &patch.triangle_data[index * PATCHED..(index + 1) * PATCHED];
             let triangle = &mut geometry.triangles[slot as usize];
             write_triangle(triangle, data.try_into().unwrap());
         }
@@ -565,9 +609,14 @@ mod tests {
             .flat_map(|t| [t.v0[1], t.v1[1], t.v2[1]])
             .fold(f32::NEG_INFINITY, f32::max);
         assert!((top - drawn).abs() < 1e-5);
-        // The mask reaches the spare normal lanes of patched triangles.
+        // The mask reaches base_color.w of patched triangles, a byte per
+        // corner, and the base color itself is kept.
         let slot = patch.triangle_slots[0] as usize;
-        assert_eq!(geometry.triangles[slot].n0[3], 1.0);
+        assert_eq!(geometry.triangles[slot].base_color[3], pack_mask([1.0; 3]));
+        assert_eq!(
+            geometry.triangles[slot].base_color[..3],
+            fresh_base_color(&scene, id)
+        );
 
         // A full application agrees with the patch.
         let (mut fresh, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
@@ -576,7 +625,53 @@ mod tests {
         assert_bounds(&fresh.nodes, &fresh.triangles);
         for (a, b) in fresh.triangles.iter().zip(&geometry.triangles) {
             assert_eq!([a.v0, a.v1, a.v2], [b.v0, b.v1, b.v2]);
-            assert_eq!([a.n0[3], a.n1[3], a.n2[3]], [b.n0[3], b.n1[3], b.n2[3]]);
+            assert_eq!(a.base_color, b.base_color);
+        }
+    }
+
+    #[test]
+    fn patches_keep_uv_coordinates_and_base_color() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Plane);
+        let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let original = geometry.triangles.clone();
+        assert!(
+            original.iter().all(|t| t.uvs().is_some()),
+            "the plane is mapped"
+        );
+        let live = live_for(&scene, id);
+        let mut tracking = Tracking::new(&geometry, tracked.unwrap(), live.session());
+        let mut moved = scene.object_mesh(id).unwrap().positions.clone();
+        moved[0].y += 0.5;
+        let normals: Vec<Vec3> = moved.iter().map(|_| Vec3::Y).collect();
+        let all: Vec<u32> = (0..moved.len() as u32).collect();
+        live.update(&all, &moved, &normals, &vec![0.5; moved.len()]);
+        let state = live.lock();
+        let mut vertices = Vec::new();
+        assert!(state.changes_since(tracking.epoch, &mut vertices));
+        let patch = tracking.patch(&vertices, &state);
+        assert!(!patch.triangle_slots.is_empty());
+        for (index, &slot) in patch.triangle_slots.iter().enumerate() {
+            let data = &patch.triangle_data[index * PATCHED..(index + 1) * PATCHED];
+            write_triangle(
+                &mut geometry.triangles[slot as usize],
+                data.try_into().unwrap(),
+            );
+        }
+        for (patched, before) in geometry.triangles.iter().zip(&original) {
+            assert_eq!(patched.uvs(), before.uvs());
+            assert_eq!(patched.base_color[..3], before.base_color[..3]);
+        }
+        let corners = |t: &Triangle| [t.v0, t.v1, t.v2];
+        assert!(
+            geometry
+                .triangles
+                .iter()
+                .zip(&original)
+                .any(|(patched, before)| corners(patched) != corners(before))
+        );
+        for triangle in &geometry.triangles {
+            assert_eq!(triangle.base_color[3], pack_mask([0.5; 3]));
         }
     }
 

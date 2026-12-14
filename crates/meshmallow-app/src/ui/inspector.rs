@@ -816,14 +816,9 @@ fn textures(
             )
         })
         .collect::<Vec<_>>();
-    let mappings = segmented(t).flex_1().children(
-        [
-            TextureMapping::Box,
-            TextureMapping::Sphere,
-            TextureMapping::Plane,
-        ]
-        .into_iter()
-        .map(|mapping| {
+    let mappings = segmented(t)
+        .flex_1()
+        .children(TextureMapping::ALL.into_iter().map(|mapping| {
             on_command(
                 segment(
                     t,
@@ -837,8 +832,7 @@ fn textures(
                 Command::SetTextureMapping(mapping),
                 cx,
             )
-        }),
-    );
+        }));
     let pair = |label: &'static str,
                 ids: [&'static str; 2],
                 fields: [Field; 2],
@@ -1190,13 +1184,28 @@ pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .as_ref()
         .filter(|_| s.denoised_generation.is_some() && s.samples > 0);
     let state = viewport_denoise_state(s);
+    // The raw frame on screen went through the fast GPU denoiser.
+    let fast = s
+        .frame
+        .as_ref()
+        .filter(|frame| frame.gpu_denoised())
+        .map(|frame| match frame.gpu_denoise_ms() {
+            Some(ms) => format!("Fast preview {ms:.1} ms"),
+            None => "Fast preview".to_owned(),
+        });
     let (status, tone) = match state {
         DenoiseState::Off => ("Showing original samples".to_owned(), t.text_muted),
-        DenoiseState::Unavailable => (
-            "Unavailable · showing original samples".to_owned(),
-            t.danger,
-        ),
-        DenoiseState::Waiting { start } => (format!("First pass at {start} samples"), t.text_muted),
+        DenoiseState::Unavailable => match fast {
+            Some(fast) => (format!("{fast} · AI unavailable"), t.text_muted),
+            None => (
+                "Unavailable · showing original samples".to_owned(),
+                t.danger,
+            ),
+        },
+        DenoiseState::Waiting { start } => match fast {
+            Some(fast) => (format!("{fast} · AI pass at {start} spp"), t.text_muted),
+            None => (format!("First pass at {start} samples"), t.text_muted),
+        },
         DenoiseState::Running => ("Denoising…".to_owned(), t.accent_text),
         DenoiseState::Shown { at, next: None, .. } => {
             (format!("Denoised at {at} samples · final"), t.success)
@@ -1264,6 +1273,15 @@ pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         )
                     }),
                 ),
+            ))
+            .child(switch_row(
+                t,
+                "fast-denoise",
+                "Fast preview",
+                Some("GPU filter until the AI pass is ready"),
+                settings.fast_preview,
+                Command::ToggleFastDenoise,
+                cx,
             ))
         })
         .child(switch_row(

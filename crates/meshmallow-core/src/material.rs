@@ -64,13 +64,18 @@ pub enum TextureMapping {
     Box = 0,
     Sphere = 1,
     Plane = 2,
+    /// The mesh's active UV map. Meshes without one fall back to Box.
+    Uv = 3,
 }
 impl TextureMapping {
+    pub const ALL: [Self; 4] = [Self::Box, Self::Sphere, Self::Plane, Self::Uv];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Box => "Box",
             Self::Sphere => "Sphere",
             Self::Plane => "Plane XZ",
+            Self::Uv => "UV",
         }
     }
 }

@@ -167,11 +167,15 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::ToggleMeasurements => keyed("Measurements", "⇧ M"),
         Command::ToggleViewportDenoise => info("AI denoising for the Rendered viewport"),
         Command::ToggleRenderDenoise => info("High quality AI denoising for PNG exports"),
+        Command::ToggleFastDenoise => explained(
+            "Fast GPU denoising preview",
+            "Filters each Rendered frame until AI denoising is on screen",
+        ),
         Command::SetDenoiseQuality(_) => {
             explained("Viewport denoise quality", "Exports always use High")
         }
         Command::SetShader(_) => info("Surface shader"),
-        Command::SetTextureMapping(_) => info("Generated image coordinates"),
+        Command::SetTextureMapping(_) => info("Image texture coordinates"),
         Command::LoadTexture(_) => info("Choose a PNG or JPEG image"),
         Command::ClearTexture(_) => info("Remove image"),
         Command::EditShader => info("Edit custom surface code"),
@@ -482,7 +486,9 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         Command::BoxSelect => Icon::DrawConstruction,
         Command::ToggleGrid => Icon::Grid,
         Command::ToggleMeasurements => Icon::Measure,
-        Command::ToggleViewportDenoise | Command::ToggleRenderDenoise => Icon::Denoise,
+        Command::ToggleViewportDenoise
+        | Command::ToggleRenderDenoise
+        | Command::ToggleFastDenoise => Icon::Denoise,
         Command::SetShader(_) => Icon::Material,
         Command::EditShader | Command::Dock(DockCommand::Show("code")) => Icon::Code,
         Command::Dock(DockCommand::Show("nodes")) => Icon::Material,
@@ -636,7 +642,8 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         | Command::EditShader
         | Command::TogglePreviewSettings
         | Command::ToggleViewportDenoise
-        | Command::ToggleRenderDenoise => "Shading",
+        | Command::ToggleRenderDenoise
+        | Command::ToggleFastDenoise => "Shading",
         Command::FrameSelected
         | Command::FrameAll
         | Command::ViewFront

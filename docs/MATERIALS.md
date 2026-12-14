@@ -132,12 +132,21 @@ projects; the source file can be moved or removed after import.
 Color conversion happens before mip generation. Sampling uses repeat wrapping,
 linear filtering between texels and mip levels, and an approximate ray footprint.
 Embedded image alpha is retained but does not control surface opacity; use Glass
-for transmission. There is no displacement, alpha-cutout or UV editing yet.
+for transmission. There is no displacement or alpha-cutout yet.
 
 **Box**, **Sphere**, and **Plane XZ** generate coordinates from the mesh's local
 bounding box, so moving/rotating an object does not slide the texture. Tile U/V
 and offset U/V affect every slot and the custom shader's `input.uv`. Sphere mapping
 is equirectangular. Generated box mapping has seams at projection boundaries.
+
+**UV** reads the mesh's active UV map, as the UV editor lays it out, per face
+corner, so seams fall where the map puts them. Tile and offset apply on top.
+The same coordinates reach the node editor's Texture coordinate `uv` output
+and a custom shader's `input.uv`. A mesh without a UV map falls back to Box.
+While the UV editor's checker is on, Material Preview paints the selected mesh
+(every mesh with a UV map, when nothing is selected) with an 8 x 8 checker in
+its UV space, so stretching and seams show on the model. The checker never
+reaches Rendered or exports.
 Imported OBJ texture coordinates are not retained.
 
 Images are limited to PNG/JPEG, 32 MiB compressed, 8192 pixels per dimension and
@@ -297,7 +306,7 @@ for the path tracer or its BSDF sampling/PDF implementation.
 
 | Value | Type / meaning |
 | --- | --- |
-| `input.uv` | `float2`, projected coordinates after tiling and offset |
+| `input.uv` | `float2`, the material's mapping (Box, Sphere, Plane XZ or the mesh UV map) after tiling and offset |
 | `input.generated` | `float3`, local bounding-box coordinates, usually 0–1 |
 | `input.position` | `float3`, world position |
 | `input.normal` | `float3`, normal after image normal mapping |

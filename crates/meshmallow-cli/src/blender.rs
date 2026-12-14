@@ -72,8 +72,9 @@ pub struct Options {
     /// Clamp Indirect, as `mallow render --indirect-clamp`; 0 disables it.
     #[arg(long, default_value_t = DEFAULT_INDIRECT_CLAMP)]
     pub indirect_clamp: f32,
-    /// `meshmallow` applies Meshmallow's tone curve to a linear render;
-    /// otherwise a Blender view transform name such as "ACES 1.3" or AgX.
+    /// `meshmallow` follows the scene's view transform; `agx`, `aces` or
+    /// `standard` pin one as `mallow render --view-transform` does; any
+    /// other value is a Blender view name such as "ACES 1.3".
     #[arg(long, default_value = "meshmallow")]
     pub view_transform: String,
     /// Default to the OpenImageDenoise denoiser.
@@ -338,13 +339,19 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
 }
 
 /// The Blender view for `--view-transform`. The default, `meshmallow`,
-/// follows the scene: AgX and Standard use Blender's own views (Meshmallow's
-/// match them), and ACES gets Meshmallow's exact curve in NumPy.
+/// follows the scene, and Meshmallow's own names (`agx`, `aces`,
+/// `standard`) pin a transform: AgX and Standard use Blender's own views
+/// (Meshmallow's match them), and ACES gets Meshmallow's exact curve in
+/// NumPy. Anything else is passed to Blender as a view name.
 fn bridge_view(requested: &str, scene: meshmallow_core::ViewTransform) -> String {
-    if requested != "meshmallow" {
+    let view = if requested == "meshmallow" {
+        scene
+    } else if let Ok(view) = crate::render::View::from_str(requested, false) {
+        view.into()
+    } else {
         return requested.to_owned();
-    }
-    match scene {
+    };
+    match view {
         meshmallow_core::ViewTransform::Agx => "AgX",
         meshmallow_core::ViewTransform::Standard => "Standard",
         meshmallow_core::ViewTransform::Aces => "meshmallow",
@@ -970,6 +977,20 @@ mod tests {
 
     fn material(json: Value) -> Material {
         serde_json::from_value(json).expect("a material")
+    }
+
+    #[test]
+    fn view_transform_follows_the_scene_or_a_pinned_name() {
+        use meshmallow_core::ViewTransform;
+        // `meshmallow` follows the scene; ACES is the exact NumPy curve.
+        assert_eq!(bridge_view("meshmallow", ViewTransform::Agx), "AgX");
+        assert_eq!(bridge_view("meshmallow", ViewTransform::Aces), "meshmallow");
+        // Meshmallow's own names pin a transform whatever the scene says.
+        assert_eq!(bridge_view("aces", ViewTransform::Agx), "meshmallow");
+        assert_eq!(bridge_view("agx", ViewTransform::Aces), "AgX");
+        assert_eq!(bridge_view("standard", ViewTransform::Agx), "Standard");
+        // Anything else is a Blender view name.
+        assert_eq!(bridge_view("ACES 1.3", ViewTransform::Agx), "ACES 1.3");
     }
 
     #[test]

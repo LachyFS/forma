@@ -62,8 +62,11 @@ def run_json(command):
     return data
 
 
-def world_args(shot):
-    args = ["--world", shot.get("world", "constant")]
+def world_args(manifest, shot):
+    # One pinned view transform for both renderers, so the comparison never
+    # mixes tone curves (scenes save their own; new ones default to AgX).
+    args = ["--view-transform", shot.get("view_transform", manifest["view_transform"])]
+    args += ["--world", shot.get("world", "constant")]
     if "world_rotation" in shot:
         args += ["--world-rotation", str(shot["world_rotation"])]
     if "world_strength" in shot:
@@ -75,7 +78,7 @@ def world_args(shot):
 def render_ours(mallow, manifest, shot, out, samples=None, time_limit=None):
     command = [mallow, "--json", "render", os.path.join(SHOTS, shot["id"] + ".mallow"),
                "-o", out, "--width", str(manifest["width"]), "--height", str(manifest["height"]),
-               "--camera", manifest["camera"], "--noise-threshold", "0"] + world_args(shot)
+               "--camera", manifest["camera"], "--noise-threshold", "0"] + world_args(manifest, shot)
     if time_limit is not None:
         command += ["--time-limit", f"{time_limit:.3f}"]
     else:
@@ -95,7 +98,7 @@ def render_ref(mallow, blender, manifest, shot, refs, samples, allow_render):
     command = [mallow, "--json", "blender", os.path.join(SHOTS, sid + ".mallow"), "-o", script,
                "--camera", manifest["camera"], "--samples", str(samples),
                "--width", str(manifest["width"]), "--height", str(manifest["height"])]
-    command += world_args(shot)
+    command += world_args(manifest, shot)
     if shot.get("post"):
         command += ["--post", os.path.join(SHOTS, shot["post"])]
     bridge = run_json(command)["blender"]
