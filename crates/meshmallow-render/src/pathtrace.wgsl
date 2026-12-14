@@ -1096,6 +1096,30 @@ fn equiangular_pdf(e: Equiangular, t: f32) -> f32 {
     let x = t - e.delta;
     return e.h / (max(e.theta_b - e.theta_a, 1e-12) * (e.h * e.h + x * x));
 }
+// The point equi-angular distances gather around: a point on the light seen
+// from the ray origin, as Cycles' ls->P, not the light's centre. A ray
+// through a sphere light's centre would otherwise put nearly every distance
+// at that centre, where the light is no brighter than along the rest of the
+// chord, and under the indirect clamp the lamp gets a dark dot.
+fn equiangular_center(light: AnalyticLight, origin: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+    if light.kind == LIGHT_POINT || light.kind == LIGHT_SPOT {
+        if light.radius <= 0.0 { return light.position; }
+        let d = light.position - origin; let d2 = dot(d, d);
+        let r2 = light.radius * light.radius;
+        if d2 <= r2 { return light.position + light.radius * uniform_sphere(u); }
+        let direction = cone_direction(d * inverseSqrt(d2), sphere_one_minus_cos(d2, r2), u);
+        let b = dot(d, direction);
+        return origin + direction * (b - sqrt(max(0.0, r2 - (d2 - b * b))));
+    }
+    if light.kind == LIGHT_RECT {
+        return light.position + light.axis_u * (2.0 * u.x - 1.0) + light.axis_v * (2.0 * u.y - 1.0);
+    }
+    if light.kind == LIGHT_DISK {
+        let r = sqrt(u.x); let phi = 2.0 * PI_F * u.y;
+        return light.position + light.axis_u * (r * cos(phi)) + light.axis_v * (r * sin(phi));
+    }
+    return light.position;
+}
 // The part of [0, span] along the ray inside the cone that holds all of a
 // spot light's emission: the spot's half angle with the apex moved back so
 // the cone also holds the light's sphere, as Cycles'
@@ -1343,6 +1367,7 @@ fn medium_direct(ray: Ray, span: f32, md: Medium, medium: u32, probs: vec3<f32>,
     let entries = lt_u32(LT_ENTRIES);
     let choice = random_float(rng); let u = random_pair(rng);
     let u_distance = random_pair(rng); let u_technique = random_float(rng);
+    let u_center = random_pair(rng);
     if entries == 0u || !(span > 0.0) { return vec3(0.0); }
     let entry = pick_light(choice);
     let sigma_t = md.sigma_a + md.sigma_s;
@@ -1358,7 +1383,7 @@ fn medium_direct(ray: Ray, span: f32, md: Medium, medium: u32, probs: vec3<f32>,
             if light.kind == LIGHT_SPOT { range = spot_segment(ray, light, span); }
             if !(range.y > range.x) { return vec3(0.0); }
             local = true;
-            e = equiangular(ray, range.x, range.y, light.position);
+            e = equiangular(ray, range.x, range.y, equiangular_center(light, ray.origin, u_center));
         }
     }
     // One distance per segment from either technique, weighted by the power
