@@ -361,7 +361,11 @@ fn part_selection_facts(s: &Studio, id: u64) -> Option<PartSelection> {
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    format!(
+        "{} {}",
+        crate::sculpt::grouped(n),
+        if n == 1 { one } else { many }
+    )
 }
 
 fn measure(value: f32) -> String {

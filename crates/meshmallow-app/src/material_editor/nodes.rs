@@ -3169,7 +3169,8 @@ fn minimap<K: EditorKind>(
     let bounds_cell = view.minimap_bounds.clone();
     let frame = t.accent;
     let ring = tint(t.accent, 0.9);
-    // A light, see-through card: the graph shows through it.
+    // A light card, no shadow, faded until the pointer reaches it: the
+    // graph shows through faintly without its text competing.
     div()
         .id("nodes-minimap")
         .absolute()
@@ -3179,7 +3180,7 @@ fn minimap<K: EditorKind>(
         .h(px(MINIMAP_H))
         .rounded(px(R_MD))
         .overflow_hidden()
-        .bg(tint(t.surface, 0.55))
+        .bg(tint(t.surface, 0.8))
         .border_1()
         .border_color(tint(t.text, 0.06))
         .opacity(0.85)
@@ -3696,9 +3697,9 @@ fn node_element<K: EditorKind>(
         }
     }
     // Selection ring just outside the node's edge: 2 px of accent on the
-    // active node, a lighter 1.5 px on the rest of the selection.
+    // active node, a lighter 1 px on the rest of the selection.
     if selected {
-        let w = if active { 2. } else { 1.5 };
+        let w = if active { 2. } else { 1. };
         element = element.child(
             div()
                 .absolute()
@@ -3786,7 +3787,8 @@ fn number_field(
         .overflow_hidden()
         .when(typing.is_none() && share > 0., |d| {
             // A fill for the value's share of its range, brighter under the
-            // pointer, with a firm edge where the value sits.
+            // pointer, with a firm edge where the value sits once the fill
+            // is wide enough not to read as a text caret.
             d.child(
                 div()
                     .absolute()
@@ -3795,8 +3797,10 @@ fn number_field(
                     .left_0()
                     .w(relative(share))
                     .bg(tint(t.accent, if hot { 0.3 } else { 0.2 }))
-                    .border_r(px((1.5 * z).max(1.)))
-                    .border_color(tint(t.accent, if hot { 0.9 } else { 0.55 })),
+                    .when(share > 0.06, |d| {
+                        d.border_r(px((1.5 * z).max(1.)))
+                            .border_color(tint(t.accent, if hot { 0.9 } else { 0.55 }))
+                    }),
             )
         })
         .child(
