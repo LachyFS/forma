@@ -124,6 +124,11 @@ pub struct Options {
     /// scene's render.noise_threshold); 0 always takes every sample.
     #[arg(long)]
     pub noise_threshold: Option<f32>,
+    /// Also write the film's scene-linear light, before exposure and the
+    /// view transform, to this Portable Float Map (.pfm), for measuring
+    /// radiance against other renderers.
+    #[arg(long)]
+    pub linear: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -146,6 +151,7 @@ impl Default for Options {
             environment: None,
             view_transform: None,
             noise_threshold: None,
+            linear: None,
         }
     }
 }
@@ -307,6 +313,10 @@ pub fn render_with(
     } else {
         renderer.export_png(output)?;
     }
+    if let Some(path) = &options.linear {
+        let pixels = renderer.read_linear_pixels()?;
+        write_pfm(path, frame.width(), frame.height(), &pixels)?;
+    }
     if frame.width() != options.width || frame.height() != options.height {
         notes.push(format!(
             "The renderer rounded the image to {}x{}",
@@ -442,6 +452,25 @@ fn sample(
 /// Samples to submit together next. Batches spare the GPU a readback wait
 /// per sample; they are capped near a second of work, and under a time
 /// limit to the samples that still fit.
+/// A colour Portable Float Map: little-endian RGB rows, bottom row first.
+fn write_pfm(path: &Path, width: u32, height: u32, pixels: &[[f32; 4]]) -> Result<()> {
+    ensure!(
+        pixels.len() == width as usize * height as usize,
+        "The film has {} pixels, not {width}x{height}",
+        pixels.len()
+    );
+    let mut bytes = format!("PF\n{width} {height}\n-1.0\n").into_bytes();
+    bytes.reserve(pixels.len() * 12);
+    for row in pixels.chunks(width as usize).rev() {
+        for pixel in row {
+            for value in &pixel[..3] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    std::fs::write(path, bytes).with_context(|| format!("Could not write {}", path.display()))
+}
+
 fn next_batch(ms_per_sample: f64, remaining: Option<Duration>) -> u32 {
     const MAX_BATCH_MS: f64 = 1000.0;
     let ms = ms_per_sample.max(0.01);
