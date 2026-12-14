@@ -434,3 +434,34 @@ fn ramp_and_previews_evaluate_the_graph() {
     let fac = Evaluator::new(&g, &m).outputs(node, &at)[0].x;
     assert_eq!(fac, eval::noise(at.generated, 8.0, 2.0, 0.5, 0.0));
 }
+
+#[test]
+fn reroutes_are_layout_that_follows_their_links() {
+    let (mut g, noise, ramp) = noise_ramp();
+    let code = g.generate_wgsl().unwrap();
+    let link = g.link_into(ramp, "fac").unwrap().clone();
+    g.set_reroute_points(&link, vec![[-300.0, 80.0], [-280.0, 60.0]]);
+    assert_eq!(g.reroute_points(&link).len(), 2);
+    // Code never reads them, and they round-trip through project files.
+    assert_eq!(g.generate_wgsl().unwrap(), code);
+    let back: ShaderGraph = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+    assert_eq!(back.reroute_points(&link), g.reroute_points(&link));
+    // Graphs without reroutes serialize as before.
+    let plain = serde_json::to_string(&noise_ramp().0).unwrap();
+    assert!(!plain.contains("reroutes"), "{plain}");
+    // A wire that is replaced or removed drops its bend points.
+    g.connect(noise, "color", ramp, "fac").unwrap();
+    assert!(g.reroutes.is_empty());
+    g.disconnect(ramp, "fac");
+    // Points on missing links are not stored, and bad points are issues.
+    g.set_reroute_points(&link, vec![[0.0, 0.0]]);
+    assert!(g.reroutes.is_empty());
+    g.connect(noise, "fac", ramp, "fac").unwrap();
+    g.reroutes.push(Reroute {
+        link: link.clone(),
+        points: vec![[f32::NAN, 0.0]],
+    });
+    assert!(g.issues().iter().any(|i| i.message.contains("reroute")));
+    g.remove_nodes(&[noise]);
+    assert!(g.reroutes.is_empty());
+}
