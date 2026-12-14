@@ -389,12 +389,15 @@ impl PanelState {
         height.clamp(OUTLINER_MIN_HEIGHT, maximum)
     }
 
-    /// Fits `rows` outliner rows by default, up to 40% of the sidebar, until
+    /// Fits `rows` outliner rows by default, with no empty band under a
+    /// small scene, up to 40% of the sidebar (then the list scrolls), until
     /// the user drags the split.
     pub(crate) fn outliner_height(&self, sidebar_height: f32, rows: usize) -> f32 {
         let height = self.outliner_height.unwrap_or_else(|| {
-            (outliner::HEADER + rows as f32 * outliner::ROW + SP_3)
-                .clamp(150., (sidebar_height * 0.4).max(150.))
+            (outliner::HEADER + rows as f32 * outliner::ROW + outliner::FOOTER).clamp(
+                OUTLINER_MIN_HEIGHT,
+                (sidebar_height * 0.4).max(OUTLINER_MIN_HEIGHT),
+            )
         });
         Self::clamp_outliner_height(height, sidebar_height)
     }
@@ -587,6 +590,7 @@ mod panel_tests {
         SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, VIEWPORT_MIN_WIDTH, scrub_step,
     };
     use crate::app::Command;
+    use crate::ui::tokens::SP_2;
 
     #[test]
     fn revealing_a_field_opens_its_section_and_page() {
@@ -640,8 +644,11 @@ mod panel_tests {
         );
         assert!(PanelState::clamp_sidebar_width(560., 1000.) <= 1000. - VIEWPORT_MIN_WIDTH);
         let panels = PanelState::default();
-        assert_eq!(panels.outliner_height(584., 0), 150.);
-        assert!((panels.outliner_height(584., 6) - (36. + 6. * 26. + 12.)).abs() < 0.01);
+        assert_eq!(panels.outliner_height(584., 0), OUTLINER_MIN_HEIGHT);
+        // A small scene gets its rows and no more: the root collection and
+        // two objects.
+        assert!((panels.outliner_height(584., 3) - (36. + 3. * 26. + SP_2)).abs() < 0.01);
+        assert!((panels.outliner_height(584., 6) - (36. + 6. * 26. + SP_2)).abs() < 0.01);
         assert!((panels.outliner_height(584., 500) - 584. * 0.4).abs() < 0.01);
         assert_eq!(
             PanelState::clamp_outliner_height(9000., 584.),

@@ -118,6 +118,7 @@ icons! {
     Expand => "meshmallow-expand",
     Collapse => "meshmallow-collapse",
     Camera => "camera",
+    CameraOff => "camera-off",
     Empty => "meshmallow-empty",
     Collection => "folder",
     CollectionOpen => "folder-open",
