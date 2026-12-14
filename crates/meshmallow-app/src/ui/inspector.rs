@@ -1059,7 +1059,7 @@ fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             t,
             Icon::Material,
             "No material",
-            "Select a mesh or a part to edit its material. Lights set their colour on the Object page.",
+            "Select a mesh or a part to edit its material. Lights set their color on the Object page.",
         ));
     };
     let material = object.material;

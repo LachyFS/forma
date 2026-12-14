@@ -359,7 +359,7 @@ impl MaterialProp {
             Kind::Percent => "Percent · Enter apply · Esc cancel",
             Kind::Degrees => "Angle · Degrees by default · Enter apply · Esc cancel",
             Kind::Amount if self == P::EmissionLuminance => {
-                "Emission strength · 1 matches Blender's Emission strength 1 · Enter apply"
+                "Emission strength · 1 glows at the emission color's own brightness · Enter apply"
             }
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }
@@ -908,7 +908,7 @@ fn driven(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div 
         (
             Icon::Material,
             "Driven by node graph",
-            "The Nodes editor sets this surface. Colour, roughness and the lobes come from the graph.",
+            "The Nodes editor sets this surface. Color, roughness and the lobes come from the graph.",
             "nodes",
             Command::Dock(super::dock::DockCommand::Show("nodes")),
         )

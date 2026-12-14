@@ -267,7 +267,7 @@ impl Studio {
         let object = self.scene.object(id).ok_or("Select a mesh to sculpt it")?;
         if !object.data.is_editable_mesh() {
             return Err(if self.scene.object_part(id).is_some() {
-                "Convert the part to a mesh to sculpt it"
+                "Sculpt works on meshes. Convert to mesh first."
             } else {
                 "Select a mesh to sculpt it"
             });

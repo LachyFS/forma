@@ -181,7 +181,7 @@ impl LightProp {
             LightProp::Power => "Power in watts · Enter apply · Esc cancel",
             LightProp::Strength => "Sunlight in W/m² · Enter apply · Esc cancel",
             LightProp::Temperature => {
-                "Colour temperature in kelvin: 2700 warm, 6500 daylight · Enter apply"
+                "Color temperature in kelvin: 2700 warm, 6500 daylight · Enter apply"
             }
             LightProp::Radius | LightProp::Width | LightProp::Height => {
                 "Size · m / cm / mm / in / ft · Enter apply · Esc cancel"
@@ -285,10 +285,10 @@ impl LightCommand {
             }
             LightCommand::UseTemperature(true) => explained(
                 "Temperature",
-                "Set the colour as a black-body temperature in kelvin",
+                "Set the color as a black-body temperature in kelvin",
             ),
             LightCommand::UseTemperature(false) => {
-                explained("RGB", "Set the colour by its red, green and blue values")
+                explained("RGB", "Set the color by its red, green and blue values")
             }
         }
     }
@@ -348,11 +348,11 @@ impl LightCommand {
                     .unwrap_or_else(|| closest_kelvin(light.color));
                 light.temperature = Some(kelvin);
                 light.color = kelvin_to_rgb(kelvin);
-                format!("Colour temperature {}", with_unit(kelvin, 0, "K"))
+                format!("Color temperature {}", with_unit(kelvin, 0, "K"))
             }),
             LightCommand::UseTemperature(false) => edit_light(s, cx, |light| {
                 light.temperature = None;
-                "Colour set as RGB".into()
+                "Color set as RGB".into()
             }),
         }
     }

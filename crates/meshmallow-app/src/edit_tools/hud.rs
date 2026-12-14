@@ -112,6 +112,27 @@ fn command_icon_button(
     )
 }
 
+/// What More tools folds away, in grid order: named in its tooltip, and
+/// counted on its chip. Keep in step with `Studio::model_edit_grid`.
+const FOLDED_TOOLS: [&str; 16] = [
+    "Subdivide",
+    "Triangulate",
+    "Flip normals",
+    "Normals out",
+    "Bridge",
+    "Delete",
+    "Extrude individual",
+    "Spin",
+    "Screw",
+    "UV",
+    "Mark seam",
+    "Mark sharp",
+    "Select loop",
+    "Select ring",
+    "Grow selection",
+    "Shrink selection",
+];
+
 impl Studio {
     /// The running tool's HUD bar for `ui::slots::viewport_dock`.
     pub(crate) fn model_tool_hud(&self, t: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -401,7 +422,9 @@ impl Studio {
     }
 
     /// The inspector's less used Edit tools and the grow and shrink row,
-    /// folded under More tools so the modifier stack stays in view.
+    /// folded under More tools so the modifier stack stays in view. Folded,
+    /// a count chip says how many wait inside and the tooltip names them,
+    /// so the header never cuts a list mid-word.
     pub(crate) fn model_edit_grid(&self, t: Colors, cx: &mut Context<Self>) -> Div {
         let open = self.model.more_tools;
         let toggle = row()
@@ -431,12 +454,17 @@ impl Studio {
                     .child(if open { "Fewer tools" } else { "More tools" }),
             )
             .when(!open, |d| {
-                d.child(
-                    caption(t, "Subdivide, Bridge, Spin, UV, seams, grow")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate(),
-                )
+                d.child(badge(
+                    t,
+                    format!("+{}", FOLDED_TOOLS.len()),
+                    BadgeTone::Neutral,
+                ))
+                .tooltip(tip_detail(
+                    t,
+                    "More tools",
+                    FOLDED_TOOLS.join(", "),
+                    None,
+                ))
             })
             .on_click(cx.listener(|s, _, _, cx| {
                 cx.stop_propagation();
