@@ -12,8 +12,23 @@ use crate::ui::components::*;
 use crate::ui::tokens::*;
 use gpui::{prelude::*, *};
 use meshmallow_core::sculpt::{Brush, BrushFalloff, MaskEdit};
+use meshmallow_render::Matcap;
 
 const TOOL: f32 = H_LG;
+
+/// A face count rounded for reading at a glance: 980, 12.4k, 120k, 1.2M.
+fn short_count(n: usize) -> String {
+    let n = n as f64;
+    if n < 1000. {
+        format!("{n:.0}")
+    } else if n < 10_000. {
+        format!("{:.1}k", n / 1000.)
+    } else if n < 1_000_000. {
+        format!("{:.0}k", n / 1000.)
+    } else {
+        format!("{:.1}M", n / 1_000_000.)
+    }
+}
 
 pub(crate) fn brush_icon(brush: Brush) -> Icon {
     match brush {
@@ -43,32 +58,128 @@ fn brush_key(brush: Brush) -> &'static str {
     }
 }
 
-/// The left rail while sculpting: one button per brush, the mask brush
-/// set apart at the end.
+/// One brush in the rail: its glyph with the 1-9 key in the corner, or, in
+/// the labelled list, glyph, name and key in a row. The tooltip names the
+/// brush and says what it does.
+fn rail_brush(
+    t: Colors,
+    brush: Brush,
+    on: bool,
+    labelled: bool,
+    cx: &mut Context<Studio>,
+) -> Stateful<Div> {
+    let ink = if on { t.accent_text } else { t.text_muted };
+    let key = brush_key(brush);
+    let base = div()
+        .id(SharedString::from(format!("sculpt-brush-{brush:?}")))
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(TOOL))
+        .rounded(px(R_MD))
+        .cursor_pointer()
+        .when(on, |d| d.bg(tint(t.accent, 0.16)))
+        .when(!on, |d| d.hover(move |d| d.bg(rgb(t.control_hover))))
+        .tooltip(command_tip(t, Command::Sculpt(SculptCommand::Brush(brush))));
+    let glyph = icon(brush_icon(brush), ICON_LG, ink);
+    let item = if labelled {
+        base.px(px(SP_2))
+            .gap(px(SP_2))
+            .child(glyph)
+            .child(
+                div()
+                    .flex_1()
+                    .whitespace_nowrap()
+                    .text_size(px(TEXT_MD))
+                    .when(on, |d| d.font_weight(WEIGHT_MEDIUM))
+                    .text_color(rgb(if on { t.accent_text } else { t.text }))
+                    .child(brush.label()),
+            )
+            .child(keycap(t, key))
+    } else {
+        // The glyph sits a little up and left, clear of the key.
+        base.w(px(TOOL))
+            .justify_center()
+            .child(div().flex().mb(px(3.)).mr(px(3.)).child(glyph))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(3.))
+                    .bottom(px(1.))
+                    .text_size(px(TEXT_XS - 1.))
+                    .line_height(px(TEXT_XS))
+                    .font_weight(WEIGHT_MEDIUM)
+                    .tabular()
+                    .text_color(rgb(if on { t.accent_text } else { t.text_faint }))
+                    .child(key),
+            )
+    };
+    on_command(item, Command::Sculpt(SculptCommand::Brush(brush)), cx)
+}
+
+/// The left rail while sculpting: one button per brush with its 1-9 key,
+/// the mask brush set apart at the end, and a toggle that shows the
+/// brushes' names beside their glyphs.
 pub(crate) fn rail(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let current = s.sculpt.brush;
-    let button = |brush: Brush, cx: &mut Context<Studio>| {
-        command_icon(
-            t,
-            SharedString::from(format!("sculpt-brush-{brush:?}")),
-            brush_icon(brush),
-            Command::Sculpt(SculptCommand::Brush(brush)),
-            brush == current,
-            TOOL,
-            cx,
-        )
+    let labelled = s.sculpt.rail_labels;
+    let separator = || {
+        div()
+            .mx(px(SP_1_5))
+            .my(px(3.))
+            .h(px(1.))
+            .bg(rgba(t.hud_border))
     };
-    let separator = div()
-        .mx(px(SP_1_5))
-        .my(px(3.))
-        .h(px(1.))
-        .bg(rgba(t.hud_border));
     let shaping = Brush::ALL.into_iter().filter(|b| !b.is_mask());
-    let mut rail = hud(t).flex_col().items_stretch();
+    let mut rail = hud(t)
+        .flex_col()
+        .items_stretch()
+        .when(labelled, |d| d.w(px(156.)));
     for brush in shaping {
-        rail = rail.child(button(brush, cx));
+        rail = rail.child(rail_brush(t, brush, brush == current, labelled, cx));
     }
-    rail.child(separator).child(button(Brush::Mask, cx))
+    let names = div()
+        .id("sculpt-rail-names")
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(H_XS + 2.))
+        .rounded(px(R_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(t.control_hover)))
+        .child(icon(
+            if labelled {
+                Icon::Collapse
+            } else {
+                Icon::Expand
+            },
+            12.,
+            t.text_faint,
+        ))
+        .tooltip(tip(
+            t,
+            if labelled {
+                "Hide brush names"
+            } else {
+                "Show brush names"
+            },
+            None,
+        ))
+        .on_click(cx.listener(|s, _, _, cx| {
+            cx.stop_propagation();
+            s.sculpt.rail_labels = !s.sculpt.rail_labels;
+            cx.notify();
+        }));
+    rail.child(separator())
+        .child(rail_brush(
+            t,
+            Brush::Mask,
+            current == Brush::Mask,
+            labelled,
+            cx,
+        ))
+        .child(separator())
+        .child(names)
 }
 
 /// A falloff curve drawn into an icon-sized box.
@@ -105,21 +216,57 @@ fn curve_glyph(t: Colors, falloff: BrushFalloff, on: bool) -> impl IntoElement {
     .flex_shrink_0()
 }
 
+/// A matcap swatch: a small ball in the material's colour with a highlight
+/// from the upper left, the way the matcap lights a form.
+fn matcap_ball(matcap: Matcap, side: f32) -> Div {
+    let highlight = side * 0.42;
+    div()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(matcap.swatch()))
+        .border_1()
+        .border_color(rgba(0x0000_0040))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left(px(side * 0.16))
+                .top(px(side * 0.12))
+                .size(px(highlight))
+                .rounded_full()
+                .bg(rgba(0xffff_ff55)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(side * 0.26))
+                .top(px(side * 0.2))
+                .size(px(highlight * 0.42))
+                .rounded_full()
+                .bg(rgba(0xffff_ffaa)),
+        )
+}
+
 impl Studio {
-    /// The top bar beside the rail: radius, strength, direction, falloff
-    /// and symmetry.
+    /// The top bar beside the rail: radius, strength, direction, falloff,
+    /// symmetry and the matcap. In a viewport `width` too narrow for the
+    /// labelled bar beside the rail and the view controls, the labels go.
     pub(crate) fn sculpt_chips(
         &self,
         t: Colors,
-        compact: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         self.sculpt.session.as_ref()?;
+        let compact = width < 1150. + if self.sculpt.rail_labels { 124. } else { 0. };
         let settings = self.sculpt.current();
         let brush = self.sculpt.brush;
         let label = |text: &'static str| {
             div()
-                .pl(px(SP_1_5))
+                .pl(px(SP_1))
+                .whitespace_nowrap()
                 .text_color(rgb(t.text_muted))
                 .child(text)
         };
@@ -155,7 +302,7 @@ impl Studio {
                 "sculpt-strength",
                 SculptField::Strength,
                 "How hard the brush works · ⇧ F in the viewport",
-                52.,
+                48.,
                 cx,
             ));
         let direction = brush.directions().map(|(add, subtract)| {
@@ -215,16 +362,22 @@ impl Studio {
         )
         .relative()
         .px(px(SP_1_5))
-        .gap(px(SP_1))
+        .gap(px(SP_1_5))
         .child(curve_glyph(t, settings.falloff, open))
+        .when(!compact, |d| {
+            d.child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(TEXT_MD))
+                    .text_color(rgb(if open { t.accent_text } else { t.text }))
+                    .child(settings.falloff.label()),
+            )
+        })
         .child(icon(Icon::ChevronDown, ICON_SM, t.text_muted))
         .tooltip(tip_detail(
             t,
-            "Falloff",
-            format!(
-                "{} · How the brush fades towards its rim",
-                settings.falloff.label()
-            ),
+            format!("{} falloff", settings.falloff.label()),
+            "How the brush fades towards its rim",
             None,
         ))
         .on_click(cx.listener(|s, _, w, cx| {
@@ -235,11 +388,19 @@ impl Studio {
         let symmetry = row()
             .gap(px(SP_1))
             .child(
-                div()
+                row()
                     .id("sculpt-symmetry-label")
-                    .flex()
+                    .gap(px(SP_1))
                     .pl(px(SP_1))
                     .child(icon(Icon::FlipDirection, ICON_SM, t.text_muted))
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(rgb(t.text_muted))
+                                .child("Mirror"),
+                        )
+                    })
                     .tooltip(tip_detail(
                         t,
                         "Symmetry",
@@ -270,10 +431,39 @@ impl Studio {
                     cx,
                 )
             })));
+        let matcap_open = self.sculpt.matcap_menu;
+        let matcap = button_base(
+            t,
+            "sculpt-matcap",
+            if matcap_open {
+                Tone::Selected
+            } else {
+                Tone::Ghost
+            },
+            H_MD,
+        )
+        .relative()
+        .px(px(SP_1_5))
+        .gap(px(SP_1))
+        .child(matcap_ball(self.sculpt.matcap, 16.))
+        .child(icon(Icon::ChevronDown, ICON_SM, t.text_muted))
+        .tooltip(tip_detail(
+            t,
+            format!("{} matcap", self.sculpt.matcap.label()),
+            "The studio material the sculpt is shaded with",
+            None,
+        ))
+        .on_click(cx.listener(|s, _, w, cx| {
+            cx.stop_propagation();
+            s.execute(Command::Sculpt(SculptCommand::MatcapMenu), w, cx);
+        }))
+        .when(matcap_open, |d| {
+            d.child(matcap_menu(t, self.sculpt.matcap, cx))
+        });
         Some(
             hud(t)
                 .gap(px(SP_1_5))
-                .pr(px(SP_1_5))
+                .pr(px(SP_1))
                 .child(radius)
                 .child(strength)
                 .child(vrule(t, 18.))
@@ -281,7 +471,9 @@ impl Studio {
                 .when(brush.directions().is_some(), |d| d.child(vrule(t, 18.)))
                 .child(falloff)
                 .child(vrule(t, 18.))
-                .child(symmetry),
+                .child(symmetry)
+                .child(vrule(t, 18.))
+                .child(matcap),
         )
     }
 
@@ -426,6 +618,10 @@ impl Studio {
                     )),
             )
         });
+        let falloff_name = row()
+            .gap(px(SP_2))
+            .child(div().w(px(LABEL_W)).flex_shrink_0())
+            .child(caption(t, format!("{} falloff", settings.falloff.label())));
         let falloff = segmented_row(
             "Falloff",
             segmented(t)
@@ -481,8 +677,53 @@ impl Studio {
                 .min_w(px(0.))
             };
         let busy = session.busy.is_some();
+        // The mesh now against what a remesh at the voxel size gives: two
+        // labelled figures side by side, split by a rule.
+        let figure = |label: &'static str, value: String, note: String| {
+            col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_muted))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .tabular()
+                        .font_weight(WEIGHT_MEDIUM)
+                        .text_color(rgb(t.text))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_faint))
+                        .child(note),
+                )
+        };
+        let detail = row()
+            .gap(px(SP_3))
+            .px(px(SP_2))
+            .py(px(SP_1_5))
+            .rounded(px(R_MD))
+            .bg(rgb(t.sunken))
+            .child(figure(
+                "Mesh now",
+                format!("{} faces", grouped(session.faces)),
+                format!("{} vertices", grouped(session.mesh.vertex_count())),
+            ))
+            .child(vrule(t, 30.))
+            .child(figure(
+                "Remesh result",
+                format!("About {} faces", short_count(self.sculpt_remesh_faces())),
+                "at this voxel size".to_owned(),
+            ));
         let remesh = col()
             .gap(px(SP_1))
+            .child(detail)
             .child(numeric_row(
                 t,
                 self,
@@ -492,15 +733,6 @@ impl Studio {
                 Field::Sculpt(SculptField::VoxelSize),
                 cx,
             ))
-            .child(
-                row()
-                    .gap(px(SP_2))
-                    .child(div().w(px(LABEL_W)).flex_shrink_0())
-                    .child(caption(
-                        t,
-                        format!("About {} faces", grouped(self.sculpt_remesh_faces())),
-                    )),
-            )
             .child(
                 row()
                     .gap(px(SP_1))
@@ -554,6 +786,7 @@ impl Studio {
             ))
             .children(direction)
             .child(falloff)
+            .child(falloff_name)
             .child(numeric_row(
                 t,
                 self,
@@ -616,14 +849,7 @@ impl Studio {
                             .font_weight(WEIGHT_MEDIUM)
                             .child("Detail"),
                     )
-                    .child(caption(
-                        t,
-                        format!(
-                            "{} vertices · {} faces",
-                            grouped(session.mesh.vertex_count()),
-                            grouped(session.faces)
-                        ),
-                    )),
+                    .child(caption(t, "Mesh density for brushes")),
             )
             .child(remesh);
         Some(section(
@@ -723,6 +949,43 @@ fn falloff_menu(t: Colors, current: BrushFalloff, cx: &mut Context<Studio>) -> i
     .with_priority(2)
 }
 
+/// The matcap list under the top bar's matcap button.
+fn matcap_menu(t: Colors, current: Matcap, cx: &mut Context<Studio>) -> impl IntoElement {
+    deferred(
+        popover(t)
+            .absolute()
+            .top(px(H_MD + 6.))
+            .right(px(-4.))
+            .w(px(176.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(group_label(t, "Matcap"))
+            .children(Matcap::ALL.into_iter().map(|matcap| {
+                let on = matcap == current;
+                on_command(
+                    row()
+                        .id(SharedString::from(format!("sculpt-matcap-item-{matcap:?}")))
+                        .h(px(H_MD))
+                        .px(px(SP_2))
+                        .gap(px(SP_2))
+                        .rounded(px(R_SM))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(t.control_hover)))
+                        .child(matcap_ball(matcap, 18.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(rgb(if on { t.accent_text } else { t.text }))
+                                .child(matcap.label()),
+                        )
+                        .when(on, |d| d.child(icon(Icon::Check, ICON_SM, t.accent_text))),
+                    Command::Sculpt(SculptCommand::SetMatcap(matcap)),
+                    cx,
+                )
+            })),
+    )
+    .with_priority(2)
+}
+
 /// Label, shortcut and explanation of a sculpt command.
 pub(crate) fn command_info(command: SculptCommand) -> CommandInfo {
     use SculptCommand as S;
@@ -750,6 +1013,17 @@ pub(crate) fn command_info(command: SculptCommand) -> CommandInfo {
         S::ToggleSymmetry(_) => info("Z symmetry", None, Some("Mirror strokes across Z")),
         S::SetFalloff(falloff) => info(falloff.label(), None, None),
         S::FalloffMenu => info("Falloff", None, None),
+        S::SetMatcap(matcap) => info(
+            match matcap {
+                Matcap::Clay => "Clay matcap",
+                Matcap::Wax => "Red wax matcap",
+                Matcap::Metal => "Metal matcap",
+                Matcap::Slate => "Slate matcap",
+            },
+            None,
+            Some("Shade the sculpt with this studio material"),
+        ),
+        S::MatcapMenu => info("Matcap", None, None),
         S::ToggleFrontFaces => info(
             "Front faces only",
             None,
@@ -797,7 +1071,12 @@ pub(crate) fn command_glyph(command: SculptCommand) -> Option<Icon> {
         S::Mask(_) => Icon::BrushMask,
         S::Remesh => Icon::Grid,
         S::Subdivide => Icon::Subdivide,
-        S::SetFalloff(_) | S::FalloffMenu | S::ToggleFrontFaces | S::Radius(_) => return None,
+        S::SetFalloff(_)
+        | S::FalloffMenu
+        | S::SetMatcap(_)
+        | S::MatcapMenu
+        | S::ToggleFrontFaces
+        | S::Radius(_) => return None,
     })
 }
 
@@ -810,6 +1089,7 @@ pub(crate) fn command_keywords(command: SculptCommand) -> &'static str {
         S::Remesh => "sculpt voxel remesh retopology density resolution",
         S::Subdivide => "sculpt subdivide density multires detail",
         S::ToggleSymmetry(_) => "sculpt mirror symmetry",
+        S::SetMatcap(_) | S::MatcapMenu => "sculpt matcap material shading clay wax metal slate",
         _ => "sculpt",
     }
 }
@@ -842,6 +1122,10 @@ pub(crate) fn palette_commands() -> Vec<(&'static str, &'static str, Command)> {
         S::ToggleSymmetry(1),
         S::ToggleSymmetry(2),
         S::ToggleFrontFaces,
+        S::SetMatcap(Matcap::Clay),
+        S::SetMatcap(Matcap::Wax),
+        S::SetMatcap(Matcap::Metal),
+        S::SetMatcap(Matcap::Slate),
     ] {
         let info = command_info(command);
         rows.push((
@@ -851,4 +1135,18 @@ pub(crate) fn palette_commands() -> Vec<(&'static str, &'static str, Command)> {
         ));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_count;
+
+    #[test]
+    fn face_counts_round_for_reading() {
+        assert_eq!(short_count(980), "980");
+        assert_eq!(short_count(12_400), "12k");
+        assert_eq!(short_count(4_560), "4.6k");
+        assert_eq!(short_count(120_241), "120k");
+        assert_eq!(short_count(1_240_000), "1.2M");
+    }
 }
