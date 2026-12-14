@@ -629,7 +629,10 @@ mod tests {
         let id = scene.add(Primitive::Plane);
         let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
         let original = geometry.triangles.clone();
-        assert!(original.iter().all(|t| t.uvs().is_some()), "the plane is mapped");
+        assert!(
+            original.iter().all(|t| t.uvs().is_some()),
+            "the plane is mapped"
+        );
         let live = live_for(&scene, id);
         let mut tracking = Tracking::new(&geometry, tracked.unwrap(), live.session());
         let mut moved = scene.object_mesh(id).unwrap().positions.clone();
@@ -644,7 +647,10 @@ mod tests {
         assert!(!patch.triangle_slots.is_empty());
         for (index, &slot) in patch.triangle_slots.iter().enumerate() {
             let data = &patch.triangle_data[index * PATCHED..(index + 1) * PATCHED];
-            write_triangle(&mut geometry.triangles[slot as usize], data.try_into().unwrap());
+            write_triangle(
+                &mut geometry.triangles[slot as usize],
+                data.try_into().unwrap(),
+            );
         }
         for (patched, before) in geometry.triangles.iter().zip(&original) {
             assert_eq!(patched.uvs(), before.uvs());
