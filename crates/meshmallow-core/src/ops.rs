@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod keyframes;
 mod nodes;
+mod slots;
 pub use keyframes::{
     AnimationInfo, DeleteKeyframeOp, InsertKeyframeOp, SetFrameOp, SetFrameRangeOp,
     SetInterpolationOp,
@@ -38,6 +39,10 @@ pub use nodes::{
     AddGeometryNodesOp, AddNodeOp, ExposeInputOp, GroupInputInfo, LinkNodesOp, NodeGraphInfo,
     NodeInfo, NodeKindInfo, RemoveNodeOp, SetModifierInputOp, SetNodeOp, SettingInfo, SocketInfo,
     UnlinkNodesOp, node_graph, node_kinds,
+};
+pub use slots::{
+    AddMaterialSlotOp, AssignMaterialSlotOp, MoveMaterialSlotOp, RemoveMaterialSlotOp,
+    SelectMaterialSlotOp, SetSlotMaterialOp, resolve_material,
 };
 
 /// Dotted-path values for `set`, `material` and `add`.
@@ -73,6 +78,12 @@ pub enum Op {
     SetNode(SetNodeOp),
     ExposeInput(ExposeInputOp),
     SetModifierInput(SetModifierInputOp),
+    AddMaterialSlot(AddMaterialSlotOp),
+    RemoveMaterialSlot(RemoveMaterialSlotOp),
+    MoveMaterialSlot(MoveMaterialSlotOp),
+    SetSlotMaterial(SetSlotMaterialOp),
+    AssignMaterialSlot(AssignMaterialSlotOp),
+    SelectMaterialSlot(SelectMaterialSlotOp),
 }
 
 impl Op {
@@ -100,6 +111,12 @@ impl Op {
             Self::SetNode(_) => "set_node",
             Self::ExposeInput(_) => "expose_input",
             Self::SetModifierInput(_) => "set_modifier_input",
+            Self::AddMaterialSlot(_) => "add_material_slot",
+            Self::RemoveMaterialSlot(_) => "remove_material_slot",
+            Self::MoveMaterialSlot(_) => "move_material_slot",
+            Self::SetSlotMaterial(_) => "set_slot_material",
+            Self::AssignMaterialSlot(_) => "assign_material_slot",
+            Self::SelectMaterialSlot(_) => "select_material_slot",
         }
     }
 
@@ -123,14 +140,20 @@ impl Op {
             | Self::UnlinkNodes(UnlinkNodesOp { target, .. })
             | Self::SetNode(SetNodeOp { target, .. })
             | Self::ExposeInput(ExposeInputOp { target, .. })
-            | Self::SetModifierInput(SetModifierInputOp { target, .. }) => Some(target),
+            | Self::SetModifierInput(SetModifierInputOp { target, .. })
+            | Self::AddMaterialSlot(AddMaterialSlotOp { target, .. })
+            | Self::RemoveMaterialSlot(RemoveMaterialSlotOp { target, .. })
+            | Self::MoveMaterialSlot(MoveMaterialSlotOp { target, .. })
+            | Self::SetSlotMaterial(SetSlotMaterialOp { target, .. })
+            | Self::AssignMaterialSlot(AssignMaterialSlotOp { target, .. })
+            | Self::SelectMaterialSlot(SelectMaterialSlotOp { target, .. }) => Some(target),
             Self::View(_) | Self::SetFrame(_) | Self::SetFrameRange(_) => None,
         }
     }
 }
 
 /// Every `op` tag understood by [`apply`], in documentation order.
-pub const OP_NAMES: [&str; 21] = [
+pub const OP_NAMES: [&str; 27] = [
     "add",
     "set",
     "remove",
@@ -152,6 +175,12 @@ pub const OP_NAMES: [&str; 21] = [
     "set_node",
     "expose_input",
     "set_modifier_input",
+    "add_material_slot",
+    "remove_material_slot",
+    "move_material_slot",
+    "set_slot_material",
+    "assign_material_slot",
+    "select_material_slot",
 ];
 
 /// A length or scale given as one number (uniform) or `[x, y, z]`.
@@ -426,11 +455,11 @@ impl Default for ParentOp {
     }
 }
 
-/// Edit an object's first material: apply a preset, then `values` (keys
-/// relative to the material, such as `specular_roughness`). A preset
-/// replaces the whole surface response and keeps image textures, mapping
-/// and custom code. `single_user` first gives the object a private copy
-/// when the material is shared.
+/// Edit the material in one of an object's slots (the first by default):
+/// apply a preset, then `values` (keys relative to the material, such as
+/// `specular_roughness`). A preset replaces the whole surface response and
+/// keeps image textures, mapping and custom code. `single_user` first gives
+/// the object a private copy when the material is shared.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -442,6 +471,9 @@ pub struct MaterialOp {
     pub values: Values,
     #[serde(default)]
     pub single_user: bool,
+    /// The material slot to edit (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<usize>,
 }
 
 /// Move the scene's view camera, the camera `mallow render` uses by
@@ -494,6 +526,12 @@ pub struct Outcome {
     /// Notices a caller should show: shared data, pending parts and so on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// The material slot a slot op added, moved, edited or selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<usize>,
+    /// Faces a slot op assigned or selected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<usize>,
 }
 
 impl Outcome {
@@ -588,6 +626,12 @@ pub fn apply_staged(scene: &mut Scene, op: &Op) -> Result<Outcome> {
         Op::SetNode(op) => nodes::set_node(scene, op),
         Op::ExposeInput(op) => nodes::expose_input(scene, op),
         Op::SetModifierInput(op) => nodes::set_modifier_input(scene, op),
+        Op::AddMaterialSlot(op) => slots::add_material_slot(scene, op),
+        Op::RemoveMaterialSlot(op) => slots::remove_material_slot(scene, op),
+        Op::MoveMaterialSlot(op) => slots::move_material_slot(scene, op),
+        Op::SetSlotMaterial(op) => slots::set_slot_material(scene, op),
+        Op::AssignMaterialSlot(op) => slots::assign_material_slot(scene, op),
+        Op::SelectMaterialSlot(op) => slots::select_material_slot(scene, op),
     }?;
     scene
         .validate()
@@ -2075,6 +2119,40 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
         "`{}` has no material",
         op.target
     );
+    let slot = op.slot.unwrap_or(0);
+    if slot > 0 {
+        // Edit slot `slot` as if it were the first: swap it to the front of
+        // the staged scene's slot list, edit, and swap back. Only material
+        // data changes, so face indices never see the swap.
+        let count = scene.material_slots(id).len();
+        ensure!(
+            slot < count,
+            "`{}` has no slot {slot} · its slots are 0 to {}",
+            op.target,
+            count - 1
+        );
+        let swap = |scene: &mut Scene| {
+            if let Some(slots) = scene
+                .object_mut(id)
+                .and_then(|object| object.data.material_ids_mut())
+            {
+                slots.swap(0, slot);
+            }
+        };
+        swap(scene);
+        let outcome = material(
+            scene,
+            &MaterialOp {
+                target: id.to_string(),
+                slot: None,
+                ..op.clone()
+            },
+        );
+        swap(scene);
+        let mut outcome = outcome?;
+        outcome.slot = Some(slot);
+        return Ok(outcome);
+    }
     ensure!(
         op.preset.is_some() || !op.values.is_empty(),
         "Give a preset or key=value pairs for the material"
@@ -2312,8 +2390,13 @@ pub struct ObjectInfo {
     pub bounds: Option<Bounds>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshStats>,
+    /// Material names in slot order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<String>,
+    /// Faces of the editable mesh per slot, when the object has more than
+    /// one slot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slot_faces: Vec<usize>,
     /// The first material emits light (mesh lights are what Rendered mode
     /// samples today).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -2493,6 +2576,11 @@ pub fn info(scene: &Scene) -> SceneInfo {
                 .iter()
                 .filter_map(|id| scene.material(*id).map(|data| data.name.clone()))
                 .collect(),
+            slot_faces: if object.data.material_ids().len() > 1 {
+                scene.slot_face_counts(object.id)
+            } else {
+                Vec::new()
+            },
             emissive: scene
                 .object_material(object.id)
                 .is_some_and(|material| material.emission().max_element() > 0.0),

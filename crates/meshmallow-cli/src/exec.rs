@@ -13,10 +13,11 @@ use crate::{cad, document, exchange, render};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddGeometryNodesOp, AddNodeOp, AddOp, DeleteKeyframeOp, DuplicateOp, ExposeInputOp,
-    InsertKeyframeOp, LinkNodesOp, MaterialOp, Op, ParentOp, RemoveNodeOp, RemoveOp, RenameOp,
-    SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp, SetNodeOp, SetOp,
-    UnlinkNodesOp, ViewOp,
+    self, AddGeometryNodesOp, AddMaterialSlotOp, AddNodeOp, AddOp, AssignMaterialSlotOp,
+    DeleteKeyframeOp, DuplicateOp, ExposeInputOp, InsertKeyframeOp, LinkNodesOp, MaterialOp,
+    MoveMaterialSlotOp, Op, ParentOp, RemoveMaterialSlotOp, RemoveNodeOp, RemoveOp, RenameOp,
+    SelectMaterialSlotOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp,
+    SetNodeOp, SetOp, SetSlotMaterialOp, UnlinkNodesOp, ViewOp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,12 @@ pub enum ExecOp {
     SetNode(SetNodeOp),
     ExposeInput(ExposeInputOp),
     SetModifierInput(SetModifierInputOp),
+    AddMaterialSlot(AddMaterialSlotOp),
+    RemoveMaterialSlot(RemoveMaterialSlotOp),
+    MoveMaterialSlot(MoveMaterialSlotOp),
+    SetSlotMaterial(SetSlotMaterialOp),
+    AssignMaterialSlot(AssignMaterialSlotOp),
+    SelectMaterialSlot(SelectMaterialSlotOp),
     Import(ImportOp),
     Export(ExportOp),
     Render(RenderOp),
@@ -388,6 +395,12 @@ fn scene_op_of(op: ExecOp) -> Op {
         ExecOp::SetNode(op) => Op::SetNode(op),
         ExecOp::ExposeInput(op) => Op::ExposeInput(op),
         ExecOp::SetModifierInput(op) => Op::SetModifierInput(op),
+        ExecOp::AddMaterialSlot(op) => Op::AddMaterialSlot(op),
+        ExecOp::RemoveMaterialSlot(op) => Op::RemoveMaterialSlot(op),
+        ExecOp::MoveMaterialSlot(op) => Op::MoveMaterialSlot(op),
+        ExecOp::SetSlotMaterial(op) => Op::SetSlotMaterial(op),
+        ExecOp::AssignMaterialSlot(op) => Op::AssignMaterialSlot(op),
+        ExecOp::SelectMaterialSlot(op) => Op::SelectMaterialSlot(op),
         ExecOp::Import(_) | ExecOp::Export(_) | ExecOp::Render(_) => {
             unreachable!("file ops are handled by the caller")
         }

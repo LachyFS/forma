@@ -601,3 +601,143 @@ fn boolean_modifier_uses_index_based_slots_of_the_operand() {
         }
     }
 }
+
+// ---------------------------------------------------------------- ops
+
+fn run(scene: &mut Scene, json: serde_json::Value) -> ops::Outcome {
+    let op: ops::Op = serde_json::from_value(json).unwrap();
+    ops::apply(scene, &op).unwrap_or_else(|error| panic!("{error:#}"))
+}
+
+fn fails(scene: &mut Scene, json: serde_json::Value) -> String {
+    let op: ops::Op = serde_json::from_value(json).unwrap();
+    let before = scene.clone();
+    let error = format!("{:#}", ops::apply(scene, &op).unwrap_err());
+    assert_eq!(*scene, before, "a failed op leaves the scene unchanged");
+    error
+}
+
+#[test]
+fn slot_ops_add_assign_select_move_set_and_remove() {
+    use serde_json::json;
+    let mut scene = Scene::empty();
+    run(
+        &mut scene,
+        json!({"op": "add", "kind": "cube", "name": "Box"}),
+    );
+    let added = run(
+        &mut scene,
+        json!({"op": "add_material_slot", "target": "Box", "preset": "gold", "name": "Trim"}),
+    );
+    assert_eq!(added.slot, Some(1));
+    assert_eq!(added.changed, vec!["slot 1: Trim (new)"]);
+    let assigned = run(
+        &mut scene,
+        json!({"op": "assign_material_slot", "target": "Box", "slot": 1, "faces": [1, 2]}),
+    );
+    assert_eq!(assigned.changed, vec!["2 faces to slot 1"]);
+    let selected = run(
+        &mut scene,
+        json!({"op": "select_material_slot", "target": "Box", "slot": 1}),
+    );
+    assert_eq!(selected.faces, vec![1, 2]);
+    let info = ops::info(&scene);
+    assert_eq!(info.objects[0].materials.len(), 2);
+    assert_eq!(info.objects[0].slot_faces, vec![4, 2]);
+
+    // Reuse an existing material by name in a third slot, then move it first.
+    let trim = scene
+        .materials
+        .iter()
+        .find(|m| m.name == "Trim")
+        .unwrap()
+        .id;
+    run(
+        &mut scene,
+        json!({"op": "add_material_slot", "target": "Box", "material": "Trim"}),
+    );
+    let id = ops::resolve(&scene, "Box").unwrap();
+    assert_eq!(scene.material_slots(id)[2], trim);
+    run(
+        &mut scene,
+        json!({"op": "move_material_slot", "target": "Box", "slot": 1, "to": 0}),
+    );
+    assert_eq!(scene.material_slots(id)[0], trim);
+    assert_eq!(scene.faces_in_slot(id, 0).unwrap(), vec![1, 2]);
+
+    // Edit slot 1's material through the material op's slot.
+    run(
+        &mut scene,
+        json!({"op": "material", "target": "Box", "slot": 1, "values": {"base_color": [0.1, 0.9, 0.2]}}),
+    );
+    let first = scene.material_slots(id)[1];
+    assert_eq!(
+        scene.material(first).unwrap().material.base_color,
+        Vec3::new(0.1, 0.9, 0.2)
+    );
+    assert_eq!(scene.material_slots(id)[0], trim, "the swap is undone");
+
+    // Set a slot's material, then remove the slot: faces fall back.
+    run(
+        &mut scene,
+        json!({"op": "set_slot_material", "target": "Box", "slot": 2, "preset": "copper"}),
+    );
+    run(
+        &mut scene,
+        json!({"op": "assign_material_slot", "target": "Box", "slot": 2, "all": true}),
+    );
+    let removed = run(
+        &mut scene,
+        json!({"op": "remove_material_slot", "target": "Box", "slot": 2}),
+    );
+    assert_eq!(removed.notes, vec!["6 faces moved to slot 1"]);
+    assert_eq!(scene.slot_face_counts(id), vec![0, 6]);
+
+    // Errors name the problem and change nothing.
+    assert!(
+        fails(
+            &mut scene,
+            json!({"op": "assign_material_slot", "target": "Box", "slot": 5, "faces": [0]})
+        )
+        .contains("no slot 5")
+    );
+    assert!(
+        fails(
+            &mut scene,
+            json!({"op": "assign_material_slot", "target": "Box", "slot": 0, "faces": [40]})
+        )
+        .contains("no face 40")
+    );
+    assert!(
+        fails(
+            &mut scene,
+            json!({"op": "set_slot_material", "target": "Box", "slot": 0, "material": "Nope"})
+        )
+        .contains("No material named `Nope`")
+    );
+    run(
+        &mut scene,
+        json!({"op": "remove_material_slot", "target": "Box", "slot": 0}),
+    );
+    assert!(
+        fails(
+            &mut scene,
+            json!({"op": "remove_material_slot", "target": "Box", "slot": 0})
+        )
+        .contains("at least one material slot")
+    );
+}
+
+#[test]
+fn every_slot_op_has_a_name_in_the_vocabulary() {
+    for name in [
+        "add_material_slot",
+        "remove_material_slot",
+        "move_material_slot",
+        "set_slot_material",
+        "assign_material_slot",
+        "select_material_slot",
+    ] {
+        assert!(ops::OP_NAMES.contains(&name), "{name}");
+    }
+}

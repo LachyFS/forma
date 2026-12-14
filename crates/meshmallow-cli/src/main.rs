@@ -13,6 +13,7 @@ mod output;
 mod render;
 mod schema;
 mod sequence;
+mod slot;
 mod world;
 
 use anyhow::{Context, Result, bail};
@@ -114,6 +115,9 @@ enum Command {
         /// Copy a shared material before editing it.
         #[arg(long)]
         single_user: bool,
+        /// The material slot to edit (default 0; see `mallow slot list`).
+        #[arg(long)]
+        slot: Option<usize>,
         /// Material fields, e.g. roughness=0.2 base_color=#c0a060.
         values: Vec<String>,
     },
@@ -151,6 +155,9 @@ enum Command {
     Key(key::KeyArgs),
     /// Geometry nodes: add a modifier, add, link and set nodes, expose inputs.
     Nodes(nodes::NodesArgs),
+    /// Material slots: list, add, remove, move, set a slot's material,
+    /// assign faces, list a slot's faces.
+    Slot(slot::SlotArgs),
     /// Apply a JSON batch of ops as one transaction (file path or - for stdin).
     Exec {
         file: PathBuf,
@@ -492,6 +499,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             target,
             preset,
             single_user,
+            slot,
             values,
         } => edit(
             &file,
@@ -500,6 +508,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
                 preset,
                 values: parse_assignments(&values)?,
                 single_user,
+                slot,
             }),
             out,
         ),
@@ -581,6 +590,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
         Command::Render(args) => sequence::run(args, out),
         Command::Key(args) => key::run(args, out),
         Command::Nodes(args) => nodes::run(args, out),
+        Command::Slot(args) => slot::run(args, out),
         Command::Exec {
             file,
             script,
