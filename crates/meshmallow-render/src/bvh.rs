@@ -139,6 +139,9 @@ struct MeshTriangle {
     feature_bits: u32,
     /// Corner coordinates in the active UV map, if the mesh has one.
     uvs: Option<[glam::Vec2; 3]>,
+    /// The polygon's material slot (`Mesh::face_material`); each object
+    /// maps it to its own material, since linked objects share this data.
+    slot: u32,
 }
 
 /// UVs of the triangulated corners `triangle` of polygon `polygon`.
@@ -374,6 +377,7 @@ impl MeshGeometry {
                 edge_bits,
                 feature_bits,
                 uvs: uv_map.and_then(|map| corner_uvs(mesh, map, polygon, face)),
+                slot: mesh.face_material(polygon),
             });
         }
         Self {
@@ -467,11 +471,27 @@ impl Geometry {
                 .iter()
                 .map(|p| transform.transform_point3(*p))
                 .collect();
-            let material_index = scene
-                .materials
+            // Each slot's scene material index and material. Faces past the
+            // last slot draw with the last one. `mesh_instance` resolved the
+            // first slot, so the list is never empty.
+            let mut slot_materials: Vec<(usize, &meshmallow_core::Material)> = object
+                .data
+                .material_ids()
                 .iter()
-                .position(|m| Some(&m.id) == object.data.material_ids().first())
-                .unwrap_or(0);
+                .map(|id| {
+                    scene
+                        .materials
+                        .iter()
+                        .position(|m| m.id == *id)
+                        .map_or((0, instance.material), |index| {
+                            (index, &scene.materials[index].material)
+                        })
+                })
+                .collect();
+            if slot_materials.is_empty() {
+                slot_materials.push((0, instance.material));
+            }
+            let last_slot = slot_materials.len() - 1;
             // The sculpt mask rides in base_color.w, a byte per corner.
             let mask = instance
                 .mesh
@@ -498,6 +518,8 @@ impl Geometry {
                         .transform_vector3(normal)
                         .normalize_or_zero()
                 });
+                let (material_index, material) =
+                    slot_materials[(triangle.slot as usize).min(last_slot)];
                 let mut gpu = Triangle {
                     generated0: prepared.generated[face[0] as usize]
                         .extend(material_index as f32)
@@ -513,23 +535,21 @@ impl Geometry {
                     n0: vec4(normals[0]),
                     n1: vec4(normals[1]),
                     n2: vec4(normals[2]),
-                    base_color: instance
-                        .material
+                    base_color: material
                         .base_color
                         .clamp(Vec3::ZERO, Vec3::ONE)
                         .extend(pack_mask(face.map(mask_at)))
                         .to_array(),
-                    emission: instance
-                        .material
+                    emission: material
                         .emission()
                         .max(Vec3::ZERO)
                         .extend(f32::from(
-                            instance.material.shader == meshmallow_core::ShaderKind::Custom,
+                            material.shader == meshmallow_core::ShaderKind::Custom,
                         ))
                         .to_array(),
                     params: [
-                        instance.material.resolved_metalness().clamp(0.0, 1.0),
-                        instance.material.specular_roughness.clamp(0.02, 1.0),
+                        material.resolved_metalness().clamp(0.0, 1.0),
+                        material.specular_roughness.clamp(0.02, 1.0),
                         (object_index + 1) as f32,
                         triangle.edge_bits as f32,
                     ],

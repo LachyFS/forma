@@ -230,6 +230,8 @@ pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
             }
         }
         instance.mesh.faces.hash(&mut hasher);
+        // Triangles take their material from their face's slot.
+        instance.mesh.attributes.material_indices.hash(&mut hasher);
         // Triangles carry the active UV map's corner coordinates.
         if let Some(map) = instance.mesh.active_uv_map() {
             for corners in &map.uvs {
