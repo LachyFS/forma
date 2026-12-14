@@ -232,7 +232,10 @@ def build_materials():
 
 
 def build_meshes(scene, materials):
+    """Build the meshes; return the triangle count and the world-space
+    bounds of every mesh with a volume."""
     triangles = 0
+    volumes = []
     for spec, blob in zip(SCENE["meshes"], MESHES):
         raw = zlib.decompress(base64.b64decode(blob))
         v, t = spec["vertices"], spec["triangles"]
@@ -252,13 +255,16 @@ def build_meshes(scene, materials):
         mesh.normals_split_custom_set(normals.reshape(-1, 3))
         if spec["material"] is not None:
             mesh.materials.append(materials[spec["material"]])
+            if SCENE["materials"][spec["material"]].get("volume"):
+                corners = positions.reshape(-1, 3)
+                volumes.append((corners.min(axis=0), corners.max(axis=0)))
         obj = bpy.data.objects.new(spec["name"], mesh)
         scene.collection.objects.link(obj)
         triangles += t
-    return triangles
+    return triangles, volumes
 
 
-def build_lights(scene, args):
+def build_lights(scene, args, volumes):
     for spec in SCENE["lights"]:
         light = bpy.data.lights.new(spec["name"], spec["type"])
         light.color = spec["color"]
@@ -272,6 +278,18 @@ def build_lights(scene, args):
             light.shadow_soft_size = spec["radius"]
             if hasattr(light, "use_soft_falloff"):
                 light.use_soft_falloff = False
+            # A ray that hits a sphere light inside a medium splits the
+            # medium's segment there, and Cycles samples the scatter in the
+            # second part with the first part's random numbers, which leaves
+            # some of the medium inside the sphere unlit (a lamp with one
+            # side cut straight). Light sampling alone is unbiased.
+            centre = np.array(spec["matrix"][3:12:4])
+            radius = spec["radius"]
+            if radius > 0 and any(
+                np.all(centre >= lo - radius) and np.all(centre <= hi + radius)
+                for lo, hi in volumes
+            ):
+                light.cycles.use_multiple_importance_sampling = False
         if spec["type"] == "SPOT":
             light.spot_size = spec["spot_size"]
             light.spot_blend = spec["spot_blend"]
@@ -542,8 +560,8 @@ def main():
     args = parse_args()
     scene = clear_scene()
     materials = build_materials()
-    triangles = build_meshes(scene, materials)
-    build_lights(scene, args)
+    triangles, volumes = build_meshes(scene, materials)
+    build_lights(scene, args, volumes)
     build_camera(scene, args)
     build_world(scene)
     device = configure_render(scene, args)
