@@ -2672,18 +2672,8 @@ pub(crate) fn grouped(count: usize) -> String {
 
 /// The graph's state as quiet text with a dot: status, not a control.
 fn status_text(t: Colors, ink: u32, text: SharedString, detail: SharedString) -> Stateful<Div> {
-    row()
+    dock::status_text(t, ink, text)
         .id("nodes-status")
-        .flex_shrink_0()
-        .h(px(H_SM))
-        .px(px(SP_1))
-        .gap(px(SP_1_5))
-        .text_size(px(TEXT_SM))
-        .font_weight(WEIGHT_MEDIUM)
-        .text_color(rgb(if ink == t.success { t.text_muted } else { ink }))
-        .tabular()
-        .child(dot(ink, 6.))
-        .child(text)
         .tooltip(tip(t, detail, None))
 }
 

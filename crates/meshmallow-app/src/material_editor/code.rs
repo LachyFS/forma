@@ -25,8 +25,9 @@ use std::{cell::RefCell, rc::Rc};
 
 /// Live applies closer together than this share one undo step.
 const BURST: Duration = Duration::from_millis(2000);
-const PARAM_WIDTH: f32 = 220.;
-const COLOR_PARAM_WIDTH: f32 = 168.;
+/// Widths of a slider's and a colour's well in the `@ui` strip.
+const PARAM_WIDTH: f32 = 112.;
+const COLOR_PARAM_WIDTH: f32 = 96.;
 /// The tallest the open Problems list grows before it scrolls.
 const PROBLEMS_LIST_MAX: f32 = 132.;
 
@@ -610,24 +611,57 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
     if s.authoring().is_none() || s.shader_editor.is_none() {
         return div().into_any_element();
     }
+    let name = s
+        .authoring_material()
+        .and_then(|id| s.scene.material(id))
+        .map(|data| data.name.clone())
+        .unwrap_or_default();
     let (ink, text, detail) = status(t, s, cx);
     let live = s.material_editor.code.live;
     let wgsl = s.code_language() == ShaderLanguage::Wgsl;
+    let errors = s.material_editor.code.problems.iter().any(|p| p.error);
     let first = s
         .material_editor
         .code
         .problems
         .first()
         .map(|p| (p.line, p.column));
-    // With a problem the pill names its line and jumps there.
-    let pill_text: SharedString = match first {
+    // Which material the code writes, so an edit never lands on the wrong
+    // one after the selection changes.
+    let target = row()
+        .id("code-target")
+        .flex_shrink_0()
+        .max_w(px(180.))
+        .h(px(H_SM))
+        .px(px(SP_1_5))
+        .gap(px(SP_1_5))
+        .text_size(px(TEXT_MD))
+        .text_color(rgb(t.text_muted))
+        .child(icon(Icon::Material, ICON_SM, t.text_faint))
+        .child(
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(WEIGHT_MEDIUM)
+                .text_color(rgb(t.text))
+                .child(SharedString::from(name.clone())),
+        )
+        .tooltip(tip_detail(
+            t,
+            format!("Editing {name}"),
+            "The selected object's material. Select another object to edit its code.",
+            None,
+        ));
+    // Status as text, not a control; with a problem it is a link that
+    // names the line and jumps there (the Problems bar lists them all).
+    let link_text: SharedString = match first {
         Some((line, _)) => format!("{text} · line {line}").into(),
         None => text,
     };
-    let pill = div()
+    let pill = dock::status_text(t, ink, link_text)
         .id("code-status")
-        .rounded_full()
-        .child(dock::status_pill(ink, pill_text))
         .when_some(detail, |d, detail| {
             d.tooltip(tip_detail(
                 t,
@@ -642,7 +676,7 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
         })
         .when_some(first, |d, (line, column)| {
             d.cursor_pointer()
-                .hover(|d| d.opacity(0.85))
+                .hover(|d| d.underline())
                 .on_click(cx.listener(move |s, _, window, cx| {
                     cx.stop_propagation();
                     s.goto_problem(line, column, window, cx);
@@ -650,6 +684,8 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
         });
     row()
         .gap(px(SP_2))
+        .child(target)
+        .child(vrule(t, 16.))
         .child(pill)
         .when(wgsl, |d| {
             d.child(
@@ -664,11 +700,11 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                     .text_size(px(TEXT_MD))
                     .text_color(rgb(t.text_muted))
                     .child(switch(t, live))
-                    .child("Live")
+                    .child("Live apply")
                     .tooltip(tip_detail(
                         t,
                         "Live apply",
-                        "On: code applies as soon as it compiles cleanly. Off: Apply when ready.",
+                        "On: the material updates each time the code checks clean, a moment after you stop typing. Off: nothing changes until you press Apply.",
                         None,
                     ))
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -713,16 +749,31 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
             ),
         )
         // Live applies by itself, so Apply shows only when it is off: then
-        // it is the tab's one commit, filled.
+        // it is the tab's one commit, filled, unless the code has an error
+        // and Apply could only report it again.
         .when(!live || !wgsl, |d| {
-            d.child(
-                button(t, "code-apply", "Apply", Some(Icon::Check), Tone::Primary)
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(tint(t.on_accent, 0.7))
-                            .child(crate::platform_shortcut("⌘↩", "Ctrl ↩")),
-                    )
+            let tone = if errors { Tone::Secondary } else { Tone::Primary };
+            let apply = button(t, "code-apply", "Apply", Some(Icon::Check), tone).child(
+                div()
+                    .text_size(px(TEXT_SM))
+                    .text_color(if errors {
+                        rgb(t.text_faint).into()
+                    } else {
+                        tint(t.on_accent, 0.7)
+                    })
+                    .child(crate::platform_shortcut("⌘↩", "Ctrl ↩")),
+            );
+            d.child(if errors {
+                disabled(apply)
+                    .tooltip(tip_detail(
+                        t,
+                        "Fix the error to apply",
+                        "The viewport keeps the last code that compiled until this one does.",
+                        None,
+                    ))
+                    .into_any_element()
+            } else {
+                apply
                     .tooltip(tip(
                         t,
                         "Compile and apply",
@@ -731,14 +782,16 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                     .on_click(cx.listener(|s, _, window, cx| {
                         cx.stop_propagation();
                         s.execute(crate::app::Command::ApplyShader, window, cx);
-                    })),
-            )
+                    }))
+                    .into_any_element()
+            })
         })
         .into_any_element()
 }
 
 /// While the code has an error, the viewport keeps the last build that
-/// compiled; say so over the viewport, and jump to the error on click.
+/// compiled: a small badge says so (the code tab itself lists the error),
+/// and jumps to the error on click.
 pub(crate) fn stale_build_pill(
     t: Colors,
     s: &Studio,
@@ -754,41 +807,36 @@ pub(crate) fn stale_build_pill(
     let (line, column) = (first.line, first.column);
     let narrow = f32::from(s.bounds.get().size.width) < 1080.;
     let top = inset + if narrow { H_LG + SP_2 } else { 0. };
+    let count = if errors.len() == 1 {
+        "1 error".to_owned()
+    } else {
+        format!("{} errors", errors.len())
+    };
     Some(
         row()
             .absolute()
-            .top(px(top))
+            .top(px(top + SP_1))
             .left_0()
             .right_0()
             .justify_center()
             .child(
                 hud(t)
                     .id("code-stale-build")
-                    .h(px(H_MD))
-                    .px(px(SP_3))
-                    .gap(px(SP_1_5))
+                    .h(px(H_SM - 2.))
+                    .px(px(SP_2))
+                    .gap(px(SP_1))
                     .rounded_full()
-                    .border_color(tint(t.warning, 0.6))
+                    .border_color(tint(t.warning, 0.45))
                     .cursor_pointer()
-                    .text_size(px(TEXT_MD))
-                    .child(icon(Icon::Warning, ICON_SM, t.warning))
-                    .child(
-                        div()
-                            .font_weight(WEIGHT_MEDIUM)
-                            .text_color(rgb(t.text))
-                            .child("Last valid build"),
-                    )
-                    .child(div().text_color(rgb(t.text_muted)).child(format!(
-                        "· {} on line {line}",
-                        if errors.len() == 1 {
-                            "1 error".to_owned()
-                        } else {
-                            format!("{} errors", errors.len())
-                        }
-                    )))
-                    .tooltip(tip(
+                    .text_size(px(TEXT_SM))
+                    .font_weight(WEIGHT_MEDIUM)
+                    .text_color(rgb(t.text_muted))
+                    .child(icon(Icon::Warning, ICON_SM - 2., t.warning))
+                    .child("Last valid build")
+                    .tooltip(tip_detail(
                         t,
-                        "The viewport shows the last code that compiled. Fix the error to update it.",
+                        "Showing the last code that compiled",
+                        format!("{count} on line {line}. Click to jump to it; the view updates once the code compiles."),
                         None,
                     ))
                     .on_click(cx.listener(move |s, _, window, cx| {
@@ -893,7 +941,7 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
         .w_full()
         .px(px(SP_3))
         .py(px(SP_1_5))
-        .gap_x(px(SP_4))
+        .gap_x(px(SP_3))
         .gap_y(px(SP_1))
         .bg(rgb(t.surface))
         .border_b_1()
@@ -902,17 +950,20 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
     for (index, param) in code.params.iter().enumerate() {
         let value = s.param_value(param);
         let label = param.label();
+        // The label as wide as its text, then a fixed well, so short
+        // names do not leave gaps.
         let width = if param.kind == ParamKind::Color {
             COLOR_PARAM_WIDTH
         } else {
             PARAM_WIDTH
         };
-        let mut item = row().w(px(width)).h(px(H_SM)).gap(px(SP_2)).child(
+        let mut item = row().h(px(H_SM)).gap(px(SP_1_5)).child(
             div()
-                .w(px(68.))
+                .max_w(px(120.))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .text_color(rgb(t.text_muted))
                 .child(label),
         );
@@ -925,12 +976,11 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                     0.
                 };
                 let sliders = code.sliders.clone();
+                // The inspector's format: trailing zeros trimmed.
                 let text = if param.kind == ParamKind::Int {
                     format!("{v:.0}")
-                } else if (param.max - param.min).abs() >= 100. {
-                    format!("{v:.1}")
                 } else {
-                    format!("{v:.2}")
+                    crate::props::with_unit(v, 3, "")
                 };
                 let active = code.drag.is_some_and(|(i, _)| i == index);
                 item.child(
@@ -939,7 +989,7 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                     div()
                         .id(("code-param", index))
                         .relative()
-                        .flex_1()
+                        .w(px(width))
                         .h(px(H_SM))
                         .rounded(px(R_SM))
                         .bg(rgb(t.field))
@@ -1024,7 +1074,7 @@ fn params_strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoEle
                 item.child(
                     row()
                         .id(("code-param", index))
-                        .flex_1()
+                        .w(px(width))
                         .h(px(H_SM))
                         .px(px(SP_1))
                         .gap(px(SP_1_5))
