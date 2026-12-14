@@ -73,3 +73,26 @@ fn slot_commands_add_assign_list_select_move_set_and_remove() {
     let listed = json(&["slot", "list", &scene, "Box"]);
     assert_eq!(listed["slots"][1]["faces"], 6);
 }
+
+#[test]
+fn blender_script_carries_every_slot_and_each_triangles_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene, "--template", "empty"]);
+    json(&["add", &scene, "cube", "--name", "Box"]);
+    let script = path(dir.path(), "scene.py");
+    json(&["blender", &scene, "-o", &script]);
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(
+        text.contains(r#"\"slotted\":false"#),
+        "one slot needs no indices"
+    );
+
+    json(&["slot", "add", &scene, "Box", "--preset", "gold"]);
+    json(&["slot", "assign", &scene, "Box", "1", "--faces", "3"]);
+    let result = json(&["blender", &scene, "-o", &script]);
+    assert_eq!(result["blender"]["materials"], 2);
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains(r#"\"slotted\":true"#));
+    assert!(text.contains(r#"\"materials\":[0,1]"#));
+}

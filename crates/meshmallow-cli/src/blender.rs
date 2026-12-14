@@ -202,7 +202,7 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
         let Some(instance) = scene.mesh_instance(object.id) else {
             continue;
         };
-        let (indices, normals) = corner_normals(instance.mesh);
+        let (indices, normals, polygons) = corner_normals(instance.mesh);
         if indices.is_empty() {
             continue;
         }
@@ -234,6 +234,18 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
                 }
             }
         }
+        // One Blender material slot per object slot; with several, one byte
+        // per triangle names its slot (past the last slot draws the last).
+        let slots = object.data.material_ids();
+        let slotted = slots.len() > 1 && instance.mesh.has_material_indices();
+        if slotted {
+            let last = slots.len() - 1;
+            bytes.extend(
+                polygons.iter().map(|&polygon| {
+                    (instance.mesh.face_material(polygon) as usize).min(last) as u8
+                }),
+            );
+        }
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&bytes)?;
         blobs.push(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?));
@@ -242,11 +254,11 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
             "name": object.name,
             "vertices": instance.mesh.positions.len(),
             "triangles": indices.len(),
-            "material": object
-                .data
-                .material_ids()
-                .first()
-                .and_then(|id| material_index.get(id)),
+            "materials": slots
+                .iter()
+                .map(|id| material_index.get(id))
+                .collect::<Vec<_>>(),
+            "slotted": slotted,
         }));
     }
 
@@ -491,8 +503,10 @@ fn camera(scene: &Scene, options: &Options, aspect: f32, notes: &mut Vec<String>
 /// like `meshmallow-render`'s geometry preparation: angle-weighted face
 /// normals of incident triangles within 45 degrees of the triangle's own
 /// normal. Degenerate triangles are dropped, as the renderer drops them.
-pub fn corner_normals(mesh: &Mesh) -> (Vec<[u32; 3]>, Vec<[Vec3; 3]>) {
-    let indices = mesh.triangles();
+/// The third list is each kept triangle's polygon.
+pub fn corner_normals(mesh: &Mesh) -> (Vec<[u32; 3]>, Vec<[Vec3; 3]>, Vec<usize>) {
+    let (indices, polygons): (Vec<[u32; 3]>, Vec<usize>) =
+        mesh.triangles_with_faces().into_iter().unzip();
     let mut offsets = vec![0usize; mesh.positions.len() + 1];
     for face in &indices {
         for &vertex in face {
@@ -523,10 +537,12 @@ pub fn corner_normals(mesh: &Mesh) -> (Vec<[u32; 3]>, Vec<[Vec3; 3]>) {
         .collect();
     let mut triangles = Vec::with_capacity(indices.len());
     let mut normals = Vec::with_capacity(indices.len());
-    for (face, geometric) in indices.into_iter().zip(face_normals) {
+    let mut kept = Vec::with_capacity(indices.len());
+    for ((face, geometric), polygon) in indices.into_iter().zip(face_normals).zip(polygons) {
         if geometric.length_squared() < 0.5 {
             continue;
         }
+        kept.push(polygon);
         normals.push(face.map(|index| {
             let index = index as usize;
             adjacent[offsets[index]..offsets[index + 1]]
@@ -538,7 +554,7 @@ pub fn corner_normals(mesh: &Mesh) -> (Vec<[u32; 3]>, Vec<[Vec3; 3]>) {
         }));
         triangles.push(face);
     }
-    (triangles, normals)
+    (triangles, normals, kept)
 }
 
 /// One material for Cycles: Principled BSDF inputs and the node setups the
@@ -1135,7 +1151,7 @@ mod tests {
 
     #[test]
     fn corner_normals_keep_cube_creases_and_smooth_spheres() {
-        let (triangles, normals) = corner_normals(&Mesh::primitive(Primitive::Cube));
+        let (triangles, normals, _) = corner_normals(&Mesh::primitive(Primitive::Cube));
         assert_eq!(triangles.len(), 12);
         for (triangle, corners) in triangles.iter().zip(&normals) {
             let mesh = Mesh::primitive(Primitive::Cube);
@@ -1144,7 +1160,7 @@ mod tests {
             assert!(corners.iter().all(|n| n.abs_diff_eq(face, 1e-5)));
         }
         let sphere = Mesh::primitive(Primitive::Sphere);
-        let (triangles, normals) = corner_normals(&sphere);
+        let (triangles, normals, _) = corner_normals(&sphere);
         for (triangle, corners) in triangles.iter().zip(&normals) {
             for (index, normal) in triangle.iter().zip(corners) {
                 let radial = sphere.positions[*index as usize].normalize();
