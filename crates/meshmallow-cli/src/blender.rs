@@ -26,7 +26,8 @@ use clap::{Args, ValueEnum};
 use flate2::{Compression, write::ZlibEncoder};
 use glam::{Mat4, Vec3, Vec4};
 use meshmallow_core::{
-    AreaShape, CameraProjection, LightKind, Material, Mesh, ObjectData, Scene, ShaderKind, ops,
+    AreaShape, CameraProjection, LightKind, Material, Mesh, ObjectData, Pass, Scene, ShaderKind,
+    ops,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -196,7 +197,7 @@ pub fn write(scene: &Scene, out: &Path, options: &Options) -> Result<Report> {
     let mut triangles = 0;
     let c = axes();
     for object in &scene.objects {
-        if !scene.is_effectively_visible(object.id) {
+        if !scene.is_drawn(object.id, Pass::Render) {
             continue;
         }
         let Some(instance) = scene.mesh_instance(object.id) else {
@@ -385,7 +386,7 @@ fn lights(scene: &Scene, notes: &mut Vec<String>) -> Result<Vec<Value>> {
         let ObjectData::Light { light } = &object.data else {
             continue;
         };
-        if !scene.is_effectively_visible(object.id) {
+        if !scene.is_drawn(object.id, Pass::Render) {
             continue;
         }
         let world = scene

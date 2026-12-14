@@ -316,9 +316,9 @@ impl Renderer {
                 }
                 self.compiled_codes = cache_key;
             }
-            let hash = geometry_hash(scene);
+            let hash = geometry_hash(scene, settings.mode.pass());
             if self.geometry_hash != Some(hash) {
-                let geometry = Geometry::from_scene(scene);
+                let geometry = Geometry::from_scene_for(scene, settings.mode.pass());
                 let materials = MaterialResources::from_scene(scene);
                 self.geometry = Some(GpuGeometry {
                     triangles: upload(&self.device, &geometry.triangles),
@@ -622,6 +622,19 @@ impl Renderer {
 
     /// Explicit GPU-to-CPU transfer, used only for export and image regression QA.
     pub fn export_png(&mut self, path: &Path) -> Result<()> {
+        let (pixels, width, height) = self.read_rgba8()?;
+        image::save_buffer_with_format(
+            path,
+            &pixels,
+            width,
+            height,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .with_context(|| format!("Could not export {}", path.display()))
+    }
+
+    pub fn read_rgba8(&mut self) -> Result<(Vec<u8>, u32, u32)> {
         objc::rc::autoreleasepool(|| {
             let film = self
                 .film
@@ -670,15 +683,7 @@ impl Renderer {
             for row in source.chunks_exact(stride) {
                 pixels.extend_from_slice(&row[..film.width as usize * 4]);
             }
-            image::save_buffer_with_format(
-                path,
-                &pixels,
-                film.width,
-                film.height,
-                image::ColorType::Rgba8,
-                image::ImageFormat::Png,
-            )
-            .with_context(|| format!("Could not export {}", path.display()))
+            Ok((pixels, film.width, film.height))
         })
     }
 }

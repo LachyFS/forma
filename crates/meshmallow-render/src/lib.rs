@@ -73,6 +73,16 @@ impl RenderMode {
     pub fn progressive(self) -> bool {
         matches!(self, Self::Rendered)
     }
+
+    /// The pass this mode draws: Rendered leaves out render-hidden objects,
+    /// the modelling modes draw every visible one.
+    pub fn pass(self) -> meshmallow_core::Pass {
+        if self == Self::Rendered {
+            meshmallow_core::Pass::Render
+        } else {
+            meshmallow_core::Pass::Viewport
+        }
+    }
 }
 
 /// How the wgpu renderer finds ray hits. Every choice renders the same

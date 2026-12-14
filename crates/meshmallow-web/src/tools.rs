@@ -238,8 +238,11 @@ pub const TOOLS: &[Tool] = &[
         name: "set",
         title: "Set fields",
         description: "Write dotted fields on an object, or on `@scene` for world.*, render.* \
-            and view.*. Object sections: name, visible, selectable, transform (rotation_deg \
-            takes degrees), material (the first material), light, camera, empty, part. Colors \
+            and view.*. Object sections: name, visible, render_visible (false leaves the object \
+            out of Rendered and image renders while the viewport still draws it), selectable, \
+            transform (rotation_deg takes degrees), material (the first material), light, \
+            camera, empty, part. render.output.* holds the image folder, file_name, format \
+            (png8, png16, jpeg) and jpeg_quality. Colors \
             are linear RGB arrays or `#rrggbb` sRGB strings. Unknown fields are rejected with \
             the list of known ones. Example: {\"target\": \"Torus\", \"values\": \
             {\"transform.translation.y\": 1.2, \"material.roughness\": 0.2}}. One undo step.",
@@ -451,7 +454,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "expose_input",
         title: "Expose a node input",
-        description: "Expose a node input as a field on the modifier (Blender's group input): \
+        description: "Expose a node input as a field on the modifier (a group input): \
             it is linked from the Group Input node, shown on the modifier row in the editor and \
             set with set_modifier_input. `name` defaults to the input's label. One undo step.",
         effect: Effect::Edit,

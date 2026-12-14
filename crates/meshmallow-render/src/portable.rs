@@ -607,7 +607,8 @@ impl Renderer {
                 }
                 self.compiled_key = key;
             }
-            let hash = geometry_hash(scene);
+            let pass = settings.mode.pass();
+            let hash = geometry_hash(scene, pass);
             if self.geometry_hash != Some(hash) {
                 let traversal = self.active_traversal();
                 self.tracking = None;
@@ -615,7 +616,7 @@ impl Renderer {
                     // The live object's triangles, tracked for patching.
                     Some(live) => {
                         let (mut geometry, tracked) =
-                            Geometry::from_scene_tracking(scene, Some(live.object()));
+                            Geometry::from_scene_tracking(scene, Some(live.object()), pass);
                         if let Some(tracked) = tracked {
                             let mut tracking = Tracking::new(&geometry, tracked, live.session());
                             let state = live.lock();
@@ -627,7 +628,7 @@ impl Renderer {
                         }
                         (geometry, None)
                     }
-                    None => traversal.prepare(scene),
+                    None => traversal.prepare(scene, pass),
                 };
                 let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
@@ -729,6 +730,7 @@ impl Renderer {
                 &geometry.emissive,
                 environment,
                 settings.path_tracing.indirect_clamp,
+                settings.mode.pass(),
             );
             let buffer = checked_gpu(&self.device, "Upload light table", || {
                 upload(&self.device, &table, "Meshmallow light table")
@@ -1104,6 +1106,15 @@ impl Renderer {
         };
         self.frame = Some(frame.clone());
         Ok(frame)
+    }
+
+    pub fn read_rgba8(&mut self) -> Result<(Vec<u8>, u32, u32)> {
+        let frame = self
+            .frame
+            .as_ref()
+            .filter(|frame| frame.texture.is_none())
+            .context("Render an image before exporting")?;
+        Ok((frame.rgba.to_vec(), frame.width, frame.height))
     }
 
     pub fn export_png(&mut self, path: &Path) -> Result<()> {

@@ -6,7 +6,7 @@
 //! hardware path's intersection test differs from `triangle_hit` only by
 //! rounding.
 use anyhow::{Context, Result, bail};
-use meshmallow_core::Scene;
+use meshmallow_core::{Pass, Scene};
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -117,12 +117,12 @@ impl Traversal {
     /// The scene's triangles in this traversal's order, and the wide BVH
     /// when it uses one. Binary keeps `bvh.rs`'s build, which native Metal
     /// shares.
-    pub(crate) fn prepare(self, scene: &Scene) -> (Geometry, Option<WideBvh>) {
+    pub(crate) fn prepare(self, scene: &Scene, pass: Pass) -> (Geometry, Option<WideBvh>) {
         match self {
-            Self::Binary => (Geometry::from_scene(scene), None),
-            Self::Hardware => (Geometry::unsorted(Geometry::collect(scene)), None),
+            Self::Binary => (Geometry::from_scene_for(scene, pass), None),
+            Self::Hardware => (Geometry::unsorted(Geometry::collect_for(scene, pass)), None),
             Self::Auto | Self::Wide => {
-                let triangles = Geometry::collect(scene);
+                let triangles = Geometry::collect_for(scene, pass);
                 let wide = wide_bvh::build(&triangles);
                 let ordered = wide
                     .order

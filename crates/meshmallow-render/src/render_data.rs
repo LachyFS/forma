@@ -2,7 +2,7 @@
 use crate::{RenderMode, RenderSettings, ViewTransform};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use meshmallow_core::Scene;
+use meshmallow_core::{Pass, Scene};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -192,7 +192,7 @@ fn with_w(mut v: [f32; 4], w: f32) -> [f32; 4] {
     v
 }
 
-pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
+pub(crate) fn geometry_hash(scene: &Scene, pass: Pass) -> u64 {
     let mut hasher = DefaultHasher::new();
     scene.collections.len().hash(&mut hasher);
     for collection in &scene.collections {
@@ -218,7 +218,9 @@ pub(crate) fn geometry_hash(scene: &Scene) -> u64 {
         object.data.material_ids().hash(&mut hasher);
         object.parent.hash(&mut hasher);
         object.collections.hash(&mut hasher);
-        if !scene.is_effectively_visible(object.id) {
+        let drawn = scene.is_drawn(object.id, pass);
+        drawn.hash(&mut hasher);
+        if !drawn {
             continue;
         }
         let Some(instance) = scene.mesh_instance(object.id) else {

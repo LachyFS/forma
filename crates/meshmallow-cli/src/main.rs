@@ -250,9 +250,10 @@ struct ViewArgs {
 #[derive(Args)]
 pub(crate) struct RenderArgs {
     file: PathBuf,
-    /// Output PNG.
+    /// Output image, .png or .jpg (default: the scene's render output,
+    /// render.output.folder, file_name and format).
     #[arg(short, long)]
-    out: PathBuf,
+    out: Option<PathBuf>,
     #[command(flatten)]
     options: render::Options,
     #[command(flatten)]

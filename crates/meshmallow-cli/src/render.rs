@@ -9,7 +9,7 @@ use crate::world::{Builtin, World, WorldOptions};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
 use glam::Vec3;
-use meshmallow_core::{Camera, ObjectData, Scene, ops};
+use meshmallow_core::{Camera, ImageFormat, ObjectData, RenderOutput, Scene, ops};
 use meshmallow_render::{
     Backend, Denoiser, PathTracingSettings, RenderMode, RenderSettings, Renderer,
 };
@@ -51,10 +51,10 @@ pub enum Environment {
     Sunset,
 }
 
-/// Display transform from scene-linear light to the PNG.
+/// Display transform from scene-linear light to the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum View {
-    /// Blender's default filmic look: bright colours fade softly to white.
+    /// Soft highlights: bright colors fade gently to white.
     Agx,
     /// The punchier filmic curve of earlier Meshmallow versions.
     Aces,
@@ -124,6 +124,67 @@ pub struct Options {
     /// scene's render.noise_threshold); 0 always takes every sample.
     #[arg(long)]
     pub noise_threshold: Option<f32>,
+    /// Image format (default: from the output's extension, else the
+    /// scene's render.output.format).
+    #[arg(long, value_enum)]
+    pub format: Option<Format>,
+    /// JPEG quality, 1 to 100 (default: the scene's render.output.jpeg_quality).
+    #[arg(long)]
+    pub jpeg_quality: Option<u8>,
+}
+
+/// Image file formats `mallow render` writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    /// 8 bits per channel PNG.
+    Png8,
+    /// 16 bits per channel PNG from the linear film.
+    Png16,
+    /// JPEG at --jpeg-quality.
+    Jpeg,
+}
+
+impl From<Format> for ImageFormat {
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Png8 => Self::Png8,
+            Format::Png16 => Self::Png16,
+            Format::Jpeg => Self::Jpeg,
+        }
+    }
+}
+
+impl Options {
+    /// The format and JPEG quality to write `output` with: `--format`, else
+    /// what its extension names (a PNG keeps the scene's bit depth), else
+    /// the scene's own output format.
+    pub fn encoding(&self, scene: &RenderOutput, output: &Path) -> Result<(ImageFormat, u8)> {
+        let quality = self.jpeg_quality.unwrap_or(scene.jpeg_quality);
+        ensure!(
+            (1..=100).contains(&quality),
+            "--jpeg-quality must be 1 to 100"
+        );
+        let format = match (self.format, ImageFormat::from_path(output)) {
+            (Some(format), _) => format.into(),
+            (None, Some(ImageFormat::Png8)) if scene.format == ImageFormat::Png16 => {
+                ImageFormat::Png16
+            }
+            (None, Some(format)) => format,
+            (None, None) => scene.format,
+        };
+        Ok((format, quality))
+    }
+}
+
+/// Where `mallow render FILE` writes without `-o`: the scene's render
+/// output, its folder created when missing.
+pub fn default_output(scene: &Scene, file: &Path) -> Result<PathBuf> {
+    let path = scene.render.output.path(Some(file));
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create the folder {}", parent.display()))?;
+    }
+    Ok(path)
 }
 
 impl Default for Options {
@@ -146,6 +207,8 @@ impl Default for Options {
             environment: None,
             view_transform: None,
             noise_threshold: None,
+            format: None,
+            jpeg_quality: None,
         }
     }
 }
@@ -177,6 +240,8 @@ pub struct Report {
     pub width: u32,
     pub height: u32,
     pub mode: &'static str,
+    /// The image format written, such as `PNG 8-bit`.
+    pub format: &'static str,
     pub samples: u32,
     /// Wall time of the sampling loop.
     pub seconds: f64,
@@ -284,6 +349,7 @@ pub fn render_with(
     options: &Options,
 ) -> Result<Report> {
     check(&scene, output, options)?;
+    let (format, jpeg_quality) = options.encoding(&scene.render.output, output)?;
     let Sampled {
         frame,
         mut notes,
@@ -303,9 +369,9 @@ pub fn render_with(
         let mut denoiser = Denoiser::new().context(
             "Open Image Denoise is unavailable · run scripts/setup-denoiser.py or render without --denoise",
         )?;
-        renderer.export_denoised_png(output, &mut denoiser)?;
+        renderer.export_image(output, format, jpeg_quality, Some(&mut denoiser))?;
     } else {
-        renderer.export_png(output)?;
+        renderer.export_image(output, format, jpeg_quality, None)?;
     }
     if frame.width() != options.width || frame.height() != options.height {
         notes.push(format!(
@@ -319,6 +385,7 @@ pub fn render_with(
         width: frame.width(),
         height: frame.height(),
         mode: mode.label(),
+        format: format.label(),
         samples: frame.samples,
         seconds: round(seconds),
         setup_seconds: round(setup + writing.elapsed().as_secs_f64()),

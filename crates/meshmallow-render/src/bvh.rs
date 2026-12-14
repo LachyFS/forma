@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use meshmallow_core::{Mesh, Scene};
+use meshmallow_core::{Mesh, Pass, Scene};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]
@@ -384,15 +384,26 @@ impl MeshGeometry {
 }
 
 impl Geometry {
+    #[cfg(test)]
     pub fn from_scene(scene: &Scene) -> Self {
-        Self::from_scene_tracking(scene, None).0
+        Self::from_scene_for(scene, Pass::Viewport)
+    }
+
+    /// The triangles `pass` draws: the render pass leaves out objects
+    /// whose `render_visible` is off.
+    pub fn from_scene_for(scene: &Scene, pass: Pass) -> Self {
+        Self::from_scene_tracking(scene, None, pass).0
     }
 
     /// [`Geometry::from_scene`], also reporting where the triangles of mesh
     /// object `track` went. Nothing is tracked when the object is hidden or
     /// drawn through modifiers (its vertices are not the mesh's).
-    pub fn from_scene_tracking(scene: &Scene, track: Option<u64>) -> (Self, Option<TrackedObject>) {
-        let (triangles, tracked) = Self::collect_tracking(scene, track);
+    pub fn from_scene_tracking(
+        scene: &Scene,
+        track: Option<u64>,
+        pass: Pass,
+    ) -> (Self, Option<TrackedObject>) {
+        let (triangles, tracked) = Self::collect_tracking(scene, track, pass);
         let (geometry, order) = Self::build_ordered(triangles, tracked.is_some());
         let tracked = tracked.map(|(mut tracked, start)| {
             let mut slot_of = vec![0u32; order.len()];
@@ -418,8 +429,14 @@ impl Geometry {
     }
 
     /// Every visible triangle of the scene in world space, in object order.
+    #[cfg(test)]
     pub fn collect(scene: &Scene) -> Vec<Triangle> {
-        Self::collect_tracking(scene, None).0
+        Self::collect_for(scene, Pass::Viewport)
+    }
+
+    /// [`Geometry::collect`] for `pass`.
+    pub fn collect_for(scene: &Scene, pass: Pass) -> Vec<Triangle> {
+        Self::collect_tracking(scene, None, pass).0
     }
 
     /// [`Geometry::collect`], also returning object `track`'s triangles (with
@@ -427,6 +444,7 @@ impl Geometry {
     fn collect_tracking(
         scene: &Scene,
         track: Option<u64>,
+        pass: Pass,
     ) -> (Vec<Triangle>, Option<(TrackedObject, usize)>) {
         let mut tracked: Option<(TrackedObject, usize)> = None;
         let mut triangles = Vec::new();
@@ -441,7 +459,7 @@ impl Geometry {
         // invalidation and transforms/materials remain per instance.
         let mut shared = HashMap::new();
         for (object_index, object) in scene.objects.iter().enumerate() {
-            if !scene.is_effectively_visible(object.id) {
+            if !scene.is_drawn(object.id, pass) {
                 continue;
             }
             let Some(instance) = scene.mesh_instance(object.id) else {
@@ -700,6 +718,46 @@ fn build_node(items: &mut [Item], offset: usize, nodes: &mut Vec<Node>, depth: u
 mod tests {
     use super::*;
     use meshmallow_core::Primitive;
+
+    #[test]
+    fn render_hidden_objects_leave_the_render_pass_only() {
+        let mut scene = Scene::empty();
+        let kept = scene.add(Primitive::Cube);
+        let hidden = scene.add(Primitive::Sphere);
+        scene.object_mut(hidden).unwrap().transform.translation = Vec3::new(5.0, 0.0, 0.0);
+        let all = Geometry::from_scene_for(&scene, Pass::Render)
+            .triangles
+            .len();
+        scene.object_mut(hidden).unwrap().render_visible = false;
+        let viewport = Geometry::from_scene_for(&scene, Pass::Viewport);
+        let render = Geometry::from_scene_for(&scene, Pass::Render);
+        // Solid and Material Preview still draw it; renders leave it out.
+        assert_eq!(viewport.triangles.len(), all);
+        let cube = {
+            let mut only = scene.clone();
+            only.object_mut(hidden).unwrap().visible = false;
+            Geometry::from_scene(&only).triangles.len()
+        };
+        assert!(cube > 0 && cube < all);
+        assert!(scene.is_drawn(kept, Pass::Render));
+        assert_eq!(render.triangles.len(), cube);
+        assert!(
+            render
+                .triangles
+                .iter()
+                .all(|triangle| triangle.center().x < 2.5),
+            "no triangle of the hidden sphere reaches the render geometry"
+        );
+        // Every traversal builds from the same filtered triangles.
+        assert_eq!(Geometry::collect_for(&scene, Pass::Render).len(), cube);
+        // The geometry key changes, so a renderer rebuilds when the flag flips.
+        let before = crate::render_data::geometry_hash(&scene, Pass::Render);
+        scene.object_mut(hidden).unwrap().render_visible = true;
+        assert_ne!(
+            crate::render_data::geometry_hash(&scene, Pass::Render),
+            before
+        );
+    }
 
     #[test]
     fn gpu_layout_has_no_implicit_padding() {

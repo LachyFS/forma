@@ -22,7 +22,7 @@
 use std::f32::consts::PI;
 
 use glam::Vec3;
-use meshmallow_core::{AreaShape, LightKind, ObjectData, Scene};
+use meshmallow_core::{AreaShape, LightKind, ObjectData, Pass, Scene};
 
 use crate::bvh::Triangle;
 
@@ -177,13 +177,13 @@ struct AnalyticLight {
     distant: bool,
 }
 
-fn analytic_lights(scene: &Scene) -> Vec<AnalyticLight> {
+fn analytic_lights(scene: &Scene, pass: Pass) -> Vec<AnalyticLight> {
     let mut lights = Vec::new();
     for object in &scene.objects {
         let ObjectData::Light { light } = &object.data else {
             continue;
         };
-        if !scene.is_effectively_visible(object.id) {
+        if !scene.is_drawn(object.id, pass) {
             continue;
         }
         let Some(transform) = scene.world_transform(object.id) else {
@@ -290,8 +290,9 @@ pub(crate) fn light_table(
     geometry: &EmissiveGeometry,
     environment: Option<EnvironmentLight<'_>>,
     indirect_clamp: f32,
+    pass: Pass,
 ) -> Vec<u32> {
-    let mut lights = analytic_lights(scene);
+    let mut lights = analytic_lights(scene, pass);
     let environment_average = match &environment {
         Some(env) => env.map.average * env.strength.max(0.0),
         None => luminance(scene.world.color.max(Vec3::ZERO)) * scene.world.strength.max(0.0),
@@ -452,7 +453,7 @@ mod tests {
             center: Vec3::ZERO,
             radius: 1.0,
         };
-        let table = light_table(&scene, &geometry, None, 0.0);
+        let table = light_table(&scene, &geometry, None, 0.0, Pass::Render);
         assert_eq!(table[0], 2);
         assert_eq!(table[1], 2);
         assert_eq!(table[2], NONE);
@@ -464,6 +465,38 @@ mod tests {
         assert!((radiance - 300.0 / PI).abs() < 1e-3, "{radiance}");
         let pmf = f32::from_bits(table[HEADER + 19]);
         assert!((pmf - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn render_hidden_lights_light_only_the_viewport() {
+        let mut scene = Scene::empty();
+        for name in ["Key", "Fill"] {
+            scene
+                .add_light(
+                    name,
+                    Light {
+                        kind: LightKind::Point,
+                        energy: 100.0,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let fill = scene.objects.last().unwrap().id;
+        scene.object_mut(fill).unwrap().render_visible = false;
+        let geometry = EmissiveGeometry {
+            triangles: Vec::new(),
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        assert_eq!(
+            light_table(&scene, &geometry, None, 0.0, Pass::Render)[0],
+            1
+        );
+        assert_eq!(
+            light_table(&scene, &geometry, None, 0.0, Pass::Viewport)[0],
+            2
+        );
     }
 
     #[test]
@@ -488,7 +521,7 @@ mod tests {
             center: Vec3::new(0.0, 0.0, 200.0),
             radius: 400.0,
         };
-        let table = light_table(&scene, &geometry, None, 0.0);
+        let table = light_table(&scene, &geometry, None, 0.0, Pass::Render);
         assert_eq!(table[1], 2);
         assert_eq!(table[2], 1);
         let light_pmf = f32::from_bits(table[HEADER + 19]);

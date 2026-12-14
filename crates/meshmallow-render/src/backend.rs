@@ -602,6 +602,113 @@ impl Renderer {
         }
     }
 
+    /// The last frame's display pixels as 8-bit RGBA, with its size.
+    pub fn read_rgba8(&mut self) -> Result<(Vec<u8>, u32, u32)> {
+        match &mut self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(renderer) => renderer.read_rgba8(),
+            Implementation::Portable(renderer) => renderer.read_rgba8(),
+        }
+    }
+
+    /// The view transform the last frame was displayed with. Native Metal's
+    /// frozen shaders always display the ACES fit.
+    fn display_transform(&self) -> crate::ViewTransform {
+        match &self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => crate::ViewTransform::Aces,
+            Implementation::Portable(_) => self.view_transform,
+        }
+    }
+
+    /// Save the last frame as `format`: 8-bit PNG as displayed, 16-bit PNG
+    /// through the view transform from the linear film (Rendered; the
+    /// modelling modes have no linear film and widen their 8-bit image), or
+    /// JPEG at `jpeg_quality` (1 to 100). With a denoiser the film is
+    /// denoised at final quality first; a failure is reported, never saved
+    /// as the raw film.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn export_image(
+        &mut self,
+        path: &Path,
+        format: meshmallow_core::ImageFormat,
+        jpeg_quality: u8,
+        denoiser: Option<&mut Denoiser>,
+    ) -> Result<()> {
+        use meshmallow_core::ImageFormat;
+        let saved = match (format, denoiser) {
+            (ImageFormat::Png8, None) => return self.export_png(path),
+            (ImageFormat::Png8, Some(denoiser)) => return self.export_denoised_png(path, denoiser),
+            (ImageFormat::Png16, denoiser) => {
+                let (pixels, width, height) = if self.last_mode == RenderMode::Rendered {
+                    let linear = match denoiser {
+                        Some(denoiser) => {
+                            let input = self.read_denoise_input()?;
+                            denoiser.denoise(&input, DenoiseQuality::High, true)?
+                        }
+                        None => self.read_linear_pixels()?,
+                    };
+                    let frame = self
+                        .last_frame
+                        .as_ref()
+                        .context("Render before exporting")?;
+                    let pixels = crate::denoise::display_pixels16(
+                        &linear,
+                        self.exposure,
+                        self.display_transform(),
+                    );
+                    (pixels, frame.width(), frame.height())
+                } else {
+                    let (rgba, width, height) = self.read_rgba8()?;
+                    (
+                        rgba.iter().map(|&v| u16::from(v) * 257).collect(),
+                        width,
+                        height,
+                    )
+                };
+                let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                image::save_buffer_with_format(
+                    path,
+                    &bytes,
+                    width,
+                    height,
+                    image::ColorType::Rgba16,
+                    image::ImageFormat::Png,
+                )
+            }
+            (ImageFormat::Jpeg, denoiser) => {
+                let (rgba, width, height) = match denoiser {
+                    Some(denoiser) => {
+                        let input = self.read_denoise_input()?;
+                        let frame = denoiser.denoise_frame(
+                            &input,
+                            DenoiseQuality::High,
+                            true,
+                            self.exposure,
+                        )?;
+                        let rgba = frame.rgba().context("Denoiser returned no pixels")?;
+                        (rgba.to_vec(), frame.width(), frame.height())
+                    }
+                    None => self.read_rgba8()?,
+                };
+                let rgb: Vec<u8> = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                    .collect();
+                let file = std::fs::File::create(path)
+                    .with_context(|| format!("Could not create {}", path.display()))?;
+                let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                    std::io::BufWriter::new(file),
+                    jpeg_quality.clamp(1, 100),
+                );
+                encoder.encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            }
+        };
+        saved.with_context(|| format!("Could not export {}", path.display()))
+    }
+
     /// Snapshot all three linear passes without changing accumulation or display.
     #[cfg(not(target_family = "wasm"))]
     pub fn read_denoise_input(&self) -> Result<DenoiseInput> {

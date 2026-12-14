@@ -1,7 +1,7 @@
 use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
 use crate::{
-    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, Sketch, ViewTransform,
-    WorldSource,
+    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput, Sketch,
+    ViewTransform, WorldSource,
 };
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -327,6 +327,12 @@ pub struct Object {
     pub visible: bool,
     #[serde(default = "default_true")]
     pub selectable: bool,
+    /// Whether Rendered, image renders and `mallow render` include the
+    /// object. Solid and Material Preview draw it either way, so a helper
+    /// mesh or a reference board stays visible while modelling. Saved only
+    /// when off, so files without render-hidden objects are unchanged.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub render_visible: bool,
     /// An object may be linked into more than one collection, as in Blender.
     pub collections: Vec<u64>,
     /// Evaluated modifier results; never saved.
@@ -358,6 +364,15 @@ pub struct Collection {
     pub name: String,
     pub parent: Option<u64>,
     pub visible: bool,
+}
+
+/// What an image is drawn for. The viewport's Solid and Material Preview
+/// modes draw every visible object; Rendered, image renders and
+/// `mallow render` also leave out objects whose `render_visible` is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pass {
+    Viewport,
+    Render,
 }
 
 /// A resolved render/edit view over a mesh object and its linked data blocks.
@@ -414,7 +429,7 @@ impl Default for World {
 
 /// Document-owned render quality and display exposure. These settings travel
 /// with a scene through saving, reopening, and undo/redo transactions.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RenderPreferences {
     pub exposure: f32,
     pub max_samples: u32,
@@ -436,6 +451,10 @@ pub struct RenderPreferences {
     pub output_width: u32,
     #[serde(default = "crate::render_settings::default_output_height")]
     pub output_height: u32,
+    /// Where Render image and `mallow render` (without `-o`) write, and in
+    /// which format.
+    #[serde(default)]
+    pub output: RenderOutput,
 }
 
 impl Default for RenderPreferences {
@@ -450,6 +469,7 @@ impl Default for RenderPreferences {
             view_transform: ViewTransform::default(),
             output_width: crate::render_settings::default_output_width(),
             output_height: crate::render_settings::default_output_height(),
+            output: RenderOutput::default(),
         }
     }
 }
@@ -689,6 +709,7 @@ impl Scene {
             },
             visible: true,
             selectable: true,
+            render_visible: true,
             collections: vec![self.root_collection],
             modifier_cache: ModifierCache::default(),
         });
@@ -878,6 +899,7 @@ impl Scene {
             data,
             visible: true,
             selectable: true,
+            render_visible: true,
             collections: vec![self.root_collection],
             modifier_cache: ModifierCache::default(),
         });
@@ -1281,6 +1303,19 @@ impl Scene {
             }
             true
         })
+    }
+
+    /// Whether `pass` draws object `id`: visible in the viewport, and for
+    /// the render pass also switched on for rendering.
+    pub fn is_drawn(&self, id: u64, pass: Pass) -> bool {
+        self.is_effectively_visible(id)
+            && (pass == Pass::Viewport
+                || self.object(id).is_some_and(|object| object.render_visible))
+    }
+
+    /// Whether any object is hidden from renders while shown in the viewport.
+    pub fn has_render_hidden(&self) -> bool {
+        self.objects.iter().any(|object| !object.render_visible)
     }
 
     pub fn set_parent(&mut self, child: u64, parent: Option<u64>, keep_world: bool) -> Result<()> {
@@ -2090,7 +2125,8 @@ impl Scene {
                 && (0.01..3.13).contains(&c.fov_y),
             "Invalid camera"
         );
-        let render = self.render;
+        let render = &self.render;
+        render.output.validate()?;
         ensure!(
             render.exposure.is_finite()
                 && (-10.0..=10.0).contains(&render.exposure)
@@ -2230,6 +2266,7 @@ impl Scene {
                 },
                 visible: object.visible,
                 selectable: true,
+                render_visible: true,
                 collections: vec![root],
                 modifier_cache: ModifierCache::default(),
             });
@@ -2270,6 +2307,10 @@ fn id_index<T>(values: &[T], id: u64, key: impl Fn(&T) -> u64) -> Option<usize> 
         .binary_search_by_key(&id, &key)
         .ok()
         .or_else(|| values.iter().position(|value| key(value) == id))
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn default_true() -> bool {
