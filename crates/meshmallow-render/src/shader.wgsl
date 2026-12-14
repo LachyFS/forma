@@ -369,7 +369,9 @@ fn texture_corner_uvs(tri: Triangle, face: vec3<f32>, mapping: u32) -> array<vec
     return array(uv0, uv1, uv2);
 }
 // Material Preview's UV checker (the UV editor's Checker option): 8 x 8
-// cells per unit square on the selected object's UV-mapped surface.
+// cells per unit square on the selected object's UV-mapped surface. It only
+// shows in Edit mode, under the selection, so it stays low in contrast and
+// selected faces read over it.
 fn uv_checker_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 128u) != 0u; }
 fn uv_checker(s: Surface, hit: Hit) -> Surface {
     let tri = triangles[hit.triangle];
@@ -379,7 +381,7 @@ fn uv_checker(s: Surface, hit: Hit) -> Surface {
     var c = default_surface();
     c.position = s.position; c.normal = s.normal; c.geometric_normal = s.geometric_normal;
     c.front_face = s.front_face; c.tangent = s.tangent; c.material = s.material;
-    c.color = select(vec3(0.62), vec3(0.16), ((cell.x + cell.y) & 1) != 0);
+    c.color = select(vec3(0.4), vec3(0.22), ((cell.x + cell.y) & 1) != 0);
     c.roughness = 0.6; c.specular_weight = 0.5;
     return c;
 }

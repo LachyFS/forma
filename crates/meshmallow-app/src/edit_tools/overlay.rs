@@ -21,6 +21,9 @@ pub(crate) struct ModelOverlay {
     pub selected_faces: std::collections::BTreeSet<usize>,
     pub seams: Vec<[Vec3; 2]>,
     pub sharp: Vec<[Vec3; 2]>,
+    /// The face under the pointer in the UV editor, as a closed world
+    /// polygon, so the canvas and the mesh point at the same face.
+    pub uv_hover: Option<Vec<Vec3>>,
     /// Loop cut preview: the new loops (in view, and behind the surface),
     /// the ring of edges they cross, the hovered edge and the stubs where a
     /// loop stops.
@@ -91,6 +94,19 @@ impl Studio {
                     }
                 }
                 any |= !overlay.seams.is_empty() || !overlay.sharp.is_empty();
+                if let Some(face) = self
+                    .model
+                    .uv
+                    .hover
+                    .filter(|_| self.uv_editor_visible())
+                    .and_then(|face| cage.mesh.faces.get(face))
+                    .filter(|face| face.iter().all(|i| *i < count))
+                {
+                    let mut ring: Vec<Vec3> = face.iter().map(|i| world(*i)).collect();
+                    ring.push(ring[0]);
+                    overlay.uv_hover = Some(ring);
+                    any = true;
+                }
             }
         }
         if let Some(tool) = self.model.tool.as_ref() {
@@ -351,6 +367,18 @@ pub(crate) fn paint_over(
             .flat_map(|[a, b]| projector.polyline(&[*a, *b]))
             .collect();
         stroke_runs(window, &sharp, 2., ink(t.axis[2], 0.9));
+        // The UV editor's hovered face, outlined on the mesh with a light
+        // wash so it reads over the checker.
+        if let Some(ring) = &overlay.uv_hover {
+            let fill: Vec<Point<Pixels>> =
+                ring.iter().filter_map(|p| projector.point(*p)).collect();
+            if fill.len() == ring.len() {
+                crate::sketch::overlay::fill_polygons(window, &[fill], ink(t.text, 0.16));
+            }
+            let runs = projector.polyline(ring);
+            stroke_runs(window, &runs, 3.5, ink(0x000000, 0.45));
+            stroke_runs(window, &runs, 1.75, ink(t.text, 0.95));
+        }
         // Loop cut: the ring it crosses, tinted; the hovered edge that picks
         // it; then the new loops, solid where they are in view and faint
         // behind the surface; amber stubs where a loop stops.

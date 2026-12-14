@@ -468,6 +468,10 @@ impl Studio {
             M::SeamsFromIslands => self.uv_seams_from_islands(cx),
             M::ToggleUvEditor => {
                 self.model.uv.open = !self.model.uv.open;
+                // Every opening starts with the tile fitted to the pane.
+                self.model.uv.zoom = 1.;
+                self.model.uv.pan = glam::Vec2::ZERO;
+                self.model.uv.hover = None;
                 self.status = if self.model.uv.open {
                     "UV editor · Islands of the selected faces · ⌥U closes".into()
                 } else {

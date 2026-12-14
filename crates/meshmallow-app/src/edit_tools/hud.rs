@@ -314,6 +314,10 @@ impl Studio {
             return None;
         }
         let p = self.model.proportional;
+        // Beside the UV editor its own header closes it, so the UV chip makes
+        // room for the proportional control's name.
+        let pane_open = self.uv_editor_visible();
+        let named = !compact || pane_open;
         let proportional = on_command(
             button_base(
                 t,
@@ -328,9 +332,10 @@ impl Studio {
             .px(px(SP_2))
             .gap(px(SP_1_5))
             .child(falloff_glyph(t, p.falloff, p.enabled))
-            .when(!compact, |d| {
+            .when(named, |d| {
                 d.child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(rgb(if p.enabled { t.text } else { t.text_muted }))
                         .child("Proportional"),
                 )
@@ -361,7 +366,12 @@ impl Studio {
         let falloff = button_base(t, "chip-falloff", Tone::Ghost, H_MD)
             .w(px(22.))
             .child(icon(Icon::ChevronDown, ICON_SM, t.text_muted))
-            .tooltip(tip(t, "Falloff", None))
+            .tooltip(tip_detail(
+                t,
+                format!("Falloff · {}", p.falloff.label()),
+                "How strongly proportional editing pulls with distance",
+                None,
+            ))
             .on_click(cx.listener(|s, _, w, cx| {
                 cx.stop_propagation();
                 s.execute(Command::Model(ModelCommand::Menu(EditMenu::Falloff)), w, cx);
@@ -395,8 +405,7 @@ impl Studio {
                         .children(radius)
                         .child(falloff),
                 )
-                .child(vrule(t, 18.))
-                .child(uv),
+                .when(!pane_open, |d| d.child(vrule(t, 18.)).child(uv)),
         )
     }
 
@@ -432,10 +441,10 @@ impl Studio {
             )
             .when(!open, |d| {
                 d.child(
-                    caption(t, "Subdivide, Bridge, Spin, UV, seams, grow")
+                    caption(t, "Bridge, Spin, UV and more")
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate(),
+                        .whitespace_nowrap(),
                 )
             })
             .on_click(cx.listener(|s, _, _, cx| {
