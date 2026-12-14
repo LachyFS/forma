@@ -61,6 +61,14 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 | `set_frame` | `frame` | |
 | `set_frame_range` | | `start`, `end`, `fps` |
 | `set_interpolation` | `target` | `paths`, `frames` (default: every key), `ease`, `interpolation`, `easing`, `handles` |
+| `add_geometry_nodes` | `target` | `preset` (`passthrough`, `scatter_on_surface`), `name` |
+| `add_node` | `target`, `kind` | `modifier`, `name`, `at` ([x, y] canvas pixels), `settings`, `values` |
+| `remove_node` | `target`, `node` | `modifier` |
+| `link_nodes` | `target`, `from`, `to` | `modifier`, `output`, `input` |
+| `unlink_nodes` | `target`, `to`, `input` | `modifier`, `from` |
+| `set_node` | `target`, `node` | `modifier`, `values`, `settings`, `name`, `at` |
+| `expose_input` | `target`, `node`, `input` | `modifier`, `name` |
+| `set_modifier_input` | `target`, `values` | `modifier` |
 
 - `kind`: `cube sphere cylinder torus plane cone part-box part-cylinder
   part-sphere light camera empty`.
@@ -85,9 +93,15 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 - `set_frame` moves the playhead and evaluates every animated value there.
   An unkeyed edit to an animated value holds only until the frame changes.
 
+- Geometry node ops edit an object's Geometry Nodes modifier (the last one
+  unless `modifier` names it). Nodes are addressed by name or `"#id"`,
+  sockets by the snake_case names `mallow nodes kinds` lists. Each op's
+  note reports the evaluated result or the node that failed. See
+  `geometry-nodes.md` for the node types and a worked example.
+
 `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
-`view` and the keyframe ops are the scene ops shared with the planned
-WebMCP tools. `import`,
+`view`, the keyframe ops and the geometry node ops are the scene ops
+shared with the WebMCP tools. `import`,
 `export` and `render` touch files and exist only in the CLI.
 
 ## Result

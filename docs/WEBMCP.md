@@ -309,6 +309,16 @@ The tools:
 | `parent` | | Parent or unparent an object (`ParentOp`). |
 | `material` | | Apply a preset and fields to an object's first material (`MaterialOp`). |
 | `view` | | Move the view camera (`ViewOp`). |
+| `add_geometry_nodes` | | Add a Geometry Nodes modifier with a starter graph, `passthrough` or `scatter_on_surface` (`AddGeometryNodesOp`). |
+| `add_node` | | Add a node to the graph, with input `values` and `settings` (`AddNodeOp`). |
+| `remove_node` | | Remove a node and its links (`RemoveNodeOp`). |
+| `link_nodes` | | Link an output to an input; omitted sockets pick the first fit (`LinkNodesOp`). |
+| `unlink_nodes` | | Remove the links into an input (`UnlinkNodesOp`). |
+| `set_node` | | Change a node's inputs and settings, rename or move it (`SetNodeOp`). |
+| `expose_input` | | Make a node input a field on the modifier (`ExposeInputOp`). |
+| `set_modifier_input` | | Set exposed inputs by name (`SetModifierInputOp`). |
+| `get_node_graph` | read-only, untrusted | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated result or the error naming the failing node (`ops::node_graph`). |
+| `list_node_kinds` | read-only | Every geometry node type with its settings, sockets and defaults (`ops::node_kinds`). |
 | `get_scene_info` | read-only, untrusted | The scene as `mallow info --json` describes it, plus project, selection and viewport state. |
 | `get_object` | read-only, untrusted | One object in full. |
 | `list_materials` | read-only, untrusted | Scene materials and the preset names. |
@@ -327,12 +337,18 @@ The tools:
 | `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
-The eight scene-op tools take the op's JSON without its `op` tag, exactly
-as `mallow exec` does, and their input schemas are generated from the op
+The op tools (the eight scene ops above, the keyframe ops and the eight
+geometry node ops) take the op's JSON without its `op` tag, exactly as
+`mallow exec` does, and their input schemas are generated from the op
 types with `schemars`, with every `$ref` inlined so agents that do not
 resolve references still see every field. All inputs reject unknown
-fields. The `meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`)
-explains how an agent connects, with examples and pitfalls.
+fields. The geometry node tools are the same ops as `mallow nodes`: every
+edit re-evaluates the object and its outcome notes carry the result
+(`Result: 6724 vertices, 12801 faces`) or the error naming the failing
+node. When the Studio's node tab is open on that modifier, the graph
+updates as the agent edits it, and each edit is one undo step. The
+`meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`) explains how an
+agent connects, with examples and pitfalls.
 
 Trying it:
 

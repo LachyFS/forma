@@ -207,6 +207,36 @@ elastic`. `--interpolation`: `constant linear bezier sine quad cubic quart
 quint expo circ back bounce elastic`. `--handles`: `auto-clamped auto vector
 aligned free`.
 
+### nodes
+Geometry nodes: a modifier whose node graph builds or changes the mesh.
+Guide, node types and a worked example: `geometry-nodes.md`. The graph
+commands take `<file> <obj>` and `--modifier NAME` (default: the object's
+last Geometry Nodes modifier); every edit reports the evaluated result or
+the failing node in its notes.
+
+- `mallow nodes modifier <file> <obj> [--preset passthrough|scatter] [--name N]`
+  adds the modifier. `passthrough` links Group input to Group output;
+  `scatter` scatters small ico spheres and exposes Density, Seed and Size.
+- `mallow nodes add <file> <obj> <kind> [key=value...] [--name N] [--at x,y]`
+  adds a node; `key=value` sets inputs (`radius=0.2`, `offset=[0,1,0]`)
+  and settings (`operation=multiply`, `object=Rock`).
+- `mallow nodes link <file> <obj> FROM[:output] TO[:input]`; a missing
+  socket picks the first that fits.
+- `mallow nodes unlink <file> <obj> TO:input [--from NODE]`
+- `mallow nodes set <file> <obj> <node> [key=value...] [--name N] [--at x,y]`
+- `mallow nodes remove <file> <obj> <node>`
+- `mallow nodes expose <file> <obj> NODE:input [--name N]` makes the input a
+  field on the modifier.
+- `mallow nodes input <file> <obj> Name=value...` sets exposed inputs
+  (clamped to their range).
+- `mallow nodes show <file> <obj>` prints exposed inputs, nodes, links and
+  the result or error. JSON: `file`, `graph` (`inputs`, `nodes`, `links`,
+  `result` or `error`).
+- `mallow nodes kinds [kind]` lists node types with settings, inputs
+  (types, defaults, implicit fields) and outputs. JSON: `kinds`.
+
+Nodes are addressed by name or `#id`, sockets by snake_case name.
+
 ### exec
 `mallow exec <file> <script.json|-> [--dry-run]`
 

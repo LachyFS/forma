@@ -8,6 +8,7 @@ mod document;
 mod exchange;
 mod exec;
 mod key;
+mod nodes;
 mod output;
 mod render;
 mod schema;
@@ -148,6 +149,8 @@ enum Command {
     Render(RenderArgs),
     /// Insert, delete and retime keyframes; move the playhead; set the range.
     Key(key::KeyArgs),
+    /// Geometry nodes: add a modifier, add, link and set nodes, expose inputs.
+    Nodes(nodes::NodesArgs),
     /// Apply a JSON batch of ops as one transaction (file path or - for stdin).
     Exec {
         file: PathBuf,
@@ -577,6 +580,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
         }
         Command::Render(args) => sequence::run(args, out),
         Command::Key(args) => key::run(args, out),
+        Command::Nodes(args) => nodes::run(args, out),
         Command::Exec {
             file,
             script,

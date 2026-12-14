@@ -3,8 +3,12 @@ use crate::app::{Command, Studio};
 use crate::capture::{Scenario, resize, restore_size};
 use crate::ui::dock::{DockCommand, tabs};
 use gpui::{Context, Window};
+use meshmallow_core::geometry_nodes::{GeometryNodesModifier, GeometryPreset};
 use meshmallow_core::shader_graph::{NodeKind, RampInterpolation, RampStop, ShaderGraph, Value};
-use meshmallow_core::{Material, Primitive, Scene, ShaderKind, ShaderLanguage, Vec3, shader_code};
+use meshmallow_core::{
+    Material, Modifier, ModifierKind, Primitive, Scene, ShaderKind, ShaderLanguage, Vec3,
+    shader_code,
+};
 use meshmallow_render::RenderMode;
 
 thread_local! {
@@ -200,7 +204,61 @@ fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.scene.camera.distance = 3.9;
 }
 
+/// A sphere wearing the Scatter on surface preset (denser and larger than
+/// its defaults), selected, with its modifier at index 0.
+fn scatter_scene(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> u64 {
+    let sphere = sphere_scene(s, w, cx);
+    s.set_inspector_tab(crate::ui::InspectorTab::Object, cx);
+    if let Some(material) = s.scene.object_material_mut(sphere) {
+        material.base_color = Vec3::new(0.32, 0.5, 0.36);
+        material.specular_roughness = 0.55;
+    }
+    let mut nodes = GeometryNodesModifier::from_preset(GeometryPreset::ScatterOnSurface);
+    let _ = nodes.graph.set_group_input(0, Value::Float(24.));
+    let _ = nodes.graph.set_group_input(2, Value::Float(0.075));
+    let mut modifier = Modifier::new(ModifierKind::Nodes(nodes));
+    modifier.name = "Scatter".into();
+    let _ = s.scene.add_modifier(sphere, modifier);
+    s.invalidate(true, cx);
+    sphere
+}
+
+/// The scatter graph in the node tab beside its result in the viewport.
+fn geometry_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    resize(w, 1600., 1000.);
+    let sphere = scatter_scene(s, w, cx);
+    s.model.modifiers.folded = false;
+    s.model.modifiers.expanded.insert((sphere, 0));
+    s.panels.dock.sized = false;
+    s.execute(Command::Dock(DockCommand::Show("nodes")), w, cx);
+    s.open_geometry_nodes(0, w, cx);
+    // Select the instancing node so its wires stand out.
+    let instance = s
+        .geometry_graph()
+        .and_then(|graph| graph.find_node("Instance").ok());
+    s.material_editor.nodes.selected = instance.into_iter().collect();
+    s.material_editor.nodes.needs_frame = true;
+    s.status.clear();
+    s.dirty = false;
+    s.scene.camera.distance = 4.1;
+}
+
+/// The modifier row expanded: the graph's exposed inputs as fields.
+fn geometry_modifier(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    resize(w, 1600., 1000.);
+    let sphere = scatter_scene(s, w, cx);
+    s.model.modifiers.folded = false;
+    s.model.modifiers.expanded.insert((sphere, 0));
+    s.status.clear();
+    s.dirty = false;
+    s.scene.camera.distance = 3.6;
+}
+
 fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    s.material_editor.nodes.domain = super::nodes::Domain::Shader;
+    s.material_editor.nodes.geometry = None;
+    s.material_editor.nodes.selected.clear();
+    s.model.modifiers.expanded.clear();
     if let Some((scene, selected)) = SAVED.with(|saved| saved.borrow_mut().take()) {
         s.scene = scene;
         s.dirty = false;
@@ -226,6 +284,16 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "shot-u8-code-agent",
             enter: code_split,
+            leave,
+        },
+        Scenario {
+            name: "shot-geometry-nodes-scatter",
+            enter: geometry_graph,
+            leave,
+        },
+        Scenario {
+            name: "shot-geometry-nodes-modifier",
+            enter: geometry_modifier,
             leave,
         },
     ]

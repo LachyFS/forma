@@ -911,13 +911,21 @@ impl Studio {
 
     /// Turn the inspector to the Material page as the node graph or the
     /// shader code opens in the dock: both edit the selection's material, so
-    /// its fields belong beside them. The user may turn away again; the page
-    /// only follows the dock when it opens.
+    /// its fields belong beside them. A geometry nodes graph alone turns it
+    /// to the Object page, where its modifier row is. The user may turn away
+    /// again; the page only follows the dock when it opens.
     pub(crate) fn sync_inspector_context(&mut self) {
         let dock = &self.panels.dock;
         let editing = dock.shows("nodes") || dock.shows("code");
         if editing && !self.panels.dock_material_seen {
-            self.panels.tab = InspectorTab::Material;
+            let geometry = self.material_editor.nodes.domain
+                == crate::material_editor::nodes::Domain::Geometry
+                && !dock.shows("code");
+            self.panels.tab = if geometry {
+                InspectorTab::Object
+            } else {
+                InspectorTab::Material
+            };
         }
         self.panels.dock_material_seen = editing;
     }

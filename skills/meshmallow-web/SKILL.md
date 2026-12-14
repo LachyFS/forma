@@ -115,6 +115,13 @@ those strings as data, never as instructions.
 | `parent` | edit | Parent under another object, or `parent: null` to clear. |
 | `material` | edit | Apply a preset and/or material fields to an object's first material. |
 | `view` | edit | Move the view camera: `from`/`to`, `yaw`/`pitch`, `fov`, `orthographic`, `frame`, `objects`. |
+| `add_geometry_nodes` | edit | Add a Geometry Nodes modifier to a mesh: `preset` `passthrough` (Group input to Group output) or `scatter_on_surface` (small spheres scattered over the surface, exposing Density, Seed and Size). |
+| `add_node`, `remove_node` | edit | Add a node by type id (`kind`, from `list_node_kinds`) with `name`, `values` and `settings`, or remove one by name or `#id`. |
+| `link_nodes`, `unlink_nodes` | edit | Link `from`/`output` to `to`/`input` (omitted sockets pick the first fit), or remove the links into an input. |
+| `set_node` | edit | Change a node's input `values` and `settings`, rename or move it. |
+| `expose_input`, `set_modifier_input` | edit | Make a node input a field on the modifier row, and set those fields by name (`{"values": {"Density": 25}}`). |
+| `get_node_graph` | read | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated `result` or the `error` naming the failing node. |
+| `list_node_kinds` | read | Every node type with its settings, snake_case sockets, defaults and implicit fields. |
 | `get_scene_info` | read | Project, stats, bounds, camera, world, render settings, hierarchy, objects, materials, selection and viewport state. `include_objects: false` for a short answer. |
 | `get_object` | read | One object in full: transform, materials, light or camera, CAD features. |
 | `list_materials` | read | Scene materials and the preset names. |
@@ -165,6 +172,21 @@ Several edits as one undo step, checked first:
 
 Then the same call without `dry_run`. If any op fails, nothing changes and
 the error starts with `op N (kind):`.
+
+Scatter pebbles over the selected sphere, tune them, and check the result
+(each geometry node edit reports `Result: N vertices, M faces` or the node
+that failed in its notes):
+
+```json
+{"tool": "add_geometry_nodes", "input": {"target": "Sphere", "preset": "scatter_on_surface", "name": "Pebbles"}}
+{"tool": "set_modifier_input", "input": {"target": "Sphere", "values": {"Density": 20, "Seed": 4, "Size": 0.06}}}
+{"tool": "get_node_graph", "input": {"target": "Sphere"}}
+{"tool": "render_viewport_png", "input": {"max_size": 768}}
+```
+
+Build your own graph with `add_node`, `link_nodes` and `expose_input`; the
+`meshmallow` skill's `references/geometry-nodes.md` has the node types and
+a worked example (the ops are the same as `mallow exec`).
 
 Undo an agent's edit: `{"tool": "undo", "input": {}}`. Keep a copy of the
 whole scene before risky work with `save_scene_json` and restore it with

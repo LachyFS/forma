@@ -1,6 +1,6 @@
 ---
 name: meshmallow
-description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, animate with keyframes, render a PNG, an image sequence or an MP4, export OBJ/STL/STEP/glTF, import models (including glTF .glb/.gltf scenes), or produce a Blender/Cycles reference render of a Meshmallow scene.
+description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, animate with keyframes, build procedural geometry with geometry nodes (scatter, instance, displace), render a PNG, an image sequence or an MP4, export OBJ/STL/STEP/glTF, import models (including glTF .glb/.gltf scenes), or produce a Blender/Cycles reference render of a Meshmallow scene.
 ---
 
 # Meshmallow scenes with `mallow`
@@ -16,6 +16,8 @@ for usage) and never leave a half-written file.
 - The user wants a picture of a scene (`mallow render`) or a Cycles reference
   (`mallow blender`).
 - The user wants geometry in or out: OBJ, STL, STEP, or whole scenes as glTF (.glb, .gltf).
+- The user wants procedural geometry: scatter copies over a surface,
+  instance meshes on points, displace with noise (`mallow nodes`).
 
 Do not hand-edit `.mallow` JSON. The format has invariants (ids, shared data
 blocks, part tessellations) that `mallow` validates on every save.
@@ -116,6 +118,17 @@ F` moves it. Look at a contact sheet of the frames
 (`ffmpeg -i out/frame_%04d.png -vf "scale=320:-1,tile=8x6" sheet.png`),
 not just one frame.
 
+**Geometry nodes.** A Geometry Nodes modifier builds or changes a mesh
+with a node graph saved in the file. `mallow nodes modifier file Obj
+--preset scatter` scatters small spheres over the surface and exposes
+Density, Seed and Size (`mallow nodes input file Obj Density=20`). Build
+your own with `mallow nodes add`, `link`, `set` and `expose` (or the
+`add_node`, `link_nodes`... ops in `exec`), list node types and sockets
+with `mallow nodes kinds`, and check the graph and its result with
+`mallow nodes show`. Every edit reports the evaluated face count or the
+node that failed. Guide and worked example:
+[references/geometry-nodes.md](references/geometry-nodes.md).
+
 **Parts (CAD).** `part-box`, `part-cylinder`, `part-sphere` are solids with
 a feature history. `mallow` regenerates them in-process after each edit, so
 `info`, `render` and `export` always see current geometry. STEP export
@@ -169,5 +182,6 @@ shots.
 - [references/cli.md](references/cli.md): every command and flag, JSON output.
 - [references/scripting.md](references/scripting.md): the `exec` format, ops and errors.
 - [references/materials.md](references/materials.md): material fields, presets, real-world values.
+- [references/geometry-nodes.md](references/geometry-nodes.md): geometry nodes, node types, a worked scatter example.
 - `scripts/compare-blender.sh`: `mallow render` and Cycles side by side.
 - `scripts/look.sh`: a fast low-sample PNG of a scene, for checking edits.

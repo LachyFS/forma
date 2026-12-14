@@ -221,3 +221,101 @@ fn gltf_export_and_import_round_trip() {
         assert_eq!(info["lights"].as_array().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn nodes_build_a_scatter_graph_step_by_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene]);
+    json(&["add", &scene, "plane", "--name", "Ground", "--size", "4"]);
+    json(&["nodes", "modifier", &scene, "Ground"]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "distribute_points_on_faces",
+        "--name",
+        "Scatter",
+        "density=3",
+        "seed=2",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "cone",
+        "--name",
+        "Tree",
+        "radius_bottom=0.1",
+        "depth=0.4",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "instance_on_points",
+        "--name",
+        "Plant",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "join_geometry",
+        "--name",
+        "Join",
+    ]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Group input:geometry",
+        "Scatter",
+    ]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Scatter:points",
+        "Plant:points",
+    ]);
+    json(&["nodes", "link", &scene, "Ground", "Tree", "Plant:instance"]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Group input:geometry",
+        "Join",
+    ]);
+    json(&["nodes", "link", &scene, "Ground", "Plant", "Join"]);
+    let linked = json(&["nodes", "link", &scene, "Ground", "Join", "Group output"]);
+    let notes = linked["notes"].to_string() + &linked["outcome"]["notes"].to_string();
+    assert!(notes.contains("Result:"), "{linked}");
+    json(&[
+        "nodes",
+        "expose",
+        &scene,
+        "Ground",
+        "Scatter:density",
+        "--name",
+        "Density",
+    ]);
+    json(&["nodes", "input", &scene, "Ground", "Density=0"]);
+    let shown = json(&["nodes", "show", &scene, "Ground"]);
+    // Density 0 leaves the plane alone.
+    assert_eq!(shown["graph"]["result"]["faces"], 1, "{shown}");
+    assert_eq!(shown["graph"]["inputs"][0]["name"], "Density");
+    let kinds = json(&["nodes", "kinds", "uv_sphere"]);
+    assert_eq!(kinds["kinds"][0]["inputs"][0]["name"], "segments");
+    // A typo names the node list.
+    let output = mallow(&["--json", "nodes", "remove", &scene, "Ground", "Nope"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Scatter"));
+}
