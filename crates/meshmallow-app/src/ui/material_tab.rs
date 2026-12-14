@@ -12,6 +12,7 @@ use super::material_preview::{MaterialPreviews, PreviewSize};
 use super::prop_section::{Disclosure, disclosure};
 use super::tokens::*;
 use crate::app::{Command, Field, Studio};
+use crate::material_editor::{SurfaceDriver, surface_driver};
 use crate::props::{Prop, PropCommand, parse_with_units, with_unit};
 use crate::theme::Colors;
 use crate::ui::commands::CommandInfo;
@@ -695,6 +696,9 @@ fn preview(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div
         }
         rows.push(tiles);
     }
+    // Presets set OpenPBR values, which do nothing while a graph or code
+    // drives the surface; the driver card says how to get them back.
+    let driven = surface_driver(m).is_some();
     col()
         .flex_shrink_0()
         .px(px(SP_3))
@@ -704,13 +708,15 @@ fn preview(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div
         .border_b_1()
         .border_color(rgb(t.hairline))
         .child(stage)
-        .child(
-            row().child(caption(t, "Presets")).child(spacer()).child(
-                caption(t, applied.map_or("Custom", MaterialPreset::label))
-                    .text_color(rgb(t.text_faint)),
-            ),
-        )
-        .child(col().gap(px(SP_1)).children(rows))
+        .when(!driven, |d| {
+            d.child(
+                row().child(caption(t, "Presets")).child(spacer()).child(
+                    caption(t, applied.map_or("Custom", MaterialPreset::label))
+                        .text_color(rgb(t.text_faint)),
+                ),
+            )
+            .child(col().gap(px(SP_1)).children(rows))
+        })
 }
 
 fn essentials(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div {
@@ -889,8 +895,12 @@ pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Di
     let m = material(s)?;
     // Code or a node graph owns the surface: the OpenPBR values would be
     // stale, so say what drives it instead.
-    if m.shader == ShaderKind::Custom {
-        return Some(col().child(preview(t, s, m, cx)).child(driven(t, s, m, cx)));
+    if let Some(driver) = surface_driver(m) {
+        return Some(
+            col()
+                .child(preview(t, s, m, cx))
+                .child(driven(t, s, m, driver, cx)),
+        );
     }
     Some(
         col()
@@ -902,13 +912,19 @@ pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Di
 
 /// What drives a custom material, read-only: the node graph, or the shader
 /// code with its `@ui` parameters and their current values.
-fn driven(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div {
-    let graph = m.code_from_graph();
+fn driven(
+    t: Colors,
+    s: &Studio,
+    m: &Material,
+    driver: SurfaceDriver,
+    cx: &mut Context<Studio>,
+) -> Div {
+    let graph = driver == SurfaceDriver::Graph;
     let (glyph, title, detail, editor, open_command) = if graph {
         (
             Icon::Material,
             "Driven by node graph",
-            "The Nodes editor sets this surface. Colour, roughness and the lobes come from the graph.",
+            "The node graph sets this surface, so presets and the OpenPBR fields are off. Detach to use them again; the graph is kept.",
             "nodes",
             Command::Dock(super::dock::DockCommand::Show("nodes")),
         )
@@ -916,7 +932,7 @@ fn driven(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div 
         (
             Icon::Code,
             "Driven by shader code",
-            "The Code editor sets this surface. Its @ui parameters are listed below.",
+            "Shader code sets this surface, so presets and the OpenPBR fields are off. Detach to use them again; the code is kept. Its @ui parameters:",
             "code",
             Command::EditShader,
         )
@@ -1009,30 +1025,63 @@ fn driven(t: Colors, s: &Studio, m: &Material, cx: &mut Context<Studio>) -> Div 
                     )
             })))
         })
-        .when(!editing, |d| {
-            d.child(command_button(
-                t,
-                "material-open-driver",
-                if graph {
-                    "Open node editor"
-                } else {
-                    "Open shader code"
-                },
-                Some(glyph),
-                open_command,
-                Tone::Secondary,
-                cx,
-            ))
-        })
+        .child(
+            row()
+                .gap(px(SP_1_5))
+                .when(!editing, |d| {
+                    d.child(
+                        command_button(
+                            t,
+                            "material-open-driver",
+                            if graph {
+                                "Open node editor"
+                            } else {
+                                "Open shader code"
+                            },
+                            Some(glyph),
+                            open_command,
+                            Tone::Secondary,
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                })
+                .child(on_command(
+                    // Second to Open beside it; the card's one button alone.
+                    button(
+                        t,
+                        "material-detach",
+                        "Detach",
+                        None,
+                        if editing { Tone::Secondary } else { Tone::Ghost },
+                    )
+                    .when(editing, |d| d.flex_1())
+                        .tooltip(tip_detail(
+                            t,
+                            "Detach",
+                            if graph {
+                                "Use this material's own OpenPBR values again. The graph stays; editing it drives the surface once more."
+                            } else {
+                                "Use this material's own OpenPBR values again. The code stays; Shader, Custom opens it to apply again."
+                            },
+                            None,
+                        )),
+                    Command::SetShader(ShaderKind::Pbr),
+                    cx,
+                )),
+        )
 }
 
 /// The shader the material uses: OpenPBR, the legacy glass shortcut, or the
 /// project's custom code, edited in the code view.
 pub(crate) fn shader_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
     let m = material(s)?;
+    // The driver card above already says what sets the surface and offers
+    // Detach; a second shader switch here would only repeat it.
+    if surface_driver(m).is_some() {
+        return None;
+    }
     let kind = m.shader;
-    let code_button =
-        kind == ShaderKind::Custom && m.code_from_graph() && !s.panels.dock.shows("code");
     Some(disclosure(
         t,
         Disclosure {
@@ -1071,26 +1120,7 @@ pub(crate) fn shader_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) ->
                         )
                     }),
             );
-            col()
-                .child(property_row(t, "Shader", kinds))
-                // Hand-written code opens from the Material summary above, and not
-                // at all while the Code tab already shows it.
-                .when(code_button, |d| {
-                    d.child(property_row(
-                        t,
-                        "",
-                        command_button(
-                            t,
-                            "edit-custom-shader",
-                            "Edit shader code…",
-                            Some(Icon::Code),
-                            Command::EditShader,
-                            Tone::Secondary,
-                            cx,
-                        )
-                        .flex_1(),
-                    ))
-                })
+            col().child(property_row(t, "Shader", kinds))
         },
         cx,
     ))

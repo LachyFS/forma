@@ -110,14 +110,7 @@ fn editor_hints(
         ]);
     }
     if s.material_editor.nodes.focus.is_focused(window) {
-        return Some(vec![
-            ("⇧ A", "Add node"),
-            ("Drag", "Connect"),
-            ("X", "Delete"),
-            ("⇧ D", "Duplicate"),
-            ("H", "Collapse"),
-            ("Home", "Frame all"),
-        ]);
+        return Some(crate::material_editor::nodes::status_hints(s));
     }
     None
 }

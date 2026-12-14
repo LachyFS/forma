@@ -501,18 +501,19 @@ fn strip(
         ))
 }
 
-/// A status pill for tab toolbars: a dot and a short state.
-pub(crate) fn status_pill(ink: u32, text: impl Into<SharedString>) -> Div {
+/// A tab toolbar's status: a dot and a short state, as text rather than a
+/// pill so it never reads as a control. A good state keeps muted text.
+pub(crate) fn status_text(t: Colors, ink: u32, text: impl Into<SharedString>) -> Div {
     row()
-        .h(px(20.))
-        .px(px(SP_2))
+        .h(px(H_SM))
+        .px(px(SP_1))
         .gap(px(SP_1_5))
         .flex_shrink_0()
-        .rounded_full()
-        .bg(tint(ink, 0.12))
+        .rounded(px(R_SM))
         .text_size(px(TEXT_SM))
         .font_weight(WEIGHT_MEDIUM)
-        .text_color(rgb(ink))
+        .text_color(rgb(if ink == t.success { t.text_muted } else { ink }))
+        .tabular()
         .child(dot(ink, 6.))
         .child(text.into())
 }

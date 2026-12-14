@@ -174,6 +174,7 @@ impl GeometryNodesModifier {
             node.collapsed = false;
             node.preview = false;
         }
+        copy.graph.reroutes.clear();
         copy
     }
 }

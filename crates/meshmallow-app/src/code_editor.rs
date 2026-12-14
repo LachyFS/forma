@@ -648,20 +648,40 @@ fn tokenize_into(line: &str, base: usize, directive: bool, spans: &mut Vec<(Rang
 }
 
 fn token_color(colors: &Colors, token: Token) -> u32 {
-    // One hue per class, none of them the danger red the error line uses;
-    // light themes use deeper tones of the same hues for contrast.
+    // One hue per class, none of them the danger red the error line uses
+    // and each well apart from its neighbours on the wheel; light themes
+    // use deeper tones of the same hues for contrast.
     let pick = |dark: u32, light: u32| if colors.dark { dark } else { light };
     match token {
         Token::Plain | Token::Function => colors.text,
         Token::Comment => colors.text_faint,
         Token::Annotation => pick(0x6ccfb2, 0x17785c),
-        Token::Keyword => pick(0xf59e6b, 0xb4531a),
-        Token::Type => pick(0x6aa8ff, 0x2463b8),
-        Token::Number => pick(0xe3c35a, 0x8a6a00),
-        Token::Builtin => pick(0x56c8e6, 0x0f7891),
-        Token::Library => pick(0x7fd69e, 0x1f7a46),
-        Token::Contract => pick(0xd7b48a, 0x8a5a26),
+        Token::Keyword => pick(0xf283a8, 0xb8336a),
+        Token::Type => pick(0x74aaff, 0x2463b8),
+        Token::Number => pick(0xf5a96b, 0xb4531a),
+        Token::Builtin => pick(0x5fd3e8, 0x0f7891),
+        Token::Library => pick(0x8fdc8a, 0x2e7d32),
+        Token::Contract => pick(0xe8c468, 0x8a6a00),
     }
+}
+
+/// How a token's text is set beyond its colour: keywords and the `@ui`
+/// marker in bold, comments in italics, the marker on a faint wash so a
+/// parameter line stands out from ordinary comments.
+fn token_face(colors: &Colors, token: Token, font: &Font) -> (Font, Option<Hsla>) {
+    let mut font = font.clone();
+    let mut wash = None;
+    match token {
+        Token::Keyword => font.weight = FontWeight::BOLD,
+        Token::Annotation => {
+            font.weight = FontWeight::BOLD;
+            wash = Some(crate::ui::tokens::tint(token_color(colors, token), 0.16));
+        }
+        Token::Library | Token::Contract => font.weight = FontWeight::MEDIUM,
+        Token::Comment => font.style = FontStyle::Italic,
+        _ => {}
+    }
+    (font, wash)
 }
 
 /// The bracket pair at the caret: the bracket just before or just after it
@@ -790,6 +810,17 @@ impl Element for CodeElement {
             underline: None,
             strikethrough: None,
         };
+        let styled = |len: usize, token: Token| {
+            let (font, wash) = token_face(&colors, token, &font);
+            TextRun {
+                len,
+                font,
+                color: rgb(token_color(&colors, token)).into(),
+                background_color: wash,
+                underline: None,
+                strikethrough: None,
+            }
+        };
         let mut scroll_x = editor.scroll_x;
         let first_row = editor.scroll;
         let cursor_line = editor.text[..editor.cursor].matches('\n').count();
@@ -828,7 +859,7 @@ impl Element for CodeElement {
                 } else {
                     tokenize(text)
                         .into_iter()
-                        .map(|(range, token)| run(range.len(), token_color(&colors, token)))
+                        .map(|(range, token)| styled(range.len(), token))
                         .collect()
                 };
                 let line = shape(window, text.into(), runs);

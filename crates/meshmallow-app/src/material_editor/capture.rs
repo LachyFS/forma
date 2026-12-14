@@ -132,7 +132,10 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
             .map(|node| node.id)
     });
     let surface = s.authoring_graph().and_then(|graph| graph.surface_node());
+    let target = s.node_target();
     let view = &mut s.material_editor.nodes;
+    // Claim the graph now so the first frame keeps this selection.
+    view.framed_for = target;
     // Coat open (its weight is 0.4); Base closed, its linked color shown on
     // the group row.
     view.toggled_groups.extend(
@@ -157,6 +160,54 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.status.clear();
     s.dirty = false;
     s.scene.camera.distance = 3.9;
+}
+
+/// The same graph at full size: three nodes selected with the noise active,
+/// the pointer over the ramp's wire, which bends through a reroute point,
+/// and the minimap showing because the graph no longer fits.
+fn node_selection(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    node_graph(s, w, cx);
+    let Some(graph) = s.authoring_graph() else {
+        return;
+    };
+    let find = |matches: fn(&NodeKind) -> bool| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| matches(&node.kind))
+            .map(|node| (node.id, node.position))
+    };
+    let (Some(noise), Some(bump), Some(ramp), Some(surface)) = (
+        find(|kind| matches!(kind, NodeKind::Noise)),
+        find(|kind| matches!(kind, NodeKind::Bump { .. })),
+        find(|kind| matches!(kind, NodeKind::ColorRamp { .. })),
+        find(|kind| matches!(kind, NodeKind::OpenPbrSurface)),
+    ) else {
+        return;
+    };
+    let hovered = graph
+        .links
+        .iter()
+        .find(|link| link.from == ramp.0 && link.input == "base_color")
+        .cloned();
+    // A bend in the gap before the surface, lifted above the ramp.
+    let bend = [
+        super::arrange::snap(surface.1[0] - 40.),
+        super::arrange::snap(ramp.1[1] - 40.),
+    ];
+    if let Some(link) = hovered.clone() {
+        s.edit_graph(false, cx, |graph, _| {
+            graph.set_reroute_points(&link, vec![bend]);
+        });
+    }
+    let view = &mut s.material_editor.nodes;
+    view.selected = vec![bump.0, ramp.0, noise.0];
+    view.hover_wire = hovered;
+    view.needs_frame = false;
+    view.zoom = 1.;
+    // The bend near the top of the 1295 x 520 canvas, the noise left of
+    // centre.
+    view.pan = [420. - noise.1[0], 40. - bend[1]];
 }
 
 fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
@@ -236,6 +287,7 @@ fn geometry_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     let instance = s
         .geometry_graph()
         .and_then(|graph| graph.find_node("Instance").ok());
+    s.material_editor.nodes.framed_for = s.node_target();
     s.material_editor.nodes.selected = instance.into_iter().collect();
     s.material_editor.nodes.needs_frame = true;
     s.status.clear();
@@ -258,6 +310,7 @@ fn leave(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.material_editor.nodes.domain = super::nodes::Domain::Shader;
     s.material_editor.nodes.geometry = None;
     s.material_editor.nodes.selected.clear();
+    s.material_editor.nodes.hover_wire = None;
     s.model.modifiers.expanded.clear();
     if let Some((scene, selected)) = SAVED.with(|saved| saved.borrow_mut().take()) {
         s.scene = scene;
@@ -279,6 +332,11 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "shot-u3-material-nodes",
             enter: node_graph,
+            leave,
+        },
+        Scenario {
+            name: "shot-nodes-selection",
+            enter: node_selection,
             leave,
         },
         Scenario {
