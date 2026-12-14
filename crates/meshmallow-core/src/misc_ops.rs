@@ -478,6 +478,10 @@ fn extract_faces(
     }
     let attributes = &mesh.attributes;
     part.attributes.active_uv_map = attributes.active_uv_map;
+    if mesh.has_material_indices() {
+        part.attributes.material_indices = faces.iter().map(|&f| mesh.face_material(f)).collect();
+        part.compact_material_indices();
+    }
     for map in &attributes.uv_maps {
         part.attributes.uv_maps.push(crate::UvMap {
             name: map.name.clone(),

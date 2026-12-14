@@ -175,7 +175,7 @@ impl ObjectData {
         }
     }
 
-    fn material_ids_mut(&mut self) -> Option<&mut Vec<u64>> {
+    pub(crate) fn material_ids_mut(&mut self) -> Option<&mut Vec<u64>> {
         match self {
             Self::Mesh { materials, .. } | Self::Part { materials, .. } => Some(materials),
             _ => None,

@@ -13,7 +13,9 @@
 //!
 //! [`MeshBuilder::finish`] then interpolates every UV map from the corner
 //! mixes and every weight layer from the vertex mixes, carries face groups
-//! from origins, and keeps a seam or sharp flag on each new edge that lies
+//! and face material indices from origins (a face without an origin takes
+//! the material of a neighbour that has one), and keeps a seam or sharp
+//! flag on each new edge that lies
 //! along a flagged source edge. Sources without attributes skip all of this
 //! bookkeeping, so the builder costs nothing extra on plain meshes.
 use crate::{Mesh, attributes::edge_key};
@@ -346,6 +348,11 @@ impl<'a> MeshBuilder<'a> {
                 .map(|&origin| source.groups[origin as usize])
                 .collect();
         }
+        if source.has_material_indices() {
+            mesh.attributes.material_indices =
+                material_from_origins(&mesh, source, &self.face_origin);
+            mesh.compact_material_indices();
+        }
         if !self.track {
             return mesh;
         }
@@ -562,6 +569,50 @@ impl<'a> MeshBuilder<'a> {
         }
         [first, vertices.len() as u32]
     }
+}
+
+/// Each output face's material slot: its origin's, or for faces made from
+/// nothing (fills, bridges) the slot of an edge neighbour that has an
+/// origin, spreading across chains of new faces; slot 0 when none is found.
+fn material_from_origins(mesh: &Mesh, source: &Mesh, origins: &[u32]) -> Vec<u32> {
+    let mut slots: Vec<Option<u32>> = origins
+        .iter()
+        .map(|&origin| (origin != NO_ORIGIN).then(|| source.face_material(origin as usize)))
+        .collect();
+    if slots.iter().any(Option::is_none) {
+        let mut faces_of_edge: std::collections::HashMap<[u32; 2], Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, face) in mesh.faces.iter().enumerate() {
+            for (k, &a) in face.iter().enumerate() {
+                faces_of_edge
+                    .entry(edge_key(a, face[(k + 1) % face.len()]))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        // Repeat so a strip of new faces inherits from its first neighbour.
+        loop {
+            let mut changed = false;
+            for (index, face) in mesh.faces.iter().enumerate() {
+                if slots[index].is_some() {
+                    continue;
+                }
+                let found = (0..face.len()).find_map(|k| {
+                    faces_of_edge[&edge_key(face[k], face[(k + 1) % face.len()])]
+                        .iter()
+                        .find_map(|&other| slots[other])
+                });
+                if found.is_some() {
+                    slots[index] = found;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    slots.into_iter().map(|slot| slot.unwrap_or(0)).collect()
 }
 
 /// Mean value coordinates of `point` with respect to a planar polygon

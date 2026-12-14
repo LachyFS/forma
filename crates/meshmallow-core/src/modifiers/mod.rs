@@ -515,6 +515,10 @@ pub fn mesh_fingerprint(mesh: &Mesh) -> u64 {
             hasher.write_u64(u64::from(edge[0]) | (u64::from(edge[1]) << 32));
         }
     }
+    hasher.write_usize(attributes.material_indices.len());
+    for &slot in &attributes.material_indices {
+        hasher.write_u32(slot);
+    }
     hasher.finish()
 }
 

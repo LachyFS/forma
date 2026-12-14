@@ -8,6 +8,7 @@
 //! the other objects. Every operator works on a cloned scene and replaces
 //! the scene only after the result validates, so a failure changes nothing.
 //! CAD parts are refused: their mesh is a regenerated cache.
+use crate::material_slots::{apply_slot_table, merge_slots};
 use crate::{Mesh, Object, Scene};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
@@ -80,9 +81,11 @@ impl Scene {
     /// each through `target_world.inverse() * other_world` so the geometry
     /// stays where it was in the world (reflected objects keep outward
     /// faces), then remove the other objects. The target gets single-user
-    /// mesh data and keeps its own materials (meshes carry no per-face
-    /// material index). Mesh data blocks left without users by the join are
-    /// removed. Children of removed objects keep their world transforms.
+    /// mesh data and keeps its material slots; each other object's slots map
+    /// to the target's slot with the same material, or are appended, and its
+    /// faces are renumbered so they keep their materials. Mesh data blocks
+    /// left without users by the join are removed. Children of removed
+    /// objects keep their world transforms.
     ///
     /// Fails without changing the scene when `others` is empty, repeats an
     /// object or contains the target, when any object is missing, not a
@@ -110,6 +113,7 @@ impl Scene {
         );
         let inverse = target_world.inverse();
         let mut joined = editable_mesh(self, target)?.clone();
+        let mut slots = self.material_slots(target).to_vec();
         let mut old_meshes = BTreeSet::new();
         for &other in others {
             let world = self
@@ -120,7 +124,17 @@ impl Scene {
                 transform.is_finite(),
                 "Object transform cannot be expressed in the target's space"
             );
-            joined.append(editable_mesh(self, other)?, transform)?;
+            let table = merge_slots(&mut slots, self.material_slots(other))?;
+            let source = editable_mesh(self, other)?;
+            if table.iter().enumerate().all(|(i, &s)| i as u32 == s)
+                && source.material_slot_count() <= table.len().max(1)
+            {
+                joined.append(source, transform)?;
+            } else {
+                let mut remapped = source.clone();
+                apply_slot_table(&mut remapped, &table);
+                joined.append(&remapped, transform)?;
+            }
             if let Some(mesh) = self.object(other).and_then(Object::mesh_id) {
                 old_meshes.insert(mesh);
             }
@@ -133,6 +147,12 @@ impl Scene {
         *candidate
             .object_mesh_mut(target)
             .context("Object is not an editable mesh")? = joined;
+        if let Some(target_slots) = candidate
+            .object_mut(target)
+            .and_then(|object| object.data.material_ids_mut())
+        {
+            *target_slots = slots;
+        }
         for &other in others {
             candidate.remove(other);
         }
