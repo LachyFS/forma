@@ -85,7 +85,10 @@ fn groups() -> [Vec<Group>; 3] {
                 "Model",
                 vec![
                     ("Extrude / inset", "E / I"),
-                    ("Bevel convex edges", platform_shortcut("⌘ B", "Ctrl B")),
+                    (
+                        "Bevel modifier, or bevel edges in Edit",
+                        platform_shortcut("⌘ B", "Ctrl B"),
+                    ),
                     ("Duplicate", "⇧ D"),
                     ("Delete", "Delete"),
                 ],

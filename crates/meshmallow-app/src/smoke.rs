@@ -2238,12 +2238,17 @@ async fn check_precision_finishing_workflow(
         Ok(())
     })??;
     let original = window.update(cx, |s, _, _| s.scene.clone())?;
-    keys(window, &["cmd-b", "5", "0", "m", "m", "enter"], cx).await?;
+    // ⌘B in Object mode adds a Bevel modifier (covered by the edit tools
+    // walk); the destructive chamfer runs from its menu command.
+    window.update(cx, |s, w, cx| s.execute(Command::Bevel, w, cx))?;
+    keys(window, &["5", "0", "m", "m", "enter"], cx).await?;
     window.update(cx, |s, w, cx| -> Result<()> {
         ensure!(s.transform_drag.is_none(), "Valid bevel remained modal");
+        let faces = s.selected_object().unwrap().mesh.faces.len();
         ensure!(
-            s.selected_object().unwrap().mesh.faces.len() == 26,
-            "Cube bevel topology is incorrect"
+            faces == 26,
+            "Cube bevel topology is incorrect: {faces} faces, status {:?}",
+            s.status
         );
         s.scene.validate()?;
         s.execute(Command::Undo, w, cx);
@@ -2265,7 +2270,8 @@ async fn check_precision_finishing_workflow(
             .x = -1.;
         s.invalidate(true, cx);
     })?;
-    keys(window, &["cmd-b", "5", "0", "m", "m", "enter"], cx).await?;
+    window.update(cx, |s, w, cx| s.execute(Command::Bevel, w, cx))?;
+    keys(window, &["5", "0", "m", "m", "enter"], cx).await?;
     window.update(cx, |s, w, cx| -> Result<()> {
         let mesh = s.scene.object_mesh(s.selected.unwrap()).unwrap();
         ensure!(
@@ -2294,7 +2300,8 @@ async fn check_precision_finishing_workflow(
         );
         Ok(())
     })??;
-    keys(window, &["cmd-b", "9", "9", "m", "enter"], cx).await?;
+    window.update(cx, |s, w, cx| s.execute(Command::Bevel, w, cx))?;
+    keys(window, &["9", "9", "m", "enter"], cx).await?;
     window.update(cx, |s, _, _| -> Result<()> {
         ensure!(s.transform_drag.is_some(), "Oversized bevel was committed");
         ensure!(s.scene == original, "Rejected bevel changed the scene");
@@ -3659,8 +3666,11 @@ async fn check_draw_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) ->
     sketch_click(window, Vec2::new(first.x - 0.25, y), 1, cx).await?;
     window.update(cx, |s, _, _| -> Result<()> {
         let chord = sketch_entities(s)[8].curve;
+        // The drawn chord may have snapped to an edge midpoint near `y` (the
+        // snap radius is in pixels, so it depends on the window size).
+        let level = chord_before.start().y;
         ensure!(
-            chord.start().distance(Vec2::new(first.x, y)) < 1.0e-5,
+            chord.start().distance(Vec2::new(first.x, level)) < 1.0e-5,
             "trim did not cut the chord back to the rectangle: {chord:?}"
         );
         let profiles = s
