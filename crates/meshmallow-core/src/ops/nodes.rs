@@ -243,13 +243,16 @@ pub struct NodeGraphInfo {
     pub result: Option<Value>,
 }
 
-/// A value as JSON, rounded to six decimals so 0.06 does not print as
-/// 0.0599999986.
-fn json_value(value: GraphValue) -> Value {
+/// A value as JSON in its socket's type: integers as whole numbers,
+/// booleans as `true`/`false`, floats rounded to six decimals so 0.06 does
+/// not print as 0.0599999986.
+fn json_value(ty: SocketType, value: GraphValue) -> Value {
     let round = |v: f32| (f64::from(v) * 1.0e6).round() / 1.0e6;
-    match value {
-        GraphValue::Float(v) => json!(round(v)),
-        GraphValue::Vec3(v) => json!(v.map(round)),
+    match (ty, value) {
+        (SocketType::Integer, GraphValue::Float(v)) => json!(v.round() as i64),
+        (SocketType::Boolean, GraphValue::Float(v)) => json!(v > 0.5),
+        (_, GraphValue::Float(v)) => json!(round(v)),
+        (_, GraphValue::Vec3(v)) => json!(v.map(round)),
     }
 }
 
@@ -276,7 +279,7 @@ fn socket_info(def: &SocketDef, value: Option<GraphValue>) -> SocketInfo {
         name: def.name.to_owned(),
         label: def.label.to_owned(),
         ty: def.ty,
-        value: value.map(json_value),
+        value: value.map(|value| json_value(def.ty, value)),
         implicit: implicit(def),
         links: Vec::new(),
     }
@@ -422,7 +425,7 @@ pub fn node_graph(scene: &Scene, target: &str, modifier: Option<&str>) -> Result
             .map(|input| GroupInputInfo {
                 name: input.name.clone(),
                 ty: input.ty,
-                value: json_value(input.value),
+                value: json_value(input.ty, input.value),
                 min: input.min,
                 max: input.max,
             })
