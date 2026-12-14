@@ -444,7 +444,8 @@ pub(crate) fn specialized_wgsl_source(codes: &[&str], features: ShaderFeatures) 
 
 /// Path tracer features a scene uses: the feature constants of pathtrace.wgsl
 /// (MM_MEDIA and the rest). Code for a feature the scene lacks compiles
-/// away. Custom surfaces may set any field anywhere, so they use them all.
+/// away. A custom surface may change the fields it assigns, and any field
+/// when it uses `surface` otherwise; the rest keep the material's values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ShaderFeatures {
     pub media: bool,
@@ -458,12 +459,20 @@ impl ShaderFeatures {
         let mut features = Self::default();
         for data in &scene.materials {
             let m = &data.material;
-            let custom = m.shader == ShaderKind::Custom;
-            let transmits = custom || m.resolved_transmission().0 > 0.0;
+            let custom = (m.shader == ShaderKind::Custom).then(|| match m.custom_language {
+                ShaderLanguage::Wgsl => assigned_surface_fields(&m.custom_code),
+                _ => None,
+            });
+            let sets = |field: &str| match &custom {
+                None => false,
+                Some(None) => true,
+                Some(Some(fields)) => fields.contains(&field),
+            };
+            let transmits = m.resolved_transmission().0 > 0.0 || sets("transmission_weight");
             features.media |= transmits && m.transmission_depth > 0.0;
-            features.thin_walls |= custom || (transmits && m.geometry_thin_walled);
-            features.subsurface |= custom || m.subsurface_weight > 0.0;
-            features.thin_film |= custom || m.thin_film_weight > 0.0;
+            features.thin_walls |= transmits && (m.geometry_thin_walled || sets("thin_walled"));
+            features.subsurface |= m.subsurface_weight > 0.0 || sets("subsurface_weight");
+            features.thin_film |= m.thin_film_weight > 0.0 || sets("thin_film_weight");
         }
         features
     }
@@ -476,6 +485,29 @@ impl ShaderFeatures {
             ("MM_THIN_FILM", self.thin_film),
         ]
     }
+}
+
+/// The Surface fields custom WGSL names as `surface.<field>`, or None when
+/// it uses `surface` any other way (passes, points to or replaces it), so
+/// any field may change. Line comments are skipped.
+fn assigned_surface_fields(code: &str) -> Option<Vec<&str>> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut fields = Vec::new();
+    for line in code.lines() {
+        let line = line.split("//").next().unwrap_or_default();
+        let mut start = 0;
+        while let Some(found) = line[start..].find("surface") {
+            let at = start + found;
+            start = at + "surface".len();
+            let after = &line[start..];
+            if line[..at].ends_with(word) || after.starts_with(word) {
+                continue;
+            }
+            let member = after.trim_start().strip_prefix('.')?.trim_start();
+            fields.push(&member[..member.find(|c: char| !word(c)).unwrap_or(member.len())]);
+        }
+    }
+    Some(fields)
 }
 
 pub(crate) fn custom_cache_key(scene: &Scene) -> Vec<(ShaderLanguage, String)> {
@@ -518,6 +550,35 @@ mod tests {
         assert!(ShaderFeatures::of(&scene).thin_walls);
         let full = specialized_wgsl_source(&[], ShaderFeatures::of(&scene));
         assert_eq!(full, wgsl_source(&[]));
+    }
+
+    #[test]
+    fn custom_surfaces_use_the_features_of_the_fields_they_assign() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let features_for = |scene: &mut Scene, code: &str| {
+            let m = scene.object_material_mut(id).unwrap();
+            m.shader = ShaderKind::Custom;
+            m.custom_language = ShaderLanguage::Wgsl;
+            m.custom_code = code.into();
+            ShaderFeatures::of(scene)
+        };
+        // Comments and longer names that contain `surface` do not count.
+        let plain = "// surface: marble\nlet surface_tint = 0.5;\nsurface.color = vec3<f32>(surface_tint);\nsurface . roughness = 0.1;";
+        assert_eq!(features_for(&mut scene, plain), ShaderFeatures::default());
+        let film = "surface.thin_film_weight = 1.0;\nsurface.subsurface_weight = 0.5;";
+        let features = features_for(&mut scene, film);
+        assert!(features.thin_film && features.subsurface && !features.thin_walls);
+        let wall = "surface.transmission_weight = 1.0;\nsurface.thin_walled = true;";
+        assert!(features_for(&mut scene, wall).thin_walls);
+        // A surface passed or replaced whole may change any field.
+        let whole = "surface = mm_tint(surface, input);";
+        let features = features_for(&mut scene, whole);
+        assert!(features.thin_walls && features.subsurface && features.thin_film);
+        // Media need the material's depth, which custom code cannot change.
+        assert!(!features.media);
+        scene.object_material_mut(id).unwrap().transmission_depth = 1.0;
+        assert!(features_for(&mut scene, wall).media);
     }
 
     #[test]
