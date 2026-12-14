@@ -192,3 +192,130 @@ fn blender_script_embeds_the_scene() {
     let text = std::fs::read_to_string(&script).unwrap();
     assert!(text.contains("post hook ran") && text.contains("sunset"));
 }
+
+#[test]
+fn gltf_export_and_import_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene]);
+    json(&["add", &scene, "cube", "--name", "Box", "--at", "0,1,0"]);
+    json(&["add", &scene, "light", "--name", "Lamp", "--at", "2,4,2"]);
+    json(&["parent", &scene, "Box", "Lamp"]);
+
+    for name in ["out.glb", "out.gltf"] {
+        let file = path(dir.path(), name);
+        let exported = json(&["export", &scene, &file]);
+        assert_eq!(exported["exported"]["format"], &name[4..]);
+        let names = exported["exported"]["objects"].as_array().unwrap();
+        assert_eq!(names.len(), 2, "{exported}");
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes.starts_with(b"glTF"), name.ends_with(".glb"));
+
+        let target = path(dir.path(), &format!("{name}.mallow"));
+        json(&["new", &target]);
+        let imported = json(&["import", &target, &file]);
+        assert_eq!(imported["imported"]["name"], "Lamp", "{imported}");
+        assert_eq!(imported["imported"]["objects"].as_array().unwrap().len(), 2);
+        let info = json(&["info", &target]);
+        assert_eq!(info["stats"]["objects"], 2);
+        assert_eq!(info["lights"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn nodes_build_a_scatter_graph_step_by_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.mallow");
+    json(&["new", &scene]);
+    json(&["add", &scene, "plane", "--name", "Ground", "--size", "4"]);
+    json(&["nodes", "modifier", &scene, "Ground"]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "distribute_points_on_faces",
+        "--name",
+        "Scatter",
+        "density=3",
+        "seed=2",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "cone",
+        "--name",
+        "Tree",
+        "radius_bottom=0.1",
+        "depth=0.4",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "instance_on_points",
+        "--name",
+        "Plant",
+    ]);
+    json(&[
+        "nodes",
+        "add",
+        &scene,
+        "Ground",
+        "join_geometry",
+        "--name",
+        "Join",
+    ]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Group input:geometry",
+        "Scatter",
+    ]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Scatter:points",
+        "Plant:points",
+    ]);
+    json(&["nodes", "link", &scene, "Ground", "Tree", "Plant:instance"]);
+    json(&[
+        "nodes",
+        "link",
+        &scene,
+        "Ground",
+        "Group input:geometry",
+        "Join",
+    ]);
+    json(&["nodes", "link", &scene, "Ground", "Plant", "Join"]);
+    let linked = json(&["nodes", "link", &scene, "Ground", "Join", "Group output"]);
+    let notes = linked["notes"].to_string() + &linked["outcome"]["notes"].to_string();
+    assert!(notes.contains("Result:"), "{linked}");
+    json(&[
+        "nodes",
+        "expose",
+        &scene,
+        "Ground",
+        "Scatter:density",
+        "--name",
+        "Density",
+    ]);
+    json(&["nodes", "input", &scene, "Ground", "Density=0"]);
+    let shown = json(&["nodes", "show", &scene, "Ground"]);
+    // Density 0 leaves the plane alone.
+    assert_eq!(shown["graph"]["result"]["faces"], 1, "{shown}");
+    assert_eq!(shown["graph"]["inputs"][0]["name"], "Density");
+    let kinds = json(&["nodes", "kinds", "uv_sphere"]);
+    assert_eq!(kinds["kinds"][0]["inputs"][0]["name"], "segments");
+    // A typo names the node list.
+    let output = mallow(&["--json", "nodes", "remove", &scene, "Ground", "Nope"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Scatter"));
+}

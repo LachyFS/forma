@@ -26,6 +26,8 @@ pub struct Request {
     pub settings: RenderSettings,
     pub revision: u64,
     pub generation: u64,
+    /// The mesh being sculpted, drawn in place of the scene's copy.
+    pub live: Option<Arc<meshmallow_render::LiveMesh>>,
 }
 
 #[derive(Default)]
@@ -146,6 +148,7 @@ impl RenderWorker {
                     let Some(request) = &active else {
                         continue;
                     };
+                    renderer.set_live_mesh(request.live.clone());
                     // The fast GPU denoiser previews until an Open Image
                     // Denoise pass of this view is on screen, or for good
                     // when that never comes (no runtime).

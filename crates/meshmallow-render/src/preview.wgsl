@@ -224,7 +224,7 @@ fn preview_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     ink = max(ink, outline_probe(pixel, center_hit));
     accumulation[gid.y * u.image.x + gid.x] = vec4(color, 1.0);
     // The outline replaces the line work under it rather than mixing with it.
-    let band = selection_coverage(pixel, center_hit);
+    let band = selection_coverage(pixel, center_hit, SELECTION_WIDTH);
     let coverage = smooth_selection(band, pixel);
     let display = composite_edit(composite_features(view_display(color, u.settings.x), ink * (1.0 - band)), center_ray, center_hit, pixel);
     let base = outline_base(display, band, outside, u.settings.x, ink);

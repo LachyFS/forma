@@ -52,6 +52,7 @@ pub use util::vertex_normals;
 pub use weld::{WeldMode, WeldModifier};
 pub use wireframe::WireframeModifier;
 
+use crate::geometry_nodes::GeometryNodesModifier;
 use crate::{FxHasher, Mesh};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Mat4;
@@ -121,6 +122,8 @@ pub enum ModifierKind {
     Decimate(DecimateModifier),
     Remesh(RemeshModifier),
     Boolean(BooleanModifier),
+    /// A geometry node graph (see [`crate::geometry_nodes`]).
+    Nodes(GeometryNodesModifier),
     /// A modifier type written by a newer Meshmallow. It is kept in the
     /// stack as a pass-through and reported; its settings are not preserved
     /// when the scene is saved again.
@@ -290,6 +293,7 @@ impl ModifierKind {
             Self::Decimate(_) => "Decimate",
             Self::Remesh(_) => "Remesh",
             Self::Boolean(_) => "Boolean",
+            Self::Nodes(_) => "Geometry Nodes",
             Self::Unsupported => "Unsupported",
         }
     }
@@ -312,6 +316,7 @@ impl ModifierKind {
             Self::Decimate(modifier) => modifier.validate(),
             Self::Remesh(modifier) => modifier.validate(),
             Self::Boolean(modifier) => modifier.validate(),
+            Self::Nodes(modifier) => modifier.validate(),
             Self::Unsupported => Ok(()),
         }
     }
@@ -324,6 +329,7 @@ impl ModifierKind {
             }
             Self::Screw(modifier) => modifier.axis_object.into_iter().collect(),
             Self::Boolean(modifier) => modifier.object.into_iter().collect(),
+            Self::Nodes(modifier) => modifier.referenced_objects(),
             _ => Vec::new(),
         }
     }
@@ -331,6 +337,7 @@ impl ModifierKind {
     fn referenced_meshes(&self) -> Vec<u64> {
         match self {
             Self::Boolean(modifier) => modifier.object.into_iter().collect(),
+            Self::Nodes(modifier) => modifier.referenced_objects(),
             _ => Vec::new(),
         }
     }
@@ -350,6 +357,7 @@ impl ModifierKind {
             Self::Boolean(modifier) if modifier.object == Some(object) => {
                 modifier.object = None;
             }
+            Self::Nodes(modifier) => modifier.forget_object(object),
             _ => {}
         }
     }
@@ -371,6 +379,7 @@ impl ModifierKind {
             Self::Decimate(modifier) => modifier.apply(mesh),
             Self::Remesh(modifier) => modifier.apply(mesh),
             Self::Boolean(modifier) => modifier.apply(mesh, context),
+            Self::Nodes(modifier) => modifier.apply(mesh, context),
             Self::Unsupported => {
                 bail!("This modifier type needs a newer version of Meshmallow")
             }
@@ -509,10 +518,29 @@ pub fn mesh_fingerprint(mesh: &Mesh) -> u64 {
     hasher.finish()
 }
 
-/// A hash of a modifier list's settings.
+/// A hash of a modifier list's settings. Node graph layout (positions,
+/// collapsed nodes) is left out: moving nodes needs no re-evaluation.
 pub(crate) fn modifiers_fingerprint(modifiers: &[Modifier]) -> u64 {
     let mut hasher = FxHasher::default();
-    match serde_json::to_vec(modifiers) {
+    let modifiers: std::borrow::Cow<[Modifier]> = if modifiers
+        .iter()
+        .any(|m| matches!(m.kind, ModifierKind::Nodes(_)))
+    {
+        modifiers
+            .iter()
+            .map(|m| match &m.kind {
+                ModifierKind::Nodes(nodes) => Modifier {
+                    kind: ModifierKind::Nodes(nodes.without_layout()),
+                    ..m.clone()
+                },
+                _ => m.clone(),
+            })
+            .collect::<Vec<_>>()
+            .into()
+    } else {
+        modifiers.into()
+    };
+    match serde_json::to_vec(&*modifiers) {
         Ok(bytes) => hasher.write(&bytes),
         Err(_) => hasher.write_u64(u64::MAX),
     }

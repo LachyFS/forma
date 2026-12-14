@@ -9,7 +9,7 @@
 //! as in `mallow exec`.
 use super::{Command, EditMode, Studio};
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, Context, Global, Window, WindowHandle};
+use gpui::{App, AsyncApp, Context, Global, Window, WindowHandle};
 use meshmallow_core::ops::{self, Op, Outcome};
 use meshmallow_core::{History, Scene};
 use meshmallow_render::RenderMode;
@@ -364,6 +364,21 @@ impl StudioHandle {
         })?
     }
 
+    /// Replace the scene with an edited copy of it, such as one a file was
+    /// imported into, as one undo step: the project keeps its name and file,
+    /// `selected` becomes the selection and `status` the status line.
+    pub fn commit_scene(
+        &self,
+        cx: &mut App,
+        scene: Scene,
+        selected: &[u64],
+        status: &str,
+    ) -> Result<()> {
+        self.update(cx, |studio, _, cx| {
+            studio.agent_commit_scene(scene, selected, status, cx)
+        })?
+    }
+
     /// The scene as a `.mallow` document (JSON bytes), as Save writes it.
     pub fn save_scene(&self, cx: &mut App) -> Result<Vec<u8>> {
         self.read_scene(cx, Scene::to_bytes)?
@@ -407,21 +422,22 @@ impl StudioHandle {
 
     /// The displayed viewport frame as a PNG, scaled down to fit
     /// `max_size` pixels on its longer side. `None` before the first frame.
-    pub fn viewport_png(&self, cx: &mut App, max_size: u32) -> Result<Option<ViewportPng>> {
-        let frame = self.update(cx, |studio, _, _| {
-            studio
-                .frame
-                .clone()
-                .map(|frame| (frame, studio.samples, studio.settings.mode))
+    /// A frame presented in place (the browser) is read back from the GPU.
+    pub async fn viewport_png(&self, app: &AsyncApp, max_size: u32) -> Result<Option<ViewportPng>> {
+        let frame = app.update(|cx| {
+            self.update(cx, |studio, _, _| {
+                studio
+                    .frame
+                    .clone()
+                    .map(|frame| (frame, studio.samples, studio.settings.mode))
+            })
         })?;
         let Some((frame, samples, mode)) = frame else {
             return Ok(None);
         };
-        let rgba = frame
-            .rgba()
-            .context("This renderer presents frames without readable pixels")?;
+        let rgba = frame.read_rgba_async().await?;
         let (width, height) = (frame.width(), frame.height());
-        let mut image = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        let mut image = image::RgbaImage::from_raw(width, height, rgba)
             .context("The viewport frame has the wrong size")?;
         let max_size = max_size.max(16);
         if width.max(height) > max_size {
@@ -581,6 +597,44 @@ impl Studio {
         self.navigation = None;
         self.path = None;
         self.project_name = name.into();
+        self.dirty = true;
+        self.status = status.into();
+        self.invalidate(true, cx);
+        Ok(())
+    }
+
+    /// Swap in an edited copy of the scene as one undo step, keeping the
+    /// document's name and file.
+    fn agent_commit_scene(
+        &mut self,
+        scene: Scene,
+        selected: &[u64],
+        status: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
+        scene.validate()?;
+        if scene == self.scene {
+            return Ok(());
+        }
+        self.history.checkpoint(&self.scene);
+        let render_changed = scene.render != self.scene.render;
+        self.scene = scene;
+        if render_changed {
+            self.restore_render_preferences();
+        }
+        if self.edit_mode.is_component() && selected.len() != 1 {
+            self.edit_mode = EditMode::Object;
+        }
+        let selected: Vec<u64> = selected
+            .iter()
+            .copied()
+            .filter(|id| self.scene.object(*id).is_some())
+            .collect();
+        self.select_objects(
+            selected.iter().copied().collect(),
+            selected.first().copied(),
+        );
         self.dirty = true;
         self.status = status.into();
         self.invalidate(true, cx);

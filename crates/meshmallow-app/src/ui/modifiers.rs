@@ -17,6 +17,7 @@ use gpui::{
     AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, canvas, div, prelude::*, px, rgb,
 };
+use meshmallow_core::geometry_nodes::{GeometryNodesModifier, GeometryPreset};
 use meshmallow_core::modifiers::{
     ArrayModifier, BevelLimitMethod, BevelModifier, BooleanModifier, DecimateMode,
     DecimateModifier, DisplaceDirection, DisplaceModifier, LaplacianSmoothModifier, MirrorModifier,
@@ -24,6 +25,7 @@ use meshmallow_core::modifiers::{
     SubdivisionModifier, SubdivisionType, TriangulateModifier, WeldMode, WeldModifier,
     WireframeModifier,
 };
+use meshmallow_core::shader_graph::{SocketType, Value};
 use meshmallow_core::{BevelAffect, BooleanOperation, EvalMode, Modifier, ModifierKind, Scene};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -34,15 +36,17 @@ use std::rc::Rc;
 pub enum ModifierSection {
     Generate,
     Deform,
+    Nodes,
 }
 
 impl ModifierSection {
-    pub(crate) const ALL: [Self; 2] = [Self::Generate, Self::Deform];
+    pub(crate) const ALL: [Self; 3] = [Self::Generate, Self::Deform, Self::Nodes];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Generate => "Generate",
             Self::Deform => "Deform",
+            Self::Nodes => "Nodes",
         }
     }
 }
@@ -65,10 +69,14 @@ pub enum ModifierType {
     Displace,
     Smooth,
     LaplacianSmooth,
+    /// A geometry nodes modifier with the starter graph.
+    GeometryNodes,
+    /// A geometry nodes modifier with the scatter preset.
+    ScatterOnSurface,
 }
 
 impl ModifierType {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Subdivision,
         Self::Mirror,
         Self::Array,
@@ -84,6 +92,8 @@ impl ModifierType {
         Self::Displace,
         Self::Smooth,
         Self::LaplacianSmooth,
+        Self::GeometryNodes,
+        Self::ScatterOnSurface,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -103,7 +113,14 @@ impl ModifierType {
             Self::Displace => "Displace",
             Self::Smooth => "Smooth",
             Self::LaplacianSmooth => "Laplacian smooth",
+            Self::GeometryNodes => "Geometry nodes",
+            Self::ScatterOnSurface => "Scatter on surface",
         }
+    }
+
+    /// Whether the type adds a geometry nodes modifier.
+    pub(crate) fn is_nodes(self) -> bool {
+        matches!(self, Self::GeometryNodes | Self::ScatterOnSurface)
     }
 
     /// The command palette's label ("Add modifier: Mirror").
@@ -124,6 +141,8 @@ impl ModifierType {
             Self::Displace => "Add modifier: Displace",
             Self::Smooth => "Add modifier: Smooth",
             Self::LaplacianSmooth => "Add modifier: Laplacian smooth",
+            Self::GeometryNodes => "Add modifier: Geometry nodes",
+            Self::ScatterOnSurface => "Add modifier: Scatter on surface",
         }
     }
 
@@ -144,6 +163,8 @@ impl ModifierType {
             Self::Displace => "Push vertices with a noise texture",
             Self::Smooth => "Relax vertex positions",
             Self::LaplacianSmooth => "Relax while keeping volume",
+            Self::GeometryNodes => "Build or change the mesh with a node graph",
+            Self::ScatterOnSurface => "Scatter small copies over the surface with nodes",
         }
     }
 
@@ -163,12 +184,14 @@ impl ModifierType {
             Self::Remesh => Icon::Grid,
             Self::Displace => Icon::Measure,
             Self::Smooth | Self::LaplacianSmooth => Icon::Sphere,
+            Self::GeometryNodes | Self::ScatterOnSurface => Icon::Mesh,
         }
     }
 
     pub(crate) fn section(self) -> ModifierSection {
         match self {
             Self::Displace | Self::Smooth | Self::LaplacianSmooth => ModifierSection::Deform,
+            Self::GeometryNodes | Self::ScatterOnSurface => ModifierSection::Nodes,
             _ => ModifierSection::Generate,
         }
     }
@@ -190,6 +213,7 @@ impl ModifierType {
             ModifierKind::Decimate(_) => Self::Decimate,
             ModifierKind::Remesh(_) => Self::Remesh,
             ModifierKind::Boolean(_) => Self::Boolean,
+            ModifierKind::Nodes(_) => Self::GeometryNodes,
             _ => return None,
         })
     }
@@ -223,6 +247,12 @@ impl ModifierType {
             Self::LaplacianSmooth => {
                 ModifierKind::LaplacianSmooth(LaplacianSmoothModifier::default())
             }
+            Self::GeometryNodes => ModifierKind::Nodes(GeometryNodesModifier::from_preset(
+                GeometryPreset::Passthrough,
+            )),
+            Self::ScatterOnSurface => ModifierKind::Nodes(GeometryNodesModifier::from_preset(
+                GeometryPreset::ScatterOnSurface,
+            )),
         }
     }
 
@@ -260,6 +290,8 @@ impl ModifierType {
             Self::Displace => &[P::DisplaceStrength, P::DisplaceMidlevel, P::DisplaceSize],
             Self::Smooth => &[P::SmoothFactor, P::SmoothIterations],
             Self::LaplacianSmooth => &[P::LaplacianLambda, P::LaplacianIterations],
+            // Exposed graph inputs instead (see `node_input_rows`).
+            Self::GeometryNodes | Self::ScatterOnSurface => &[],
         }
     }
 
@@ -694,7 +726,11 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
     };
     match &modifier.kind {
         ModifierKind::Subdivision(m) => {
-            let mut text = format!("Level {} · render {}", m.levels, m.render_levels);
+            let mut text = if m.render_levels == m.levels {
+                format!("Level {}", m.levels)
+            } else {
+                format!("Level {}, render {}", m.levels, m.render_levels)
+            };
             if m.subdivision_type == SubdivisionType::Simple {
                 text.push_str(" · simple");
             }
@@ -726,10 +762,10 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
                 length(m.width),
                 plural(m.segments, "segment", "segments")
             );
+            // The angle limit lives in the row's body; the summary keeps to
+            // what fits beside the name.
             if m.affect == BevelAffect::Vertices {
                 text.push_str(" · vertices");
-            } else if m.limit_method == BevelLimitMethod::Angle {
-                text.push_str(&format!(" · {}", degrees(m.angle_limit)));
             }
             text
         }
@@ -799,7 +835,42 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
             trim(m.lambda),
             plural(m.iterations, "repeat", "repeats")
         ),
+        ModifierKind::Nodes(m) => {
+            // The exposed inputs say the most; a bare graph its size.
+            let inputs: Vec<String> = m
+                .graph
+                .inputs
+                .iter()
+                .take(3)
+                .map(|input| format!("{} {}", input.name, input_text(input.ty, input.value)))
+                .collect();
+            if inputs.is_empty() {
+                plural(m.graph.nodes.len() as u32, "node", "nodes")
+            } else {
+                inputs.join(" · ")
+            }
+        }
         _ => "Made by a newer version".into(),
+    }
+}
+
+/// An exposed input's value as the modifier row shows it.
+pub(crate) fn input_text(ty: SocketType, value: Value) -> String {
+    match ty {
+        SocketType::Integer => format!("{}", value.float().round() as i64),
+        SocketType::Boolean => if value.float() > 0.5 { "on" } else { "off" }.into(),
+        SocketType::Vector | SocketType::Color => {
+            let [x, y, z] = value.vec3();
+            format!("{}, {}, {}", trim(x), trim(y), trim(z))
+        }
+        _ => {
+            let v = value.float();
+            if v.abs() >= 100. {
+                format!("{v:.0}")
+            } else {
+                trim(v)
+            }
+        }
     }
 }
 
@@ -1659,6 +1730,79 @@ impl Studio {
         });
     }
 
+    /// The value of component `component` of exposed input `input` of
+    /// geometry nodes modifier `index`.
+    pub(crate) fn node_input_value(
+        &self,
+        index: usize,
+        input: usize,
+        component: usize,
+    ) -> Option<f32> {
+        let id = self.modifier_target()?;
+        let ModifierKind::Nodes(nodes) = &self.scene.object_modifiers(id)?.get(index)?.kind else {
+            return None;
+        };
+        let input = nodes.graph.inputs.get(input)?;
+        Some(match input.ty {
+            SocketType::Vector | SocketType::Color => input.value.vec3()[component.min(2)],
+            _ => input.value.float(),
+        })
+    }
+
+    /// Set one component of an exposed input of geometry nodes modifier
+    /// `index` (clamped to the input's range).
+    pub(crate) fn set_node_input(
+        &mut self,
+        index: usize,
+        input: usize,
+        component: usize,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.modifier_target() else {
+            return;
+        };
+        let Some(mut modifier) = self
+            .scene
+            .object_modifiers(id)
+            .and_then(|stack| stack.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let ModifierKind::Nodes(nodes) = &mut modifier.kind else {
+            return;
+        };
+        let Some(current) = nodes.graph.inputs.get(input) else {
+            return;
+        };
+        let value = match current.ty {
+            SocketType::Vector | SocketType::Color => {
+                let mut v = current.value.vec3();
+                v[component.min(2)] = value;
+                Value::Vec3(v)
+            }
+            _ => Value::Float(value),
+        };
+        if let Err(error) = nodes.graph.set_group_input(input, value) {
+            self.status = format!("{error:#}");
+            cx.notify();
+            return;
+        }
+        let status = format!("{} · {}", modifier.name, summary(&modifier, &self.scene));
+        self.edit_stack(status, cx, |scene, id| {
+            scene.set_modifier(id, index, modifier)
+        });
+    }
+
+    /// Flip a boolean exposed input of geometry nodes modifier `index`.
+    pub(crate) fn toggle_node_input(&mut self, index: usize, input: usize, cx: &mut Context<Self>) {
+        let on = self
+            .node_input_value(index, input, 0)
+            .is_some_and(|v| v > 0.5);
+        self.set_node_input(index, input, 0, if on { 0. } else { 1. }, cx);
+    }
+
     /// End a grip drag, moving the row to where it was dropped.
     pub(crate) fn finish_modifier_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.model.modifiers.drag.take() else {
@@ -1686,22 +1830,25 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
         .gap(px(SP_1_5))
         .cursor_pointer()
         .group("modifiers-header")
+        // The same 12 px semibold title as every other inspector section.
         .child(
             div()
-                .text_size(px(TEXT_LG))
+                .text_size(px(TEXT_MD))
                 .font_weight(WEIGHT_SEMIBOLD)
                 .text_color(rgb(t.text))
                 .child("Modifiers"),
         )
-        .when(!stack.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(px(TEXT_LG))
-                    .text_color(rgb(t.text_faint))
-                    .tabular()
-                    .child(format!("{}", stack.len())),
-            )
-        })
+        .child(
+            div()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .tabular()
+                .child(if stack.is_empty() {
+                    "None".to_owned()
+                } else {
+                    format!("{}", stack.len())
+                }),
+        )
         .child(spacer())
         .child(on_menu(
             button(t, "modifiers-add", "Add", Some(Icon::Plus), Tone::Secondary)
@@ -1725,25 +1872,22 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
             EditMenu::Stack,
             cx,
         ))
-        .child(
-            svg_chevron(t, open)
-                .group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
-        )
+        .when(!stack.is_empty(), |d| {
+            d.child(
+                svg_chevron(t, open)
+                    .group_hover("modifiers-header", move |d| d.text_color(rgb(t.text))),
+            )
+        })
         .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
         .on_click(cx.listener(|s, _, _, cx| {
             s.model.modifiers.folded = !s.model.modifiers.folded;
             cx.notify();
         }));
     let mut body = col().px(px(SP_2)).pb(px(SP_2)).gap(px(1.));
-    if stack.is_empty() {
-        body = body.child(
-            div()
-                .px(px(SP_1))
-                .pb(px(SP_1))
-                .text_color(rgb(t.text_faint))
-                .child("Stack effects like Mirror or Subdivision without changing the mesh."),
-        );
-    } else {
+    // An empty stack is just its header: "None" and the Add button say all
+    // there is, and the Add menu's search explains each modifier.
+    let empty = stack.is_empty();
+    if !empty {
         let issues = s.scene.modifier_issues(id, EvalMode::Viewport);
         let marker = rollback(stack);
         let drag = ui.drag.filter(|d| d.moved && d.object == id);
@@ -1762,6 +1906,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
                 s,
                 id,
                 index,
+                index == 0,
                 modifier,
                 issue.map(|i| i.message.as_str()),
                 marker.is_some_and(|m| index >= m),
@@ -1775,6 +1920,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
         {
             body = body.child(insertion_line(t));
         }
+        body = body.child(stack_result(t, s, id));
     }
     Some(
         col()
@@ -1782,7 +1928,7 @@ pub(crate) fn modifier_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) 
             .border_b_1()
             .border_color(rgb(t.hairline))
             .child(header)
-            .when(open, |d| d.child(body))
+            .when(open && !empty, |d| d.child(body))
             .when(ui.drag.is_some(), |d| d.child(drag_capture(cx))),
     )
 }
@@ -1836,12 +1982,65 @@ fn rollback_marker(t: Colors, name: &str) -> Div {
         .child(div().flex_1().h(px(2.)).rounded_full().bg(rgb(t.accent)))
 }
 
+/// X of the stack line through the type glyphs, from the row's left edge.
+const STACK_X: f32 = 2. + 12. + SP_1 + 12. + SP_1 + 10.;
+
+/// The stack line: a 1.5 px rule through the glyph column, from the middle
+/// of the first header down to the result row, so the order reads as a flow.
+fn stack_line(t: Colors, first: bool) -> Div {
+    div()
+        .absolute()
+        .left(px(STACK_X - 0.75))
+        .w(px(1.5))
+        .top(px(if first { H_LG * 0.5 } else { 0. }))
+        .bottom_0()
+        .bg(rgb(t.border))
+}
+
+/// One visibility switch in a row header: an icon that dims when off.
+#[allow(clippy::too_many_arguments)]
+fn row_switch(
+    t: Colors,
+    id: (&'static str, usize),
+    glyph: Icon,
+    on: bool,
+    label_on: &'static str,
+    label_off: &'static str,
+    detail: &'static str,
+    command: Command,
+    cx: &mut Context<Studio>,
+) -> gpui::Stateful<Div> {
+    button_base(t, id, Tone::Ghost, H_XS)
+        .w(px(18.))
+        .child(
+            icon(glyph, ICON_SM, if on { t.text_muted } else { t.text_faint }).opacity(if on {
+                1.
+            } else {
+                0.45
+            }),
+        )
+        .tooltip(tip_detail(
+            t,
+            if on { label_on } else { label_off },
+            detail,
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, _: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                s.execute(command, w, cx);
+            }),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn modifier_row(
     t: Colors,
     s: &Studio,
     object: u64,
     index: usize,
+    first: bool,
     modifier: &Modifier,
     issue: Option<&str>,
     rolled_back: bool,
@@ -1853,14 +2052,25 @@ fn modifier_row(
     let hidden = !modifier.enabled || !modifier.show_in_viewport;
     let i = index as u8;
     let group = SharedString::from(format!("modifier-row-{index}"));
-    let glyph = match (issue, kind) {
-        (Some(_), _) | (None, None) => icon(Icon::Error, ICON_MD, t.danger),
-        (None, Some(kind)) => icon(
-            kind.icon(),
-            ICON_MD,
-            if hidden { t.text_faint } else { t.text_muted },
-        ),
+    let glyph_color = match (issue, hidden) {
+        (Some(_), _) => t.danger,
+        (None, true) => t.text_faint,
+        (None, false) => t.text_muted,
     };
+    let glyph = div()
+        .size(px(20.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(R_SM))
+        .bg(rgb(if expanded { t.surface } else { t.raised }))
+        .border_1()
+        .border_color(rgb(if issue.is_some() { t.danger } else { t.border }))
+        .child(match (issue, kind) {
+            (Some(_), _) | (None, None) => icon(Icon::Error, ICON_SM, t.danger),
+            (None, Some(kind)) => icon(kind.icon(), ICON_SM, glyph_color),
+        });
     let summary_text = match issue {
         Some(message) => message.to_owned(),
         None if !modifier.enabled => format!("Off · {}", summary(modifier, &s.scene)),
@@ -1873,21 +2083,19 @@ fn modifier_row(
         .w(px(12.))
         .h(px(20.))
         .flex()
-        .flex_col()
-        .justify_center()
         .items_center()
-        .gap(px(2.))
+        .justify_center()
         .flex_shrink_0()
         .cursor(CursorStyle::OpenHand)
-        .opacity(if lifted { 1. } else { 0. })
+        .opacity(if lifted { 1. } else { 0.55 })
         .group_hover(group.clone(), |d| d.opacity(1.))
-        .children((0..3).map(|_| {
-            row()
-                .gap(px(2.))
-                .child(div().size(px(2.)).rounded_full().bg(rgb(t.text_faint)))
-                .child(div().size(px(2.)).rounded_full().bg(rgb(t.text_faint)))
-        }))
-        .tooltip(tip(t, "Drag to reorder", None))
+        .child(icon(Icon::Grip, ICON_SM, t.text_faint))
+        .tooltip(tip_detail(
+            t,
+            "Drag to reorder",
+            "The stack runs top to bottom · ⌥↑ ⌥↓ in the stack",
+            None,
+        ))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, event: &MouseDownEvent, _, cx| {
@@ -1903,68 +2111,95 @@ fn modifier_row(
                 cx.notify();
             }),
         );
-    let eye = icon_button(
+    let enabled = row_switch(
         t,
-        ("modifier-eye", index),
-        if modifier.show_in_viewport && modifier.enabled {
-            Icon::Eye
-        } else {
-            Icon::EyeOff
-        },
-        false,
-        H_SM,
-    )
-    .tooltip(tip_detail(
-        t,
-        if modifier.show_in_viewport {
-            "Hide in viewport"
-        } else {
-            "Show in viewport"
-        },
-        "⌥-click shows the stack up to this modifier",
-        None,
-    ))
-    .on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |s, event: &MouseDownEvent, w, cx| {
-            cx.stop_propagation();
-            let toggle = if event.modifiers.alt {
-                ModToggle::ShowUpTo
+        ("modifier-enabled", index),
+        Icon::Power,
+        modifier.enabled,
+        "Turn off",
+        "Turn on",
+        "Off skips this modifier everywhere",
+        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Enabled)),
+        cx,
+    );
+    let viewport_on = modifier.show_in_viewport && modifier.enabled;
+    let viewport = button_base(t, ("modifier-eye", index), Tone::Ghost, H_XS)
+        .w(px(18.))
+        .child(
+            icon(
+                Icon::Monitor,
+                ICON_SM,
+                if viewport_on {
+                    t.text_muted
+                } else {
+                    t.text_faint
+                },
+            )
+            .opacity(if viewport_on { 1. } else { 0.45 }),
+        )
+        .tooltip(tip_detail(
+            t,
+            if modifier.show_in_viewport {
+                "Hide in viewport"
             } else {
-                ModToggle::Viewport
-            };
-            s.execute(
-                Command::Model(ModelCommand::ModifierToggle(i, toggle)),
-                w,
-                cx,
-            );
-        }),
+                "Show in viewport"
+            },
+            "⌥-click shows the stack up to this modifier",
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, event: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                let toggle = if event.modifiers.alt {
+                    ModToggle::ShowUpTo
+                } else {
+                    ModToggle::Viewport
+                };
+                s.execute(
+                    Command::Model(ModelCommand::ModifierToggle(i, toggle)),
+                    w,
+                    cx,
+                );
+            }),
+        );
+    let render = row_switch(
+        t,
+        ("modifier-render", index),
+        Icon::Camera,
+        modifier.show_in_render && modifier.enabled,
+        "Hide in render",
+        "Show in render",
+        "Renders and exports use the render setting",
+        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Render)),
+        cx,
     );
     let more = on_menu(
-        icon_button(t, ("modifier-more", index), Icon::More, false, H_SM).tooltip(tip(
-            t,
-            "Apply, duplicate, move or remove",
-            None,
-        )),
+        icon_button(t, ("modifier-more", index), Icon::More, false, H_XS)
+            .w(px(18.))
+            .tooltip(tip(t, "Apply, duplicate, move or remove", None)),
         EditMenu::ModifierRow(i),
         cx,
     );
     let header = row()
         .id(("modifier-head", index))
+        .relative()
         .h(px(H_LG))
-        .pl(px(SP_1))
+        .pl(px(2.))
         .pr(px(2.))
-        .gap(px(SP_1_5))
+        .gap(px(SP_1))
         .rounded(px(R_SM))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(t.control_hover)))
         .child(grip)
+        .child(svg_chevron(t, expanded))
         .child(glyph)
         .child(
             div()
+                .ml(px(2.))
                 .flex_shrink_0()
                 .min_w(px(0.))
-                .max_w(px(150.))
+                .max_w(px(140.))
                 .truncate()
                 .font_weight(WEIGHT_MEDIUM)
                 .text_color(rgb(if hidden { t.text_faint } else { t.text }))
@@ -1984,8 +2219,14 @@ fn modifier_row(
                 }))
                 .child(summary_text),
         )
-        .child(eye)
-        .child(more)
+        .child(
+            row()
+                .flex_shrink_0()
+                .child(enabled)
+                .child(viewport)
+                .child(render)
+                .child(more),
+        )
         .child(
             canvas(
                 move |bounds, _, _| rows.borrow_mut().push((index, bounds)),
@@ -2010,6 +2251,7 @@ fn modifier_row(
                 .shadow(elevation(t, 2))
         })
         .when(expanded && !lifted, |d| d.bg(rgb(t.raised)))
+        .when(!lifted, |d| d.child(stack_line(t, first)))
         .child(header);
     if expanded && let Some(kind) = kind {
         card = card.child(modifier_body(
@@ -2017,6 +2259,63 @@ fn modifier_row(
         ));
     }
     card
+}
+
+/// The end of the stack line: what the stack produces.
+fn stack_result(t: Colors, s: &Studio, object: u64) -> Div {
+    let faces = s
+        .scene
+        .mesh_instance(object)
+        .map(|instance| instance.mesh.faces.len())
+        .unwrap_or(0);
+    row()
+        .relative()
+        .h(px(24.))
+        .pl(px(STACK_X - 4.))
+        .gap(px(SP_2))
+        .text_size(px(TEXT_SM))
+        .child(
+            div()
+                .absolute()
+                .left(px(STACK_X - 0.75))
+                .top_0()
+                .h(px(12.))
+                .w(px(1.5))
+                .bg(rgb(t.border)),
+        )
+        .child(
+            div()
+                .size(px(8.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(t.text_faint))
+                .bg(rgb(t.surface)),
+        )
+        .child(
+            div()
+                .ml(px(SP_2 + 2.))
+                .text_color(rgb(t.text_muted))
+                .child("Result"),
+        )
+        .child(div().text_color(rgb(t.text_faint)).tabular().child(format!(
+            "{} {}",
+            group_digits(faces),
+            if faces == 1 { "face" } else { "faces" }
+        )))
+}
+
+/// 12345 as "12,345".
+fn group_digits(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2031,9 +2330,10 @@ fn modifier_body(
     cx: &mut Context<Studio>,
 ) -> gpui::Stateful<Div> {
     let i = index as u8;
+    // The body sits right of the stack line, under the row's name.
     let mut body = col()
         .id(("modifier-body", index))
-        .pl(px(SP_6))
+        .pl(px(STACK_X + SP_3))
         .pr(px(SP_1))
         .pb(px(SP_2))
         .gap(px(2.));
@@ -2177,6 +2477,9 @@ fn modifier_body(
             }
         }
     }
+    if let ModifierKind::Nodes(nodes) = &modifier.kind {
+        body = node_input_rows(t, s, i, nodes, body, cx);
+    }
     for toggle in kind.toggles() {
         let on = toggle_value(modifier, *toggle).unwrap_or(false);
         body = body.child(switch_row(
@@ -2189,25 +2492,24 @@ fn modifier_body(
             cx,
         ));
     }
-    body = body.child(switch_row(
-        t,
-        "mod-enabled",
-        "Enabled",
-        None,
-        modifier.enabled,
-        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Enabled)),
-        cx,
-    ));
-    body = body.child(switch_row(
-        t,
-        "mod-render",
-        "Show in render",
-        None,
-        modifier.show_in_render,
-        Command::Model(ModelCommand::ModifierToggle(i, ModToggle::Render)),
-        cx,
-    ));
     let _ = object;
+    if kind.is_nodes() {
+        body = body.child(
+            row().pt(px(SP_1)).child(
+                on_command(
+                    button(t, "mod-edit-graph", "Edit graph", None, Tone::Secondary).flex_1(),
+                    Command::Model(ModelCommand::EditNodeGraph(i)),
+                    cx,
+                )
+                .tooltip(tip_detail(
+                    t,
+                    "Edit graph",
+                    "Open the node graph in the Nodes tab",
+                    None,
+                )),
+            ),
+        );
+    }
     body.child(
         row()
             .pt(px(SP_1))
@@ -2236,6 +2538,73 @@ fn modifier_body(
                 )),
             ),
     )
+}
+
+/// The graph's exposed inputs as fields, in the order the graph lists
+/// them: numbers scrub or take typing, vectors show three axes, booleans a
+/// switch.
+fn node_input_rows(
+    t: Colors,
+    s: &Studio,
+    i: u8,
+    nodes: &GeometryNodesModifier,
+    mut body: gpui::Stateful<Div>,
+    cx: &mut Context<Studio>,
+) -> gpui::Stateful<Div> {
+    if nodes.graph.inputs.is_empty() {
+        return body.child(
+            div()
+                .py(px(SP_1))
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child("Expose a node input in the graph to set it here"),
+        );
+    }
+    for (slot, input) in nodes.graph.inputs.iter().enumerate() {
+        let field = |component: usize| {
+            Field::Model(ModelField::NodeInput {
+                modifier: i,
+                input: slot as u8,
+                component: component as u8,
+                integer: input.ty == SocketType::Integer,
+            })
+        };
+        let id =
+            |component: usize| SharedString::from(format!("mod-node-input-{slot}-{component}"));
+        let value = match input.ty {
+            SocketType::Boolean => {
+                let on = input.value.float() > 0.5;
+                switch(t, on)
+                    .id(id(0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.execute(
+                            Command::Model(ModelCommand::NodeInputToggle(i, slot as u8)),
+                            w,
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            }
+            SocketType::Vector | SocketType::Color => row()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(SP_1))
+                .children((0..3).map(|axis| {
+                    numeric_field(t, s, id(axis), field(axis), FieldMark::Axis(axis), "", cx)
+                        .flex_1()
+                        .flex_basis(px(0.))
+                }))
+                .into_any_element(),
+            _ => numeric_field(t, s, id(0), field(0), FieldMark::None, "", cx)
+                .flex_1()
+                .min_w(px(0.))
+                .into_any_element(),
+        };
+        body = body.child(property_row(t, input.name.clone(), value));
+    }
+    body
 }
 
 /// Window-wide capture while a row is dragged, so the drop works anywhere.
@@ -2288,7 +2657,13 @@ mod tests {
     fn every_type_round_trips_through_its_kind_and_params() {
         for kind in ModifierType::ALL {
             let mut modifier = Modifier::new(kind.default_kind());
-            assert_eq!(ModifierType::of(&modifier.kind), Some(kind));
+            // Both node presets are one geometry nodes modifier.
+            let of = if kind.is_nodes() {
+                ModifierType::GeometryNodes
+            } else {
+                kind
+            };
+            assert_eq!(ModifierType::of(&modifier.kind), Some(of));
             modifier.validate().unwrap();
             for param in kind.params() {
                 let value = param_value(&modifier.kind, *param).unwrap();
@@ -2302,6 +2677,18 @@ mod tests {
             }
             assert!(!summary(&modifier, &Scene::empty()).is_empty());
         }
+    }
+
+    #[test]
+    fn scatter_rows_summarise_the_exposed_inputs() {
+        let modifier = Modifier::new(ModifierType::ScatterOnSurface.default_kind());
+        let text = summary(&modifier, &Scene::empty());
+        assert!(text.starts_with("Density "), "{text}");
+        assert!(text.contains("Seed 0"), "{text}");
+        let empty = Modifier::new(ModifierType::GeometryNodes.default_kind());
+        assert_eq!(summary(&empty, &Scene::empty()), "2 nodes");
+        assert_eq!(input_text(SocketType::Boolean, Value::Float(1.)), "on");
+        assert_eq!(input_text(SocketType::Integer, Value::Float(2.6)), "3");
     }
 
     #[test]
@@ -2334,7 +2721,7 @@ mod tests {
             render_levels: 3,
             ..Default::default()
         }));
-        assert_eq!(summary(&subdivision, &scene), "Level 2 · render 3");
+        assert_eq!(summary(&subdivision, &scene), "Level 2, render 3");
         let bevel = Modifier::new(ModifierKind::Bevel(BevelModifier {
             width: 0.08,
             segments: 3,

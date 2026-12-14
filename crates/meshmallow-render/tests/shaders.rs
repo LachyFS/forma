@@ -180,7 +180,7 @@ fn shader_structs_preserve_native_scene_buffer_layouts() {
                 .collect(),
         ),
         ("BvhNode", 48, vec![0, 16, 32]),
-        ("Uniforms", 192, (0..12).map(|i| i * 16).collect()),
+        ("Uniforms", 208, (0..13).map(|i| i * 16).collect()),
     ] {
         let ty = module
             .types

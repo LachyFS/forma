@@ -99,6 +99,17 @@ impl Prop {
     pub(crate) fn hint(self) -> &'static str {
         each!(self, p => p.hint())
     }
+
+    /// The range a bounded value fills its field across, in display units:
+    /// weights, roughness and percentages show how far along they sit.
+    /// Unbounded values (power, samples, distances) have none.
+    pub(crate) fn fill_range(self) -> Option<(f32, f32)> {
+        match self {
+            Prop::Material(p) => p.fill_range(),
+            Prop::Light(p) => p.fill_range(),
+            Prop::Render(_) | Prop::Color(_) => None,
+        }
+    }
 }
 
 /// A material, light or render action, run through `Studio::execute`.

@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui::{App, PathPromptOptions, Task};
 use js_sys::{Promise, Reflect, Uint8Array};
-use meshmallow_core::Scene;
+use meshmallow_core::{GltfExport, GltfExportOptions, GltfImport, Scene};
 use meshmallow_render::Backend;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -85,10 +85,15 @@ export async function mm_choose_save(suggested) {
   return suggested;
 }
 
+// Resolves to { how: "file" | "download", problem }: `problem` says why a
+// file chosen with the picker was downloaded instead of written in place.
+// Tests can set meshmallowFiles.failWrites to a message to make writes fail.
 export async function mm_write_file(name, view, mime) {
   // `view` looks into WebAssembly memory: copy before the first await.
   const bytes = new Uint8Array(view);
+  if (files.failWrites) throw new Error(String(files.failWrites));
   const handle = handles.get(name);
+  let problem = null;
   if (handle) {
     try {
       if (handle.queryPermission && (await handle.queryPermission({ mode: "readwrite" })) !== "granted" &&
@@ -99,9 +104,10 @@ export async function mm_write_file(name, view, mime) {
       await writable.write(bytes);
       await writable.close();
       files.written.push({ name, bytes: bytes.length, how: "file" });
-      return "file";
+      return { how: "file", problem };
     } catch (error) {
       console.warn(`Meshmallow could not write ${name} in place, downloading it instead:`, error);
+      problem = String(error?.message ?? error);
     }
   }
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -114,7 +120,7 @@ export async function mm_write_file(name, view, mime) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   files.written.push({ name, bytes: bytes.length, how: "download" });
-  return "download";
+  return { how: "download", problem };
 }
 
 function database() {
@@ -165,6 +171,44 @@ extern "C" {
 thread_local! {
     /// Files the user picked, by the name the Studio knows them under.
     static FILES: RefCell<HashMap<PathBuf, Vec<u8>>> = RefCell::new(HashMap::new());
+    /// Where [`write_file`] reports writes that failed after it returned.
+    static WRITE_PROBLEMS: RefCell<Option<async_channel::Sender<String>>> =
+        const { RefCell::new(None) };
+}
+
+/// Messages about saves and exports that failed, or that were downloaded
+/// because the chosen file could not be written. [`write_file`] returns
+/// before the browser finishes writing, so these arrive later; the Studio
+/// shows them in its status bar. Only the latest receiver gets them.
+pub(crate) fn write_problems() -> async_channel::Receiver<String> {
+    let (sender, receiver) = async_channel::unbounded();
+    WRITE_PROBLEMS.with(|slot| *slot.borrow_mut() = Some(sender));
+    receiver
+}
+
+fn report_write_problem(message: String) {
+    web_sys::console::warn_1(&message.as_str().into());
+    WRITE_PROBLEMS.with(|slot| {
+        if let Some(sender) = slot.borrow().as_ref() {
+            let _ = sender.try_send(message);
+        }
+    });
+}
+
+/// Text in the browser is rasterized by swash rather than Core Text, which
+/// draws Inter heavier: upstream's settings leave panel text with about 80%
+/// of the native app's ink. Unhinted outlines (Core Text does not hint
+/// either) emboldened by 0.12 logical pixels match it; this was the closest
+/// of the settings compared against a native capture of the same window
+/// (ink within 1% for panel labels, gamma and contrast left at GPUI's
+/// defaults).
+pub(crate) fn tune_text() {
+    gpui_renderer_wgpu::set_text_tuning(gpui_renderer_wgpu::TextTuning {
+        hinting: false,
+        embolden: 0.12,
+        gamma: None,
+        grayscale_contrast: None,
+    });
 }
 
 /// The browser has no smoke harness.
@@ -188,7 +232,9 @@ fn js_message(error: &JsValue) -> String {
 /// What a file input should accept, from the prompt the Studio shows.
 fn accept_for(prompt: &str) -> &'static str {
     let prompt = prompt.to_ascii_lowercase();
-    if prompt.contains("step") {
+    if prompt.contains("gltf") {
+        ".gltf,.glb"
+    } else if prompt.contains("step") {
         ".step,.stp"
     } else if prompt.contains("stl") {
         ".stl"
@@ -283,21 +329,36 @@ fn mime_for(path: &Path) -> &'static str {
         Some("png") => "image/png",
         Some("obj") | Some("step") | Some("stp") => "text/plain",
         Some("stl") => "model/stl",
+        Some("glb") => "model/gltf-binary",
+        Some("gltf") => "model/gltf+json",
         _ => "application/octet-stream",
     }
 }
 
 /// Save `bytes` to the handle chosen for `path`, or download them. The write
-/// finishes asynchronously; failures are logged to the console.
+/// finishes asynchronously; failures go to [`write_problems`].
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Untitled");
-    let promise = mm_write_file(name, bytes, mime_for(path));
+        .unwrap_or("Untitled")
+        .to_owned();
+    let promise = mm_write_file(&name, bytes, mime_for(path));
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(error) = JsFuture::from(promise).await {
-            web_sys::console::error_2(&"Meshmallow could not save a file:".into(), &error);
+        match JsFuture::from(promise).await {
+            Ok(written) => {
+                let problem = Reflect::get(&written, &"problem".into())
+                    .ok()
+                    .and_then(|problem| problem.as_string());
+                if let Some(problem) = problem {
+                    report_write_problem(format!(
+                        "Could not write {name} in place ({problem}); downloaded it instead"
+                    ));
+                }
+            }
+            Err(error) => {
+                report_write_problem(format!("Could not save {name}: {}", js_message(&error)))
+            }
         }
     });
     Ok(())
@@ -311,6 +372,8 @@ pub(crate) trait SceneFiles: Sized {
     fn import_obj(&mut self, path: &Path) -> Result<u64>;
     fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64>;
     fn export_obj(&self, path: &Path) -> Result<()>;
+    fn import_gltf(&mut self, path: &Path) -> Result<GltfImport>;
+    fn export_gltf(&self, path: &Path, options: &GltfExportOptions) -> Result<GltfExport>;
     fn export_stl(
         &self,
         path: &Path,
@@ -346,6 +409,18 @@ impl SceneFiles for Scene {
     fn export_obj(&self, path: &Path) -> Result<()> {
         write_file(path, &self.export_obj_bytes()?)?;
         Ok(())
+    }
+
+    /// A picked `.gltf` file's external buffers and images were not picked
+    /// with it, so only `.glb` and embedded data import whole here.
+    fn import_gltf(&mut self, path: &Path) -> Result<GltfImport> {
+        self.import_gltf_bytes(file_name(path), &read_file(path)?)
+    }
+
+    fn export_gltf(&self, path: &Path, options: &GltfExportOptions) -> Result<GltfExport> {
+        let export = self.export_gltf_bytes(options)?;
+        write_file(path, &export.bytes)?;
+        Ok(export)
     }
 
     fn export_stl(

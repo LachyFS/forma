@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 # `schema` derives JSON Schemas for the op vocabulary, which become the op
 # tools' input schemas.
 meshmallow-core = { path = "../meshmallow-core", features = ["schema"] }
+# glTF files travel through the tools as base64.
+base64 = "0.22"
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -25,7 +27,6 @@ serde_json.workspace = true
 # The Studio itself (`meshmallow::run_studio_with`).
 meshmallow = { path = "../meshmallow-app" }
 anyhow.workspace = true
-base64 = "0.22"
 web-time = "1.1"
 gpui = { version = "0.3", default-features = false }
 # Without the default `multithreaded` feature: one thread and no
@@ -41,6 +42,8 @@ web-sys = { version = "0.3", features = [
     "CustomEvent",
     "CustomEventInit",
     "Document",
+    "DomException",
+    "EventTarget",
     "Navigator",
     "Performance",
     "Window",

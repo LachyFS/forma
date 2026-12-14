@@ -15,16 +15,23 @@ const EDGE_SAMPLES: usize = 6;
 /// Above this many edges the wire is drawn unclipped (it would cost too
 /// many visibility rays per view change).
 const CLIP_LIMIT: usize = 6000;
+/// Above this many vertices or faces the dots are left out: one ray each
+/// per view change, and at that density they would read as a texture.
+const DOT_LIMIT: usize = 20_000;
 
-/// The visible cage wire in world space.
+/// The visible cage in world space: the wire (only while modifiers change
+/// the surface, otherwise the GPU wireframe draws the edges) and the dots
+/// that make the editable elements read as handles.
 #[derive(Default)]
 pub(crate) struct CageWire {
     /// Visible pieces of cage edges.
     pub runs: Vec<Vec<Vec3>>,
     /// Pieces hidden behind the evaluated surface, drawn faintly.
     pub hidden: Vec<Vec<Vec3>>,
-    /// Visible vertices (Vertex mode).
-    pub vertices: Vec<Vec3>,
+    /// Visible vertices (Vertex and Edge mode), by index.
+    pub vertices: Vec<(u32, Vec3)>,
+    /// Visible face centers (Face mode), by face.
+    pub faces: Vec<(usize, Vec3)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -50,7 +57,7 @@ pub(crate) fn has_viewport_modifiers(scene: &Scene, object: u64) -> bool {
 
 /// Clip `points[0]..points[1]` against occluders by sampling, returning
 /// visible and hidden runs.
-fn clip_edge(
+pub(crate) fn clip_edge(
     scene: &Scene,
     query: &meshmallow_core::SurfaceQuery,
     a: Vec3,
@@ -92,12 +99,38 @@ fn clip_edge(
     }
 }
 
-/// The cage wire of `object`, clipped to what the camera sees.
+/// Whether `point`, on or near a surface, is in view: tested half a pixel
+/// toward the eye, so a vertex at a grazing angle is not hidden by the faces
+/// that meet at it.
+fn dot_visible(
+    camera: meshmallow_core::Camera,
+    query: &meshmallow_core::SurfaceQuery,
+    point: Vec3,
+    pixel: f32,
+) -> bool {
+    let view = camera.view_matrix();
+    let depth = -view.transform_point3(point).z;
+    if depth <= 0. {
+        return false;
+    }
+    let (toward, reach) = if camera.orthographic {
+        (view.inverse().z_axis.truncate(), camera.distance)
+    } else {
+        ((camera.position() - point).normalize_or_zero(), depth)
+    };
+    visible_in_query(camera, query, point + toward * (reach * pixel * 0.5))
+}
+
+/// The cage of `object`, clipped to what the camera sees: the wire when
+/// `wire` is set, and the dots for `mode`. `height` is the viewport height
+/// in pixels.
 pub(crate) fn cage_wire(
     scene: &Scene,
     query: &meshmallow_core::SurfaceQuery,
     object: u64,
     mode: EditMode,
+    wire_edges: bool,
+    height: f32,
 ) -> CageWire {
     let mut wire = CageWire::default();
     let Some(cage) = scene.cage_instance(object) else {
@@ -107,21 +140,53 @@ pub(crate) fn cage_wire(
         cage.world_transform
             .transform_point3(cage.mesh.positions[i as usize])
     };
-    let edges = cage.mesh.edges();
-    let clip = edges.len() <= CLIP_LIMIT;
-    for [a, b] in edges {
-        let (pa, pb) = (world(a), world(b));
-        if clip {
-            clip_edge(scene, query, pa, pb, &mut wire.runs, &mut wire.hidden);
-        } else {
-            wire.runs.push(vec![pa, pb]);
+    let camera = scene.camera;
+    let pixel = (camera.fov_y * 0.5).tan() * 2. / height.max(1.);
+    if wire_edges {
+        let edges = cage.mesh.edges();
+        let clip = edges.len() <= CLIP_LIMIT;
+        for [a, b] in edges {
+            let (pa, pb) = (world(a), world(b));
+            if clip {
+                clip_edge(scene, query, pa, pb, &mut wire.runs, &mut wire.hidden);
+            } else {
+                wire.runs.push(vec![pa, pb]);
+            }
         }
     }
-    if mode == EditMode::Vertex {
-        for i in 0..cage.mesh.positions.len() as u32 {
+    let count = cage.mesh.positions.len();
+    if matches!(mode, EditMode::Vertex | EditMode::Edge) && count <= DOT_LIMIT {
+        // Only vertices some face or edge uses: stray points are not handles.
+        let mut used = vec![false; count];
+        for face in &cage.mesh.faces {
+            for &i in face {
+                if let Some(slot) = used.get_mut(i as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        for [a, b] in cage.mesh.edges() {
+            for i in [a, b] {
+                if let Some(slot) = used.get_mut(i as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        for i in (0..count as u32).filter(|i| used[*i as usize]) {
             let p = world(i);
-            if !clip || visible_in_query(scene.camera, query, p) {
-                wire.vertices.push(p);
+            if dot_visible(camera, query, p, pixel) {
+                wire.vertices.push((i, p));
+            }
+        }
+    }
+    if mode == EditMode::Face && cage.mesh.faces.len() <= DOT_LIMIT {
+        for (index, face) in cage.mesh.faces.iter().enumerate() {
+            if face.is_empty() {
+                continue;
+            }
+            let center = face.iter().map(|&i| world(i)).sum::<Vec3>() / face.len() as f32;
+            if dot_visible(camera, query, center, pixel) {
+                wire.faces.push((index, center));
             }
         }
     }
@@ -139,9 +204,9 @@ impl Studio {
                 .is_some_and(|id| has_viewport_modifiers(&self.scene, id))
     }
 
-    /// The cached cage wire for the viewport overlay.
+    /// The cached cage (wire and dots) for the viewport overlay.
     pub(crate) fn cage_wire(&self) -> Option<Rc<CageWire>> {
-        if !self.cage_overlay_active() {
+        if !self.mesh_editing() {
             return None;
         }
         let object = self.selected?;
@@ -162,6 +227,8 @@ impl Studio {
             self.visibility_query(),
             object,
             self.edit_mode,
+            self.cage_overlay_active(),
+            f32::from(key.bounds.size.height),
         ));
         *self.model.cage.0.borrow_mut() = Some((key, wire.clone()));
         Some(wire)
@@ -300,7 +367,7 @@ mod tests {
             .unwrap();
         let evaluated = scene.mesh_instance(id).unwrap().mesh.edges().len();
         let query = meshmallow_core::SurfaceQuery::new(&scene);
-        let wire = cage_wire(&scene, &query, id, EditMode::Vertex);
+        let wire = cage_wire(&scene, &query, id, EditMode::Vertex, true, 800.);
         let pieces = wire.runs.len() + wire.hidden.len();
         // Twelve cube edges, each split at most a few times by occlusion.
         assert!(
@@ -309,5 +376,23 @@ mod tests {
         );
         assert!(evaluated > 12 * 4);
         assert!(!wire.vertices.is_empty() && wire.vertices.len() <= 8);
+        let faces = cage_wire(&scene, &query, id, EditMode::Face, false, 800.);
+        assert!(faces.runs.is_empty() && faces.vertices.is_empty());
+        assert!((1..=6).contains(&faces.faces.len()));
+    }
+
+    #[test]
+    fn plain_meshes_get_dots_but_no_overlay_wire() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let query = meshmallow_core::SurfaceQuery::new(&scene);
+        let wire = cage_wire(&scene, &query, id, EditMode::Edge, false, 800.);
+        assert!(wire.runs.is_empty() && wire.hidden.is_empty());
+        // A cube shows at most seven corners from any outside view.
+        assert!(
+            (4..=7).contains(&wire.vertices.len()),
+            "{}",
+            wire.vertices.len()
+        );
     }
 }

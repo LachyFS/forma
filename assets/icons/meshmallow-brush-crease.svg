@@ -1,0 +1,8 @@
+<!-- Meshmallow icon, drawn on the Lucide 24-unit grid. Part of Meshmallow (MIT OR Apache-2.0). -->
+<!-- Crease brush: a sharp groove cut into the surface. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 11h6l4 8 4-8h6V21H2Z" fill="currentColor" stroke="none" opacity=".3"/>
+  <path d="M2 11h6l4 8 4-8h6"/>
+  <path d="M12 2v5"/>
+  <path d="m9.5 4.5 2.5 2.5 2.5-2.5"/>
+</svg>

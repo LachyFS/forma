@@ -210,9 +210,59 @@ and removing an object clears references to it.
 | Decimate | Collapse: ratio, symmetry, triangulate, preserve seams, vertex group and factor. Planar: angle limit and delimits | Quadric error collapse that keeps UVs and weights; planar mode is limited dissolve. Un-subdivide is not available. |
 | Remesh | voxel size, adaptivity, voxel budget, transfer weights | Voxel mode only. Output is a closed quad surface; UVs are dropped. Fails with a suggested voxel size when the grid exceeds the budget. |
 | Boolean | operation (union, difference, intersect), object, hole tolerant | Uses the other object's evaluated mesh placed by the relative transform (a reflection keeps it outward). Without an object the input passes through, as in Blender. A mesh reference: cycles are rejected. |
+| Geometry Nodes | a node graph (`GeometryGraph`) and its exposed input values | See [Geometry Nodes](#geometry-nodes). Object Info nodes reference other meshes; cycles are rejected. |
 
 All modifiers keep UV maps, weight layers and seam and sharp flags aligned
 with the output topology.
+
+### Geometry Nodes
+
+`meshmallow_core::geometry_nodes` implements Blender's Geometry Nodes
+modifier with 36 node types (mesh primitives, transform, join, set
+position, delete, merge by distance, subdivision, extrude, distribute
+points on faces, instance on points, realize, math, vector math, compare,
+random value, map range, combine and separate XYZ, noise texture, object
+info and the input nodes). The graph is the same `NodeGraph<K>` container
+as shader graphs, with `GeoNodeKind` as its kind, so the app's node editor,
+validation and serialization are shared.
+
+- Geometry sockets carry a `GeometrySet`: an optional mesh, point cloud and
+  instances, each behind an `Arc` so passing geometry along a link is
+  cheap. Instances hold transforms and references to other geometry sets,
+  nested up to 8 deep.
+- Every other socket is a lazily evaluated `Field`. A geometry node that
+  reads a field evaluates it over its own domain (vertices for Set
+  position, points for Instance on points, instances for a Delete geometry
+  on instances) through a `FieldContext` with position, normal, index and
+  ID.
+- The Group Output geometry is realized into one mesh. Natively, outputs
+  of 100,000 faces or more are filled on up to 8 threads
+  (`std::thread::scope`); the wasm build fills in one pass.
+- Randomness depends only on seeds and element IDs (a scattered point's ID
+  hashes its triangle and sample number), so results are deterministic.
+- Every count is checked before allocating: 1,000,000 scattered points,
+  1,000,000 instances, 2,000,000 realized vertices or faces, primitive
+  resolutions. Failures are `NodeError`s naming the node; the scene reports
+  them as the modifier's issue and the app shows them on the modifier row
+  and the node.
+- Exposed inputs (up to 16) are Group Input outputs with a name, type,
+  value and range. The modifier row shows them as fields, and the cache
+  fingerprint ignores node positions so moving nodes does not re-evaluate.
+
+Distribute Points on Faces matches Blender 5.0.1's point counts, though not
+its exact positions (the random streams differ). Same surfaces, settings
+and seeds 0 to 4 (Poisson: seeds 0 to 2), counted in Blender headless with
+Points to Vertices:
+
+| Case | Blender 5.0.1 | Meshmallow |
+| --- | --- | --- |
+| 4 m plane, random, density 10 | 160 for every seed | 160 for every seed |
+| UV sphere 32 x 16, r 1 (expected 1,246.6), random, density 100 | 1,241 to 1,272, mean 1,254.6 | 1,236 to 1,251, mean 1,242.4 |
+| 4 m plane, Poisson, distance 0.1, density max 1,000 | 971 to 974, mean 972.3 | 969 to 977, mean 973.7 |
+
+Like Blender, the random method gives each triangle `floor(area × density)`
+points plus one more with the fractional part as probability, so flat
+surfaces with whole expected counts come out exact.
 
 ### Limits
 
@@ -258,6 +308,20 @@ UV unwrap of one sphere chart, single run
 | 40,000 | 2.9 s | 1.07 s |
 
 Smart UV Project on the 10,000-triangle sphere takes 3.1 ms.
+
+Geometry nodes in a release build, medians of 9 runs
+(`cargo run --release -p meshmallow-core --bin geometry-nodes-bench`):
+
+| Case | Output | Time |
+| --- | --- | --- |
+| Realize 10,000 instances of a 528-triangle UV sphere | 2,880,000 faces | 5.6 ms |
+| Scatter on surface preset, about 10,000 pebbles of 80 faces | 800,320 faces | 3.6 ms |
+| Distribute points on faces, random | 99,977 points | 0.41 ms |
+| Distribute points on faces, Poisson (distance 0.05) | 22,175 points | 36.8 ms |
+
+The first case calls `GeometrySet::realize` with a raised limit; inside
+the modifier, 2,880,000 faces is over the realized mesh limit and fails
+with a message asking for fewer instances.
 
 ## Known limits
 

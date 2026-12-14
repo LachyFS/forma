@@ -13,8 +13,10 @@ use crate::{cad, document, exchange, render};
 use anyhow::{Context, Result, bail};
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{
-    self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, ParentOp,
-    RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
+    self, AddGeometryNodesOp, AddNodeOp, AddOp, DeleteKeyframeOp, DuplicateOp, ExposeInputOp,
+    InsertKeyframeOp, LinkNodesOp, MaterialOp, Op, ParentOp, RemoveNodeOp, RemoveOp, RenameOp,
+    SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp, SetNodeOp, SetOp,
+    UnlinkNodesOp, ViewOp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,12 +42,20 @@ pub enum ExecOp {
     SetFrame(SetFrameOp),
     SetFrameRange(SetFrameRangeOp),
     SetInterpolation(SetInterpolationOp),
+    AddGeometryNodes(AddGeometryNodesOp),
+    AddNode(AddNodeOp),
+    RemoveNode(RemoveNodeOp),
+    LinkNodes(LinkNodesOp),
+    UnlinkNodes(UnlinkNodesOp),
+    SetNode(SetNodeOp),
+    ExposeInput(ExposeInputOp),
+    SetModifierInput(SetModifierInputOp),
     Import(ImportOp),
     Export(ExportOp),
     Render(RenderOp),
 }
 
-/// Import an .obj, .stl or .step file as a new object.
+/// Import an .obj, .stl, .step, .gltf or .glb file as new objects.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportOp {
@@ -56,7 +66,8 @@ pub struct ImportOp {
     pub unit: exchange::Unit,
 }
 
-/// Export visible geometry (or `selected` objects) to .obj, .stl or .step.
+/// Export visible geometry (or `selected` objects) to .obj, .stl, .step,
+/// .gltf or .glb.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportOp {
@@ -369,6 +380,14 @@ fn scene_op_of(op: ExecOp) -> Op {
         ExecOp::SetFrame(op) => Op::SetFrame(op),
         ExecOp::SetFrameRange(op) => Op::SetFrameRange(op),
         ExecOp::SetInterpolation(op) => Op::SetInterpolation(op),
+        ExecOp::AddGeometryNodes(op) => Op::AddGeometryNodes(op),
+        ExecOp::AddNode(op) => Op::AddNode(op),
+        ExecOp::RemoveNode(op) => Op::RemoveNode(op),
+        ExecOp::LinkNodes(op) => Op::LinkNodes(op),
+        ExecOp::UnlinkNodes(op) => Op::UnlinkNodes(op),
+        ExecOp::SetNode(op) => Op::SetNode(op),
+        ExecOp::ExposeInput(op) => Op::ExposeInput(op),
+        ExecOp::SetModifierInput(op) => Op::SetModifierInput(op),
         ExecOp::Import(_) | ExecOp::Export(_) | ExecOp::Render(_) => {
             unreachable!("file ops are handled by the caller")
         }

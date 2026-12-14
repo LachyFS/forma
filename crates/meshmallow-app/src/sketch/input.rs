@@ -299,6 +299,7 @@ impl Studio {
             | Command::ExportImage
             | Command::ExportObj
             | Command::ExportStl
+            | Command::ExportGltf
             | Command::ViewFront
             | Command::ViewBack
             | Command::ViewRight

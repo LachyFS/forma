@@ -1608,6 +1608,29 @@ impl Scene {
         Some((center, radius.max(0.001)))
     }
 
+    /// A sphere around the [`Scene::bounds`] of every object in `ids` that
+    /// has geometry, for framing a group such as an import.
+    pub fn bounds_of(&self, ids: &[u64]) -> Option<(Vec3, f32)> {
+        let spheres: Vec<(Vec3, f32)> = ids.iter().filter_map(|id| self.bounds(*id)).collect();
+        if let [only] = spheres[..] {
+            return Some(only);
+        }
+        let min = spheres
+            .iter()
+            .map(|(c, r)| *c - Vec3::splat(*r))
+            .reduce(Vec3::min)?;
+        let max = spheres
+            .iter()
+            .map(|(c, r)| *c + Vec3::splat(*r))
+            .reduce(Vec3::max)?;
+        let center = (min + max) * 0.5;
+        let radius = spheres
+            .iter()
+            .map(|(c, r)| c.distance(center) + r)
+            .fold(0.0_f32, f32::max);
+        Some((center, radius))
+    }
+
     /// Encode the scene as a `.mallow` document (versioned JSON) in memory.
     /// [`Scene::save`] writes exactly these bytes; this is the browser's
     /// save path, where there is no filesystem.

@@ -363,6 +363,22 @@ impl Mesh {
         &scratch.triangles
     }
 
+    /// Whether polygon `face` still passes the shape checks of
+    /// [`Mesh::validate`]: non-zero area, simple in projection and fully
+    /// triangulable. Its indices must be in range.
+    pub(crate) fn face_shape_is_valid(&self, face: &[u32], scratch: &mut Triangulation) -> bool {
+        let normal = polygon_normal(&self.positions, face);
+        if normal.length_squared() <= 1.0e-20 {
+            return false;
+        }
+        self.project_face(face, normal, &mut scratch.points);
+        if !simple_polygon(&scratch.points) {
+            return false;
+        }
+        scratch.triangulate(face);
+        scratch.triangles.len() == face.len() - 2
+    }
+
     fn project_face(&self, face: &[u32], normal: Vec3, points: &mut Vec<Vec2>) {
         let normal = normal.abs();
         let axis = if normal.x >= normal.y && normal.x >= normal.z {

@@ -1,9 +1,13 @@
 //! The tools of [`crate::tools`] on the running Studio: a [`ToolHost`] over
 //! `meshmallow::agent::StudioHandle`, the one asynchronous tool
 //! (`render_viewport_png`, which waits for the GPU), and the agent call log.
+//! The tools are registered before the Studio exists; calls made meanwhile
+//! wait for it.
 use crate::tools::{self, Effect, Mode, Selection, Shading, ToolHost, View};
 use crate::webmcp;
 use base64::Engine as _;
+use futures::FutureExt as _;
+use futures::channel::oneshot;
 use gpui::{App, AsyncApp};
 use meshmallow::agent::{
     AgentCall, InteractionMode, NamedView, RenderMode, SelectionInfo, StudioHandle,
@@ -11,17 +15,36 @@ use meshmallow::agent::{
 use meshmallow_core::Scene;
 use meshmallow_core::ops::{Op, Outcome};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::time::Duration;
 
-/// Register the tools with the page's WebMCP API, announce them, and mirror
-/// the agent call log as `meshmallow:agent-call` events on `window`.
-pub fn install(studio: StudioHandle, cx: &mut App) {
-    let app = cx.to_async();
+/// The running Studio, once it is up.
+type Ready = (StudioHandle, AsyncApp);
+
+thread_local! {
+    /// Set by [`register`] until the Studio is up; see [`stopped`].
+    static PENDING: RefCell<Option<oneshot::Sender<Ready>>> = const { RefCell::new(None) };
+}
+
+/// Register the tools with the page's WebMCP API and announce them, before
+/// GPUI starts, so agents can list them as soon as the module runs. Calls
+/// wait until [`ready`] hands over the Studio (or fail if it never comes).
+pub fn register() {
+    let (sender, receiver) = oneshot::channel::<Ready>();
+    PENDING.with(|pending| *pending.borrow_mut() = Some(sender));
+    let studio = receiver.shared();
     let handler: webmcp::Handler = std::rc::Rc::new(move |name, input| {
-        let app = app.clone();
-        Box::pin(async move { call(studio, &app, name, input).await })
+        let studio = studio.clone();
+        Box::pin(async move {
+            let (studio, app) = studio
+                .await
+                .map_err(|_| "Meshmallow stopped before it was ready".to_owned())?;
+            call(studio, &app, name, input).await
+        })
     });
-    match webmcp::register(handler.clone()) {
+    // Direct calls first, so a page that hears the announcement can use them.
+    webmcp::expose_direct_calls(handler.clone());
+    match webmcp::register(handler) {
         Ok(registration) => {
             webmcp::announce(registration.as_ref());
             // The tools stay registered for the page's lifetime.
@@ -35,7 +58,19 @@ pub fn install(studio: StudioHandle, cx: &mut App) {
             webmcp::announce(None);
         }
     }
-    webmcp::expose_direct_calls(handler);
+}
+
+/// The page could not start the Studio: fail every waiting and later call.
+pub fn stopped() {
+    PENDING.with(|pending| pending.borrow_mut().take());
+}
+
+/// Start answering tool calls with `studio`, and mirror the agent call log
+/// as `meshmallow:agent-call` events on `window`.
+pub fn ready(studio: StudioHandle, cx: &mut App) {
+    if let Some(pending) = PENDING.with(|pending| pending.borrow_mut().take()) {
+        let _ = pending.send((studio, cx.to_async()));
+    }
     let calls = studio.subscribe_agent_calls(cx);
     cx.spawn(async move |_| {
         while let Ok(call) = calls.recv().await {
@@ -84,7 +119,7 @@ fn mutated(name: &str, output: &Value) -> bool {
     match name {
         "undo" | "redo" => output["changed"] == true,
         "run_batch" => output["dry_run"] != true,
-        "new_scene" | "load_scene_json" => true,
+        "new_scene" | "load_scene_json" | "import_gltf" => true,
         _ => {
             tools::tool(name).is_some_and(|tool| tool.effect != Effect::Read)
                 && output.get("outcome").is_some_and(|outcome| {
@@ -129,8 +164,9 @@ async fn render_viewport_png(
             .timer(Duration::from_millis(50))
             .await;
     }
-    let png = app
-        .update(|cx| studio.viewport_png(cx, request.max_size))
+    let png = studio
+        .viewport_png(app, request.max_size)
+        .await
         .map_err(|error| format!("{error:#}"))?
         .ok_or("The viewport has not drawn a frame yet")?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&png.png);
@@ -264,6 +300,12 @@ impl ToolHost for StudioHost<'_> {
     fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
         self.studio
             .load_scene(self.cx, bytes, name)
+            .map_err(message)
+    }
+
+    fn commit(&mut self, scene: Scene, selected: &[u64], status: &str) -> Result<(), String> {
+        self.studio
+            .commit_scene(self.cx, scene, selected, status)
             .map_err(message)
     }
 

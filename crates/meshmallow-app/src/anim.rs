@@ -677,6 +677,15 @@ impl Studio {
         }
     }
 
+    /// Whether a field of the selected object can take a key and should say
+    /// so: the object is animated and the field has a channel.
+    pub(crate) fn field_keyable(&self, field: Field) -> bool {
+        self.selected
+            .is_some_and(|id| self.scene.animation.action(id).is_some())
+            && !matches!(field, Field::Dimensions(_))
+            && field_group(field).is_some()
+    }
+
     /// The keyed state of a field of the selected object, if it is animated.
     pub(crate) fn field_key_state(&self, field: Field) -> Option<KeyState> {
         let id = self.selected?;

@@ -1,10 +1,12 @@
 //! The feature timeline: the active part's history as a strip of chips in
 //! the bottom-centre viewport dock (see `slots::viewport_dock`).
 //!
-//! Chips show each feature's kind, name, a compact parameter hint and its
+//! A "History" label leads the strip and folds it. Chips show each
+//! feature's kind and name (the selected one also its parameters) and its
 //! state: failed and warned features carry a glyph, suppressed features are
 //! struck through, and features past the rollback marker are dimmed. The
-//! marker is a draggable accent bar in the gaps between chips. Click selects,
+//! marker is a draggable bar in the gaps between chips: quiet at the end of
+//! the history, accent and labelled once rolled back. Click selects,
 //! double-click edits (a sketch-based feature opens its sketch), right-click
 //! opens the feature menu. Behaviour lives in `crate::timeline`.
 use super::assets::{Icon, icon};
@@ -291,7 +293,7 @@ fn chip(
                 .when(feature.suppressed, |d| d.line_through())
                 .child(feature.name.clone()),
         )
-        .when(!compact, |d| {
+        .when(!compact && selected, |d| {
             d.child(
                 div()
                     .flex_shrink_0()
@@ -357,7 +359,13 @@ fn slot(
     if index == marker {
         let dragging = s.panels.timeline.marker.is_some();
         let at_end = index == count;
-        let ink = if dragging { t.accent_hover } else { t.accent };
+        let ink = if dragging {
+            t.accent_hover
+        } else if at_end {
+            t.text_faint
+        } else {
+            t.accent
+        };
         // A full-height bar with a grab tab at its middle, like a splitter:
         // it divides evaluated features from rolled-back ones.
         return div()
@@ -403,11 +411,11 @@ fn slot(
             .tooltip(tip_detail(
                 t,
                 if at_end {
-                    "History marker"
+                    "Rollback marker · at the end"
                 } else {
-                    "Rolled back here"
+                    "Rollback marker"
                 },
-                "Drag to roll the history back or forward · ⇧ ← / ⇧ → step",
+                "Features after it are not evaluated. Drag to roll the history back or forward · ⇧ ← / ⇧ → step",
                 None,
             ))
             .on_mouse_down(MouseButton::Left, cx.listener(Studio::begin_marker_drag));
@@ -435,8 +443,15 @@ fn slot(
         }))
 }
 
-/// Regeneration state at the right end of the strip.
-fn status(t: Colors, s: &Studio, part: &PartData, tight: bool, cx: &mut Context<Studio>) -> Div {
+/// Regeneration state at the right end of the strip, when there is any to
+/// report: regenerating, issues, warnings, or a rolled back history.
+fn status(
+    t: Colors,
+    s: &Studio,
+    part: &PartData,
+    tight: bool,
+    cx: &mut Context<Studio>,
+) -> Option<Div> {
     let count = part.features.len();
     let marker = timeline::marker(part);
     let issues = part.issues();
@@ -480,31 +495,32 @@ fn status(t: Colors, s: &Studio, part: &PartData, tight: bool, cx: &mut Context<
                     format!("{warnings} warning{}", if warnings == 1 { "" } else { "s" }),
                 ))
             });
-    } else {
-        // Timings live in the status bar; the strip only says it is current.
-        cluster = cluster.child(
-            div()
-                .id("timeline-up-to-date")
-                .p(px(SP_1))
-                .child(dot(t.success, 6.))
-                .tooltip(tip(t, "Up to date", None)),
-        );
+    } else if marker == count {
+        // Current and whole: timings live in the status bar.
+        return None;
     }
     if marker < count {
-        cluster = cluster.child(on_command(
-            icon_button(t, "timeline-roll-to-end", Icon::ChevronRight, false, H_SM).tooltip(
-                tip_detail(
-                    t,
-                    "Roll to end",
-                    format!("{marker} of {count} features evaluated"),
-                    None,
+        cluster = cluster
+            .when(!tight, |d| {
+                d.child(
+                    caption(t, format!("Rolled back · {marker} of {count}"))
+                        .text_color(rgb(t.accent_text)),
+                )
+            })
+            .child(on_command(
+                icon_button(t, "timeline-roll-to-end", Icon::ChevronRight, false, H_SM).tooltip(
+                    tip_detail(
+                        t,
+                        "Roll to end",
+                        format!("{marker} of {count} features evaluated"),
+                        None,
+                    ),
                 ),
-            ),
-            Command::Timeline(TimelineCommand::RollToEnd),
-            cx,
-        ));
+                Command::Timeline(TimelineCommand::RollToEnd),
+                cx,
+            ));
     }
-    cluster
+    Some(cluster)
 }
 
 /// Window-wide capture while the rollback marker is dragged, so fast drags
@@ -608,39 +624,70 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
         .object(object)
         .map(|o| o.name.clone())
         .unwrap_or_default();
+    let collapsed = state.collapsed;
     let label = row()
         .id("timeline-part")
         .h(px(H_MD))
         .pl(px(SP_2))
         .pr(px(SP_1_5))
         .gap(px(SP_1_5))
-        .max_w(px(160.))
         .flex_shrink_0()
         .rounded(px(R_SM + 1.))
         .cursor_pointer()
         .hover(move |d| d.bg(rgb(t.control_hover)))
-        .child(icon(Icon::History, ICON_SM, t.accent_text))
+        .child(icon(Icon::History, ICON_SM, t.text_muted))
+        .when(!tight, |d| {
+            d.child(
+                div()
+                    .text_size(px(TEXT_SM))
+                    .font_weight(WEIGHT_MEDIUM)
+                    .text_color(rgb(t.text))
+                    .child("History"),
+            )
+        })
         .child(
             div()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
+                .tabular()
                 .text_size(px(TEXT_SM))
-                .font_weight(WEIGHT_MEDIUM)
-                .text_color(rgb(t.text_muted))
-                .child(name.clone()),
+                .text_color(rgb(t.text_faint))
+                .child(format!("{count}")),
         )
+        .child(icon(
+            if collapsed {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
+            12.,
+            t.text_faint,
+        ))
         .tooltip(tip_detail(
             t,
-            format!("{name} history"),
-            "Click for the part summary · ← → step through features",
+            if collapsed {
+                "Show the history"
+            } else {
+                "Fold the history"
+            },
+            format!("{name} · {count} features · ← → step through features"),
             None,
         ))
-        .on_click(cx.listener(|s, _, w, cx| {
+        .on_click(cx.listener(|s, _, _, cx| {
             cx.stop_propagation();
-            s.execute(Command::Timeline(TimelineCommand::Deselect), w, cx);
+            let state = &mut s.panels.timeline;
+            state.collapsed = !state.collapsed;
+            cx.notify();
         }));
+    let status = status(t, s, part, tight, cx);
+    if collapsed {
+        return Some(
+            hud(t)
+                .id("feature-timeline")
+                .items_center()
+                .child(label)
+                .when_some(status, |d, status| d.child(vrule(t, 18.)).child(status))
+                .into_any_element(),
+        );
+    }
     let dragging = state.marker.is_some();
     Some(
         hud(t)
@@ -648,7 +695,8 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
             .relative()
             .items_center()
             .max_w(px((width - HUD_INSET * 2.).max(240.)))
-            .when(!tight, |d| d.child(label).child(vrule(t, 18.)))
+            .child(label)
+            .child(vrule(t, 18.))
             .child(
                 div()
                     .relative()
@@ -659,8 +707,7 @@ pub(crate) fn timeline(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Optio
                     .when(clipped_left, |d| d.child(fade(90.).left_0()))
                     .when(clipped_right, |d| d.child(fade(270.).right_0())),
             )
-            .child(vrule(t, 18.))
-            .child(status(t, s, part, tight, cx))
+            .when_some(status, |d, status| d.child(vrule(t, 18.)).child(status))
             .when(dragging, |d| d.child(marker_capture(cx)))
             .into_any_element(),
     )

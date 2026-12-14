@@ -18,9 +18,10 @@
 //! that shape is used when it is the only one present. See
 //! `docs/WEBMCP.md` for the API and its history.
 use crate::tools::{TOOLS, Tool};
-use futures::future::LocalBoxFuture;
+use futures::channel::oneshot;
+use futures::future::{self, Either, LocalBoxFuture};
 use js_sys::{Function, JSON, Object, Promise, Reflect};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
@@ -160,24 +161,79 @@ fn descriptor(tool: &Tool, execute: &JsValue) -> Result<JsValue, JsValue> {
     Ok(descriptor)
 }
 
-/// `execute(input, options)`: JSON in, a promise of a plain JSON object out.
+/// `execute(input, { signal })`: JSON in, a promise of a plain JSON object
+/// out. A tool that fails resolves to `{ ok: false, error }` rather than
+/// rejecting, because Chrome replaces a rejection's message with a generic
+/// "Tool execution failed" before the agent sees it. Aborting `signal`
+/// rejects with its reason and drops the call (a call still waiting for the
+/// Studio never runs).
 fn execute_closure(
     tool: &Tool,
     handler: Handler,
 ) -> Closure<dyn FnMut(JsValue, JsValue) -> Promise> {
     let name = tool.name;
-    Closure::new(move |input: JsValue, _options: JsValue| -> Promise {
+    Closure::new(move |input: JsValue, options: JsValue| -> Promise {
         let handler = handler.clone();
+        let signal = abort_signal(&options);
         // Run in a microtask so the call never re-enters Rust that is
         // already running (an agent may call from inside another callback).
-        wasm_bindgen_futures::future_to_promise(async move {
-            let input = to_json(&input).map_err(|message| js_error(&message))?;
-            let output = handler(name, input)
-                .await
-                .map_err(|message| js_error(&message))?;
+        wasm_bindgen_futures::future_to_promise(until_aborted(signal, async move {
+            let output = match to_json(&input) {
+                Ok(input) => handler(name, input).await,
+                Err(message) => Err(message),
+            };
+            let output = output.unwrap_or_else(|error| json!({ "ok": false, "error": error }));
             JSON::parse(&output.to_string())
-        })
+        }))
     })
+}
+
+/// `options.signal`, when the caller passed an `AbortSignal`.
+fn abort_signal(options: &JsValue) -> Option<web_sys::AbortSignal> {
+    if !options.is_object() {
+        return None;
+    }
+    Reflect::get(options, &"signal".into())
+        .ok()?
+        .dyn_into::<web_sys::AbortSignal>()
+        .ok()
+}
+
+/// Run `work`, or reject with the signal's reason as soon as it aborts.
+async fn until_aborted(
+    signal: Option<web_sys::AbortSignal>,
+    work: impl Future<Output = Result<JsValue, JsValue>>,
+) -> Result<JsValue, JsValue> {
+    let Some(signal) = signal else {
+        return work.await;
+    };
+    if signal.aborted() {
+        return Err(abort_reason(&signal));
+    }
+    let (sender, receiver) = oneshot::channel::<()>();
+    let mut sender = Some(sender);
+    let listener = Closure::<dyn FnMut()>::new(move || {
+        if let Some(sender) = sender.take() {
+            let _ = sender.send(());
+        }
+    });
+    let callback = listener.as_ref().unchecked_ref();
+    let _ = signal.add_event_listener_with_callback("abort", callback);
+    let result = match future::select(std::pin::pin!(work), receiver).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(abort_reason(&signal)),
+    };
+    let _ = signal.remove_event_listener_with_callback("abort", callback);
+    result
+}
+
+fn abort_reason(signal: &web_sys::AbortSignal) -> JsValue {
+    let reason = signal.reason();
+    if !reason.is_undefined() {
+        return reason;
+    }
+    web_sys::DomException::new_with_message_and_name("The tool call was cancelled", "AbortError")
+        .map_or_else(|error| error, Into::into)
 }
 
 fn to_json(value: &JsValue) -> Result<Value, String> {
@@ -224,9 +280,11 @@ pub fn announce(registration: Option<&Registration>) {
     }
 }
 
-/// `window.meshmallow = { tools, callTool(name, input) }`: the same tools
-/// without WebMCP, for the page itself and for tests. `tools` holds the
-/// descriptors WebMCP receives (without `execute`).
+/// `window.meshmallow = { tools, callTool(name, input, { signal }) }`: the
+/// same tools without WebMCP, for the page itself and for tests. `tools`
+/// holds the descriptors WebMCP receives (without `execute`). Unlike
+/// WebMCP's `execute`, `callTool` rejects with the tool's message when it
+/// fails.
 pub fn expose_direct_calls(handler: Handler) {
     let Some(window) = web_sys::window() else {
         return;
@@ -236,10 +294,11 @@ pub fn expose_direct_calls(handler: Handler) {
     if let Ok(tools) = JSON::parse(&Value::Array(descriptors).to_string()) {
         let _ = Reflect::set(&api, &"tools".into(), &tools);
     }
-    let call = Closure::<dyn FnMut(JsValue, JsValue) -> Promise>::new(
-        move |name: JsValue, input: JsValue| -> Promise {
+    let call = Closure::<dyn FnMut(JsValue, JsValue, JsValue) -> Promise>::new(
+        move |name: JsValue, input: JsValue, options: JsValue| -> Promise {
             let handler = handler.clone();
-            wasm_bindgen_futures::future_to_promise(async move {
+            let signal = abort_signal(&options);
+            wasm_bindgen_futures::future_to_promise(until_aborted(signal, async move {
                 let name = name.as_string().unwrap_or_default();
                 let tool = crate::tools::tool(&name)
                     .ok_or_else(|| js_error(&format!("Unknown tool {name}")))?;
@@ -248,7 +307,7 @@ pub fn expose_direct_calls(handler: Handler) {
                     .await
                     .map_err(|message| js_error(&message))?;
                 JSON::parse(&output.to_string())
-            })
+            }))
         },
     );
     let _ = Reflect::set(&api, &"callTool".into(), call.as_ref());

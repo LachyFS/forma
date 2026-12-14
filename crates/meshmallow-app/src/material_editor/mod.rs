@@ -1,16 +1,20 @@
 //! Material authoring in the bottom dock: the node graph (`nodes`) and the
-//! WGSL code (`code`) tabs. Both edit the selected object's material.
+//! WGSL code (`code`) tabs. Both edit the selected object's material; the
+//! node tab also edits geometry nodes modifiers (see `nodes::Domain`).
 //!
 //! Graph edits change `Material::graph` at once, as one undo step each, and
 //! regenerate the material's custom code after a short pause, so dragging a
 //! value does not recompile the renderer on every frame.
-use crate::app::Studio;
+use crate::app::{Command, Studio};
 use crate::theme::Colors;
 use crate::ui::components::*;
+use crate::ui::dock::DockCommand;
 use crate::ui::tokens::*;
 use gpui::{prelude::*, *};
+use meshmallow_core::geometry_nodes::{GeometryGraph, GeometryPreset};
 use meshmallow_core::shader_graph::{self as sg, NodeKind, ShaderGraph, Value};
-use meshmallow_core::{Material, ShaderKind};
+use meshmallow_core::{EvalMode, Material, ModifierKind, ShaderKind};
+use nodes::{Domain, GraphKey};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 #[cfg(not(target_family = "wasm"))]
@@ -95,6 +99,163 @@ impl Studio {
 
     pub(crate) fn authoring_graph(&self) -> Option<&ShaderGraph> {
         self.authoring()?.graph.as_ref()
+    }
+
+    /// The geometry nodes modifier the node tab edits, as (object, index):
+    /// on the selected mesh, the one last opened from its row, else the
+    /// first in its stack.
+    pub(crate) fn geometry_target(&self) -> Option<(u64, usize)> {
+        let object = self.modifier_target()?;
+        let stack = self.scene.object_modifiers(object)?;
+        let is_nodes = |index: usize| {
+            stack
+                .get(index)
+                .is_some_and(|m| matches!(m.kind, ModifierKind::Nodes(_)))
+        };
+        match self.material_editor.nodes.geometry {
+            Some((o, index)) if o == object && is_nodes(index) => Some((object, index)),
+            _ => (0..stack.len()).find(|i| is_nodes(*i)).map(|i| (object, i)),
+        }
+    }
+
+    pub(crate) fn geometry_graph(&self) -> Option<&GeometryGraph> {
+        let (object, index) = self.geometry_target()?;
+        match &self.scene.object_modifiers(object)?.get(index)?.kind {
+            ModifierKind::Nodes(nodes) => Some(&nodes.graph),
+            _ => None,
+        }
+    }
+
+    /// Why the edited geometry nodes modifier failed, when it did.
+    pub(crate) fn geometry_issue(&self) -> Option<String> {
+        let (object, index) = self.geometry_target()?;
+        self.scene
+            .modifier_issues(object, EvalMode::Viewport)
+            .into_iter()
+            .find(|issue| issue.index == index)
+            .map(|issue| issue.message)
+    }
+
+    /// The graph on the node tab's canvas.
+    pub(crate) fn node_target(&self) -> Option<GraphKey> {
+        match self.material_editor.nodes.domain {
+            Domain::Shader => self.authoring_material().map(GraphKey::Material),
+            Domain::Geometry => self
+                .geometry_target()
+                .map(|(object, index)| GraphKey::Modifier(object, index)),
+        }
+    }
+
+    /// Change the edited geometry nodes graph through the scene, so the
+    /// modifier is validated and re-evaluated. `record` starts an undo step.
+    /// Moving nodes changes only the layout, which never re-evaluates.
+    pub(crate) fn edit_geometry_graph(
+        &mut self,
+        record: bool,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut GeometryGraph),
+    ) {
+        let Some((object, index)) = self.geometry_target() else {
+            return;
+        };
+        let Some(mut modifier) = self
+            .scene
+            .object_modifiers(object)
+            .and_then(|stack| stack.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let ModifierKind::Nodes(nodes) = &mut modifier.kind else {
+            return;
+        };
+        let before = nodes.clone();
+        edit(&mut nodes.graph);
+        if *nodes == before {
+            cx.notify();
+            return;
+        }
+        let layout_only = nodes.without_layout() == before.without_layout();
+        let snapshot = record.then(|| self.scene.clone());
+        match self.scene.set_modifier(object, index, modifier) {
+            Ok(()) => {
+                if let Some(snapshot) = snapshot {
+                    self.history.checkpoint(&snapshot);
+                }
+                self.dirty = true;
+                if !layout_only {
+                    self.invalidate(true, cx);
+                }
+            }
+            Err(error) => self.status = format!("{error:#}"),
+        }
+        cx.notify();
+    }
+
+    /// Show the Shader or Geometry graph on the node tab.
+    pub(crate) fn set_node_domain(
+        &mut self,
+        domain: Domain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = &mut self.material_editor.nodes;
+        if view.domain != domain {
+            view.domain = domain;
+            view.search = None;
+            view.menu = None;
+            view.typing = None;
+            view.materials = None;
+            self.material_editor.color = None;
+            // The page that goes with the graph: the material's fields, or
+            // the modifier stack with the graph's exposed inputs.
+            if self.panels.dock.shows("nodes") {
+                self.set_inspector_tab(
+                    match domain {
+                        Domain::Shader => crate::ui::InspectorTab::Material,
+                        Domain::Geometry => crate::ui::InspectorTab::Object,
+                    },
+                    cx,
+                );
+            }
+        }
+        window.focus(&self.material_editor.nodes.focus, cx);
+        cx.notify();
+    }
+
+    /// Open modifier `index` of the selected mesh in the node tab.
+    pub(crate) fn open_geometry_nodes(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(object) = self.modifier_target() else {
+            return;
+        };
+        self.material_editor.nodes.geometry = Some((object, index));
+        self.set_node_domain(Domain::Geometry, window, cx);
+        if !self.panels.dock.shows("nodes") {
+            self.execute(Command::Dock(DockCommand::Show("nodes")), window, cx);
+        }
+    }
+
+    /// Add a geometry nodes modifier to the selected mesh and open it.
+    pub(crate) fn add_geometry_nodes(
+        &mut self,
+        preset: GeometryPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = match preset {
+            GeometryPreset::Passthrough => crate::ui::modifiers::ModifierType::GeometryNodes,
+            GeometryPreset::ScatterOnSurface => {
+                crate::ui::modifiers::ModifierType::ScatterOnSurface
+            }
+        };
+        if let Some(index) = self.add_modifier(kind, cx) {
+            self.open_geometry_nodes(index, window, cx);
+        }
     }
 
     /// Change the selected material's graph (and, for unlinked OpenPBR
@@ -200,7 +361,7 @@ impl Studio {
     /// Per-frame upkeep: follow the selection, refresh previews and keep the
     /// Code tab on the selected material.
     pub(crate) fn sync_material_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.authoring_material();
+        let target = self.node_target();
         let nodes_visible = self.panels.dock.shows("nodes");
         if nodes_visible {
             let view = &mut self.material_editor.nodes;
@@ -215,7 +376,9 @@ impl Studio {
                 view.needs_frame = false;
                 self.frame_graph(cx);
             }
-            self.schedule_previews(cx);
+            if self.material_editor.nodes.domain == Domain::Shader {
+                self.schedule_previews(cx);
+            }
         }
         if self.panels.dock.shows("code") {
             self.sync_code_tab(window, cx);

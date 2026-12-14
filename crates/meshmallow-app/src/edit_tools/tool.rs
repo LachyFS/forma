@@ -420,6 +420,10 @@ pub(crate) struct LoopPreview {
     pub lines: Vec<Vec<Vec3>>,
     /// Ring edges where the cut stops, world space.
     pub stops: Vec<[Vec3; 2]>,
+    /// The edges the new loops cross (the target ring), world space.
+    pub ring: Vec<[Vec3; 2]>,
+    /// The hovered edge that picks the ring, world space.
+    pub hovered: [Vec3; 2],
     /// Why the loop stops early, if it does.
     pub note: Option<&'static str>,
 }
@@ -463,8 +467,7 @@ impl ActiveTool {
         match (self.kind, self.phase) {
             (ToolKind::LoopCut, Phase::Hover) => vec![
                 ("Click", "Cut and slide"),
-                ("Wheel", "Cuts"),
-                ("1–9", "Cuts"),
+                ("Wheel · 1–9", "Cuts"),
                 ("Return", "Cut at center"),
                 ("Esc", "Cancel"),
             ],
@@ -803,8 +806,15 @@ pub(crate) fn loop_preview(
         .collect();
     // Where the ring ends at something other than a quad, say so.
     let mut stops = Vec::new();
+    let mut ring_edges = Vec::new();
     let mut note = None;
+    let original = |i: u32| world.transform_point3(mesh.positions[i as usize]);
     if let Ok(ring) = mesh.select_edge_ring(sorted(edge)) {
+        ring_edges = ring
+            .edges
+            .iter()
+            .map(|&[a, b]| [original(a), original(b)])
+            .collect();
         for &[a, b] in &ring.edges {
             for face in &mesh.faces {
                 let len = face.len();
@@ -830,6 +840,8 @@ pub(crate) fn loop_preview(
         edge: sorted(edge),
         lines,
         stops,
+        ring: ring_edges,
+        hovered: [original(edge[0]), original(edge[1])],
         note,
     })
 }

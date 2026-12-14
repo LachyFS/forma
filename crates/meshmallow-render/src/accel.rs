@@ -38,17 +38,19 @@ impl Traversal {
     /// hardware ray queries where the adapter has them, else the wide BVH.
     /// An explicit hardware request on an adapter without them is an error.
     pub(crate) fn resolve(self, adapter: &wgpu::Adapter) -> Result<Self> {
+        self.resolve_features(adapter.features(), &adapter.get_info().name)
+    }
+
+    /// `resolve` for a device or adapter with `features`, named `name`.
+    pub(crate) fn resolve_features(self, features: wgpu::Features, name: &str) -> Result<Self> {
         let hardware = cfg!(not(target_family = "wasm"))
-            && adapter
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            && features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         Ok(match self {
             Self::Auto if hardware => Self::Hardware,
             Self::Auto => Self::Wide,
-            Self::Hardware if !hardware => bail!(
-                "{} has no hardware ray queries; use the wide or binary traversal",
-                adapter.get_info().name
-            ),
+            Self::Hardware if !hardware => {
+                bail!("{name} has no hardware ray queries; use the wide or binary traversal")
+            }
             explicit => explicit,
         })
     }
@@ -155,7 +157,9 @@ impl std::fmt::Display for Traversal {
 
 /// Binding 2's resource.
 pub(crate) enum SceneAccel {
-    Buffer(wgpu::Buffer),
+    /// The binary BVH's nodes, which live mesh patches refit.
+    Binary(wgpu::Buffer),
+    Wide(wgpu::Buffer),
     Hardware {
         tlas: wgpu::Tlas,
         // Kept alive with the instance that references them.
@@ -167,8 +171,16 @@ pub(crate) enum SceneAccel {
 impl SceneAccel {
     pub fn resource(&self) -> wgpu::BindingResource<'_> {
         match self {
-            Self::Buffer(buffer) => buffer.as_entire_binding(),
+            Self::Binary(buffer) | Self::Wide(buffer) => buffer.as_entire_binding(),
             Self::Hardware { tlas, .. } => tlas.as_binding(),
+        }
+    }
+
+    /// The binary BVH nodes a live mesh patch writes, if this is one.
+    pub fn nodes(&self) -> Option<&wgpu::Buffer> {
+        match self {
+            Self::Binary(buffer) => Some(buffer),
+            _ => None,
         }
     }
 
@@ -188,11 +200,11 @@ impl SceneAccel {
                 Ok((accel, u32::from(!geometry.triangles.is_empty())))
             }
             (_, Some(wide)) => Ok((
-                Self::Buffer(upload(&wide.words, "Meshmallow wide BVH")?),
+                Self::Wide(upload(&wide.words, "Meshmallow wide BVH")?),
                 wide.node_count,
             )),
             _ => Ok((
-                Self::Buffer(upload(
+                Self::Binary(upload(
                     bytemuck::cast_slice(&geometry.nodes),
                     "Meshmallow BVH",
                 )?),

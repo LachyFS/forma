@@ -16,6 +16,7 @@ pub(crate) struct Triangle {
     pub n0: [f32; 4],
     pub n1: [f32; 4],
     pub n2: [f32; 4],
+    /// `w` is the per-corner sculpt mask (`pack_mask`).
     pub base_color: [f32; 4],
     pub emission: [f32; 4],
     pub params: [f32; 4],
@@ -106,6 +107,18 @@ pub(crate) struct Geometry {
     pub triangles: Vec<Triangle>,
     pub nodes: Vec<Node>,
     pub lights: Vec<u32>,
+}
+
+/// Where one object's triangles landed in a built [`Geometry`], so a live
+/// mesh (a sculpt in progress) can patch them in place.
+pub(crate) struct TrackedObject {
+    pub object: u64,
+    pub transform: glam::Mat4,
+    pub vertex_count: usize,
+    /// The GPU triangle index of each tracked triangle.
+    pub slots: Vec<u32>,
+    /// The mesh vertices at each tracked triangle's corners.
+    pub corners: Vec<[u32; 3]>,
 }
 
 fn vec4(v: Vec3) -> [f32; 4] {
@@ -372,7 +385,26 @@ impl MeshGeometry {
 
 impl Geometry {
     pub fn from_scene(scene: &Scene) -> Self {
-        Self::build(Self::collect(scene))
+        Self::from_scene_tracking(scene, None).0
+    }
+
+    /// [`Geometry::from_scene`], also reporting where the triangles of mesh
+    /// object `track` went. Nothing is tracked when the object is hidden or
+    /// drawn through modifiers (its vertices are not the mesh's).
+    pub fn from_scene_tracking(scene: &Scene, track: Option<u64>) -> (Self, Option<TrackedObject>) {
+        let (triangles, tracked) = Self::collect_tracking(scene, track);
+        let (geometry, order) = Self::build_ordered(triangles, tracked.is_some());
+        let tracked = tracked.map(|(mut tracked, start)| {
+            let mut slot_of = vec![0u32; order.len()];
+            for (slot, &original) in order.iter().enumerate() {
+                slot_of[original as usize] = slot as u32;
+            }
+            tracked.slots = (0..tracked.corners.len())
+                .map(|k| slot_of[start + k])
+                .collect();
+            tracked
+        });
+        (geometry, tracked)
     }
 
     /// Triangles in the order of `triangles` with no BVH, for traversals
@@ -387,6 +419,16 @@ impl Geometry {
 
     /// Every visible triangle of the scene in world space, in object order.
     pub fn collect(scene: &Scene) -> Vec<Triangle> {
+        Self::collect_tracking(scene, None).0
+    }
+
+    /// [`Geometry::collect`], also returning object `track`'s triangles (with
+    /// no slots yet) and the index of its first one.
+    fn collect_tracking(
+        scene: &Scene,
+        track: Option<u64>,
+    ) -> (Vec<Triangle>, Option<(TrackedObject, usize)>) {
+        let mut tracked: Option<(TrackedObject, usize)> = None;
         let mut triangles = Vec::new();
         let mut mesh_users = HashMap::<u64, usize>::new();
         for object in &scene.objects {
@@ -430,6 +472,25 @@ impl Geometry {
                 .iter()
                 .position(|m| Some(&m.id) == object.data.material_ids().first())
                 .unwrap_or(0);
+            // The sculpt mask rides in base_color.w, a byte per corner.
+            let mask = instance
+                .mesh
+                .weight_layer(meshmallow_core::sculpt::MASK_LAYER)
+                .map(|layer| layer.weights.as_slice())
+                .filter(|weights| weights.len() == instance.mesh.positions.len());
+            let mask_at = |vertex: u32| mask.map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0));
+            if track == Some(object.id) && std::ptr::eq(instance.mesh, instance.base_mesh) {
+                tracked = Some((
+                    TrackedObject {
+                        object: object.id,
+                        transform,
+                        vertex_count: instance.mesh.positions.len(),
+                        slots: Vec::new(),
+                        corners: prepared.triangles.iter().map(|t| t.vertices).collect(),
+                    },
+                    triangles.len(),
+                ));
+            }
             for triangle in &prepared.triangles {
                 let face = triangle.vertices;
                 let normals = triangle.normals.map(|normal| {
@@ -452,7 +513,12 @@ impl Geometry {
                     n0: vec4(normals[0]),
                     n1: vec4(normals[1]),
                     n2: vec4(normals[2]),
-                    base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
+                    base_color: instance
+                        .material
+                        .base_color
+                        .clamp(Vec3::ZERO, Vec3::ONE)
+                        .extend(pack_mask(face.map(mask_at)))
+                        .to_array(),
                     emission: instance
                         .material
                         .emission()
@@ -477,10 +543,17 @@ impl Geometry {
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
         drop(shared);
-        triangles
+        (triangles, tracked)
     }
 
-    fn build(triangles: Vec<Triangle>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn build(triangles: Vec<Triangle>) -> Self {
+        Self::build_ordered(triangles, false).0
+    }
+
+    /// Build, also returning (when `keep_order`) the input index of each
+    /// output triangle.
+    fn build_ordered(triangles: Vec<Triangle>, keep_order: bool) -> (Self, Vec<u32>) {
         // Partition compact split inputs rather than 192-byte triangles, and
         // read each triangle's bounds and centroid once instead of at every
         // level and axis. Leaves address a contiguous range, so gathering the
@@ -503,12 +576,28 @@ impl Geometry {
             .map(|item| triangles[item.index as usize])
             .collect();
         let lights = emissive(&triangles);
-        Self {
-            triangles,
-            nodes,
-            lights,
-        }
+        let order = if keep_order {
+            items.iter().map(|item| item.index).collect()
+        } else {
+            Vec::new()
+        };
+        (
+            Self {
+                triangles,
+                nodes,
+                lights,
+            },
+            order,
+        )
     }
+}
+
+/// A triangle's per-corner sculpt mask (0 to 1) as `base_color.w` carries
+/// it: one byte per corner, an integer exact in an f32 (`mask_at` in
+/// shader.wgsl reads it).
+pub(crate) fn pack_mask(mask: [f32; 3]) -> f32 {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (byte(mask[0]) | byte(mask[1]) << 8 | byte(mask[2]) << 16) as f32
 }
 
 /// Indices of the triangles that emit (or may, through custom code).

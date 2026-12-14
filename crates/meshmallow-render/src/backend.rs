@@ -173,6 +173,7 @@ impl Frame {
                 width: input.width,
                 height: input.height,
                 rgba: rgba.into(),
+                texture: None,
                 samples: input.samples,
                 elapsed_ms,
                 gpu_ms: None,
@@ -227,12 +228,40 @@ impl Frame {
     }
 
     /// Tightly packed, top-to-bottom, sRGB-encoded RGBA8 pixels for portable
-    /// presentation. Native Metal frames instead expose `native_surface`.
+    /// presentation. Native Metal frames instead expose `native_surface`, and
+    /// frames presented in place `texture`.
     pub fn rgba(&self) -> Option<&Arc<[u8]>> {
         match &self.storage {
             #[cfg(target_os = "macos")]
             FrameStorage::Native(_) => None,
+            FrameStorage::Rgba(frame) if frame.texture.is_some() => None,
             FrameStorage::Rgba(frame) => Some(&frame.rgba),
+        }
+    }
+
+    /// The film texture of a frame presented in place (see
+    /// [`Renderer::with_device`]): RGBA8 holding sRGB-encoded values,
+    /// with `TEXTURE_BINDING` usage. The renderer draws its later frames into
+    /// the same texture.
+    pub fn texture(&self) -> Option<&wgpu::Texture> {
+        match &self.storage {
+            #[cfg(target_os = "macos")]
+            FrameStorage::Native(_) => None,
+            FrameStorage::Rgba(frame) => frame.texture.as_ref().map(|texture| &texture.texture),
+        }
+    }
+
+    /// The frame's pixels as `rgba` lays them out, read back from the GPU
+    /// for a frame presented in place. Such a frame's texture holds the
+    /// renderer's newest frame, which may be later than this one.
+    pub async fn read_rgba_async(&self) -> Result<Vec<u8>> {
+        match &self.storage {
+            #[cfg(target_os = "macos")]
+            FrameStorage::Native(_) => bail!("Native Metal frames are read through their surface"),
+            FrameStorage::Rgba(frame) => match &frame.texture {
+                Some(texture) => texture.read_rgba().await,
+                None => Ok(frame.rgba.to_vec()),
+            },
         }
     }
 
@@ -249,7 +278,11 @@ impl Frame {
         match (&self.storage, &other.storage) {
             #[cfg(target_os = "macos")]
             (FrameStorage::Native(a), FrameStorage::Native(b)) => a.surface == b.surface,
-            (FrameStorage::Rgba(a), FrameStorage::Rgba(b)) => Arc::ptr_eq(&a.rgba, &b.rgba),
+            (FrameStorage::Rgba(a), FrameStorage::Rgba(b)) => match (&a.texture, &b.texture) {
+                (Some(a), Some(b)) => a.texture == b.texture,
+                (None, None) => Arc::ptr_eq(&a.rgba, &b.rgba),
+                _ => false,
+            },
             #[cfg(target_os = "macos")]
             _ => false,
         }
@@ -322,6 +355,40 @@ impl Renderer {
         pollster::block_on(Self::with_backend_async(backend))
     }
 
+    /// Render on a device the caller already has, as the browser build
+    /// renders on GPUI's own WebGPU device. With `present_in_place`, frames
+    /// stay in the renderer's film texture ([`Frame::texture`]) for a
+    /// compositor on the same device to sample, nothing is read back and a
+    /// frame is done when the GPU is. The device needs WebGPU's default
+    /// binding limits and the adapter's storage buffer sizes.
+    pub fn with_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter_info: wgpu::AdapterInfo,
+        present_in_place: bool,
+    ) -> Result<Self> {
+        Ok(Self::from_implementation(Implementation::Portable(
+            Box::new(crate::portable::Renderer::with_device(
+                device,
+                queue,
+                adapter_info,
+                present_in_place,
+            )?),
+        )))
+    }
+
+    fn from_implementation(implementation: Implementation) -> Self {
+        Self {
+            implementation,
+            last_frame: None,
+            last_mode: RenderMode::Solid,
+            exposure: 0.0,
+            selection_rgb: 0,
+            view_transform: crate::ViewTransform::Aces,
+            adaptive: None,
+        }
+    }
+
     /// Device creation is asynchronous in WebGPU. Natively the future
     /// completes without waiting on anything but the driver.
     pub async fn with_backend_async(backend: Backend) -> Result<Self> {
@@ -350,15 +417,7 @@ impl Renderer {
                 crate::portable::Renderer::new_async(selected.wgpu_backends()?, traversal).await?,
             )),
         };
-        Ok(Self {
-            implementation,
-            last_frame: None,
-            last_mode: RenderMode::Solid,
-            exposure: 0.0,
-            selection_rgb: 0,
-            view_transform: crate::ViewTransform::Aces,
-            adaptive: None,
-        })
+        Ok(Self::from_implementation(implementation))
     }
 
     pub fn backend(&self) -> Backend {
@@ -366,6 +425,25 @@ impl Renderer {
             #[cfg(target_os = "macos")]
             Implementation::Native(_) => Backend::NativeMetal,
             Implementation::Portable(renderer) => renderer.backend(),
+        }
+    }
+
+    /// Draw `live`'s vertices for its object instead of the scene's (see
+    /// [`crate::LiveMesh`]). The legacy native Metal renderer ignores it;
+    /// check [`Renderer::supports_live_mesh`].
+    pub fn set_live_mesh(&mut self, live: Option<Arc<crate::LiveMesh>>) {
+        match &mut self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => {}
+            Implementation::Portable(renderer) => renderer.set_live_mesh(live),
+        }
+    }
+
+    pub fn supports_live_mesh(&self) -> bool {
+        match &self.implementation {
+            #[cfg(target_os = "macos")]
+            Implementation::Native(_) => false,
+            Implementation::Portable(_) => true,
         }
     }
 

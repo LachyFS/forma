@@ -22,6 +22,7 @@ pub(crate) mod modifiers;
 mod outliner;
 mod overlays;
 mod prop_section;
+pub(crate) mod render_progress;
 pub(crate) mod render_tab;
 mod sketch_inspector;
 pub(crate) mod slots;
@@ -53,9 +54,10 @@ pub(crate) enum PanelSection {
     Display,
     Sketch,
     Part,
+    Sculpt,
 }
 
-const SECTION_COUNT: usize = 10;
+const SECTION_COUNT: usize = 11;
 
 impl PanelSection {
     fn contains_field(self, field: Field) -> bool {
@@ -80,7 +82,9 @@ impl PanelSection {
 
     fn tab(self) -> InspectorTab {
         match self {
-            Self::Transform | Self::Geometry | Self::Sketch | Self::Part => InspectorTab::Object,
+            Self::Transform | Self::Geometry | Self::Sketch | Self::Part | Self::Sculpt => {
+                InspectorTab::Object
+            }
             Self::Surface | Self::Textures => InspectorTab::Material,
             Self::Render | Self::Denoise | Self::Lighting | Self::Display => InspectorTab::Render,
         }
@@ -199,6 +203,12 @@ pub(crate) struct PanelState {
     transform_peek: Cell<bool>,
     /// Material, light and render page state (open sections, colour picker).
     pub(crate) props: crate::props::PropsUi,
+    /// The part's History list in the inspector, opened by hand. Closed by
+    /// default: the History strip under the viewport already lists it.
+    pub(crate) history_open: bool,
+    /// Whether the dock showed a material editor at the last frame, so the
+    /// inspector turns to the Material page once as it opens.
+    pub(crate) dock_material_seen: bool,
 }
 
 impl Default for PanelState {
@@ -213,6 +223,7 @@ impl Default for PanelState {
             PanelSection::Display,
             PanelSection::Sketch,
             PanelSection::Part,
+            PanelSection::Sculpt,
         ] {
             open[section as usize] = true;
         }
@@ -237,6 +248,8 @@ impl Default for PanelState {
             laid_out_sidebar: Cell::new(SIDEBAR_DEFAULT_WIDTH),
             transform_peek: Cell::new(false),
             props: Default::default(),
+            history_open: false,
+            dock_material_seen: false,
         }
     }
 }
@@ -509,6 +522,7 @@ fn scrub_step(field: Field) -> (f32, usize) {
         Field::CadAdjust(param) => param.scrub_step(),
         Field::Prop(prop) => prop.scrub_step(),
         Field::Model(field) => field.scrub_step(),
+        Field::Sculpt(field) => field.scrub_step(),
     }
 }
 
@@ -893,6 +907,27 @@ impl Studio {
             self.status = "Edit cancelled".into();
         }
         cx.notify();
+    }
+
+    /// Turn the inspector to the Material page as the node graph or the
+    /// shader code opens in the dock: both edit the selection's material, so
+    /// its fields belong beside them. A geometry nodes graph alone turns it
+    /// to the Object page, where its modifier row is. The user may turn away
+    /// again; the page only follows the dock when it opens.
+    pub(crate) fn sync_inspector_context(&mut self) {
+        let dock = &self.panels.dock;
+        let editing = dock.shows("nodes") || dock.shows("code");
+        if editing && !self.panels.dock_material_seen {
+            let geometry = self.material_editor.nodes.domain
+                == crate::material_editor::nodes::Domain::Geometry
+                && !dock.shows("code");
+            self.panels.tab = if geometry {
+                InspectorTab::Object
+            } else {
+                InspectorTab::Material
+            };
+        }
+        self.panels.dock_material_seen = editing;
     }
 
     pub(crate) fn set_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {

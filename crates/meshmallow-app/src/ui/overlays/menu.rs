@@ -109,6 +109,11 @@ pub(crate) fn items(kind: MenuKind, camera: meshmallow_core::Camera) -> Vec<Menu
             MenuItem::Heading("Sketch", Some(SKETCH_DETAIL)),
             action(Command::Draw(DrawCommand::NewSketch), "New sketch"),
             MenuItem::Heading("Import", Some("Meshes or parts from a file")),
+            import(
+                Command::ImportGltf,
+                "glTF…",
+                "Scene with materials and lights",
+            ),
             import(Command::ImportObj, "OBJ…", "Wavefront mesh"),
             import(Command::ImportStl, "STL…", "Triangle mesh"),
             import(Command::Cad(CadCommand::ImportStep), "STEP…", "Solid part"),
@@ -269,6 +274,7 @@ fn item_note(items: &[MenuItem], index: usize) -> Option<SharedString> {
         Command::Cad(CadCommand::AddPart(_)) => "parametric solid, editable in the timeline",
         Command::Draw(_) => "profiles on a plane, to extrude into a part",
         Command::ImportObj | Command::ImportStl => "opens as an editable polygon mesh",
+        Command::ImportGltf => "opens its objects, materials, lights and cameras",
         Command::Cad(CadCommand::ImportStep) => "opens as a solid part",
         _ => return section_note(items, index).map(SharedString::from),
     };

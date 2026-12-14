@@ -12,6 +12,8 @@ struct Uniforms {
     settings: vec4<f32>, preview_lighting: vec4<f32>, preview_display: vec4<f32>,
     // Custom surfaces: animation time in seconds, frame number.
     shader: vec4<f32>,
+    // Pixels to draw (x0, y0, x1, y1); the film keeps the rest.
+    region: vec4<u32>,
 }
 struct Ray { origin: vec3<f32>, direction: vec3<f32> }
 struct Hit { distance: f32, bary: vec2<f32>, triangle: u32 }
@@ -69,10 +71,15 @@ const NO_HIT: u32 = 0xffffffffu;
 // WGSL deliberately excludes infinity literals. This finite sentinel also
 // makes BVH traversal independent of the backend's infinity optimizations.
 const FAR: f32 = 3.402823466e38;
-// Scene-linear selection outline, and the inward band width in render pixels.
-// Both shaders, and the denoised viewport image, use the same values.
+// Scene-linear selection outline, and the inward band width in render pixels
+// at a 2x backing scale: 2 points. Rendered renders at 1x and halves it. A
+// soft wash, SELECTION_HALO strong, reaches HALO_REACH band widths in from
+// the silhouette. Both shaders, and the denoised viewport image, use the
+// same values.
 const SELECTION_COLOR = vec3(0.055, 0.40, 0.95);
-const SELECTION_WIDTH: f32 = 3.0;
+const SELECTION_WIDTH: f32 = 4.0;
+const SELECTION_HALO: f32 = 0.3;
+const HALO_REACH: f32 = 2.25;
 
 fn hash_u32(input: u32) -> u32 {
     var x = input;
@@ -359,7 +366,7 @@ fn texture_corner_uvs(tri: Triangle, face: vec3<f32>, mapping: u32) -> array<vec
 }
 // Material Preview's UV checker (the UV editor's Checker option): 8 x 8
 // cells per unit square on the selected object's UV-mapped surface.
-fn uv_checker_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 32u) != 0u; }
+fn uv_checker_enabled() -> bool { return (u32(u.cam_up.w + 0.5) & 128u) != 0u; }
 fn uv_checker(s: Surface, hit: Hit) -> Surface {
     let tri = triangles[hit.triangle];
     if !uv_checker_enabled() || !has_mesh_uvs(tri) || (u.settings.z > 0.0 && tri.params.z != u.settings.z) { return s; }
@@ -492,6 +499,17 @@ fn camera_ray(pixel: vec2<f32>) -> Ray {
 }
 fn light_viewport() -> bool { return (u32(u.cam_up.w + 0.5) & 1u) != 0u; }
 fn ghost_scene() -> bool { return (u32(u.cam_up.w + 0.5) & 2u) != 0u; }
+fn sculpt_matcap() -> bool { return (u32(u.cam_up.w + 0.5) & 32u) != 0u; }
+fn show_mask() -> bool { return (u32(u.cam_up.w + 0.5) & 64u) != 0u; }
+// The sculpt mask rides in base_color.w, a byte per corner (bvh.rs
+// `pack_mask`): the normal lanes carry the UV map's V.
+fn mask_at(hit: Hit) -> f32 {
+    // An exact integer below 2^24: adding 0.5 would round the top value up.
+    let bits = u32(triangles[hit.triangle].base_color.w);
+    let corners = vec3(f32(bits & 255u), f32((bits >> 8u) & 255u), f32((bits >> 16u) & 255u)) / 255.0;
+    let w = vec3(1.0 - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
+    return clamp(dot(w, corners), 0.0, 1.0);
+}
 fn viewport_background(ray: Ray) -> vec3<f32> {
     let t = smoothstep(-0.5, 0.7, ray.direction.y);
     // Deeper toward the horizon, so light models separate from the backdrop.
@@ -623,7 +641,7 @@ fn is_selected(hit: Hit) -> bool {
     return hit.triangle != NO_HIT && u.settings.z > 0.0
         && abs(triangles[hit.triangle].params.z - u.settings.z) < 0.25;
 }
-fn selection_silhouette(pixel: vec2<f32>) -> f32 {
+fn selection_silhouette(pixel: vec2<f32>, width: f32) -> f32 {
     // Trace only the selected object so its silhouette and holes continue
     // through occluders without outlining the occluders themselves. Eight
     // directions keep the inward band equally wide along diagonal edges.
@@ -632,19 +650,24 @@ fn selection_silhouette(pixel: vec2<f32>) -> f32 {
         vec2(-0.70710678, -0.70710678), vec2(0.70710678, -0.70710678),
         vec2(-0.70710678, 0.70710678), vec2(0.70710678, 0.70710678));
     for (var i = 0u; i < 8u; i += 1u) {
-        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * SELECTION_WIDTH), FAR, true, true);
+        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * width), FAR, true, true);
         if neighbor.triangle == NO_HIT { return 1.0; }
+    }
+    // The halo: a soft wash just inside the band.
+    for (var i = 0u; i < 8u; i += 1u) {
+        let neighbor = trace_scene(camera_ray(pixel + offsets[i] * width * HALO_REACH), FAR, true, true);
+        if neighbor.triangle == NO_HIT { return SELECTION_HALO; }
     }
     return 0.0;
 }
-fn selection_coverage(pixel: vec2<f32>, hit: Hit) -> f32 {
+fn selection_coverage(pixel: vec2<f32>, hit: Hit, width: f32) -> f32 {
     // Component editing marks the object with its wire, not an outline.
     if u.settings.z <= 0.0 || hit.triangle == NO_HIT || u.cam_origin.w >= 0.5 { return 0.0; }
     if !is_selected(hit) {
         let selected = trace_scene(camera_ray(pixel), FAR, true, true);
         if selected.triangle == NO_HIT { return 0.0; }
     }
-    return selection_silhouette(pixel) * 0.92;
+    return selection_silhouette(pixel, width) * 0.92;
 }
 // Antialias the outline: a band pixel is covered by the share of its spatial
 // samples that land on the selected object. Selected-only rays ignore
@@ -658,7 +681,25 @@ fn smooth_selection(coverage: f32, pixel: vec2<f32>) -> f32 {
     }
     return coverage * share;
 }
+// Sculpt matcap: studio clay lit in view space, so a form reads the same
+// from every side. A broad wrapped key from the upper left, a low cool fill,
+// a rim that separates the silhouette and a soft highlight, on a neutral
+// grey that keeps small creases visible.
+fn matcap_shading(s: Surface, ray: Ray) -> vec3<f32> {
+    let n = vec3(dot(s.normal, u.cam_right.xyz), dot(s.normal, u.cam_up.xyz), dot(s.normal, -ray.direction));
+    let key = normalize(vec3(-0.5, 0.7, 0.55));
+    let wrap = max(0.0, (dot(n, key) + 0.3) / 1.3);
+    let fill = max(0.0, dot(n, normalize(vec3(0.75, -0.25, 0.45)))) * 0.14;
+    let facing = clamp(n.z, 0.0, 1.0);
+    let rim = pow(1.0 - facing, 3.0) * 0.22 * smoothstep(-0.4, 0.5, n.y);
+    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0) * 0.12;
+    // Mid grey clay: the brightest highlight stays well short of white, so
+    // shallow strokes still read on the lit side.
+    let base = select(vec3(0.46, 0.465, 0.48), vec3(0.5, 0.505, 0.52), light_viewport());
+    return base * (0.2 + 0.86 * wrap * wrap + fill) + vec3(rim + specular);
+}
 fn solid_shading(s: Surface, ray: Ray) -> vec3<f32> {
+    if sculpt_matcap() { return matcap_shading(s, ray); }
     let key = normalize(-u.cam_forward.xyz * 0.6 - u.cam_right.xyz * 0.45 + u.cam_up.xyz * 0.85);
     let fill = normalize(u.cam_right.xyz * 0.8 + u.cam_up.xyz * 0.2 - u.cam_forward.xyz * 0.25);
     let rim = normalize(u.cam_forward.xyz * 0.8 + u.cam_up.xyz * 0.6);
@@ -739,7 +780,10 @@ fn solid_ao(s: Surface) -> f32 {
 }
 fn solid_sample(p: vec2<f32>, ray: Ray, hit: Hit, ao: f32) -> vec3<f32> {
     var color = viewport_background(ray);
-    if hit.triangle != NO_HIT { color = solid_shading(surface_at(ray, hit), ray) * ao; }
+    if hit.triangle != NO_HIT {
+        color = solid_shading(surface_at(ray, hit), ray) * ao;
+        if show_mask() { color *= 1.0 - 0.7 * mask_at(hit); }
+    }
     return add_grid(color, ray, hit, p);
 }
 // Four rotated-grid samples: smooth silhouettes and edges at Solid's low cost.
@@ -888,6 +932,7 @@ fn record_primary_guides(s: Surface) { record_guides(denoise_albedo(s), s.normal
 fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let gid = global_id.xy;
     if gid.x >= u.image.x || gid.y >= u.image.y { return; }
+    if any(gid < u.region.xy) || any(gid >= u.region.zw) { return; }
     let index = gid.y * u.image.x + gid.x;
     var rng = hash_u32(index ^ hash_u32(u.image.z + 0x9e3779b9u));
     let progressive = u.image.w == 3u;
@@ -929,7 +974,7 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         overlay_hit = trace(camera_ray(overlay_pixel), FAR, false);
     }
     // Line work yields to the whole band; the outline itself is antialiased.
-    let band = selection_coverage(overlay_pixel, overlay_hit);
+    let band = selection_coverage(overlay_pixel, overlay_hit, select(SELECTION_WIDTH, SELECTION_WIDTH * 0.5, progressive));
     var coverage = band;
     if u.image.w == 1u { coverage = smooth_selection(band, overlay_pixel); }
     // Denoising replaces every displayed pixel, so the overlay travels to it in
