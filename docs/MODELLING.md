@@ -249,6 +249,21 @@ validation and serialization are shared.
   value and range. The modifier row shows them as fields, and the cache
   fingerprint ignores node positions so moving nodes does not re-evaluate.
 
+Distribute Points on Faces matches Blender 5.0.1's point counts, though not
+its exact positions (the random streams differ). Same surfaces, settings
+and seeds 0 to 4 (Poisson: seeds 0 to 2), counted in Blender headless with
+Points to Vertices:
+
+| Case | Blender 5.0.1 | Meshmallow |
+| --- | --- | --- |
+| 4 m plane, random, density 10 | 160 for every seed | 160 for every seed |
+| UV sphere 32 x 16, r 1 (expected 1,246.6), random, density 100 | 1,241 to 1,272, mean 1,254.6 | 1,236 to 1,251, mean 1,242.4 |
+| 4 m plane, Poisson, distance 0.1, density max 1,000 | 971 to 974, mean 972.3 | 969 to 977, mean 973.7 |
+
+Like Blender, the random method gives each triangle `floor(area × density)`
+points plus one more with the fractional part as probability, so flat
+surfaces with whole expected counts come out exact.
+
 ### Limits
 
 An object has at most 64 modifiers. Every modifier refuses outputs above two
