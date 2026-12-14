@@ -2,11 +2,11 @@
 //! Coordinates are right handed, +Y is up, and material colors are linear RGB.
 //!
 //! The crate builds for the browser (`wasm32-unknown-unknown`). There is no
-//! filesystem there, so path-based I/O (`Scene::save`/`load`, OBJ and STL
-//! import and export by path) is compiled out on that target; the
+//! filesystem there, so path-based I/O (`Scene::save`/`load`, OBJ, STL and
+//! glTF import and export by path) is compiled out on that target; the
 //! byte-based forms (`Scene::to_bytes`/`from_bytes`, `import_obj_bytes`,
-//! `export_stl_bytes` and so on) work everywhere and produce exactly the
-//! bytes the path-based forms write.
+//! `export_stl_bytes`, `import_gltf_bytes` and so on) work everywhere and
+//! produce exactly the bytes the path-based forms write.
 
 pub mod animation;
 pub mod attributes;
@@ -19,6 +19,7 @@ mod dissolve;
 mod edit;
 mod extrude_ops;
 mod fill_ops;
+mod gltf;
 mod history;
 mod knife;
 pub mod lighting;
@@ -116,6 +117,7 @@ pub use scene::{
     RenderPreferences, Scene, Transform, World,
 };
 
+pub use gltf::{GltfExport, GltfExportOptions, GltfImport};
 pub use material::{
     DEFAULT_SHADER_CODE, DEFAULT_WGSL_CODE, MAX_EMISSION_LUMINANCE, MAX_SCENE_TEXTURE_BYTES,
     MAX_SHADER_BYTES, MAX_TEXTURE_PIXELS, Material, MaterialPreset, ShaderKind, ShaderLanguage,

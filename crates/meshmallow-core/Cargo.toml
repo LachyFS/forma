@@ -10,6 +10,8 @@ glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
+# PNG and JPEG textures in glTF files (pure Rust, so it builds for the browser too).
+image.workspace = true
 # JSON schema of the op vocabulary (`ops`), for agent tooling such as `mallow schema`.
 schemars = { version = "1", optional = true }
 

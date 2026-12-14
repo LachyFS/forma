@@ -1,8 +1,8 @@
-//! OBJ, STL and STEP import and export.
+//! OBJ, STL, STEP and glTF import and export.
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use meshmallow_cad::protocol::StepPart;
-use meshmallow_core::{ObjectData, Scene, ops};
+use meshmallow_core::{GltfExportOptions, ObjectData, Scene, ops};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -48,6 +48,20 @@ enum Format {
     Obj,
     Stl,
     Step,
+    Gltf,
+    Glb,
+}
+
+impl Format {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Obj => "obj",
+            Self::Stl => "stl",
+            Self::Step => "step",
+            Self::Gltf => "gltf",
+            Self::Glb => "glb",
+        }
+    }
 }
 
 fn format_of(path: &Path) -> Result<Format> {
@@ -60,8 +74,10 @@ fn format_of(path: &Path) -> Result<Format> {
         "obj" => Format::Obj,
         "stl" => Format::Stl,
         "step" | "stp" => Format::Step,
+        "gltf" => Format::Gltf,
+        "glb" => Format::Glb,
         _ => bail!(
-            "{} needs an .obj, .stl, .step or .stp extension",
+            "{} needs an .obj, .stl, .step, .stp, .gltf or .glb extension",
             path.display()
         ),
     })
@@ -69,15 +85,20 @@ fn format_of(path: &Path) -> Result<Format> {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ImportReport {
+    /// The new object; for glTF, the first top-level object.
     pub id: u64,
     pub name: String,
     pub format: &'static str,
+    /// Every object a glTF import created.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
 /// Import a file as a new object. STEP files become CAD parts and are
-/// regenerated immediately.
+/// regenerated immediately. glTF files bring their whole node hierarchy,
+/// with cameras, lights, materials and animation.
 pub fn import(
     scene: &mut Scene,
     path: &Path,
@@ -87,6 +108,7 @@ pub fn import(
     let format = format_of(path)?;
     ensure!(path.is_file(), "{} does not exist", path.display());
     let mut notes = Vec::new();
+    let mut objects = Vec::new();
     let id = match format {
         Format::Obj => scene.import_obj(path)?,
         Format::Stl => {
@@ -111,6 +133,26 @@ pub fn import(
             }
             id
         }
+        Format::Gltf | Format::Glb => {
+            let report = scene.import_gltf(path)?;
+            notes.extend(report.notes);
+            objects = report
+                .objects
+                .iter()
+                .filter_map(|id| scene.object(*id))
+                .map(|object| object.name.clone())
+                .collect();
+            if name.is_some() && report.roots.len() > 1 {
+                notes.push(format!(
+                    "--name renamed the first of {} top-level objects",
+                    report.roots.len()
+                ));
+            }
+            *report
+                .roots
+                .first()
+                .context("The glTF file created no objects")?
+        }
     };
     if let Some(name) = name {
         ops::apply(
@@ -127,11 +169,8 @@ pub fn import(
             .object(id)
             .map(|object| object.name.clone())
             .unwrap_or_default(),
-        format: match format {
-            Format::Obj => "obj",
-            Format::Stl => "stl",
-            Format::Step => "step",
-        },
+        format: format.name(),
+        objects,
         notes,
     })
 }
@@ -146,7 +185,8 @@ pub struct ExportReport {
 }
 
 /// Export effectively visible geometry, optionally only `selected` objects.
-/// Parts must already be regenerated.
+/// glTF also carries the hierarchy, cameras, lights, materials and
+/// animation. Parts must already be regenerated.
 pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Result<ExportReport> {
     let format = format_of(path)?;
     let selection: Option<BTreeSet<u64>> = if selected.is_empty() {
@@ -246,14 +286,22 @@ pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Re
             let text = crate::cad::export_step(parts)?;
             write_atomic(path, text.as_bytes())?;
         }
+        Format::Gltf | Format::Glb => {
+            let export = scene.export_gltf(
+                path,
+                &GltfExportOptions {
+                    binary: format == Format::Glb,
+                    selection: selection.clone(),
+                    animation: true,
+                },
+            )?;
+            objects = export.objects;
+            notes.extend(export.notes);
+        }
     }
     Ok(ExportReport {
         path: path.display().to_string(),
-        format: match format {
-            Format::Obj => "obj",
-            Format::Stl => "stl",
-            Format::Step => "step",
-        },
+        format: format.name(),
         objects,
         notes,
     })

@@ -1,6 +1,6 @@
 ---
 name: meshmallow
-description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, animate with keyframes, render a PNG, an image sequence or an MP4, export OBJ/STL/STEP, import models, or produce a Blender/Cycles reference render of a Meshmallow scene.
+description: Create, edit, inspect, render and export Meshmallow 3D scenes (.mallow files) headlessly with the `mallow` CLI. Use when asked to build or change a Meshmallow scene, add objects, lights or cameras, set materials, animate with keyframes, render a PNG, an image sequence or an MP4, export OBJ/STL/STEP/glTF, import models (including glTF .glb/.gltf scenes), or produce a Blender/Cycles reference render of a Meshmallow scene.
 ---
 
 # Meshmallow scenes with `mallow`
@@ -15,7 +15,7 @@ for usage) and never leave a half-written file.
   lights, cameras, world, view.
 - The user wants a picture of a scene (`mallow render`) or a Cycles reference
   (`mallow blender`).
-- The user wants geometry in or out: OBJ, STL, STEP.
+- The user wants geometry in or out: OBJ, STL, STEP, or whole scenes as glTF (.glb, .gltf).
 
 Do not hand-edit `.mallow` JSON. The format has invariants (ids, shared data
 blocks, part tessellations) that `mallow` validates on every save.

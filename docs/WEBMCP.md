@@ -323,6 +323,8 @@ The tools:
 | `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
 | `load_scene_json` | consequential | Replace the scene with a `.mallow` document (validated, undoable). |
 | `save_scene_json` | read-only, untrusted | The scene as a `.mallow` document. |
+| `import_gltf` | untrusted | Add a glTF 2.0 file, given as base64 `data` (`.glb`, or `.gltf` with data URIs) or as a `.gltf` document in `gltf`; selects and frames the new objects, lists skipped features in `notes` (one undo step). |
+| `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
 The eight scene-op tools take the op's JSON without its `op` tag, exactly

@@ -117,6 +117,8 @@ pub enum Command {
     ExportObj,
     ImportStl,
     ExportStl,
+    ImportGltf,
+    ExportGltf,
     ExportImage,
     Add(Primitive),
     Select(u64),
@@ -300,6 +302,7 @@ pub struct Studio {
     loading: bool,
     exporting_obj: bool,
     exporting_stl: bool,
+    exporting_gltf: bool,
     preview_load_id: u64,
     pub(crate) cad: crate::cad::CadState,
     pub(crate) cad_tool: crate::cad_tools::CadToolState,
@@ -532,6 +535,7 @@ impl Studio {
             loading: false,
             exporting_obj: false,
             exporting_stl: false,
+            exporting_gltf: false,
             preview_load_id: 0,
             cad: crate::cad::CadState::new(cx),
             cad_tool: Default::default(),
@@ -1112,6 +1116,7 @@ impl Studio {
             Command::New => self.new_scene(cx),
             Command::Open => self.choose_open(false, cx),
             Command::ImportObj => self.choose_open(true, cx),
+            Command::ImportGltf => self.choose_gltf_import(cx),
             Command::ImportStl | Command::ExportStl => {
                 self.navigation = None;
                 self.stl_dialog = Some(StlDialog {
@@ -1131,7 +1136,7 @@ impl Studio {
                     self.choose_save(Command::SaveAs, cx);
                 }
             }
-            Command::SaveAs | Command::ExportObj | Command::ExportImage => {
+            Command::SaveAs | Command::ExportObj | Command::ExportGltf | Command::ExportImage => {
                 self.choose_save(command, cx)
             }
             Command::Add(primitive) => {
@@ -1826,6 +1831,76 @@ impl Studio {
         .detach();
     }
 
+    fn choose_gltf_import(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.status = "A project open or import is already in progress".into();
+            cx.notify();
+            return;
+        }
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import glTF".into()),
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                if !s.accepts_document_result(epoch, generation) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            s.open_gltf_from(path.clone(), cx);
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_gltf_from(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_document(path, Some(MeshImport::Gltf), cx);
+    }
+
+    /// Open or import a file dropped on the window, by its extension.
+    pub(crate) fn open_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let Some(path) = paths.paths().first().cloned() else {
+            return;
+        };
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match extension.as_str() {
+            "gltf" | "glb" => self.open_gltf_from(path, cx),
+            "obj" => self.open_from(path, true, cx),
+            "stl" => self.open_stl_from(path, self.stl_unit, cx),
+            "step" | "stp" => self.import_step_from(path, cx),
+            "mallow" if self.dirty => {
+                self.status = "Save or discard your changes, then drop the project again".into();
+                cx.notify();
+            }
+            "mallow" => self.open_from(path, false, cx),
+            _ => {
+                self.status =
+                    "Drop a .mallow project or a .gltf, .glb, .obj, .stl or .step file".into();
+                cx.notify();
+            }
+        }
+    }
+
     fn accepts_document_result(&self, epoch: u64, generation: u64) -> bool {
         !self.updates.restart_pending
             && self.project_epoch == epoch
@@ -1853,6 +1928,7 @@ impl Studio {
         self.status = match format {
             Some(MeshImport::Obj) => "Importing OBJ…",
             Some(MeshImport::Stl(_)) => "Importing STL…",
+            Some(MeshImport::Gltf) => "Importing glTF…",
             None => "Opening project…",
         }
         .into();
@@ -1864,14 +1940,25 @@ impl Studio {
         let source = path.clone();
         let load = cx.background_executor().spawn(async move {
             if let Some(mut scene) = snapshot {
-                let id = match format.unwrap() {
-                    MeshImport::Obj => scene.import_obj(&source)?,
-                    MeshImport::Stl(unit) => scene.import_stl(&source, unit.metres())?,
+                // What to select, what to frame, and what the import skipped.
+                let (selected, framed, notes) = match format.unwrap() {
+                    MeshImport::Obj => {
+                        let id = scene.import_obj(&source)?;
+                        (vec![id], vec![id], Vec::new())
+                    }
+                    MeshImport::Stl(unit) => {
+                        let id = scene.import_stl(&source, unit.metres())?;
+                        (vec![id], vec![id], Vec::new())
+                    }
+                    MeshImport::Gltf => {
+                        let report = scene.import_gltf(&source)?;
+                        (report.roots, report.objects, report.notes)
+                    }
                 };
-                if let Some((center, radius)) = scene.bounds(id) {
+                if let Some((center, radius)) = scene.bounds_of(&framed) {
                     scene.camera.frame(center, radius);
                 }
-                Ok::<_, anyhow::Error>((scene, Some(id)))
+                Ok::<_, anyhow::Error>((scene, Some((selected, notes))))
             } else {
                 Scene::load(&source).map(|scene| (scene, None))
             }
@@ -1893,16 +1980,21 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((scene, Some(id))) => {
+                    Ok((scene, Some((ids, notes)))) => {
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
-                        s.selected = Some(id);
-                        s.objects_selected.clear();
-                        s.clear_components();
+                        if let [id] = ids[..] {
+                            s.selected = Some(id);
+                            s.objects_selected.clear();
+                            s.clear_components();
+                        } else {
+                            let active = ids.first().copied();
+                            s.select_objects(ids.into_iter().collect(), active);
+                        }
                         s.dirty = true;
                         s.navigation = None;
-                        s.status = format!("Imported {}", path.display());
+                        s.status = with_notes(format!("Imported {}", path.display()), &notes);
                         s.invalidate(true, cx);
                     }
                     Ok((scene, None)) => {
@@ -1944,10 +2036,15 @@ impl Studio {
             self.status = "An OBJ export is already running".into();
             return;
         }
+        if kind == Command::ExportGltf && self.exporting_gltf {
+            self.status = "A glTF export is already running".into();
+            return;
+        }
         let epoch = self.project_epoch;
         let generation = self.generation;
         let extension = match kind {
             Command::ExportObj => "obj",
+            Command::ExportGltf => "glb",
             Command::ExportImage => "png",
             _ => "mallow",
         };
@@ -1974,6 +2071,9 @@ impl Studio {
                         match kind {
                             Command::ExportObj => {
                                 s.export_obj_to(path, cx);
+                            }
+                            Command::ExportGltf => {
+                                s.export_gltf_to(path, cx);
                             }
                             Command::ExportImage => {
                                 s.export_image_to(path, cx);
@@ -2014,6 +2114,43 @@ impl Studio {
                 s.status = match result {
                     Ok(()) => format!("OBJ exported · {}", path.display()),
                     Err(error) => format!("OBJ export failed: {error:#}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Write the visible scene as glTF: `.gltf` JSON for that extension,
+    /// binary `.glb` otherwise.
+    pub(crate) fn export_gltf_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.exporting_gltf {
+            self.status = "A glTF export is already running".into();
+            cx.notify();
+            return;
+        }
+        self.exporting_gltf = true;
+        self.status = "Exporting glTF…".into();
+        let scene = self.scene.clone();
+        let epoch = self.project_epoch;
+        let destination = path.clone();
+        let options = meshmallow_core::GltfExportOptions::for_file_name(&path.to_string_lossy());
+        let export = cx
+            .background_executor()
+            .spawn(async move { scene.export_gltf(&destination, &options) });
+        cx.spawn(async move |this, cx| {
+            let result = export.await;
+            let _ = this.update(cx, |s, cx| {
+                s.exporting_gltf = false;
+                if s.project_epoch != epoch {
+                    return;
+                }
+                s.status = match result {
+                    Ok(export) => {
+                        with_notes(format!("glTF exported · {}", path.display()), &export.notes)
+                    }
+                    Err(error) => format!("glTF export failed: {error:#}"),
                 };
                 cx.notify();
             });
@@ -3211,6 +3348,7 @@ impl Render for Studio {
             .id("meshmallow-root")
             .size_full()
             .track_focus(&self.focus)
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| s.open_dropped(paths, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_up(
@@ -3240,6 +3378,16 @@ pub(crate) fn default_preview() -> PreviewSettings {
     PreviewSettings {
         scene_lights: true,
         ..Default::default()
+    }
+}
+
+/// A status line with the first of an exchange's notes and how many more
+/// there are.
+fn with_notes(status: String, notes: &[String]) -> String {
+    match notes {
+        [] => status,
+        [note] => format!("{status} · {note}"),
+        [note, rest @ ..] => format!("{status} · {note} (+{} more)", rest.len()),
     }
 }
 
@@ -3299,6 +3447,8 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Export image (PNG)…", "", Command::ExportImage),
         ("Export Wavefront OBJ…", "", Command::ExportObj),
         ("Export STL…", "", Command::ExportStl),
+        ("Import glTF (.gltf, .glb)…", "", Command::ImportGltf),
+        ("Export glTF (.glb, .gltf)…", "", Command::ExportGltf),
         ("Import STEP…", "", Command::Cad(CadCommand::ImportStep)),
         ("Export STEP…", "", Command::Cad(CadCommand::ExportStep)),
         // Add

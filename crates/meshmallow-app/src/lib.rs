@@ -81,6 +81,8 @@ pub mod actions {
             ExportObj,
             ImportStl,
             ExportStl,
+            ImportGltf,
+            ExportGltf,
             ExportPng,
             Undo,
             Redo,
@@ -280,6 +282,8 @@ fn register_actions(window: WindowHandle<Studio>, cx: &mut App) {
     register!(ExportObj, Command::ExportObj);
     register!(ImportStl, Command::ImportStl);
     register!(ExportStl, Command::ExportStl);
+    register!(ImportGltf, Command::ImportGltf);
+    register!(ExportGltf, Command::ExportGltf);
     register!(ExportPng, Command::ExportImage);
     register!(Undo, Command::Undo);
     register!(Redo, Command::Redo);
@@ -367,6 +371,8 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Export STL…", ExportStl),
             MenuItem::action("Import STEP…", ImportStep),
             MenuItem::action("Export STEP…", ExportStep),
+            MenuItem::action("Import glTF…", ImportGltf),
+            MenuItem::action("Export glTF…", ExportGltf),
             MenuItem::action("Export image…", ExportPng),
         ]),
         Menu::new("Edit").items([

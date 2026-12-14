@@ -74,6 +74,14 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
             "Choose the file's units, then place its meshes",
         ),
         Command::ExportObj => info("Export Wavefront OBJ…"),
+        Command::ImportGltf => explained(
+            "Import glTF…",
+            "Bring in a .gltf or .glb scene with its materials, lights, cameras and animation",
+        ),
+        Command::ExportGltf => explained(
+            "Export glTF…",
+            "Save the visible scene as .glb, or .gltf when you name it so",
+        ),
         Command::ExportStl => explained(
             "Export STL…",
             "Save the selection, or the visible scene, in your units",
@@ -425,9 +433,10 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         Command::Save | Command::SaveAs => Icon::Save,
         Command::ImportObj => Icon::ImportObj,
         Command::ImportStl => Icon::ImportStl,
+        Command::ImportGltf => Icon::Import,
         Command::ToggleTheme => Icon::Theme,
         Command::ToggleUpdates => Icon::Settings,
-        Command::ExportObj | Command::ExportStl => Icon::Export,
+        Command::ExportObj | Command::ExportStl | Command::ExportGltf => Icon::Export,
         Command::ExportImage => Icon::ExportImage,
         Command::Add(Primitive::Cube) => Icon::Cube,
         Command::Add(Primitive::Sphere) => Icon::Sphere,
@@ -586,9 +595,13 @@ pub(crate) fn command_group(command: Command) -> &'static str {
     match command {
         Command::Model(command) => crate::edit_tools::command_group(command),
         Command::New | Command::Open | Command::Save | Command::SaveAs => "File",
-        Command::ImportObj | Command::ImportStl | Command::Cad(CadCommand::ImportStep) => "Import",
+        Command::ImportObj
+        | Command::ImportStl
+        | Command::ImportGltf
+        | Command::Cad(CadCommand::ImportStep) => "Import",
         Command::ExportObj
         | Command::ExportStl
+        | Command::ExportGltf
         | Command::ExportImage
         | Command::Cad(CadCommand::ExportStep) => "Export",
         Command::Add(_) | Command::Cad(CadCommand::AddPart(_)) => "Add",
