@@ -67,12 +67,16 @@ pub enum ColorTarget {
 impl ColorTarget {
     /// The scene-linear colour, when the selection has it.
     pub(crate) fn get(self, s: &Studio) -> Option<Vec3> {
-        self.read(&s.scene, s.selected)
+        self.read(&s.scene, s.selected, s.active_slot())
     }
 
-    pub(crate) fn read(self, scene: &Scene, selected: Option<u64>) -> Option<Vec3> {
+    /// The colour of `selected`; material colours read material `slot`.
+    pub(crate) fn read(self, scene: &Scene, selected: Option<u64>, slot: usize) -> Option<Vec3> {
         match self {
-            ColorTarget::Material(color) => Some(color.get(scene.object_material(selected?)?)),
+            ColorTarget::Material(color) => {
+                let id = *scene.material_slots(selected?).get(slot)?;
+                Some(color.get(&scene.material(id)?.material))
+            }
             ColorTarget::Light => match &scene.object(selected?)?.data {
                 ObjectData::Light { light } => Some(light.color),
                 _ => None,
@@ -86,13 +90,14 @@ impl ColorTarget {
         self,
         scene: &mut Scene,
         selected: Option<u64>,
+        slot: usize,
         linear: Vec3,
     ) -> Result<(), String> {
         let linear = linear.clamp(Vec3::ZERO, Vec3::ONE);
         match self {
             ColorTarget::Material(color) => {
-                let material = scene
-                    .object_material_mut(selected.ok_or("Select an object first")?)
+                let object = selected.ok_or("Select an object first")?;
+                let material = super::material_slots::slot_material_mut(scene, object, slot)
                     .ok_or("The selection has no material")?;
                 *color.slot(material) = linear;
             }
@@ -153,9 +158,9 @@ impl ColorProp {
 
     pub(crate) fn apply(self, s: &mut Studio, value: f32) -> Result<(), String> {
         let srgb = unpack(value.clamp(0., 16_777_215.) as u32);
-        let selected = s.selected;
+        let (selected, slot) = (s.selected, s.active_slot());
         self.target()
-            .write(&mut s.scene, selected, to_linear(srgb))?;
+            .write(&mut s.scene, selected, slot, to_linear(srgb))?;
         s.panels.props.color.remember(srgb);
         Ok(())
     }
@@ -413,9 +418,9 @@ impl Studio {
             Part::Hue => hsv.x = (x * 360.).min(359.9),
         }
         let srgb = hsv_to_rgb(hsv);
-        let selected = self.selected;
+        let (selected, slot) = (self.selected, self.active_slot());
         if target
-            .write(&mut self.scene, selected, to_linear(srgb))
+            .write(&mut self.scene, selected, slot, to_linear(srgb))
             .is_ok()
         {
             self.panels.props.color.hsv = Some((pack(srgb), hsv));
@@ -443,12 +448,12 @@ impl Studio {
 
     /// Set a colour from a recent swatch, as one undo step.
     fn pick_recent(&mut self, target: ColorTarget, packed: u32, cx: &mut Context<Self>) {
-        let selected = self.selected;
+        let (selected, slot) = (self.selected, self.active_slot());
         let srgb = unpack(packed);
         self.panels.props.color.hsv = None;
         self.edit_scene(
             |scene| {
-                target.write(scene, selected, to_linear(srgb))?;
+                target.write(scene, selected, slot, to_linear(srgb))?;
                 Ok(format!(
                     "Colour {}",
                     ColorProp::Hex(target).format(packed as f32)

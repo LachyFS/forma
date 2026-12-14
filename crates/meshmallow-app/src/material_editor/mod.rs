@@ -81,14 +81,9 @@ pub(crate) struct ColorEdit {
 }
 
 impl Studio {
-    /// The material both tabs edit: the selected object's first slot.
+    /// The material both tabs edit: the selected object's active slot.
     pub(crate) fn authoring_material(&self) -> Option<u64> {
-        self.scene
-            .object(self.selected?)?
-            .data
-            .material_ids()
-            .first()
-            .copied()
+        self.active_material_id()
     }
 
     pub(crate) fn authoring(&self) -> Option<&Material> {

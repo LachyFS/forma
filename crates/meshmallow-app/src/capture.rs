@@ -946,6 +946,7 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
     scenarios.extend(crate::edit_tools::capture::scenarios());
     scenarios.extend(crate::sculpt::capture::scenarios());
     scenarios.extend(crate::material_editor::capture::scenarios());
+    scenarios.extend(crate::ui::material_slots::capture_scenarios());
     scenarios.extend(tool_scenarios());
     scenarios.extend(crate::anim::capture_scenarios());
     scenarios.extend(crate::viewport_lights::capture_scenarios());

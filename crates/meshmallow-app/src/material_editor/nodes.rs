@@ -1090,7 +1090,7 @@ impl Studio {
         cx.notify();
     }
 
-    /// Point the selected object's first material slot at `material`.
+    /// Point the selected object's active material slot at `material`.
     fn assign_slot_material(&mut self, material: u64, cx: &mut Context<Self>) {
         self.material_editor.nodes.materials = None;
         let Some(object) = self.selected else {
@@ -1100,8 +1100,9 @@ impl Studio {
             cx.notify();
             return;
         }
+        let slot = self.active_slot();
         self.history.checkpoint(&self.scene);
-        match self.scene.assign_material(object, 0, material) {
+        match self.scene.assign_material(object, slot, material) {
             Ok(()) => {
                 let name = self
                     .scene
@@ -1116,7 +1117,7 @@ impl Studio {
         self.invalidate(true, cx);
     }
 
-    /// A new material, or a copy of the current one, in the first slot.
+    /// A new material, or a copy of the current one, in the active slot.
     fn new_slot_material(&mut self, duplicate: bool, cx: &mut Context<Self>) {
         self.material_editor.nodes.materials = None;
         let Some(object) = self.selected else {
@@ -1135,11 +1136,12 @@ impl Studio {
             let _ = material.sync_graph();
             ("Material".to_owned(), material)
         });
+        let slot = self.active_slot();
         self.history.checkpoint(&self.scene);
         let created = self
             .scene
             .create_material_data(name, material)
-            .and_then(|id| self.scene.assign_material(object, 0, id).map(|_| id));
+            .and_then(|id| self.scene.assign_material(object, slot, id).map(|_| id));
         match created {
             Ok(id) => {
                 let name = self
