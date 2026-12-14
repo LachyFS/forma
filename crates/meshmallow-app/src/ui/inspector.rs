@@ -1110,23 +1110,20 @@ pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .as_ref()
         .filter(|frame| frame.gpu_denoised())
         .map(|frame| match frame.gpu_denoise_ms() {
-            Some(ms) => format!("fast preview at {ms:.1} ms"),
-            None => "fast preview".to_owned(),
+            Some(ms) => format!("Fast preview {ms:.1} ms"),
+            None => "Fast preview".to_owned(),
         });
     let (status, tone) = match state {
         DenoiseState::Off => ("Showing original samples".to_owned(), t.text_muted),
         DenoiseState::Unavailable => match fast {
-            Some(fast) => (format!("AI unavailable · {fast}"), t.text_muted),
+            Some(fast) => (format!("{fast} · AI unavailable"), t.text_muted),
             None => (
                 "Unavailable · showing original samples".to_owned(),
                 t.danger,
             ),
         },
         DenoiseState::Waiting { start } => match fast {
-            Some(fast) => (
-                format!("First AI pass at {start} samples · {fast}"),
-                t.text_muted,
-            ),
+            Some(fast) => (format!("{fast} · AI pass at {start} spp"), t.text_muted),
             None => (format!("First pass at {start} samples"), t.text_muted),
         },
         DenoiseState::Running => ("Denoising…".to_owned(), t.accent_text),

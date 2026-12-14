@@ -128,7 +128,7 @@ nothing after that; without the OIDN runtime it keeps running. Edit overlays
 renderer ignores it.
 
 Each pass has its own GPU timestamps where the adapter supports them:
-`Frame::gpu_denoise_ms`, the inspector status ("fast preview at N ms") and, in
+`Frame::gpu_denoise_ms`, the inspector status ("Fast preview N ms") and, in
 browsers, `meshmallowRenderStats.last.denoise_ms` report it. On an idle M4 Pro
 the filter costs 4.5 ms per 1280 x 720 frame (median of 39 frames, three
 runs within 0.02 ms): prepare 0.3 ms, variance 0.5 ms, about 0.7 ms per
