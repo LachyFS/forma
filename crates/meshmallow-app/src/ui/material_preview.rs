@@ -1,21 +1,25 @@
 //! Material previews: a ball rendered by the real renderer in Material
-//! Preview mode, on its own thread with its own renderer, cached by the
-//! material it shows. The Material page asks for an image every frame; a
-//! cached one returns at once, otherwise the request is queued and the last
-//! ball stays on screen until the new one arrives. The UI thread never waits.
+//! Preview mode, with its own renderer, cached by the material it shows.
+//! Natively the renderer runs on its own thread; in the browser it is an
+//! async task on the page's event loop, on GPUI's WebGPU device, like the
+//! viewport's (`render_worker_web.rs`). The Material page asks for an image
+//! every frame; a cached one returns at once, otherwise the request is
+//! queued and the last ball stays on screen until the new one arrives. The
+//! UI thread never waits.
 use crate::app::Studio;
 use gpui::{Context, RenderImage};
 use meshmallow_core::Material;
 use meshmallow_render::Backend;
+#[cfg(not(target_family = "wasm"))]
+use meshmallow_render::Renderer;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(not(target_family = "wasm"))]
 use {
     glam::Vec3,
     meshmallow_core::{Camera, Primitive, Scene},
-    meshmallow_render::{PreviewSettings, RenderMode, RenderSettings, Renderer, ViewTransform},
+    meshmallow_render::{Frame, PreviewSettings, RenderMode, RenderSettings, ViewTransform},
 };
 
 /// What a preview is for, which sets its pixel size.
@@ -73,6 +77,9 @@ type Shared = Arc<(Mutex<Queue>, Condvar)>;
 
 struct Worker {
     queue: Shared,
+    /// Wakes the browser's render task when a job arrives.
+    #[cfg(target_family = "wasm")]
+    wake: async_channel::Sender<()>,
 }
 
 impl Drop for Worker {
@@ -80,10 +87,11 @@ impl Drop for Worker {
         let (lock, wake) = &*self.queue;
         lock.lock().unwrap().stop = true;
         wake.notify_all();
+        #[cfg(target_family = "wasm")]
+        let _ = self.wake.try_send(());
     }
 }
 
-#[cfg_attr(target_family = "wasm", allow(dead_code))]
 enum Outcome {
     Image(u64, PreviewSize, Arc<RenderImage>),
     Failed(u64),
@@ -188,11 +196,13 @@ impl Worker {
             .name("meshmallow-material-preview".into())
             .spawn(move || run(backend, &thread_queue, &sender))
             .map(drop);
-        // The browser has no threads to render on: previews stay off there.
+        // The browser has no threads: the renderer is a task on the page's
+        // event loop and yields while the GPU works.
         #[cfg(target_family = "wasm")]
-        let started = {
-            let _ = (backend, thread_queue);
-            sender.try_send(Outcome::Unavailable).map_err(drop)
+        let (started, wake) = {
+            let (wake, woken) = async_channel::bounded(1);
+            wasm_bindgen_futures::spawn_local(run_web(backend, thread_queue, sender, woken));
+            (Ok::<(), ()>(()), wake)
         };
         if started.is_err() {
             queue.0.lock().unwrap().stop = true;
@@ -209,7 +219,11 @@ impl Worker {
             }
         })
         .detach();
-        Self { queue }
+        Self {
+            queue,
+            #[cfg(target_family = "wasm")]
+            wake,
+        }
     }
 
     /// Queue a job, returning the key of a large preview it replaced.
@@ -224,7 +238,65 @@ impl Worker {
             }
         };
         wake.notify_one();
+        drop(queue);
+        #[cfg(target_family = "wasm")]
+        let _ = self.wake.try_send(());
         replaced
+    }
+}
+
+/// Take the next job: the newest large preview first, then tiles in order.
+/// `None` once the worker stops.
+fn next_job(queue: &mut Queue) -> Option<Option<Job>> {
+    if queue.stop {
+        return None;
+    }
+    Some(queue.ball.take().or_else(|| queue.tiles.pop_front()))
+}
+
+#[cfg(target_family = "wasm")]
+async fn run_web(
+    backend: Backend,
+    queue: Shared,
+    results: async_channel::Sender<Outcome>,
+    woken: async_channel::Receiver<()>,
+) {
+    let mut renderer = match crate::render_worker::page_renderer(backend, false).await {
+        Ok(renderer) => renderer,
+        Err(_) => {
+            let _ = results.send(Outcome::Unavailable).await;
+            return;
+        }
+    };
+    let (mut scene, object) = preview_scene();
+    let mut revision = 0;
+    loop {
+        let next = next_job(&mut queue.0.lock().unwrap());
+        let job = match next {
+            None => return,
+            Some(Some(job)) => job,
+            Some(None) => {
+                if woken.recv().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        revision += 1;
+        if let Some(material) = scene.object_material_mut(object) {
+            *material = job.material;
+        }
+        let outcome = match renderer
+            .render_async(&scene, &settings(job.size), revision)
+            .await
+            .and_then(|frame| image(&frame))
+        {
+            Ok(image) => Outcome::Image(job.key, job.size, image),
+            Err(_) => Outcome::Failed(job.key),
+        };
+        if results.send(outcome).await.is_err() {
+            return;
+        }
     }
 }
 
@@ -244,13 +316,11 @@ fn run(backend: Backend, queue: &Shared, results: &async_channel::Sender<Outcome
             let (lock, wake) = &**queue;
             let mut waiting = lock.lock().unwrap();
             loop {
-                if waiting.stop {
-                    return;
+                match next_job(&mut waiting) {
+                    None => return,
+                    Some(Some(job)) => break job,
+                    Some(None) => waiting = wake.wait(waiting).unwrap(),
                 }
-                if let Some(job) = waiting.ball.take().or_else(|| waiting.tiles.pop_front()) {
-                    break job;
-                }
-                waiting = wake.wait(waiting).unwrap();
             }
         };
         revision += 1;
@@ -266,7 +336,6 @@ fn run(backend: Backend, queue: &Shared, results: &async_channel::Sender<Outcome
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 /// A smooth ball, framed to fill a preview with a little air around it.
 fn preview_scene() -> (Scene, u64) {
     let mut scene = Scene::empty();
@@ -287,7 +356,6 @@ fn preview_scene() -> (Scene, u64) {
     (scene, object)
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn settings(size: PreviewSize) -> RenderSettings {
     let (width, height) = size.pixels();
     RenderSettings {
@@ -315,7 +383,10 @@ fn render(
     size: PreviewSize,
     revision: u64,
 ) -> anyhow::Result<Arc<RenderImage>> {
-    let frame = renderer.render(scene, &settings(size), revision)?;
+    image(&renderer.render(scene, &settings(size), revision)?)
+}
+
+fn image(frame: &Frame) -> anyhow::Result<Arc<RenderImage>> {
     let rgba = frame
         .rgba()
         .ok_or_else(|| anyhow::anyhow!("the preview renderer returned no pixels"))?;

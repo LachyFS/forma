@@ -399,6 +399,11 @@ pub(crate) fn wgsl_custom_function(index: usize, code: &str) -> (String, String)
 /// The complete portable renderer module with `codes` as its custom
 /// surface functions, in dispatch order, and every path tracer feature.
 pub fn wgsl_source(codes: &[&str]) -> String {
+    wgsl_kernels(codes, crate::Traversal::Wide)
+}
+
+/// The portable module with the given custom surfaces and ray traversal.
+pub fn wgsl_kernels(codes: &[&str], traversal: crate::Traversal) -> String {
     // The mm_ library only serves custom surfaces; the plain module skips it.
     let mut functions = String::new();
     if !codes.is_empty() {
@@ -419,19 +424,25 @@ pub fn wgsl_source(codes: &[&str]) -> String {
     }
     functions.push_str("default: { return surface; }\n}\n}\n");
     format!(
-        "{}\n{}\n{}",
+        "{}{}\n{}\n{}\n{}",
+        traversal.prefix(),
         include_str!("shader.wgsl").replace(
             "fn meshmallow_custom(index: u32, surface: Surface, input: ShaderInput) -> Surface { return surface; }",
             &functions
         ),
         include_str!("pathtrace.wgsl"),
-        include_str!("preview.wgsl")
+        include_str!("preview.wgsl"),
+        traversal.source()
     )
 }
 
-/// wgsl_source with only the path tracer features in `features`.
-pub(crate) fn specialized_wgsl_source(codes: &[&str], features: ShaderFeatures) -> String {
-    let mut source = wgsl_source(codes);
+/// wgsl_kernels with only the path tracer features in `features`.
+pub(crate) fn specialized_wgsl_source(
+    codes: &[&str],
+    traversal: crate::Traversal,
+    features: ShaderFeatures,
+) -> String {
+    let mut source = wgsl_kernels(codes, traversal);
     for (name, on) in features.flags() {
         if !on {
             let line = format!("const {name}: bool = true;");
@@ -533,7 +544,7 @@ mod tests {
         let mut scene = Scene::empty();
         let id = scene.add(Primitive::Cube);
         assert_eq!(ShaderFeatures::of(&scene), ShaderFeatures::default());
-        let lean = specialized_wgsl_source(&[], ShaderFeatures::default());
+        let lean = specialized_wgsl_source(&[], crate::Traversal::Wide, ShaderFeatures::default());
         assert!(lean.contains("const MM_MEDIA: bool = false;"));
         assert!(lean.contains("const MM_THIN_WALLS: bool = false;"));
         assert!(lean.contains("const MM_SUBSURFACE: bool = false;"));
@@ -548,7 +559,7 @@ mod tests {
         m.subsurface_weight = 0.5;
         m.thin_film_weight = 1.0;
         assert!(ShaderFeatures::of(&scene).thin_walls);
-        let full = specialized_wgsl_source(&[], ShaderFeatures::of(&scene));
+        let full = specialized_wgsl_source(&[], crate::Traversal::Wide, ShaderFeatures::of(&scene));
         assert_eq!(full, wgsl_source(&[]));
     }
 

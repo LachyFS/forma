@@ -123,16 +123,23 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 `mallow import <file> <path> [--name N] [--unit mm|cm|m|in]`
 
 `.obj` (geometry only; .mtl materials are ignored), `.stl` (binary or
-ASCII; `--unit` gives the file's unit, default mm) and `.step`/`.stp`
-(becomes a part with a feature history).
+ASCII; `--unit` gives the file's unit, default mm), `.step`/`.stp`
+(becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
+node hierarchy, meshes, PBR materials and textures, cameras, lights and
+transform animation; skipped features are listed as notes, and `--json`
+lists every new object in `objects`).
 
 ### export
 `mallow export <file> <out> [--selected A,B] [--unit mm|cm|m|in]`
 
 The extension picks the format: `.obj` (world-space polygons, one `o` per
-object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`.
+object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`, `.glb`
+(binary glTF 2.0) or `.gltf` (JSON with embedded data).
 Exports effectively visible objects, or only `--selected`. STEP contains
 parts and closed-manifold meshes; open meshes are skipped with a note.
+glTF keeps the hierarchy, materials, cameras, lights and keyframes; meshes
+are written with modifiers applied, and area lights become hemisphere spot
+lights with the original light kept in `extras`.
 
 ### render
 `mallow render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--time-limit SECONDS] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--world constant|studio|courtyard|sunset|hdri:PATH] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--grid] [--edges]`
@@ -171,8 +178,8 @@ Renders through Meshmallow's renderer and prints timing.
   scene's frame rate. It needs `ffmpeg` on the PATH; without it the PNGs are
   kept and a note says so.
 JSON: `render {output, width, height, mode, samples, seconds,
-setup_seconds, gpu_ms_per_sample, backend, device, camera, world,
-indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
+setup_seconds, gpu_ms_per_sample, kernel_ms_per_sample, backend, traversal,
+device, camera, world, indirect_clamp, time_limit, denoised}`. With `--frames`: `sequence {start,
 end, count, pattern, fps, seconds, files, render (the first frame's
 report), mp4}`.
 
@@ -200,6 +207,36 @@ elastic`. `--interpolation`: `constant linear bezier sine quad cubic quart
 quint expo circ back bounce elastic`. `--handles`: `auto-clamped auto vector
 aligned free`.
 
+### nodes
+Geometry nodes: a modifier whose node graph builds or changes the mesh.
+Guide, node types and a worked example: `geometry-nodes.md`. The graph
+commands take `<file> <obj>` and `--modifier NAME` (default: the object's
+last Geometry Nodes modifier); every edit reports the evaluated result or
+the failing node in its notes.
+
+- `mallow nodes modifier <file> <obj> [--preset passthrough|scatter] [--name N]`
+  adds the modifier. `passthrough` links Group input to Group output;
+  `scatter` scatters small ico spheres and exposes Density, Seed and Size.
+- `mallow nodes add <file> <obj> <kind> [key=value...] [--name N] [--at x,y]`
+  adds a node; `key=value` sets inputs (`radius=0.2`, `offset=[0,1,0]`)
+  and settings (`operation=multiply`, `object=Rock`).
+- `mallow nodes link <file> <obj> FROM[:output] TO[:input]`; a missing
+  socket picks the first that fits.
+- `mallow nodes unlink <file> <obj> TO:input [--from NODE]`
+- `mallow nodes set <file> <obj> <node> [key=value...] [--name N] [--at x,y]`
+- `mallow nodes remove <file> <obj> <node>`
+- `mallow nodes expose <file> <obj> NODE:input [--name N]` makes the input a
+  field on the modifier.
+- `mallow nodes input <file> <obj> Name=value...` sets exposed inputs
+  (clamped to their range).
+- `mallow nodes show <file> <obj>` prints exposed inputs, nodes, links and
+  the result or error. JSON: `file`, `graph` (`inputs`, `nodes`, `links`,
+  `result` or `error`).
+- `mallow nodes kinds [kind]` lists node types with settings, inputs
+  (types, defaults, implicit fields) and outputs. JSON: `kinds`.
+
+Nodes are addressed by name or `#id`, sockets by snake_case name.
+
 ### exec
 `mallow exec <file> <script.json|-> [--dry-run]`
 
@@ -208,12 +245,15 @@ JSON: `file`, `dry_run`, `saved`, `steps` (one per op), `outputs` (exports
 and renders written after saving).
 
 ### blender
-`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world ...] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--post FILE.py] [--view-transform meshmallow|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
+`mallow blender <file> -o scene.py [--render-out PNG] [--samples N] [--width 1280] [--height 720] [--camera view|NAME] [--world ...] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--post FILE.py] [--view-transform meshmallow|agx|aces|standard|NAME] [--denoise] [--device auto|gpu|cpu] [--show-lights]`
 
 Writes a self-contained Blender 5 script. Run it with
 `blender -b -P scene.py -- --out ref.png --samples 128`. Pass the same
 `--camera`, `--world*` and `--indirect-clamp` as to `render` so both
-renderers see the same scene. `--post FILE.py` embeds Python that runs
+renderers see the same scene. `--view-transform` follows the scene by
+default (`meshmallow`); pass the same `agx`, `aces` or `standard` as to
+`render` to pin one on both sides (`aces` applies Meshmallow's exact curve to
+Cycles' linear output). `--post FILE.py` embeds Python that runs
 after the scene is built (with `bpy` in scope), for node setups such as
 custom-shader approximations. Script arguments after `--`: `--out`,
 `--samples`, `--width`, `--height`, `--denoise/--no-denoise`, `--device`,

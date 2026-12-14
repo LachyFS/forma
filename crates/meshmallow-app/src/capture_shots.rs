@@ -144,19 +144,19 @@ pub(crate) fn spheres() -> Scene {
     scene
 }
 
-/// Blender's camera at (0, -9.5, 3.4), pitched 73° from straight down, with a
-/// 45 mm lens on a 36 mm sensor across the width of a `aspect` viewport.
-fn blender_camera(aspect: f32) -> meshmallow_core::Camera {
-    let position = from_blender(Vec3::new(0., -9.5, 3.4));
-    let forward = blender_down_axis(Vec3::new(73., 0., 0.));
-    // Orbit about the point level with the sphere centres.
-    let distance = (position.y - 0.7) / -forward.y;
+/// Blender's 45 mm lens on a 36 mm sensor, from the front and a little above
+/// like its B04 camera, but pulled back so the whole row of spheres fits the
+/// width of an `aspect` viewport with a margin at each side. The aim sits
+/// just below the sphere centres, lifting the row above the floor in front.
+fn spheres_camera(aspect: f32) -> meshmallow_core::Camera {
     let half_width = 18. / 45.;
+    // Half the row (outer centres at ±3.2, radius 0.7) plus a margin.
+    let reach = 3.2 + 0.7 + 0.55;
     meshmallow_core::Camera {
-        target: position + forward * distance,
-        yaw: (-forward.x).atan2(-forward.z),
-        pitch: (-forward.y).asin(),
-        distance,
+        target: Vec3::new(0., 0.5, 0.),
+        yaw: 0.,
+        pitch: 14f32.to_radians(),
+        distance: reach / half_width,
         fov_y: 2. * (half_width / aspect.max(0.5)).atan(),
         orthographic: false,
     }
@@ -175,7 +175,7 @@ fn u4(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
     s.project_name = "Spheres".into();
     let bounds = s.bounds.get();
     let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
-    s.scene.camera = blender_camera(if aspect.is_finite() { aspect } else { 1.4 });
+    s.scene.camera = spheres_camera(if aspect.is_finite() { aspect } else { 1.4 });
     s.restore_render_preferences();
     select_named(s, "Key");
     s.panels.tab = InspectorTab::Render;
@@ -211,11 +211,12 @@ mod tests {
         // The key shines down onto the spheres from the front right.
         let down = blender_down_axis(Vec3::new(40., 0., 35.));
         assert!(down.y < -0.7 && down.x < 0. && down.z < 0., "{down}");
-        let camera = blender_camera(16. / 9.);
-        assert!((camera.position() - Vec3::new(0., 3.4, 9.5)).length() < 1e-3);
+        let camera = spheres_camera(16. / 9.);
+        let half = (camera.fov_y / 2.).tan() * 16. / 9.;
+        // The whole row fits across, outer edges at ±3.9, with a margin.
+        assert!(camera.distance * half > 3.9 + 0.3);
         // 45 mm on a 36 mm sensor: 43.6° across a 16:9 frame.
-        let horizontal = 2. * ((camera.fov_y / 2.).tan() * 16. / 9.).atan();
-        assert!((horizontal.to_degrees() - 43.6).abs() < 0.2);
+        assert!(((2. * half.atan()).to_degrees() - 43.6).abs() < 0.2);
         assert_eq!(
             meshmallow_core::RenderQuality::of(&scene.render),
             meshmallow_core::RenderQuality::Final

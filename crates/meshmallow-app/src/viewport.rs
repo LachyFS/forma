@@ -178,7 +178,7 @@ pub(crate) enum NavigationMode {
 }
 
 impl NavigationMode {
-    fn from_modifiers(modifiers: gpui::Modifiers) -> Self {
+    pub(crate) fn from_modifiers(modifiers: gpui::Modifiers) -> Self {
         if modifiers.control {
             Self::Zoom
         } else if modifiers.shift {
@@ -1291,7 +1291,9 @@ impl Studio {
         let sketch_overlay = self.sketch_overlay();
         let tool_overlay = self.cad_tool_overlay();
         let light_glyphs = crate::viewport_lights::glyphs(&self.scene, &self.selected_ids());
+        let rendered_view = self.settings.mode == RenderMode::Rendered;
         let model_overlay = self.model_overlay();
+        let sculpt_overlay = self.sculpt_overlay();
         let canvas = canvas(
             move |bounds, _, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
@@ -1377,9 +1379,9 @@ impl Studio {
                         .flat_map(|run| projector.polyline(run))
                         .collect();
                     let (width, marker) = match edit_mode {
-                        EditMode::Face => (1.25, 0.),
-                        EditMode::Edge => (2., 4.),
-                        _ if edit_mode.is_component() => (2., 6.),
+                        EditMode::Face => (1.5, 0.),
+                        EditMode::Edge => (2.5, 5.),
+                        _ if edit_mode.is_component() => (2., 7.),
                         _ => (2., 0.),
                     };
                     crate::sketch::overlay::stroke_runs(
@@ -1389,14 +1391,21 @@ impl Studio {
                         crate::sketch::overlay::ink(t.accent, 1.),
                     );
                     if marker > 0. {
+                        // Round handles with a dark rim, the same shape as
+                        // the cage's unselected dots.
                         for p in highlight.markers.iter().filter_map(|p| projector.point(*p)) {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    p - point(px(marker * 0.5), px(marker * 0.5)),
-                                    size(px(marker), px(marker)),
-                                ),
-                                rgb(t.accent),
-                            ));
+                            crate::sketch::overlay::dot(
+                                window,
+                                p,
+                                marker + 2.,
+                                crate::sketch::overlay::ink(0x000000, 0.55),
+                            );
+                            crate::sketch::overlay::dot(
+                                window,
+                                p,
+                                marker,
+                                crate::sketch::overlay::ink(t.accent, 1.),
+                            );
                         }
                     }
                 }
@@ -1416,10 +1425,15 @@ impl Studio {
                     matrix,
                     bounds,
                     t,
+                    rendered_view,
                     window,
+                    cx,
                 );
                 if let Some(overlay) = model_overlay.as_ref() {
                     crate::edit_tools::overlay::paint_over(overlay, matrix, bounds, window, cx);
+                }
+                if let Some(overlay) = sculpt_overlay.as_ref() {
+                    crate::sculpt::overlay::paint(overlay, matrix, bounds, window, cx);
                 }
                 if let Some(center) = &geometry
                     && tool != Tool::Select
@@ -1679,6 +1693,9 @@ impl Studio {
         if self.draw_mouse_down(event, window, cx) {
             return;
         }
+        if self.sculpt_mouse_down(event, window, cx) {
+            return;
+        }
         if let Some(selection) = self.box_select.as_mut() {
             if event.button == MouseButton::Left {
                 selection.start = Some(self.last_mouse);
@@ -1864,6 +1881,10 @@ impl Studio {
             return;
         }
         self.model_mouse_move(position, cx);
+        if self.sculpt_mouse_move(event, cx) {
+            self.last_mouse = position;
+            return;
+        }
         if self.draw_mouse_move(event, cx) {
             self.last_mouse = position;
             return;

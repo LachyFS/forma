@@ -131,3 +131,141 @@ fn guides_follow_textures_custom_shaders_and_glass() {
             .all(|p| (Vec3::from_slice(p) - Vec3::ONE).length() < 1e-5)
     );
 }
+
+/// Root-mean-square difference of two RGBA8 displays, alpha ignored.
+fn display_error(a: &[u8], b: &[u8]) -> f64 {
+    let (a, _) = a.as_chunks::<4>();
+    let (b, _) = b.as_chunks::<4>();
+    let sum: f64 = a
+        .iter()
+        .zip(b)
+        .flat_map(|(a, b)| (0..3).map(move |c| (f64::from(a[c]) - f64::from(b[c])).powi(2)))
+        .sum();
+    (sum / (a.len() * 3) as f64).sqrt()
+}
+
+/// Mean absolute Laplacian of an RGBA8 display: its high-frequency energy.
+fn roughness(rgba: &[u8], width: usize, height: usize) -> f64 {
+    let at = |x: usize, y: usize, c: usize| f64::from(rgba[(y * width + x) * 4 + c]);
+    let mut sum = 0.0;
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            for c in 0..3 {
+                sum += (4.0 * at(x, y, c)
+                    - at(x - 1, y, c)
+                    - at(x + 1, y, c)
+                    - at(x, y - 1, c)
+                    - at(x, y + 1, c))
+                .abs();
+            }
+        }
+    }
+    sum / ((width - 2) * (height - 2) * 3) as f64
+}
+
+/// The fast GPU denoiser brings a few-sample display much closer to a
+/// converged one, leaves the film itself untouched and reports its time.
+#[test]
+fn gpu_denoiser_smooths_the_display_and_never_the_film() {
+    use meshmallow_render::Backend;
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return; // The fast denoiser runs on the wgpu backends.
+    }
+    let mut scene = Scene::default();
+    scene.world.strength = 1.0;
+    let settings = |samples, gpu_denoise| RenderSettings {
+        mode: RenderMode::Rendered,
+        width: 96,
+        height: 64,
+        max_samples: samples,
+        gpu_denoise,
+        ..Default::default()
+    };
+    let render = |samples, gpu_denoise| {
+        let mut renderer = Renderer::new().unwrap();
+        let mut frame = None;
+        while frame
+            .as_ref()
+            .is_none_or(|f: &meshmallow_render::Frame| f.samples < samples)
+        {
+            frame = Some(
+                renderer
+                    .render_samples(&scene, &settings(samples, gpu_denoise), 1, samples)
+                    .unwrap(),
+            );
+        }
+        let frame = frame.unwrap();
+        (frame.clone(), renderer.read_linear_pixels().unwrap())
+    };
+    let (noisy, noisy_film) = render(4, false);
+    let (denoised, denoised_film) = render(4, true);
+    let (reference, _) = render(512, false);
+    assert_eq!(noisy_film, denoised_film, "the denoiser changed the film");
+    let reference = reference.rgba().unwrap();
+    let before = display_error(noisy.rgba().unwrap(), reference);
+    let after = display_error(denoised.rgba().unwrap(), reference);
+    println!(
+        "4 spp display RMS error vs 512 spp: {before:.2} raw, {after:.2} denoised; denoiser {:?} ms",
+        denoised.gpu_denoise_ms()
+    );
+    // Edges and fine detail keep some error at 4 samples; the noise itself
+    // is the high-frequency energy beyond the reference's.
+    let excess = |frame: &meshmallow_render::Frame| {
+        roughness(frame.rgba().unwrap(), 96, 64) - roughness(reference, 96, 64)
+    };
+    println!(
+        "Excess high-frequency energy: {:.2} raw, {:.2} denoised",
+        excess(&noisy),
+        excess(&denoised)
+    );
+    assert!(after < before * 0.85, "{after} is not below {before}");
+    assert!(excess(&denoised) < 0.35 * excess(&noisy));
+    assert!(noisy.gpu_denoise_ms().is_none());
+}
+
+/// What the fast denoiser costs per displayed frame at 1280x720, next to
+/// the sample it follows. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn gpu_denoiser_cost_per_frame() {
+    use meshmallow_render::Backend;
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return;
+    }
+    let mut scene = Scene::default();
+    scene.world.strength = 1.0;
+    let settings = RenderSettings {
+        mode: RenderMode::Rendered,
+        width: 1280,
+        height: 720,
+        max_samples: 64,
+        gpu_denoise: true,
+        ..Default::default()
+    };
+    let mut renderer = Renderer::new().unwrap();
+    let mut denoise = Vec::new();
+    let mut sample = Vec::new();
+    for _ in 0..40 {
+        let frame = renderer.render(&scene, &settings, 1).unwrap();
+        denoise.extend(frame.gpu_denoise_ms());
+        sample.extend(frame.gpu_ms);
+    }
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    println!(
+        "1280x720: denoiser {:?} ms per frame, sample {:?} ms (medians of {} frames)",
+        median(&mut denoise),
+        median(&mut sample),
+        denoise.len()
+    );
+    assert!(
+        !denoise.is_empty()
+            || renderer
+                .render(&scene, &settings, 1)
+                .unwrap()
+                .gpu_ms
+                .is_none()
+    );
+}

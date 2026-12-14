@@ -35,6 +35,8 @@ pub(crate) const MODES: &[WorkspaceMode] = &[
         state: |s| {
             if s.is_drawing() {
                 ModeState::Available(Command::Draw(crate::sketch::DrawCommand::Finish))
+            } else if s.is_sculpting() {
+                ModeState::Available(Command::Sculpt(crate::sculpt::SculptCommand::Exit))
             } else if s.edit_mode == EditMode::Object {
                 ModeState::Active
             } else {
@@ -55,6 +57,14 @@ pub(crate) const MODES: &[WorkspaceMode] = &[
                 ModeState::Available(Command::ToggleEdit)
             }
         },
+    },
+    WorkspaceMode {
+        id: "sculpt",
+        label: "Sculpt",
+        icon: Icon::SculptMode,
+        shortcut: Some("Ctrl Tab"),
+        hint: "Shape the selected mesh with brushes, like clay",
+        state: |s| s.sculpt_mode_state(),
     },
     WorkspaceMode {
         id: "draw",

@@ -1508,6 +1508,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
             }
             mm_ray_depth = depth;
             s = evaluate_surface(ray, hit);
+            if depth == 0u && transparent == 0u { record_primary_guides(s); }
             if s.opacity < 1.0 && random_float(rng) >= s.opacity {
                 transparent += 1u;
                 if transparent > 32u { break; }

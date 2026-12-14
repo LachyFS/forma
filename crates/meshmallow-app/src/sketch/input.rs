@@ -299,6 +299,7 @@ impl Studio {
             | Command::ExportImage
             | Command::ExportObj
             | Command::ExportStl
+            | Command::ExportGltf
             | Command::ViewFront
             | Command::ViewBack
             | Command::ViewRight
@@ -322,6 +323,7 @@ impl Studio {
             | Command::ResetPreview
             | Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_) => false,
             Command::FrameSelected => {
                 self.frame_sketch(cx);

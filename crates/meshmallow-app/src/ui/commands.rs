@@ -50,6 +50,7 @@ pub(crate) const SKETCH_DETAIL: &str = "Profiles to extrude";
 pub(crate) fn command_info(command: Command) -> CommandInfo {
     match command {
         Command::Model(command) => crate::edit_tools::shell_info(command),
+        Command::Sculpt(command) => crate::sculpt::hud::command_info(command),
         Command::CheckForUpdates => info("Check for updates"),
         Command::ToggleUpdates => info("Updates and download preferences"),
         Command::DownloadUpdate => info("Download the available update"),
@@ -73,6 +74,14 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
             "Choose the file's units, then place its meshes",
         ),
         Command::ExportObj => info("Export Wavefront OBJ…"),
+        Command::ImportGltf => explained(
+            "Import glTF…",
+            "Bring in a .gltf or .glb scene with its materials, lights, cameras and animation",
+        ),
+        Command::ExportGltf => explained(
+            "Export glTF…",
+            "Save the visible scene as .glb, or .gltf when you name it so",
+        ),
         Command::ExportStl => explained(
             "Export STL…",
             "Save the selection, or the visible scene, in your units",
@@ -158,11 +167,15 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::ToggleMeasurements => keyed("Measurements", "⇧ M"),
         Command::ToggleViewportDenoise => info("AI denoising for the Rendered viewport"),
         Command::ToggleRenderDenoise => info("High quality AI denoising for PNG exports"),
+        Command::ToggleFastDenoise => explained(
+            "Fast GPU denoising preview",
+            "Filters each Rendered frame until AI denoising is on screen",
+        ),
         Command::SetDenoiseQuality(_) => {
             explained("Viewport denoise quality", "Exports always use High")
         }
         Command::SetShader(_) => info("Surface shader"),
-        Command::SetTextureMapping(_) => info("Generated image coordinates"),
+        Command::SetTextureMapping(_) => info("Image texture coordinates"),
         Command::LoadTexture(_) => info("Choose a PNG or JPEG image"),
         Command::ClearTexture(_) => info("Remove image"),
         Command::EditShader => info("Edit custom surface code"),
@@ -415,15 +428,19 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
     if let Command::Model(command) = command {
         return crate::edit_tools::command_icon(command);
     }
+    if let Command::Sculpt(command) = command {
+        return crate::sculpt::hud::command_glyph(command);
+    }
     Some(match command {
         Command::New => Icon::Plus,
         Command::Open => Icon::Open,
         Command::Save | Command::SaveAs => Icon::Save,
         Command::ImportObj => Icon::ImportObj,
         Command::ImportStl => Icon::ImportStl,
+        Command::ImportGltf => Icon::Import,
         Command::ToggleTheme => Icon::Theme,
         Command::ToggleUpdates => Icon::Settings,
-        Command::ExportObj | Command::ExportStl => Icon::Export,
+        Command::ExportObj | Command::ExportStl | Command::ExportGltf => Icon::Export,
         Command::ExportImage => Icon::ExportImage,
         Command::Add(Primitive::Cube) => Icon::Cube,
         Command::Add(Primitive::Sphere) => Icon::Sphere,
@@ -469,7 +486,9 @@ pub(crate) fn command_icon(command: Command) -> Option<Icon> {
         Command::BoxSelect => Icon::DrawConstruction,
         Command::ToggleGrid => Icon::Grid,
         Command::ToggleMeasurements => Icon::Measure,
-        Command::ToggleViewportDenoise | Command::ToggleRenderDenoise => Icon::Denoise,
+        Command::ToggleViewportDenoise
+        | Command::ToggleRenderDenoise
+        | Command::ToggleFastDenoise => Icon::Denoise,
         Command::SetShader(_) => Icon::Material,
         Command::EditShader | Command::Dock(DockCommand::Show("code")) => Icon::Code,
         Command::Dock(DockCommand::Show("nodes")) => Icon::Material,
@@ -550,9 +569,10 @@ pub(crate) fn shading_icon(mode: RenderMode) -> Icon {
 
 /// Palette sections, in the order the unfiltered palette lists them:
 /// making geometry first, then editing, viewing and files.
-pub(crate) const PALETTE_GROUPS: [&str; 14] = [
+pub(crate) const PALETTE_GROUPS: [&str; 15] = [
     "Add",
     "Draw",
+    "Sculpt",
     "Part",
     "Mesh",
     "Object",
@@ -581,13 +601,18 @@ pub(crate) fn command_group(command: Command) -> &'static str {
     match command {
         Command::Model(command) => crate::edit_tools::command_group(command),
         Command::New | Command::Open | Command::Save | Command::SaveAs => "File",
-        Command::ImportObj | Command::ImportStl | Command::Cad(CadCommand::ImportStep) => "Import",
+        Command::ImportObj
+        | Command::ImportStl
+        | Command::ImportGltf
+        | Command::Cad(CadCommand::ImportStep) => "Import",
         Command::ExportObj
         | Command::ExportStl
+        | Command::ExportGltf
         | Command::ExportImage
         | Command::Cad(CadCommand::ExportStep) => "Export",
         Command::Add(_) | Command::Cad(CadCommand::AddPart(_)) => "Add",
         Command::Draw(_) => "Draw",
+        Command::Sculpt(_) => "Sculpt",
         Command::Cad(_) | Command::CadTool(_) => "Part",
         Command::Timeline(_) => "Timeline",
         Command::Anim(_) => "Animation",
@@ -617,7 +642,8 @@ pub(crate) fn command_group(command: Command) -> &'static str {
         | Command::EditShader
         | Command::TogglePreviewSettings
         | Command::ToggleViewportDenoise
-        | Command::ToggleRenderDenoise => "Shading",
+        | Command::ToggleRenderDenoise
+        | Command::ToggleFastDenoise => "Shading",
         Command::FrameSelected
         | Command::FrameAll
         | Command::ViewFront
@@ -639,6 +665,7 @@ pub(crate) fn command_group(command: Command) -> &'static str {
 pub(crate) fn command_keywords(command: Command) -> &'static str {
     match command {
         Command::Model(command) => crate::edit_tools::command_keywords(command),
+        Command::Sculpt(command) => crate::sculpt::hud::command_keywords(command),
         Command::Add(_) => "mesh primitive polygon",
         Command::Cad(CadCommand::AddPart(_)) => "solid primitive parametric brep cad",
         Command::Cad(CadCommand::Combine(FeatureOperation::Join)) => "combine union merge",

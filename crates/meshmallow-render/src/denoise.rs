@@ -172,14 +172,12 @@ fn runtime_candidates() -> Vec<PathBuf> {
         {
             paths.push(contents.join("Frameworks/oidn/lib").join(name));
         }
-        paths.push(dir.join("oidn").join(library_dir).join(name));
-        // Cargo integration test / example executables live one level down.
-        if matches!(
-            dir.file_name().and_then(|n| n.to_str()),
-            Some("deps" | "examples")
-        ) && let Some(profile) = dir.parent()
-        {
-            paths.push(profile.join("oidn").join(library_dir).join(name));
+        // The executable's own folder, then its parents: Cargo puts test and
+        // example executables below the profile folder (`deps/`, `examples/`,
+        // or `build/<package>/<hash>/out/` with the newer build-dir layout),
+        // and scripts/setup-denoiser.py installs into `<profile>/oidn`.
+        for folder in dir.ancestors().take(5) {
+            paths.push(folder.join("oidn").join(library_dir).join(name));
         }
     }
     paths.push(name.into());

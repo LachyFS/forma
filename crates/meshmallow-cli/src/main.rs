@@ -8,6 +8,7 @@ mod document;
 mod exchange;
 mod exec;
 mod key;
+mod nodes;
 mod output;
 mod render;
 mod schema;
@@ -120,10 +121,10 @@ enum Command {
     Presets,
     /// Move the scene's view camera (the default render camera).
     View(ViewArgs),
-    /// Import an OBJ, STL or STEP file as a new object.
+    /// Import an OBJ, STL, STEP or glTF file as new objects.
     Import {
         file: PathBuf,
-        /// The .obj, .stl, .step or .stp file.
+        /// The .obj, .stl, .step, .stp, .gltf or .glb file.
         path: PathBuf,
         #[arg(long)]
         name: Option<String>,
@@ -131,7 +132,7 @@ enum Command {
         #[arg(long, value_enum, default_value_t = exchange::Unit::Mm)]
         unit: exchange::Unit,
     },
-    /// Export visible geometry to .obj, .stl or .step.
+    /// Export visible geometry to .obj, .stl, .step, .gltf or .glb.
     Export {
         file: PathBuf,
         /// Output path; the extension picks the format.
@@ -148,6 +149,8 @@ enum Command {
     Render(RenderArgs),
     /// Insert, delete and retime keyframes; move the playhead; set the range.
     Key(key::KeyArgs),
+    /// Geometry nodes: add a modifier, add, link and set nodes, expose inputs.
+    Nodes(nodes::NodesArgs),
     /// Apply a JSON batch of ops as one transaction (file path or - for stdin).
     Exec {
         file: PathBuf,
@@ -538,7 +541,19 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             let mut scene = document::load(&file)?;
             let report = exchange::import(&mut scene, &path, name.as_deref(), unit)?;
             document::save(&scene, &file)?;
-            out.line(format!("Imported {} as `{}`", path.display(), report.name));
+            if report.objects.len() > 1 {
+                out.line(format!(
+                    "Imported {} as {} objects, starting with `{}`",
+                    path.display(),
+                    report.objects.len(),
+                    report.name
+                ));
+            } else {
+                out.line(format!("Imported {} as `{}`", path.display(), report.name));
+            }
+            for note in &report.notes {
+                out.note(note);
+            }
             out.set("imported", serde_json::to_value(&report)?);
             Ok(())
         }
@@ -565,6 +580,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
         }
         Command::Render(args) => sequence::run(args, out),
         Command::Key(args) => key::run(args, out),
+        Command::Nodes(args) => nodes::run(args, out),
         Command::Exec {
             file,
             script,

@@ -10,20 +10,28 @@
 //!   `remove`, `duplicate`, `rename`, `parent`, `material`, `view`). The
 //!   input is the op's JSON without its `op` tag, exactly as in
 //!   `mallow exec`, and the input schema is generated from the op's type.
+//!   Geometry node ops (`add_geometry_nodes`, `add_node`, `link_nodes`...)
+//!   follow the same rule.
 //! - **Reads**: `get_scene_info`, `get_object`, `list_materials`,
-//!   `get_selection` and `render_viewport_png` (answered by the browser
-//!   layer, because it waits for the GPU).
+//!   `get_selection`, `get_node_graph`, `list_node_kinds` and
+//!   `render_viewport_png` (answered by the browser layer, because it waits
+//!   for the GPU).
 //! - **Actions**: `select`, `set_mode`, `undo`, `redo`, `frame_all`,
 //!   `set_view`, `run_batch`, `new_scene`, `load_scene_json`,
-//!   `save_scene_json`.
+//!   `save_scene_json`, and `import_gltf` and `export_gltf`, which carry
+//!   glTF 2.0 files as base64.
 //! - `ping`, to check the page answers.
 //!
 //! Every edit is one undo step in the Studio and redraws the viewport.
-use meshmallow_core::Scene;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use meshmallow_core::ops::{
-    self, AddOp, DeleteKeyframeOp, DuplicateOp, InsertKeyframeOp, MaterialOp, Op, Outcome,
-    ParentOp, RemoveOp, RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetOp, ViewOp,
+    self, AddGeometryNodesOp, AddNodeOp, AddOp, DeleteKeyframeOp, DuplicateOp, ExposeInputOp,
+    InsertKeyframeOp, LinkNodesOp, MaterialOp, Op, Outcome, ParentOp, RemoveNodeOp, RemoveOp,
+    RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp, SetNodeOp,
+    SetOp, UnlinkNodesOp, ViewOp,
 };
+use meshmallow_core::{GltfExportOptions, Scene};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -363,6 +371,105 @@ pub const TOOLS: &[Tool] = &[
         input_schema: schema_of::<SetInterpolationOp>,
         output_schema: op_output,
     },
+    // Geometry node ops, shared with `mallow nodes` and `mallow exec`.
+    Tool {
+        name: "add_geometry_nodes",
+        title: "Add geometry nodes",
+        description: "Add a Geometry Nodes modifier to a mesh object. `preset`: passthrough \
+            (Group Input to Group Output, the default) or scatter_on_surface (small ico spheres \
+            scattered over the surface with random size and rotation, exposing Density, Seed \
+            and Size). The outcome notes list exposed inputs and the evaluated size. Then build \
+            the graph with add_node, link_nodes and set_node, and inspect it with \
+            get_node_graph. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddGeometryNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "add_node",
+        title: "Add a geometry node",
+        description: "Add a node to an object's Geometry Nodes modifier (the last one unless \
+            `modifier` names it). `kind` is a type id from list_node_kinds: uv_sphere, \
+            ico_sphere, mesh_cube, grid, transform_geometry, join_geometry, set_position, \
+            distribute_points_on_faces, instance_on_points, realize_instances, math, \
+            random_value, noise_texture, object_info and more. `settings` pick options \
+            ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}); `values` set unlinked inputs \
+            by socket name ({\"radius\": 0.2}, vectors as [x, y, z]). Rotations are XYZ degrees \
+            and +Y is up. The node gets a unique name to address it by. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "remove_node",
+        title: "Remove a geometry node",
+        description: "Remove a node (by name or `#id`) and its links from a Geometry Nodes \
+            modifier. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<RemoveNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "link_nodes",
+        title: "Link geometry nodes",
+        description: "Link an output of node `from` to an input of node `to`. Without `output` \
+            the first output that fits is used, without `input` the first free input that \
+            accepts it. Geometry links only to geometry; numbers, vectors and booleans convert \
+            freely. A link replaces the input's old link, except Join Geometry's `geometry`, \
+            which takes many. The outcome notes report the evaluated result or the node that \
+            failed. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<LinkNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "unlink_nodes",
+        title: "Unlink geometry nodes",
+        description: "Remove the links into `input` of node `to`, or only the one from node \
+            `from`. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<UnlinkNodesOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_node",
+        title: "Set geometry node inputs",
+        description: "Change a node: `values` set unlinked inputs by socket name, `settings` \
+            change options (setting keys are also accepted in values), `name` renames it and \
+            `at` moves it on the canvas. Field inputs such as Position read their implicit \
+            value and take links instead of values. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetNodeOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "expose_input",
+        title: "Expose a node input",
+        description: "Expose a node input as a field on the modifier (Blender's group input): \
+            it is linked from the Group Input node, shown on the modifier row in the editor and \
+            set with set_modifier_input. `name` defaults to the input's label. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<ExposeInputOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_modifier_input",
+        title: "Set modifier inputs",
+        description: "Set a Geometry Nodes modifier's exposed inputs by name, for example \
+            {\"values\": {\"Density\": 25, \"Seed\": 3}}. Values are clamped to each input's \
+            range. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetModifierInputOp>,
+        output_schema: op_output,
+    },
     // Reads.
     Tool {
         name: "get_scene_info",
@@ -462,6 +569,63 @@ pub const TOOLS: &[Tool] = &[
         untrusted_output: true,
         input_schema: empty_input,
         output_schema: selection_schema,
+    },
+    Tool {
+        name: "get_node_graph",
+        title: "Get a geometry node graph",
+        description: "An object's Geometry Nodes modifier (the last one unless `modifier` \
+            names it): exposed inputs, every node with its settings, inputs (values, implicit \
+            fields and links) and outputs, the links as `From:output -> To:input`, and the \
+            evaluation result or the error naming the node that failed.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "target": { "type": "string", "description": TARGET },
+                    "modifier": { "type": "string", "description": "Modifier name (default: the last Geometry Nodes modifier)." }
+                }),
+                &["target"],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "object": { "type": "string" },
+                    "modifier": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "inputs": { "type": "array" },
+                    "nodes": { "type": "array" },
+                    "links": { "type": "array", "items": { "type": "string" } },
+                    "error": { "type": "string" },
+                    "result": { "type": "object" }
+                },
+                "required": ["object", "modifier", "nodes", "links"]
+            })
+        },
+    },
+    Tool {
+        name: "list_node_kinds",
+        title: "List geometry node types",
+        description: "Every geometry node type add_node accepts: id, label, category, settings \
+            with their choices, inputs (snake_case names, types, defaults, implicit fields) and \
+            outputs. `kind` limits the answer to one type.",
+        effect: Effect::Read,
+        untrusted_output: false,
+        input_schema: || {
+            object(
+                json!({ "kind": { "type": "string", "description": "One node type id, e.g. instance_on_points." } }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": { "kinds": { "type": "array" } },
+                "required": ["kinds"]
+            })
+        },
     },
     Tool {
         name: "render_viewport_png",
@@ -691,6 +855,103 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "import_gltf",
+        title: "Import a glTF file",
+        description: "Add a glTF 2.0 file to the open scene, as File > Import glTF does: \
+            objects with their hierarchy, meshes, PBR materials and textures, cameras, lights \
+            and transform animation. Pass the file as base64 in data (a .glb, or a .gltf whose \
+            buffers and images are data: URIs; a data: URL works too) or a .gltf document as \
+            gltf. Unsupported features are skipped and listed in notes; files the document \
+            references by URI cannot be read here. The new objects are selected and the view \
+            is framed on them. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "data": {
+                        "type": "string",
+                        "description": "The .glb or .gltf file as base64, or as a base64 data: URL."
+                    },
+                    "gltf": {
+                        "type": ["object", "string"],
+                        "description": "A .gltf JSON document (or its text) with embedded data, instead of data."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "The file name, which names the import when the file has no names (default model.glb or model.gltf)."
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            let count = json!({ "type": "integer", "minimum": 0 });
+            let ids = json!({ "type": "array", "items": { "type": "integer" } });
+            json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "objects": ids,
+                    "roots": ids,
+                    "meshes": count,
+                    "lights": count,
+                    "cameras": count,
+                    "animated": count,
+                    "textures": count,
+                    "textures_skipped": count,
+                    "notes": { "type": "array", "items": { "type": "string" } },
+                    "selection": selection_schema(),
+                    "status": { "type": "string" }
+                },
+                "required": ["ok", "objects", "roots", "notes"]
+            })
+        },
+    },
+    Tool {
+        name: "export_gltf",
+        title: "Export glTF",
+        description: "The visible scene as a glTF 2.0 file, as File > Export glTF writes it: \
+            meshes with modifiers applied, CAD parts as their tessellation, the hierarchy, \
+            materials as metallic-roughness PBR with KHR extensions, cameras, lights and \
+            keyframe animation. A binary .glb by default, or a .gltf with embedded data. The \
+            file comes back as base64 in data; nothing is written to disk.",
+        effect: Effect::Read,
+        untrusted_output: true,
+        input_schema: || {
+            object(
+                json!({
+                    "format": { "enum": ["glb", "gltf"], "default": "glb" },
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0 },
+                        "description": "Export only these objects (default: every visible object)."
+                    },
+                    "animation": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include keyframe animation."
+                    }
+                }),
+                &[],
+            )
+        },
+        output_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "format": { "enum": ["glb", "gltf"] },
+                    "mime_type": { "type": "string" },
+                    "bytes": { "type": "integer" },
+                    "data": { "type": "string", "description": "The file as base64." },
+                    "objects": { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["format", "mime_type", "bytes", "data", "objects", "notes"]
+            })
+        },
+    },
+    Tool {
         name: "ping",
         title: "Ping Meshmallow",
         description: "Check that the Meshmallow page is running and answering tool calls. \
@@ -742,6 +1003,9 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 20_000;
 pub const MAX_BATCH: usize = 1000;
 /// Largest scene `load_scene_json` takes, as JSON text.
 pub const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
+/// Largest glTF file `import_gltf` takes and `export_gltf` returns, before
+/// base64.
+pub const MAX_GLTF_BYTES: usize = 64 * 1024 * 1024;
 
 // ----------------------------------------------------------------- host
 
@@ -810,6 +1074,10 @@ pub trait ToolHost {
     ) -> Result<(), String>;
     fn new_scene(&mut self, empty: bool) -> Result<(), String>;
     fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String>;
+    /// Replace the scene with an edited copy of it (one a file was imported
+    /// into) as one undo step, select `selected` and show `status`. The
+    /// project keeps its name.
+    fn commit(&mut self, scene: Scene, selected: &[u64], status: &str) -> Result<(), String>;
     /// The project name and the scene as a `.mallow` document.
     fn save_scene(&mut self) -> Result<(String, Vec<u8>), String>;
     fn project_name(&mut self) -> Result<String, String>;
@@ -871,6 +1139,16 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "set_frame" => op(host, Op::SetFrame(parse(name, input)?)),
         "set_frame_range" => op(host, Op::SetFrameRange(parse(name, input)?)),
         "set_interpolation" => op(host, Op::SetInterpolation(parse(name, input)?)),
+        "add_geometry_nodes" => op(host, Op::AddGeometryNodes(parse(name, input)?)),
+        "add_node" => op(host, Op::AddNode(parse(name, input)?)),
+        "remove_node" => op(host, Op::RemoveNode(parse(name, input)?)),
+        "link_nodes" => op(host, Op::LinkNodes(parse(name, input)?)),
+        "unlink_nodes" => op(host, Op::UnlinkNodes(parse(name, input)?)),
+        "set_node" => op(host, Op::SetNode(parse(name, input)?)),
+        "expose_input" => op(host, Op::ExposeInput(parse(name, input)?)),
+        "set_modifier_input" => op(host, Op::SetModifierInput(parse(name, input)?)),
+        "get_node_graph" => get_node_graph(host, input),
+        "list_node_kinds" => list_node_kinds(input),
         "get_scene_info" => scene_info(host, input),
         "get_object" => get_object(host, input),
         "list_materials" => list_materials(host, input),
@@ -902,6 +1180,8 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "new_scene" => new_scene(host, input),
         "load_scene_json" => load_scene_json(host, input),
         "save_scene_json" => save_scene_json(host, input),
+        "import_gltf" => import_gltf(host, input),
+        "export_gltf" => export_gltf(host, input),
         "ping" => ping(input),
         "render_viewport_png" => Err(ToolError(
             "render_viewport_png is answered by the browser layer".into(),
@@ -1042,6 +1322,43 @@ fn get_object(host: &mut dyn ToolHost, input: &Value) -> Answer {
             "data": data,
         }))
     })?
+}
+
+fn get_node_graph(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        target: String,
+        #[serde(default)]
+        modifier: Option<String>,
+    }
+    let Input { target, modifier } = parse("get_node_graph", input)?;
+    with_scene(host, |scene| -> Answer {
+        let graph = ops::node_graph(scene, &target, modifier.as_deref())
+            .map_err(|error| ToolError(format!("{error:#}")))?;
+        Ok(serde_json::to_value(graph).unwrap_or_default())
+    })?
+}
+
+fn list_node_kinds(input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        kind: Option<String>,
+    }
+    let Input { kind } = parse("list_node_kinds", input)?;
+    let kinds: Vec<_> = ops::node_kinds()
+        .into_iter()
+        .filter(|k| kind.as_deref().is_none_or(|id| k.id == id))
+        .collect();
+    if kinds.is_empty() {
+        return Err(ToolError(format!(
+            "Unknown node kind `{}`",
+            kind.unwrap_or_default()
+        )));
+    }
+    Ok(json!({ "kinds": kinds }))
 }
 
 fn list_materials(host: &mut dyn ToolHost, input: &Value) -> Answer {
@@ -1239,6 +1556,159 @@ fn save_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
     Ok(json!({ "name": name, "bytes": bytes.len(), "scene": scene }))
 }
 
+fn import_gltf(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        gltf: Option<Value>,
+        #[serde(default)]
+        name: Option<String>,
+    }
+    let Input { data, gltf, name } = parse("import_gltf", input)?;
+    let bytes = match (data, gltf) {
+        (Some(data), None) => decode_base64(&data)?,
+        (None, Some(Value::String(text))) => text.into_bytes(),
+        (None, Some(document @ Value::Object(_))) => {
+            serde_json::to_vec(&document).unwrap_or_default()
+        }
+        (None, Some(_)) => {
+            return Err(ToolError(
+                "gltf must be a .gltf document object or its JSON text".into(),
+            ));
+        }
+        (Some(_), Some(_)) => {
+            return Err(ToolError(
+                "Pass the file in data or in gltf, not both".into(),
+            ));
+        }
+        (None, None) => {
+            return Err(ToolError(
+                "Pass the file as base64 in data, or a .gltf document in gltf".into(),
+            ));
+        }
+    };
+    if bytes.len() > MAX_GLTF_BYTES {
+        return Err(too_large("The file"));
+    }
+    let name = name.unwrap_or_else(|| {
+        if bytes.starts_with(b"glTF") {
+            "model.glb".into()
+        } else {
+            "model.gltf".into()
+        }
+    });
+    let mut current = None;
+    host.read_scene(&mut |scene| current = Some(scene.clone()))?;
+    let mut scene = current.ok_or_else(|| ToolError("The scene is not available".into()))?;
+    let report = scene
+        .import_gltf_bytes(&name, &bytes)
+        .map_err(|error| ToolError(format!("Could not import {name}: {error:#}")))?;
+    if let Some((center, radius)) = scene.bounds_of(&report.objects) {
+        scene.camera.frame(center, radius);
+    }
+    host.commit(scene, &report.roots, &format!("Agent · imported {name}"))?;
+    let mut output = serde_json::to_value(&report).unwrap_or_default();
+    output["ok"] = json!(true);
+    output["selection"] = selection_json(host)?;
+    output["status"] = json!(host.status()?);
+    Ok(output)
+}
+
+fn export_gltf(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        #[serde(default)]
+        format: Option<String>,
+        #[serde(default)]
+        ids: Option<Vec<u64>>,
+        #[serde(default)]
+        animation: Option<bool>,
+    }
+    let Input {
+        format,
+        ids,
+        animation,
+    } = parse("export_gltf", input)?;
+    let binary = match format.as_deref() {
+        None | Some("glb") => true,
+        Some("gltf") => false,
+        Some(other) => {
+            return Err(ToolError(format!(
+                "Unknown format `{other}` · use glb or gltf"
+            )));
+        }
+    };
+    let options = GltfExportOptions {
+        binary,
+        selection: ids.map(|ids| ids.into_iter().collect()),
+        animation: animation.unwrap_or(true),
+    };
+    let mut result = None;
+    host.read_scene(&mut |scene| {
+        let missing = options
+            .selection
+            .iter()
+            .flatten()
+            .find(|id| scene.object(**id).is_none());
+        result = Some(match missing {
+            Some(id) => Err(ToolError(format!("There is no object #{id}"))),
+            None => scene
+                .export_gltf_bytes(&options)
+                .map_err(|error| ToolError(format!("{error:#}"))),
+        });
+    })?;
+    let export = result.ok_or_else(|| ToolError("The scene is not available".into()))??;
+    if export.bytes.len() > MAX_GLTF_BYTES {
+        return Err(too_large("The glTF file"));
+    }
+    let (format, mime_type) = if binary {
+        ("glb", "model/gltf-binary")
+    } else {
+        ("gltf", "model/gltf+json")
+    };
+    Ok(json!({
+        "format": format,
+        "mime_type": mime_type,
+        "bytes": export.bytes.len(),
+        "data": BASE64.encode(&export.bytes),
+        "objects": export.objects,
+        "notes": export.notes,
+    }))
+}
+
+fn too_large(what: &str) -> ToolError {
+    ToolError(format!(
+        "{what} is larger than {} MiB; use File > Import or Export glTF for big files",
+        MAX_GLTF_BYTES / (1024 * 1024)
+    ))
+}
+
+/// Bytes from base64 text or a base64 `data:` URL, ignoring whitespace.
+fn decode_base64(data: &str) -> Result<Vec<u8>, ToolError> {
+    let data = data.trim();
+    let encoded = match data.strip_prefix("data:") {
+        Some(url) => match url.split_once(',') {
+            Some((header, encoded)) if header.ends_with(";base64") => encoded,
+            _ => return Err(ToolError("data: URLs must be base64 encoded".into())),
+        },
+        None => data,
+    };
+    if encoded.len() / 4 * 3 > MAX_GLTF_BYTES + 3 {
+        return Err(too_large("The file"));
+    }
+    let compact: Vec<u8> = encoded
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    BASE64
+        .decode(compact)
+        .map_err(|error| ToolError(format!("data is not valid base64: {error}")))
+}
+
 fn ping(input: &Value) -> Answer {
     let echo = match input_object(input)?.get("message") {
         None | Some(Value::Null) => None,
@@ -1327,6 +1797,20 @@ pub fn summarize_output(tool: &str, output: &Value) -> String {
             output["samples"]
         ),
         "save_scene_json" => format!("{} bytes", output["bytes"]),
+        "import_gltf" => format!(
+            "{} objects{}",
+            output["objects"].as_array().map_or(0, Vec::len),
+            match output["notes"].as_array().map_or(0, Vec::len) {
+                0 => String::new(),
+                1 => " · 1 note".into(),
+                notes => format!(" · {notes} notes"),
+            }
+        ),
+        "export_gltf" => format!(
+            "{} bytes of {}",
+            output["bytes"],
+            output["format"].as_str().unwrap_or("glTF")
+        ),
         "get_scene_info" => format!("{} objects", output["stats"]["objects"]),
         "run_batch" => format!(
             "{} ops{}",
@@ -1472,6 +1956,14 @@ mod tests {
             self.name = name.unwrap_or("Untitled").into();
             Ok(())
         }
+        fn commit(&mut self, scene: Scene, selected: &[u64], _: &str) -> Result<(), String> {
+            scene.validate().map_err(|e| format!("{e:#}"))?;
+            self.history.checkpoint(&self.scene);
+            self.scene = scene;
+            self.selection.objects = selected.to_vec();
+            self.selection.active = selected.first().copied();
+            Ok(())
+        }
         fn save_scene(&mut self) -> Result<(String, Vec<u8>), String> {
             Ok((
                 self.name.clone(),
@@ -1539,6 +2031,8 @@ mod tests {
             "new_scene",
             "load_scene_json",
             "save_scene_json",
+            "import_gltf",
+            "export_gltf",
         ] {
             assert!(names.contains(name), "{name} is missing");
         }
@@ -1558,8 +2052,11 @@ mod tests {
                 "get_object",
                 "list_materials",
                 "get_selection",
+                "get_node_graph",
+                "list_node_kinds",
                 "render_viewport_png",
                 "save_scene_json",
+                "export_gltf",
                 "ping"
             ]
         );
@@ -1766,6 +2263,89 @@ mod tests {
     }
 
     #[test]
+    fn gltf_files_round_trip_as_base64_and_import_undoably() {
+        let mut host = studio_host();
+        let before = host.scene.objects.len();
+        let glb = call(&mut host, "export_gltf", &json!({})).unwrap();
+        assert_eq!(glb["format"], "glb");
+        assert_eq!(glb["mime_type"], "model/gltf-binary");
+        let bytes = BASE64.decode(glb["data"].as_str().unwrap()).unwrap();
+        assert!(bytes.starts_with(b"glTF"));
+        assert_eq!(glb["bytes"], bytes.len());
+        let exported = glb["objects"].as_array().unwrap().len();
+        assert!(exported > 0);
+
+        let imported = call(
+            &mut host,
+            "import_gltf",
+            &json!({ "data": format!("data:model/gltf-binary;base64,{}", glb["data"].as_str().unwrap()) }),
+        )
+        .unwrap();
+        assert_eq!(imported["ok"], true);
+        let objects = imported["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), exported);
+        assert_eq!(host.scene.objects.len(), before + exported);
+        let roots: Vec<u64> = imported["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_u64().unwrap())
+            .collect();
+        assert_eq!(host.selection.objects, roots, "the import is selected");
+        assert!(host.undo().unwrap());
+        assert_eq!(host.scene.objects.len(), before, "import was one undo step");
+
+        // A .gltf comes back as base64 JSON and goes in as a document.
+        let gltf = call(
+            &mut host,
+            "export_gltf",
+            &json!({ "format": "gltf", "animation": false }),
+        )
+        .unwrap();
+        assert_eq!(gltf["mime_type"], "model/gltf+json");
+        let text = BASE64.decode(gltf["data"].as_str().unwrap()).unwrap();
+        let document: Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(document["asset"]["version"], "2.0");
+        let again = call(
+            &mut host,
+            "import_gltf",
+            &json!({ "gltf": document, "name": "Copy.gltf" }),
+        )
+        .unwrap();
+        assert_eq!(again["objects"].as_array().unwrap().len(), exported);
+        assert!(
+            summarize_output("import_gltf", &again).starts_with(&format!("{exported} objects"))
+        );
+        assert!(!summarize_output("export_gltf", &gltf).contains("base64"));
+    }
+
+    #[test]
+    fn gltf_tools_reject_bad_input_without_changing_the_scene() {
+        let mut host = studio_host();
+        let before = host.scene.clone();
+        for input in [
+            json!({}),
+            json!({ "data": "not base64!" }),
+            json!({ "data": "data:model/gltf+json,{}" }),
+            json!({ "data": BASE64.encode(b"glTF broken") }),
+            json!({ "gltf": { "asset": { "version": "1.0" } } }),
+            json!({ "gltf": 7 }),
+            json!({ "data": "", "gltf": {} }),
+            json!({ "path": "model.glb" }),
+        ] {
+            assert!(call(&mut host, "import_gltf", &input).is_err(), "{input}");
+        }
+        assert_eq!(host.scene, before);
+        assert!(!host.history().unwrap().0);
+        let missing = call(&mut host, "export_gltf", &json!({ "ids": [999_999] })).unwrap_err();
+        assert!(missing.0.contains("#999999"), "{missing}");
+        assert!(call(&mut host, "export_gltf", &json!({ "format": "obj" })).is_err());
+        call(&mut host, "new_scene", &json!({ "template": "empty" })).unwrap();
+        let empty = call(&mut host, "export_gltf", &json!({})).unwrap_err();
+        assert!(empty.0.contains("Nothing to export"), "{empty}");
+    }
+
+    #[test]
     fn render_requests_are_clamped() {
         assert_eq!(
             render_request(&Value::Null).unwrap(),
@@ -1789,6 +2369,76 @@ mod tests {
         assert_eq!(summarize_input(&json!({})), "");
         let output = json!({ "ok": true, "outcome": { "op": "add", "id": 7, "name": "Ball" } });
         assert_eq!(summarize_output("add", &output), "add Ball #7");
+    }
+
+    #[test]
+    fn geometry_node_tools_build_and_report_a_graph() {
+        let mut host = SceneHost::new(Scene::empty());
+        call(&mut host, "add", &json!({ "kind": "cube", "name": "Rock" })).unwrap();
+        let added = call(
+            &mut host,
+            "add_geometry_nodes",
+            &json!({ "target": "Rock", "preset": "scatter_on_surface" }),
+        )
+        .unwrap();
+        let notes = added["outcome"]["notes"].to_string();
+        assert!(notes.contains("Density, Seed, Size"), "{notes}");
+        assert!(notes.contains("Result:"), "{notes}");
+        call(
+            &mut host,
+            "set_modifier_input",
+            &json!({ "target": "Rock", "values": { "Density": 2, "Seed": 4 } }),
+        )
+        .unwrap();
+        // Swap the pebble for a cone, then break the graph on purpose.
+        call(
+            &mut host,
+            "add_node",
+            &json!({ "target": "Rock", "kind": "cone", "name": "Spike", "values": { "radius_bottom": 0.05, "depth": 0.2 } }),
+        )
+        .unwrap();
+        call(
+            &mut host,
+            "link_nodes",
+            &json!({ "target": "Rock", "from": "Spike", "to": "Instance", "input": "instance" }),
+        )
+        .unwrap();
+        let graph = call(&mut host, "get_node_graph", &json!({ "target": "Rock" })).unwrap();
+        assert!(graph["error"].is_null(), "{graph}");
+        assert!(graph["result"]["faces"].as_u64().unwrap() > 6);
+        assert!(
+            graph["links"]
+                .to_string()
+                .contains("Spike:mesh -> Instance:instance")
+        );
+        call(
+            &mut host,
+            "add_node",
+            &json!({ "target": "Rock", "kind": "position", "name": "Where" }),
+        )
+        .unwrap();
+        let failed = call(
+            &mut host,
+            "link_nodes",
+            &json!({ "target": "Rock", "from": "Where", "to": "Spike", "input": "depth" }),
+        )
+        .unwrap();
+        assert!(
+            failed["outcome"]["notes"]
+                .to_string()
+                .contains("Node 'Spike': Depth must be a single value"),
+            "{failed}"
+        );
+        let kinds = call(&mut host, "list_node_kinds", &json!({ "kind": "math" })).unwrap();
+        assert_eq!(kinds["kinds"][0]["settings"][0]["key"], "operation");
+        assert!(
+            call(
+                &mut host,
+                "add_node",
+                &json!({ "target": "Rock", "kind": "warp" })
+            )
+            .is_err()
+        );
     }
 
     #[test]

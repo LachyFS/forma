@@ -266,6 +266,10 @@ fn reference_geometry(scene: &Scene) -> Geometry {
             .position(|m| Some(&m.id) == object.data.material_ids().first())
             .unwrap_or(0);
         let indices = mesh.triangles();
+        let polygons = mesh
+            .triangles_with_faces()
+            .into_iter()
+            .map(|(_, polygon)| polygon);
         let positions: Vec<_> = mesh
             .positions
             .iter()
@@ -301,7 +305,7 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                 n
             })
             .collect();
-        for (face, geometric) in indices.iter().zip(face_normals) {
+        for ((face, geometric), polygon) in indices.iter().zip(face_normals).zip(polygons) {
             if geometric.length_squared() < 0.5 {
                 continue;
             }
@@ -330,7 +334,7 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                     feature_bits |= 8 << corner;
                 }
             }
-            triangles.push(Triangle {
+            let mut triangle = Triangle {
                 generated0: generated[face[0] as usize]
                     .extend(material_index as f32)
                     .to_array(),
@@ -359,7 +363,14 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                     (object_index + 1) as f32,
                     edge_bits as f32,
                 ],
-            });
+            };
+            if let Some(uvs) = mesh
+                .active_uv_map()
+                .and_then(|map| super::corner_uvs(mesh, map, polygon, *face))
+            {
+                triangle.set_uvs(uvs);
+            }
+            triangles.push(triangle);
         }
     }
     Geometry::build(triangles)

@@ -26,6 +26,8 @@ pub struct Request {
     pub settings: RenderSettings,
     pub revision: u64,
     pub generation: u64,
+    /// The mesh being sculpted, drawn in place of the scene's copy.
+    pub live: Option<Arc<meshmallow_render::LiveMesh>>,
 }
 
 #[derive(Default)]
@@ -146,8 +148,16 @@ impl RenderWorker {
                     let Some(request) = &active else {
                         continue;
                     };
+                    renderer.set_live_mesh(request.live.clone());
+                    // The fast GPU denoiser previews until an Open Image
+                    // Denoise pass of this view is on screen, or for good
+                    // when that never comes (no runtime).
+                    let mut settings = request.settings.clone();
+                    settings.gpu_denoise = settings.denoise.viewport
+                        && settings.denoise.fast_preview
+                        && worker_denoise.delivered.load(Ordering::Acquire) != request.generation;
                     let rendered = renderer
-                        .render(scene.as_ref().unwrap(), &request.settings, request.revision)
+                        .render(scene.as_ref().unwrap(), &settings, request.revision)
                         .and_then(|frame| {
                             // GPUI's portable image path uses BGRA. Prepare it on the
                             // worker so megapixel channel conversion never blocks input.
@@ -336,6 +346,8 @@ struct DenoiseInbox {
 struct DenoiseQueue {
     inbox: Arc<(Mutex<DenoiseInbox>, Condvar)>,
     current: Arc<AtomicU64>,
+    /// The generation of the last denoised frame published.
+    delivered: Arc<AtomicU64>,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -344,6 +356,7 @@ impl DenoiseQueue {
         let queue = Self {
             inbox: Arc::new((Mutex::new(DenoiseInbox::default()), Condvar::new())),
             current: Arc::new(AtomicU64::new(0)),
+            delivered: Arc::new(AtomicU64::new(u64::MAX)),
             thread: Arc::new(Mutex::new(None)),
         };
         let worker = queue.clone();
@@ -385,6 +398,7 @@ impl DenoiseQueue {
                         if worker.current.load(Ordering::Acquire) == job.generation {
                             output.publish(|output| match result {
                                 Ok((frame, image)) => {
+                                    worker.delivered.store(job.generation, Ordering::Release);
                                     output.denoised = Some((job.generation, frame, image))
                                 }
                                 Err(error) => output.denoise_error = Some((job.generation, error)),
@@ -499,6 +513,7 @@ mod tests {
         let queue = DenoiseQueue {
             inbox: Arc::new((Mutex::new(DenoiseInbox::default()), Condvar::new())),
             current: Arc::new(AtomicU64::new(1)),
+            delivered: Arc::new(AtomicU64::new(u64::MAX)),
             thread: Arc::new(Mutex::new(None)),
         };
         let job = |generation, samples| DenoiseJob {

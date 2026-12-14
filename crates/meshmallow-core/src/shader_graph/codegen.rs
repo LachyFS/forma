@@ -131,7 +131,10 @@ impl Gen<'_> {
             Fallback::Coord(Coord::Generated) => format!("{i}.generated"),
             Fallback::Coord(Coord::Uv) => format!("vec3<f32>({i}.uv, 0.0)"),
             Fallback::Coord(Coord::Normal) => format!("{i}.normal"),
-            Fallback::Material => "0.0".into(),
+            // Geometry node fields; shader graphs never use them.
+            Fallback::Coord(Coord::Position | Coord::Id) => "0.0".into(),
+            // Shader graphs have no geometry sockets.
+            Fallback::Material | Fallback::None => "0.0".into(),
         }
     }
 

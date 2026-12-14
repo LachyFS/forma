@@ -146,7 +146,7 @@ fn preview_surface(initial_ray: Ray, initial_hit: Hit, ao: f32) -> vec3<f32> {
             return color + throughput * background;
         }
         mm_ray_depth = depth;
-        let s = evaluate_surface(ray, hit);
+        let s = uv_checker(evaluate_surface(ray, hit), hit);
         let surface_ao = select(1.0, ao, depth == 0u);
         if !s.glass { return color + throughput * preview_pbr(s, ray, surface_ao); }
         // Transmission tint: Beer-Lambert over the distance travelled inside
@@ -224,7 +224,7 @@ fn preview_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     ink = max(ink, outline_probe(pixel, center_hit));
     accumulation[gid.y * u.image.x + gid.x] = vec4(color, 1.0);
     // The outline replaces the line work under it rather than mixing with it.
-    let band = selection_coverage(pixel, center_hit);
+    let band = selection_coverage(pixel, center_hit, SELECTION_WIDTH);
     let coverage = smooth_selection(band, pixel);
     let display = composite_edit(composite_features(view_display(color, u.settings.x), ink * (1.0 - band)), center_ray, center_hit, pixel);
     let base = outline_base(display, band, outside, u.settings.x, ink);

@@ -456,9 +456,10 @@ fn occluded_selection_preserves_holes_and_respects_object_visibility() {
         assert!(expected.iter().any(|&coverage| coverage > 0.5));
         let row = &expected[(48 * 128)..(49 * 128)];
         assert_eq!(row[64], 0.0, "The torus hole must remain empty");
+        // Rising edges into the band; the soft halo inside it stays below.
         let bands = row
             .windows(2)
-            .filter(|pair| pair[0] == 0.0 && pair[1] > 0.5)
+            .filter(|pair| pair[0] < 0.5 && pair[1] > 0.5)
             .count();
         assert_eq!(bands, 4, "Both the outer silhouette and hole need outlines");
 
@@ -518,4 +519,110 @@ fn adaptive_sampling_converges_sooner_at_looser_thresholds() {
     for _ in 0..64 {
         assert!(!renderer.render(&scene, &settings, 3).unwrap().converged);
     }
+}
+
+/// Every traversal finds the reference binary BVH's closest hits, so the
+/// film does not depend on it: the wide BVH matches exactly, hardware ray
+/// queries up to their intersection rounding.
+#[test]
+fn every_traversal_renders_the_reference_film() {
+    use meshmallow_render::{Backend, Traversal};
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return; // Native Metal keeps its own traversal.
+    }
+    let mut scene = Scene::default();
+    scene.world.strength = 1.0;
+    // Instances that overlap and nest, so traversal order matters.
+    for (index, primitive) in [
+        Primitive::Sphere,
+        Primitive::Torus,
+        Primitive::Cylinder,
+        Primitive::Plane,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = scene.add(primitive);
+        let object = scene.object_mut(id).unwrap();
+        object.transform.translation = Vec3::new(index as f32 * 0.7 - 1.0, 0.2, 0.3);
+        object.transform.scale = Vec3::splat(0.6 + 0.2 * index as f32);
+    }
+    let settings = RenderSettings {
+        width: 96,
+        height: 64,
+        mode: RenderMode::Rendered,
+        max_samples: 4,
+        ..Default::default()
+    };
+    let film = |traversal| {
+        let mut renderer = match Renderer::with_traversal(Backend::Wgpu, traversal) {
+            Ok(renderer) => renderer,
+            Err(error) if traversal == Traversal::Hardware => {
+                println!("Skipping hardware traversal: {error:#}");
+                return None;
+            }
+            Err(error) => panic!("{error:#}"),
+        };
+        while renderer.render(&scene, &settings, 1).unwrap().samples < settings.max_samples {}
+        Some(renderer.read_linear_pixels().unwrap())
+    };
+    let reference = film(Traversal::Binary).unwrap();
+    assert!(reference.iter().any(|pixel| pixel[0] > 0.0));
+    assert!(
+        film(Traversal::Wide).unwrap() == reference,
+        "the wide BVH changed the film"
+    );
+    if let Some(hardware) = film(Traversal::Hardware) {
+        let differing = hardware
+            .iter()
+            .zip(&reference)
+            .filter(|(a, b)| (0..3).any(|c| (a[c] - b[c]).abs() > 1e-3 * (1.0 + b[c].abs())))
+            .count();
+        println!(
+            "Hardware traversal: {differing} of {} pixels differ",
+            reference.len()
+        );
+        assert!(
+            differing * 200 < reference.len(),
+            "{differing} pixels differ"
+        );
+    }
+}
+
+/// Submitting samples in batches changes when the film is read back, not
+/// what it accumulates.
+#[test]
+fn batched_samples_accumulate_the_same_film() {
+    use meshmallow_render::Backend;
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return; // Native Metal takes one sample per call.
+    }
+    let mut scene = Scene::default();
+    scene.world.strength = 1.0;
+    scene.add(Primitive::Torus);
+    let settings = RenderSettings {
+        width: 80,
+        height: 48,
+        mode: RenderMode::Rendered,
+        max_samples: 11,
+        ..Default::default()
+    };
+    let film = |batch| {
+        let mut renderer = Renderer::new().unwrap();
+        let mut frames = 0;
+        while renderer
+            .render_samples(&scene, &settings, 1, batch)
+            .unwrap()
+            .samples
+            < settings.max_samples
+        {
+            frames += 1;
+        }
+        (frames, renderer.read_linear_pixels().unwrap())
+    };
+    let (single_frames, single) = film(1);
+    let (batched_frames, batched) = film(4);
+    assert_eq!(single_frames, 10);
+    assert_eq!(batched_frames, 2, "4 + 4 + 3 samples");
+    assert!(batched == single, "batching changed the film");
 }

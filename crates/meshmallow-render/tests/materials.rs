@@ -98,11 +98,7 @@ fn untextured_materials_match_identity_textures_in_every_mapping() {
     let mut renderer = Renderer::new().unwrap();
     let mut revision = 0;
     for mode in [RenderMode::MaterialPreview, RenderMode::Rendered] {
-        for mapping in [
-            TextureMapping::Box,
-            TextureMapping::Sphere,
-            TextureMapping::Plane,
-        ] {
+        for mapping in TextureMapping::ALL {
             for glass in [false, true] {
                 let (mut scene, id) = scene();
                 let material = scene.object_material_mut(id).unwrap();
@@ -132,6 +128,135 @@ fn untextured_materials_match_identity_textures_in_every_mapping() {
             }
         }
     }
+}
+
+/// A 2 x 2 checker: `[top-left, top-right]` rows of RGBA texels.
+fn checker(name: &str, top: [[u8; 3]; 2]) -> Arc<TextureImage> {
+    let rgba = [top[0], top[1], top[1], top[0]]
+        .into_iter()
+        .flat_map(|[r, g, b]| [r, g, b, 255])
+        .collect();
+    Arc::new(TextureImage {
+        name: name.into(),
+        width: 2,
+        height: 2,
+        rgba,
+    })
+}
+
+/// A plane seen from above with a 2 x 2 checker as base color and emission.
+fn checker_plane(mapping: TextureMapping, texture: Arc<TextureImage>) -> (Scene, u64) {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Plane);
+    scene.camera.target = Vec3::ZERO;
+    scene.camera.distance = 4.0;
+    scene.camera.pitch = 1.3;
+    scene.world.color = Vec3::ONE;
+    scene.world.strength = 0.5;
+    let material = scene.object_material_mut(id).unwrap();
+    material.mapping = mapping;
+    material.textures[TextureSlot::BaseColor as usize] = Some(texture.clone());
+    material.textures[TextureSlot::Emission as usize] = Some(texture);
+    material.set_emission(Vec3::splat(0.5));
+    (scene, id)
+}
+
+fn mean_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
+    let total: f32 = a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(x, y)| (x - y).abs())
+        .sum();
+    total / (a.len() * 4) as f32
+}
+
+/// UV mapping samples image textures at the mesh's UV map: mirroring the
+/// map's U renders exactly as Box mapping of the mirrored image, and the
+/// plane's own UVs (which equal its Box projection) render as Box mapping.
+#[test]
+fn uv_mapped_checker_renders_where_the_uvs_say() {
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return; // Native Metal keeps generated coordinates.
+    }
+    let (red, blue) = ([230, 20, 20], [20, 20, 230]);
+    let original = checker("checker.png", [red, blue]);
+    let mirrored = checker("mirrored.png", [blue, red]);
+    let mut renderer = Renderer::new().unwrap();
+    let mut revision = 0;
+    let mut render = |scene: &Scene, mode| {
+        revision += 1;
+        renderer.render(scene, &settings(mode), revision).unwrap();
+        renderer.read_linear_pixels().unwrap()
+    };
+    for mode in [RenderMode::MaterialPreview, RenderMode::Rendered] {
+        let boxed = render(
+            &checker_plane(TextureMapping::Box, original.clone()).0,
+            mode,
+        );
+        let boxed_mirror = render(
+            &checker_plane(TextureMapping::Box, mirrored.clone()).0,
+            mode,
+        );
+        assert!(mean_difference(&boxed, &boxed_mirror) > 0.02, "{mode:?}");
+        let (mut scene, id) = checker_plane(TextureMapping::Uv, original.clone());
+        let same = render(&scene, mode);
+        assert!(mean_difference(&same, &boxed) < 1e-3, "{mode:?}");
+        let mesh = scene.object_mesh_mut(id).unwrap();
+        let map = &mut mesh.attributes.uv_maps[mesh.attributes.active_uv_map];
+        for uv in map.uvs.iter_mut().flatten() {
+            uv.x = 1.0 - uv.x;
+        }
+        let flipped = render(&scene, mode);
+        assert!(mean_difference(&flipped, &boxed_mirror) < 1e-3, "{mode:?}");
+        assert!(mean_difference(&flipped, &boxed) > 0.02, "{mode:?}");
+        // Without a UV map, UV mapping falls back to Box.
+        scene
+            .object_mesh_mut(id)
+            .unwrap()
+            .attributes
+            .uv_maps
+            .clear();
+        let fallback = render(&scene, mode);
+        assert!(mean_difference(&fallback, &boxed) < 1e-3, "{mode:?}");
+    }
+}
+
+/// The UV editor's checker shows on the selected object in Material Preview
+/// and follows its UV map.
+#[test]
+fn uv_checker_paints_the_selected_mesh_in_material_preview() {
+    if Backend::from_env().unwrap() == Backend::NativeMetal {
+        return;
+    }
+    let (mut scene, id) = checker_plane(TextureMapping::Box, checker("c.png", [[200; 3]; 2]));
+    let mut renderer = Renderer::new().unwrap();
+    let mut settings = settings(RenderMode::MaterialPreview);
+    settings.selected = Some(id);
+    renderer.render(&scene, &settings, 1).unwrap();
+    let plain = renderer.read_linear_pixels().unwrap();
+    settings.uv_checker = true;
+    renderer.render(&scene, &settings, 1).unwrap();
+    let checked = renderer.read_linear_pixels().unwrap();
+    assert!(mean_difference(&plain, &checked) > 0.02);
+    // Mirroring U moves every cell to one of the other parity.
+    let mesh = scene.object_mesh_mut(id).unwrap();
+    for uv in mesh.attributes.uv_maps[0].uvs.iter_mut().flatten() {
+        uv.x = 1.0 - uv.x;
+    }
+    renderer.render(&scene, &settings, 2).unwrap();
+    let mirrored = renderer.read_linear_pixels().unwrap();
+    assert!(mean_difference(&checked, &mirrored) > 0.02);
+    // Rendered mode never shows it: a first sample matches one without it.
+    settings.mode = RenderMode::Rendered;
+    let first_sample = |settings: &RenderSettings| {
+        let mut renderer = Renderer::new().unwrap();
+        renderer.render(&scene, settings, 1).unwrap();
+        renderer.read_linear_pixels().unwrap()
+    };
+    let rendered = first_sample(&settings);
+    settings.uv_checker = false;
+    assert_eq!(rendered, first_sample(&settings));
 }
 
 #[test]

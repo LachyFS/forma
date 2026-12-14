@@ -3,7 +3,7 @@
 //! render settings) built from collapsible sections and label/value rows.
 use super::assets::{Icon, icon};
 use super::components::*;
-use super::outliner::{kind_icon, kind_label, object_kind};
+use super::outliner::{kind_label, object_icon, object_kind};
 use super::tokens::*;
 use super::{InspectorTab, PanelSection};
 use crate::app::{Command, Field, Studio};
@@ -32,7 +32,7 @@ fn header(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         .flex_shrink_0()
                         .rounded(px(R_MD))
                         .bg(rgb(t.accent_soft))
-                        .child(icon(kind_icon(kind), ICON_MD, t.accent_text)),
+                        .child(icon(object_icon(&s.scene, object), ICON_MD, t.accent_text)),
                 )
                 .child(if inline {
                     numeric_field(
@@ -103,19 +103,43 @@ fn header(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .border_color(rgb(t.hairline))
         .child(
             row()
-                .h(px(32.))
+                .h(px(H_MD + SP_2))
                 .px(px(SP_2))
-                .gap(px(SP_2))
+                .gap(px(SP_1))
                 .border_b_1()
                 .border_color(rgb(t.hairline))
-                .child(tab_button(t, InspectorTab::Object, "Object", tab, cx))
-                .child(tab_button(t, InspectorTab::Material, "Material", tab, cx))
-                .child(tab_button(t, InspectorTab::Render, "Render", tab, cx)),
+                .child(tab_button(
+                    t,
+                    InspectorTab::Object,
+                    Icon::ObjectMode,
+                    "Object",
+                    tab,
+                    cx,
+                ))
+                .child(tab_button(
+                    t,
+                    InspectorTab::Material,
+                    Icon::Material,
+                    "Material",
+                    tab,
+                    cx,
+                ))
+                .child(tab_button(
+                    t,
+                    InspectorTab::Render,
+                    Icon::ExportImage,
+                    "Render",
+                    tab,
+                    cx,
+                )),
         )
         .child(body.h(px(48.)).px(px(SP_3)))
 }
 
+/// The Render page's scope: the whole scene, never the selection. A scene
+/// tile, the scene's name, and a line saying what the settings reach.
 fn scene_title(t: Colors, s: &Studio) -> Div {
+    let objects = s.scene.objects.len();
     row()
         .gap(px(SP_2))
         .child(
@@ -126,20 +150,36 @@ fn scene_title(t: Colors, s: &Studio) -> Div {
                 .size(px(H_MD))
                 .flex_shrink_0()
                 .rounded(px(R_MD))
-                .bg(rgb(t.control))
-                .child(icon(Icon::Scene, ICON_MD, t.text_muted)),
+                .bg(rgb(t.control_active))
+                .child(icon(Icon::Scene, ICON_MD, t.text)),
         )
         .child(
-            div()
+            col()
                 .flex_1()
                 .min_w(px(0.))
-                .px(px(SP_2))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(TEXT_LG))
-                .font_weight(WEIGHT_MEDIUM)
-                .child(s.project_name.clone()),
+                .gap(px(1.))
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(TEXT_LG))
+                        .font_weight(WEIGHT_SEMIBOLD)
+                        .child(s.project_name.clone()),
+                )
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .tabular()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_muted))
+                        .child(format!(
+                            "Whole scene · {objects} object{}",
+                            if objects == 1 { "" } else { "s" }
+                        )),
+                ),
         )
         .child(badge(t, "Scene", BadgeTone::Neutral))
 }
@@ -464,6 +504,8 @@ fn mesh_edit_tools(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         .selected_faces()
         .is_empty()
         .then_some("Select faces first · 3 for face mode, A selects all");
+    use crate::edit_tools::{ModelCommand, ToolKind, menus::EditMenu};
+    // The six tools used most; the rest fold under More tools below.
     let tools = [
         (
             "mesh-tool-extrude",
@@ -480,31 +522,31 @@ fn mesh_edit_tools(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             no_faces,
         ),
         (
-            "mesh-tool-subdivide",
-            Icon::Subdivide,
-            "Subdivide",
-            Command::Subdivide,
+            "mesh-tool-loop-cut",
+            ToolKind::LoopCut.icon(),
+            "Loop cut",
+            Command::Model(ModelCommand::Tool(ToolKind::LoopCut)),
             None,
         ),
         (
-            "mesh-tool-triangulate",
-            Icon::Triangulate,
-            "Triangulate",
-            Command::Triangulate,
+            "mesh-tool-knife",
+            ToolKind::Knife.icon(),
+            "Knife",
+            Command::Model(ModelCommand::Tool(ToolKind::Knife)),
             None,
         ),
         (
-            "mesh-tool-flip",
-            Icon::FlipNormals,
-            "Flip normals",
-            Command::FlipNormals,
+            "mesh-tool-bevel",
+            ToolKind::Bevel.icon(),
+            "Bevel",
+            Command::Model(ModelCommand::Tool(ToolKind::Bevel)),
             None,
         ),
         (
-            "mesh-tool-normals",
-            Icon::NormalsOutside,
-            "Normals out",
-            Command::RecalculateNormals,
+            "mesh-tool-merge",
+            Icon::Join,
+            "Merge",
+            Command::Model(ModelCommand::Menu(EditMenu::Merge)),
             None,
         ),
     ];
@@ -564,13 +606,15 @@ fn context(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
 fn tab_button(
     t: Colors,
     page: InspectorTab,
+    glyph: Icon,
     label: &'static str,
     current: InspectorTab,
     cx: &mut Context<Studio>,
 ) -> Stateful<Div> {
-    tab(
+    page_tab(
         t,
         SharedString::from(format!("inspector-tab-{label}")),
+        glyph,
         label,
         page == current,
     )
@@ -772,14 +816,9 @@ fn textures(
             )
         })
         .collect::<Vec<_>>();
-    let mappings = segmented(t).flex_1().children(
-        [
-            TextureMapping::Box,
-            TextureMapping::Sphere,
-            TextureMapping::Plane,
-        ]
-        .into_iter()
-        .map(|mapping| {
+    let mappings = segmented(t)
+        .flex_1()
+        .children(TextureMapping::ALL.into_iter().map(|mapping| {
             on_command(
                 segment(
                     t,
@@ -793,8 +832,7 @@ fn textures(
                 Command::SetTextureMapping(mapping),
                 cx,
             )
-        }),
-    );
+        }));
     let pair = |label: &'static str,
                 ids: [&'static str; 2],
                 fields: [Field; 2],
@@ -957,18 +995,23 @@ fn object_page(
         };
         return col().child(empty_state(t, Icon::Select, message.0, message.1));
     };
-    // Parts lead with their history: the selected feature's values belong
-    // at the top, where selecting it in the timeline can be seen.
+    // Sculpt mode keeps the page to the brush and the mesh's detail.
+    if let Some(sculpt) = s.sculpt_section(t, cx) {
+        return col().child(sculpt);
+    }
     let part = s.scene.object_part(object.id).map(|part| {
         let (contents, detail) =
             super::feature_inspector::part_section(t, s, object.id, part, stacked, cx);
         section(t, s, PanelSection::Part, "Part", detail, contents, cx)
     });
     let is_part = part.is_some();
-    let rest = col()
+    // Transform sits right under the object header, where every object
+    // keeps it. A feature picked in the history is the one exception: its
+    // values lead, so selecting it in the strip shows at the top.
+    let feature_leads = s.selected_feature().is_some();
+    let transform = col()
         .flex_shrink_0()
         .when(dimmed, |d| d.opacity(0.4))
-        .children(super::modifiers::modifier_section(t, s, cx))
         .child(section(
             t,
             s,
@@ -977,7 +1020,16 @@ fn object_page(
             None,
             transform(t, s, stacked, cx),
             cx,
-        ))
+        ));
+    let (first, second) = if feature_leads {
+        (part, Some(transform))
+    } else {
+        (Some(transform), part)
+    };
+    let rest = col()
+        .flex_shrink_0()
+        .when(dimmed, |d| d.opacity(0.4))
+        .children(super::modifiers::modifier_section(t, s, cx))
         // Parts show their feature history instead of polygon tools, and in
         // edit mode the polygon tools lead the page instead.
         .when(!is_part && !s.edit_mode.is_component(), |page| {
@@ -998,7 +1050,7 @@ fn object_page(
                 cx,
             ))
         });
-    col().children(part).child(rest)
+    col().children(first).children(second).child(rest)
 }
 
 /// The Material page: the selection's OpenPBR material, its image textures
@@ -1096,27 +1148,64 @@ fn denoise_state(
     }
 }
 
-pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+fn viewport_denoise_state(s: &Studio) -> DenoiseState {
     let settings = s.settings.denoise;
     let shown = s
         .frame
         .as_ref()
         .filter(|_| s.denoised_generation.is_some() && s.samples > 0);
-    let state = denoise_state(
+    denoise_state(
         settings.viewport,
         s.denoise_error.is_some(),
         shown.map(|frame| frame.samples),
         s.samples,
         s.settings.max_samples,
         settings.start_sample,
-    );
+    )
+}
+
+/// The viewport denoiser in a few words for the render progress bar, or
+/// `None` while it is off.
+pub(crate) fn denoise_brief(s: &Studio) -> Option<String> {
+    Some(match viewport_denoise_state(s) {
+        DenoiseState::Off => return None,
+        DenoiseState::Unavailable => "Denoise unavailable".into(),
+        DenoiseState::Waiting { start } => format!("Denoise at {start}"),
+        DenoiseState::Running | DenoiseState::Shown { due: true, .. } => "Denoising…".into(),
+        DenoiseState::Shown { next: None, .. } => "Denoised".into(),
+        DenoiseState::Shown { at, .. } => format!("Denoised at {at}"),
+    })
+}
+
+pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    let settings = s.settings.denoise;
+    let shown = s
+        .frame
+        .as_ref()
+        .filter(|_| s.denoised_generation.is_some() && s.samples > 0);
+    let state = viewport_denoise_state(s);
+    // The raw frame on screen went through the fast GPU denoiser.
+    let fast = s
+        .frame
+        .as_ref()
+        .filter(|frame| frame.gpu_denoised())
+        .map(|frame| match frame.gpu_denoise_ms() {
+            Some(ms) => format!("Fast preview {ms:.1} ms"),
+            None => "Fast preview".to_owned(),
+        });
     let (status, tone) = match state {
         DenoiseState::Off => ("Showing original samples".to_owned(), t.text_muted),
-        DenoiseState::Unavailable => (
-            "Unavailable · showing original samples".to_owned(),
-            t.danger,
-        ),
-        DenoiseState::Waiting { start } => (format!("First pass at {start} samples"), t.text_muted),
+        DenoiseState::Unavailable => match fast {
+            Some(fast) => (format!("{fast} · AI unavailable"), t.text_muted),
+            None => (
+                "Unavailable · showing original samples".to_owned(),
+                t.danger,
+            ),
+        },
+        DenoiseState::Waiting { start } => match fast {
+            Some(fast) => (format!("{fast} · AI pass at {start} spp"), t.text_muted),
+            None => (format!("First pass at {start} samples"), t.text_muted),
+        },
         DenoiseState::Running => ("Denoising…".to_owned(), t.accent_text),
         DenoiseState::Shown { at, next: None, .. } => {
             (format!("Denoised at {at} samples · final"), t.success)
@@ -1184,6 +1273,15 @@ pub(super) fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         )
                     }),
                 ),
+            ))
+            .child(switch_row(
+                t,
+                "fast-denoise",
+                "Fast preview",
+                Some("GPU filter until the AI pass is ready"),
+                settings.fast_preview,
+                Command::ToggleFastDenoise,
+                cx,
             ))
         })
         .child(switch_row(
@@ -1276,8 +1374,10 @@ pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
                             col()
                                 .flex_shrink_0()
                                 // Room below the last row, so the end of the
-                                // page reads as an end and never as a crop.
-                                .pb(px(SP_6))
+                                // page reads as an end and never as a crop:
+                                // a row and a half, so scrolled to the end
+                                // the last row never meets the edge.
+                                .pb(px(ROW_H + SP_5))
                                 .children(context)
                                 .child(page.flex_shrink_0()),
                         ),

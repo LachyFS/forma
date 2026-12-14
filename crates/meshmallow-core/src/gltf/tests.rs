@@ -1,0 +1,1014 @@
+//! Round trips through glTF and imports of hand-written files.
+use super::materials::{encode_png, linear_to_srgb};
+use crate::animation::{KeyOptions, insert_key};
+use crate::{
+    CameraData, CameraProjection, GltfExportOptions, Interpolation, Light, LightKind, Mesh, Object,
+    Primitive, Scene, TextureImage, TextureSlot, Vec3,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashSet};
+use std::f32::consts::{FRAC_PI_2, PI};
+
+fn by_name<'a>(scene: &'a Scene, name: &str) -> &'a Object {
+    scene
+        .objects
+        .iter()
+        .find(|object| object.name == name)
+        .unwrap_or_else(|| panic!("no object named {name}"))
+}
+
+fn set_transform(scene: &mut Scene, id: u64, t: [f32; 3], r: [f32; 3], s: [f32; 3]) {
+    let object = scene.object_mut(id).unwrap();
+    object.transform.translation = Vec3::from_array(t);
+    object.transform.rotation = Vec3::from_array(r);
+    object.transform.scale = Vec3::from_array(s);
+}
+
+fn linear() -> KeyOptions {
+    KeyOptions {
+        interpolation: Some(Interpolation::Linear),
+        ..KeyOptions::default()
+    }
+}
+
+/// Parented meshes with UVs and rich materials, three kinds of light (one
+/// with a mesh child), two cameras and keyframes.
+fn sample_scene() -> Scene {
+    let mut scene = Scene::empty();
+    let rig = scene.add_empty("Rig").unwrap();
+    set_transform(
+        &mut scene,
+        rig,
+        [1.0, 2.0, 3.0],
+        [0.3, -0.2, 0.5],
+        [2.0, 2.0, 2.0],
+    );
+
+    let cube = scene.add(Primitive::Cube);
+    set_transform(
+        &mut scene,
+        cube,
+        [0.5, 0.0, -1.0],
+        [0.0, 0.7, 0.0],
+        [1.0, 0.5, 2.0],
+    );
+    scene.set_parent(cube, Some(rig), false).unwrap();
+    let m = scene.object_material_mut(cube).unwrap();
+    m.base_color = Vec3::new(0.8, 0.2, 0.1);
+    m.base_metalness = 0.3;
+    m.specular_roughness = 0.4;
+    m.specular_ior = 1.45;
+    m.transmission_weight = 0.5;
+    m.coat_weight = 0.25;
+    m.coat_roughness = 0.1;
+    m.fuzz_weight = 0.2;
+    m.fuzz_color = Vec3::new(1.0, 0.8, 0.6);
+    m.fuzz_roughness = 0.5;
+    m.thin_film_weight = 1.0;
+    m.thin_film_thickness = 0.4;
+    m.thin_film_ior = 1.3;
+    m.set_emission(Vec3::new(2.0, 1.0, 0.5));
+
+    let sphere = scene.add(Primitive::Sphere);
+    set_transform(&mut scene, sphere, [-2.0, 1.0, 0.0], [0.0; 3], [1.0; 3]);
+    let m = scene.object_material_mut(sphere).unwrap();
+    m.base_color = Vec3::new(0.1, 0.3, 0.9);
+    m.specular_roughness = 0.2;
+    m.base_metalness = 1.0;
+
+    let lamp = scene
+        .add_light(
+            "Lamp",
+            Light {
+                kind: LightKind::Point,
+                energy: 1000.0,
+                color: Vec3::new(1.0, 0.9, 0.8),
+                ..Light::default()
+            },
+        )
+        .unwrap();
+    set_transform(&mut scene, lamp, [0.0, 4.0, 0.0], [0.2, 0.0, 0.1], [1.0; 3]);
+    // Parented keeping its world transform, so its parent inverse is not
+    // the identity and the exporter has to fold it in.
+    let shade = scene.add(Primitive::Cylinder);
+    set_transform(
+        &mut scene,
+        shade,
+        [0.0, 3.5, 0.2],
+        [0.1, 0.2, 0.3],
+        [0.5; 3],
+    );
+    scene.set_parent(shade, Some(lamp), true).unwrap();
+
+    let spot = scene
+        .add_light(
+            "Spot",
+            Light {
+                kind: LightKind::Spot,
+                energy: 500.0,
+                spot_angle: 0.8,
+                spot_blend: 0.25,
+                ..Light::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        spot,
+        [0.0, 3.0, 2.0],
+        [-0.6, 0.0, 0.0],
+        [1.0; 3],
+    );
+    scene.set_parent(spot, Some(rig), false).unwrap();
+    let sun = scene
+        .add_light(
+            "Sun",
+            Light {
+                kind: LightKind::Sun,
+                energy: 3.0,
+                ..Light::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        sun,
+        [0.0, 10.0, 0.0],
+        [-0.8, 0.3, 0.0],
+        [1.0; 3],
+    );
+    let softbox = scene
+        .add_light(
+            "Softbox",
+            Light {
+                kind: LightKind::Area,
+                energy: 300.0,
+                shape: crate::AreaShape::Disk,
+                width: 2.0,
+                height: 1.0,
+                radius: 0.5,
+                ..Light::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        softbox,
+        [-2.0, 5.0, 2.0],
+        [0.1, 0.0, 0.2],
+        [1.5, 1.0, 0.5],
+    );
+
+    let camera = scene
+        .add_camera(
+            "Camera",
+            CameraData {
+                focal_length_mm: 35.0,
+                ..CameraData::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        camera,
+        [7.0, 5.0, 7.0],
+        [-0.5, 0.8, 0.0],
+        [1.0; 3],
+    );
+    let top = scene
+        .add_camera(
+            "Top",
+            CameraData {
+                projection: CameraProjection::Orthographic,
+                orthographic_scale: 6.0,
+                ..CameraData::default()
+            },
+        )
+        .unwrap();
+    set_transform(
+        &mut scene,
+        top,
+        [0.0, 10.0, 0.0],
+        [-FRAC_PI_2, 0.0, 0.0],
+        [1.0; 3],
+    );
+
+    // Linear translation and single-axis rotation keys (exact in glTF) and
+    // automatic Bezier scale keys (exported as a spline or sampled).
+    for (path, frame, value) in [
+        ("transform.translation.x", 1.0, 0.5),
+        ("transform.translation.x", 25.0, 2.5),
+        ("transform.translation.y", 1.0, 0.0),
+        ("transform.translation.y", 25.0, 1.0),
+        ("transform.rotation.y", 1.0, 0.7),
+        ("transform.rotation.y", 25.0, 1.7),
+    ] {
+        insert_key(&mut scene, cube, path, frame, value, linear()).unwrap();
+    }
+    for (frame, value) in [(1.0, 2.0), (13.0, 3.0), (25.0, 2.0)] {
+        insert_key(
+            &mut scene,
+            cube,
+            "transform.scale.z",
+            frame,
+            value,
+            KeyOptions::default(),
+        )
+        .unwrap();
+    }
+    scene.validate().unwrap();
+    scene
+}
+
+fn close(a: f32, b: f32, tolerance: f32, what: &str) {
+    assert!(
+        (a - b).abs() <= tolerance,
+        "{what}: {a} differs from {b} by more than {tolerance}"
+    );
+}
+
+fn close3(a: Vec3, b: Vec3, tolerance: f32, what: &str) {
+    assert!(
+        a.abs_diff_eq(b, tolerance),
+        "{what}: {a} differs from {b} by more than {tolerance}"
+    );
+}
+
+/// Triangles, distinct vertices, positions and UVs survive.
+fn assert_same_mesh(original: &Mesh, copy: &Mesh, name: &str) {
+    let triangles = original.triangles_with_faces();
+    assert_eq!(copy.faces.len(), triangles.len(), "{name} triangle count");
+    let distinct: HashSet<[u32; 3]> = original
+        .positions
+        .iter()
+        .map(|p| p.to_array().map(f32::to_bits))
+        .collect();
+    assert_eq!(copy.positions.len(), distinct.len(), "{name} vertex count");
+    let attributes = &original.attributes;
+    let uvs = &attributes.uv_maps[attributes.active_uv_map];
+    let copied_uvs = &copy.attributes.uv_maps[0];
+    for (k, (triangle, face)) in triangles.iter().enumerate() {
+        let polygon = &original.faces[*face];
+        for (j, &vertex) in triangle.iter().enumerate() {
+            let other = copy.faces[k][j] as usize;
+            assert_eq!(
+                copy.positions[other], original.positions[vertex as usize],
+                "{name} position"
+            );
+            let corner = polygon.iter().position(|&v| v == vertex).unwrap();
+            let expected = uvs.uvs[*face][corner];
+            let actual = copied_uvs.uvs[k][j];
+            assert!(
+                expected.abs_diff_eq(actual, 1.0e-6),
+                "{name} UV {expected} became {actual}"
+            );
+        }
+    }
+}
+
+fn round_trip(binary: bool) {
+    let scene = sample_scene();
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    assert_eq!(export.bytes.starts_with(b"glTF"), binary);
+    assert_eq!(export.objects.len(), scene.objects.len());
+
+    let mut copy = Scene::empty();
+    let file = if binary { "scene.glb" } else { "scene.gltf" };
+    let report = copy.import_gltf_bytes(file, &export.bytes).unwrap();
+    assert_eq!(
+        report.objects.len(),
+        scene.objects.len(),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(
+        (
+            report.meshes,
+            report.lights,
+            report.cameras,
+            report.animated
+        ),
+        (3, 4, 2, 1)
+    );
+    assert_eq!(
+        report.roots.len(),
+        7,
+        "Rig, Sphere, Lamp, Sun, Softbox and both cameras"
+    );
+
+    for original in &scene.objects {
+        let other = by_name(&copy, &original.name);
+        assert_eq!(other.kind(), original.kind(), "{}", original.name);
+        let parent_name = |scene: &Scene, object: &Object| {
+            object
+                .parent
+                .and_then(|id| scene.object(id))
+                .map(|parent| parent.name.clone())
+        };
+        assert_eq!(
+            parent_name(&copy, other),
+            parent_name(&scene, original),
+            "{} parent",
+            original.name
+        );
+        let a = scene.world_transform(original.id).unwrap();
+        let b = copy.world_transform(other.id).unwrap();
+        assert!(
+            a.abs_diff_eq(b, 1.0e-5),
+            "{} world transform\n{a}\nbecame\n{b}",
+            original.name
+        );
+    }
+
+    for name in ["Cube", "Sphere", "Cylinder"] {
+        let a = scene.object_mesh(by_name(&scene, name).id).unwrap();
+        let b = copy.object_mesh(by_name(&copy, name).id).unwrap();
+        assert_same_mesh(a, b, name);
+    }
+
+    let material = |scene: &Scene, name: &str| {
+        scene
+            .object_material(by_name(scene, name).id)
+            .unwrap()
+            .clone()
+    };
+    let (a, b) = (material(&scene, "Cube"), material(&copy, "Cube"));
+    close3(b.base_color, a.base_color, 1.0e-6, "base color");
+    for (what, x, y) in [
+        ("metalness", a.base_metalness, b.base_metalness),
+        ("roughness", a.specular_roughness, b.specular_roughness),
+        ("ior", a.specular_ior, b.specular_ior),
+        ("transmission", a.transmission_weight, b.transmission_weight),
+        ("coat", a.coat_weight, b.coat_weight),
+        ("coat roughness", a.coat_roughness, b.coat_roughness),
+        ("fuzz", a.fuzz_weight, b.fuzz_weight),
+        ("fuzz roughness", a.fuzz_roughness, b.fuzz_roughness),
+        ("thin film", a.thin_film_weight, b.thin_film_weight),
+        (
+            "film thickness",
+            a.thin_film_thickness,
+            b.thin_film_thickness,
+        ),
+        ("film ior", a.thin_film_ior, b.thin_film_ior),
+        ("emission", a.emission_luminance, b.emission_luminance),
+    ] {
+        close(y, x, 1.0e-5, what);
+    }
+    close3(b.fuzz_color, a.fuzz_color, 1.0e-6, "fuzz color");
+    close3(b.emission_color, a.emission_color, 1.0e-6, "emission color");
+    let (a, b) = (material(&scene, "Sphere"), material(&copy, "Sphere"));
+    close3(b.base_color, a.base_color, 1.0e-6, "sphere color");
+    close(b.base_metalness, 1.0, 0.0, "sphere metalness");
+    close(b.specular_roughness, 0.2, 1.0e-6, "sphere roughness");
+
+    let light = |scene: &Scene, name: &str| match &by_name(scene, name).data {
+        crate::ObjectData::Light { light } => light.clone(),
+        _ => panic!("{name} is not a light"),
+    };
+    for name in ["Lamp", "Spot", "Sun"] {
+        let (a, b) = (light(&scene, name), light(&copy, name));
+        assert_eq!(a.kind, b.kind, "{name}");
+        close(b.energy, a.energy, a.energy * 1.0e-5, name);
+        close3(b.color, a.color, 1.0e-6, name);
+    }
+    let (a, b) = (light(&scene, "Spot"), light(&copy, "Spot"));
+    close(b.spot_angle, a.spot_angle, 1.0e-5, "spot angle");
+    close(b.spot_blend, a.spot_blend, 1.0e-5, "spot blend");
+    // Area lights and the values glTF lacks come back through extras.
+    assert_eq!(light(&copy, "Softbox"), light(&scene, "Softbox"));
+    close(
+        light(&copy, "Lamp").radius,
+        light(&scene, "Lamp").radius,
+        0.0,
+        "radius",
+    );
+
+    let camera = |scene: &Scene, name: &str| match &by_name(scene, name).data {
+        crate::ObjectData::Camera { camera } => camera.clone(),
+        _ => panic!("{name} is not a camera"),
+    };
+    let (a, b) = (camera(&scene, "Camera"), camera(&copy, "Camera"));
+    assert_eq!(b.projection, CameraProjection::Perspective);
+    close(b.focal_length_mm, a.focal_length_mm, 1.0e-3, "focal length");
+    let (a, b) = (camera(&scene, "Top"), camera(&copy, "Top"));
+    assert_eq!(b.projection, CameraProjection::Orthographic);
+    close(
+        b.orthographic_scale,
+        a.orthographic_scale,
+        1.0e-4,
+        "ortho scale",
+    );
+
+    let cube = by_name(&copy, "Cube").id;
+    let keys = |path: &str| -> Vec<(f32, f32)> {
+        copy.animation
+            .curve(cube, path)
+            .unwrap_or_else(|| panic!("no {path} curve"))
+            .keys
+            .iter()
+            .map(|key| (key.frame, key.value))
+            .collect()
+    };
+    let expect = |path: &str, wanted: &[(f32, f32)]| {
+        let got = keys(path);
+        assert_eq!(got.len(), wanted.len(), "{path}: {got:?}");
+        for ((f, v), (wf, wv)) in got.iter().zip(wanted) {
+            close(*f, *wf, 1.0e-4, path);
+            close(*v, *wv, 1.0e-5, path);
+        }
+    };
+    expect("transform.translation.x", &[(1.0, 0.5), (25.0, 2.5)]);
+    expect("transform.translation.y", &[(1.0, 0.0), (25.0, 1.0)]);
+    expect("transform.rotation.y", &[(1.0, 0.7), (25.0, 1.7)]);
+    let original = by_name(&scene, "Cube").id;
+    let scale = scene
+        .animation
+        .curve(original, "transform.scale.z")
+        .unwrap();
+    let copied = copy.animation.curve(cube, "transform.scale.z").unwrap();
+    for frame in 1..=25 {
+        let frame = frame as f32;
+        close(
+            copied.evaluate(frame),
+            scale.evaluate(frame),
+            1.0e-4,
+            "Bezier scale",
+        );
+    }
+}
+
+#[test]
+fn glb_round_trip_preserves_the_scene() {
+    round_trip(true);
+}
+
+#[test]
+fn gltf_round_trip_preserves_the_scene() {
+    round_trip(false);
+}
+
+#[test]
+fn export_converts_lights_like_blender() {
+    let scene = sample_scene();
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary: false,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    let json: Value = serde_json::from_slice(&export.bytes).unwrap();
+    let lights = json["extensions"]["KHR_lights_punctual"]["lights"]
+        .as_array()
+        .unwrap();
+    let find = |name: &str| lights.iter().find(|l| l["name"] == name).unwrap();
+    let intensity = |name: &str| find(name)["intensity"].as_f64().unwrap() as f32;
+    close(
+        intensity("Lamp"),
+        1000.0 / (4.0 * PI) * 683.0,
+        0.05,
+        "point candela",
+    );
+    close(intensity("Sun"), 3.0 * 683.0, 0.01, "sun lux");
+    // The area light's stand-in: a hemisphere spot with its on-axis
+    // intensity, P / pi.
+    close(
+        intensity("Softbox"),
+        300.0 / PI * 683.0,
+        0.05,
+        "area candela",
+    );
+    let outer = find("Softbox")["spot"]["outerConeAngle"].as_f64().unwrap();
+    close(outer as f32, FRAC_PI_2, 1.0e-6, "area cone");
+    assert!(export.notes.iter().any(|n| n.contains("Softbox")));
+    let spot = find("Spot");
+    assert_eq!(spot["type"], "spot");
+    close(
+        spot["spot"]["outerConeAngle"].as_f64().unwrap() as f32,
+        0.4,
+        1.0e-6,
+        "outer cone",
+    );
+    close(
+        spot["spot"]["innerConeAngle"].as_f64().unwrap() as f32,
+        0.3,
+        1.0e-6,
+        "inner cone",
+    );
+    let used: Vec<&str> = json["extensionsUsed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for extension in [
+        "KHR_lights_punctual",
+        "KHR_materials_emissive_strength",
+        "KHR_materials_transmission",
+        "KHR_materials_clearcoat",
+        "KHR_materials_sheen",
+        "KHR_materials_iridescence",
+        "KHR_materials_ior",
+    ] {
+        assert!(used.contains(&extension), "{extension} in {used:?}");
+    }
+    assert!(
+        json["asset"]["generator"]
+            .as_str()
+            .unwrap()
+            .starts_with("Meshmallow")
+    );
+    // Frame 1 is at 1/24 s: glTF time 0 is frame 0, as in Blender.
+    let input = json["animations"][0]["samplers"][0]["input"]
+        .as_u64()
+        .unwrap() as usize;
+    let first = json["accessors"][input]["min"][0].as_f64().unwrap() as f32;
+    close(first, 1.0 / 24.0, 1.0e-7, "first key time");
+}
+
+#[test]
+fn selection_folds_left_out_ancestors_into_children() {
+    let scene = sample_scene();
+    let cube = by_name(&scene, "Cube").id;
+    let spot = by_name(&scene, "Spot").id;
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            selection: Some(BTreeSet::from([cube, spot])),
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    assert_eq!(export.objects, ["Cube", "Spot"]);
+    assert!(
+        export.notes.iter().any(|n| n.contains("sampled")),
+        "{:?}",
+        export.notes
+    );
+    let mut copy = Scene::empty();
+    let report = copy.import_gltf_bytes("part.glb", &export.bytes).unwrap();
+    assert_eq!(report.roots.len(), 2);
+    for (id, name) in [(cube, "Cube"), (spot, "Spot")] {
+        let a = scene.world_transform(id).unwrap();
+        let b = copy.world_transform(by_name(&copy, name).id).unwrap();
+        assert!(a.abs_diff_eq(b, 1.0e-5), "{name}\n{a}\nbecame\n{b}");
+    }
+}
+
+#[test]
+fn hidden_and_unsupported_objects_are_left_out_with_a_note() {
+    let mut scene = sample_scene();
+    let sphere = by_name(&scene, "Sphere").id;
+    scene.object_mut(sphere).unwrap().visible = false;
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions::default())
+        .unwrap();
+    assert!(export.notes.iter().any(|n| n == "1 hidden object left out"));
+    assert!(!export.objects.iter().any(|name| name == "Sphere"));
+    scene.object_mut(sphere).unwrap().visible = true;
+    let selection = Some(BTreeSet::from([u64::MAX]));
+    let error = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            selection,
+            ..GltfExportOptions::default()
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("missing object"));
+}
+
+/// A hand-built glTF buffer: views and accessors over one data URI.
+#[derive(Default)]
+struct Buffer {
+    data: Vec<u8>,
+    views: Vec<Value>,
+    accessors: Vec<Value>,
+}
+
+impl Buffer {
+    fn push(&mut self, bytes: &[u8], accessor: Value) -> usize {
+        while !self.data.len().is_multiple_of(4) {
+            self.data.push(0);
+        }
+        self.views.push(json!({
+            "buffer": 0, "byteOffset": self.data.len(), "byteLength": bytes.len()
+        }));
+        self.data.extend_from_slice(bytes);
+        let mut accessor = accessor;
+        accessor["bufferView"] = json!(self.views.len() - 1);
+        self.accessors.push(accessor);
+        self.accessors.len() - 1
+    }
+
+    fn floats(&mut self, values: &[f32], kind: &str, width: usize) -> usize {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.push(
+            &bytes,
+            json!({ "componentType": 5126, "count": values.len() / width, "type": kind }),
+        )
+    }
+
+    fn indices(&mut self, values: &[u16]) -> usize {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.push(
+            &bytes,
+            json!({ "componentType": 5123, "count": values.len(), "type": "SCALAR" }),
+        )
+    }
+
+    /// A unit quad at `x` with UVs: positions, uvs, indices accessors.
+    fn quad(&mut self, x: f32) -> (usize, usize, usize) {
+        let positions = [
+            x,
+            0.0,
+            0.0,
+            x + 1.0,
+            0.0,
+            0.0,
+            x + 1.0,
+            1.0,
+            0.0,
+            x,
+            1.0,
+            0.0,
+        ];
+        let uvs = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        (
+            self.floats(&positions, "VEC3", 3),
+            self.floats(&uvs, "VEC2", 2),
+            self.indices(&[0, 1, 2, 0, 2, 3]),
+        )
+    }
+
+    /// Finish `document` with this buffer, embedded or as `uri`.
+    fn finish(self, mut document: Value, uri: Option<&str>) -> Vec<u8> {
+        let uri = uri.map_or_else(
+            || {
+                format!(
+                    "data:application/octet-stream;base64,{}",
+                    STANDARD.encode(&self.data)
+                )
+            },
+            str::to_owned,
+        );
+        document["buffers"] = json!([{ "uri": uri, "byteLength": self.data.len() }]);
+        document["bufferViews"] = json!(self.views);
+        document["accessors"] = json!(self.accessors);
+        serde_json::to_vec(&document).unwrap()
+    }
+}
+
+fn white_png() -> String {
+    let png = encode_png(&TextureImage {
+        name: "white".into(),
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+    })
+    .unwrap();
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
+}
+
+#[test]
+fn imports_textures_and_splits_multi_material_meshes() {
+    let mut buffer = Buffer::default();
+    let (p0, uv0, i0) = buffer.quad(0.0);
+    let (p1, uv1, i1) = buffer.quad(2.0);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "Quad", "mesh": 0, "translation": [0.0, 1.0, 0.0] }],
+        "meshes": [{ "name": "QuadMesh", "primitives": [
+            { "attributes": { "POSITION": p0, "TEXCOORD_0": uv0 }, "indices": i0, "material": 0 },
+            { "attributes": { "POSITION": p1, "TEXCOORD_0": uv1 }, "indices": i1, "material": 1 },
+        ]}],
+        "materials": [
+            {
+                "name": "Painted",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 0.5, 0.5, 1.0],
+                    "baseColorTexture": { "index": 0 },
+                    "metallicFactor": 0.0
+                },
+                "occlusionTexture": { "index": 0 }
+            },
+            {
+                "name": "Steel",
+                "pbrMetallicRoughness": { "metallicFactor": 1.0, "roughnessFactor": 0.25 },
+                "extensions": { "VENDOR_materials_glitter": {} }
+            }
+        ],
+        "textures": [{ "source": 0 }],
+        "images": [{ "uri": white_png() }],
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("quad.gltf", &bytes).unwrap();
+    assert_eq!(report.objects.len(), 3, "{:?}", report.notes);
+    assert_eq!(
+        (report.meshes, report.textures, report.textures_skipped),
+        (2, 1, 1)
+    );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.starts_with("1 texture skipped")),
+        "{:?}",
+        report.notes
+    );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("VENDOR_materials_glitter")),
+        "{:?}",
+        report.notes
+    );
+    let quad = by_name(&scene, "Quad");
+    assert_eq!(quad.kind(), "empty");
+    assert_eq!(report.roots, [quad.id]);
+    let painted = by_name(&scene, "Quad · Painted");
+    assert_eq!(painted.parent, Some(quad.id));
+    let material = scene.object_material(painted.id).unwrap();
+    let texture = material.textures[TextureSlot::BaseColor as usize]
+        .as_ref()
+        .expect("base color texture");
+    // The factor is baked into the image; the green channel of white
+    // becomes 0.5 linear.
+    assert_eq!(material.base_color, Vec3::ONE);
+    let green = f32::from(texture.rgba[1]) / 255.0;
+    close(green, linear_to_srgb(0.5), 1.0 / 255.0, "baked factor");
+    assert!(
+        material.graph.is_some(),
+        "textures are wired as image nodes"
+    );
+    let mesh = scene.object_mesh(painted.id).unwrap();
+    assert_eq!((mesh.positions.len(), mesh.faces.len()), (4, 2));
+    // V flips from glTF's top-down to Meshmallow's bottom-up.
+    assert_eq!(
+        mesh.attributes.uv_maps[0].uvs[0][0],
+        crate::Vec2::new(0.0, 0.0)
+    );
+    let steel = scene
+        .object_material(by_name(&scene, "Quad · Steel").id)
+        .unwrap();
+    assert_eq!(
+        (steel.base_metalness, steel.specular_roughness),
+        (1.0, 0.25)
+    );
+    close(
+        scene.world_transform(painted.id).unwrap().w_axis.y,
+        1.0,
+        0.0,
+        "child placement",
+    );
+}
+
+#[test]
+fn external_buffers_need_a_resolver() {
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let data = buffer.data.clone();
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Quad", "mesh": 0 }],
+        "meshes": [{ "primitives": [
+            { "attributes": { "POSITION": p, "TEXCOORD_0": uv }, "indices": i }
+        ]}],
+    });
+    let bytes = buffer.finish(document, Some("quad%20data.bin"));
+
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("quad.gltf", &bytes).unwrap();
+    assert_eq!(report.meshes, 0);
+    assert!(
+        report.notes.iter().any(|n| n.contains("Buffer 0")),
+        "{:?}",
+        report.notes
+    );
+
+    let mut scene = Scene::empty();
+    let mut asked = Vec::new();
+    let report = scene
+        .import_gltf_bytes_with("quad.gltf", &bytes, &mut |uri| {
+            asked.push(uri.to_owned());
+            Ok(data.clone())
+        })
+        .unwrap();
+    assert_eq!(asked, ["quad data.bin"]);
+    assert_eq!(report.meshes, 1, "{:?}", report.notes);
+}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#[test]
+fn native_resolver_stays_in_the_files_folder() {
+    for bad in [
+        "../secret.bin",
+        "/etc/passwd",
+        "C:\\x.bin",
+        "https://example.com/a.bin",
+    ] {
+        assert!(super::relative_uri(bad).is_err(), "{bad}");
+    }
+    assert!(super::relative_uri("textures/wood.png").is_ok());
+    assert!(super::relative_uri("./mesh.bin").is_ok());
+}
+
+#[test]
+fn broken_files_fail_without_touching_the_scene() {
+    let mut scene = sample_scene();
+    let before = scene.objects.len();
+    for bytes in [
+        b"not a gltf".as_slice(),
+        br#"{"asset":{"version":"1.0"}}"#.as_slice(),
+        b"glTF\x02\x00\x00\x00\xff\xff\x00\x00".as_slice(),
+        br#"{"asset":{"version":"2.0"},"nodes":[]}"#.as_slice(),
+    ] {
+        assert!(scene.import_gltf_bytes("bad.gltf", bytes).is_err());
+        assert_eq!(scene.objects.len(), before);
+    }
+}
+
+#[test]
+fn unsupported_features_become_notes() {
+    let mut buffer = Buffer::default();
+    let (p, _, i) = buffer.quad(0.0);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "extensionsRequired": ["KHR_draco_mesh_compression"],
+        "extensionsUsed": ["KHR_draco_mesh_compression", "KHR_lights_punctual"],
+        "extensions": { "KHR_lights_punctual": { "lights": [{ "type": "area" }] } },
+        "nodes": [
+            { "name": "Skinned", "mesh": 0, "skin": 0 },
+            { "name": "Compressed", "mesh": 1 },
+            { "name": "Fisheye", "camera": 0 },
+            { "name": "Panel", "extensions": { "KHR_lights_punctual": { "light": 0 } } }
+        ],
+        "skins": [{ "joints": [0] }],
+        "meshes": [
+            { "primitives": [{ "attributes": { "POSITION": p }, "indices": i }] },
+            { "primitives": [{ "attributes": {}, "extensions": { "KHR_draco_mesh_compression": {} } }] }
+        ],
+        "cameras": [{ "type": "fisheye" }],
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("odd.gltf", &bytes).unwrap();
+    assert_eq!(report.objects.len(), 4);
+    assert_eq!(report.meshes, 1);
+    for expected in [
+        "requires KHR_draco_mesh_compression",
+        "Skins",
+        "Draco",
+        "fisheye",
+        "area",
+    ] {
+        assert!(
+            report.notes.iter().any(|n| n.contains(expected)),
+            "{expected} in {:?}",
+            report.notes
+        );
+    }
+}
+
+#[test]
+fn spline_step_and_linear_channels_import_exactly() {
+    let mut buffer = Buffer::default();
+    let times = buffer.floats(&[0.0, 1.0], "SCALAR", 1);
+    let spline = buffer.floats(
+        &[
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, // in, value, out of key 0
+            0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, // key 1
+        ],
+        "VEC3",
+        3,
+    );
+    let step_times = buffer.floats(&[0.0, 0.5], "SCALAR", 1);
+    let step = buffer.floats(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], "VEC3", 3);
+    let turn_times = buffer.floats(&[0.0, 1.0, 2.0], "SCALAR", 1);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = buffer.floats(
+        &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, h, h, 0.0, 0.0, 1.0, 0.0],
+        "VEC4",
+        4,
+    );
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Mover" }],
+        "animations": [{
+            "channels": [
+                { "sampler": 0, "target": { "node": 0, "path": "translation" } },
+                { "sampler": 1, "target": { "node": 0, "path": "scale" } },
+                { "sampler": 2, "target": { "node": 0, "path": "rotation" } }
+            ],
+            "samplers": [
+                { "input": times, "output": spline, "interpolation": "CUBICSPLINE" },
+                { "input": step_times, "output": step, "interpolation": "STEP" },
+                { "input": turn_times, "output": turns }
+            ]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("moves.gltf", &bytes).unwrap();
+    assert_eq!(report.animated, 1);
+    let mover = by_name(&scene, "Mover").id;
+    let curve = |path: &str| scene.animation.curve(mover, path).unwrap().clone();
+    // glTF time 0 is frame 0. Hermite at t = 0.5 s (frame 12): 0.125 * 3 + 0.5 * 1.
+    close(
+        curve("transform.translation.x").evaluate(12.0),
+        0.875,
+        1.0e-4,
+        "spline x",
+    );
+    close(
+        curve("transform.translation.z").evaluate(24.0),
+        3.0,
+        1.0e-6,
+        "spline z",
+    );
+    let scale = curve("transform.scale.y");
+    close(scale.evaluate(11.9), 1.0, 0.0, "step before");
+    close(scale.evaluate(12.0), 2.0, 0.0, "step at key");
+    let z: Vec<f32> = curve("transform.rotation.z")
+        .keys
+        .iter()
+        .map(|k| k.value)
+        .collect();
+    assert_eq!(z.len(), 3, "{z:?}");
+    for (value, expected) in z.iter().zip([0.0, FRAC_PI_2, PI]) {
+        close(*value, expected, 1.0e-5, "quarter turns");
+    }
+    assert_eq!(scene.animation.frame_end, 120);
+
+    // Exported again, the spline and the steps stay exact.
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary: false,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    let json: Value = serde_json::from_slice(&export.bytes).unwrap();
+    let kinds: Vec<&str> = json["animations"][0]["samplers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["interpolation"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["CUBICSPLINE", "LINEAR", "STEP"],
+        "{:?}",
+        export.notes
+    );
+}
+
+#[test]
+fn fine_linear_rotation_keys_stay_one_to_one() {
+    // An eased quarter-ish turn about Y, keyed every frame like Blender's
+    // sampled export. Tiny steps must not read as off the slerp path.
+    let mut buffer = Buffer::default();
+    let times: Vec<f32> = (0..24).map(|i| i as f32 / 24.0).collect();
+    let mut values = Vec::new();
+    for i in 0..24 {
+        let s = i as f32 / 23.0;
+        let angle = 1.5 * s * s * (3.0 - 2.0 * s);
+        let q = glam::Quat::from_rotation_y(angle);
+        values.extend_from_slice(&q.to_array());
+    }
+    let input = buffer.floats(&times, "SCALAR", 1);
+    let output = buffer.floats(&values, "VEC4", 4);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Spinner" }],
+        "animations": [{
+            "channels": [{ "sampler": 0, "target": { "node": 0, "path": "rotation" } }],
+            "samplers": [{ "input": input, "output": output }]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    scene.import_gltf_bytes("spin.gltf", &bytes).unwrap();
+    let spinner = by_name(&scene, "Spinner").id;
+    let curve = scene
+        .animation
+        .curve(spinner, "transform.rotation.y")
+        .unwrap();
+    assert_eq!(curve.keys.len(), 24);
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary: false,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    assert!(export.notes.is_empty(), "{:?}", export.notes);
+    let json: Value = serde_json::from_slice(&export.bytes).unwrap();
+    let sampler = &json["animations"][0]["samplers"][0];
+    assert_eq!(sampler["interpolation"], "LINEAR");
+    let count = json["accessors"][sampler["input"].as_u64().unwrap() as usize]["count"].clone();
+    assert_eq!(count, 24);
+}

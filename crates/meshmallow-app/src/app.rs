@@ -93,6 +93,8 @@ pub enum Field {
     Prop(crate::props::Prop),
     /// Edit tool, modifier and proportional editing values.
     Model(crate::edit_tools::ModelField),
+    /// Sculpt brush and remesh values.
+    Sculpt(crate::sculpt::SculptField),
 }
 
 impl Field {
@@ -115,6 +117,8 @@ pub enum Command {
     ExportObj,
     ImportStl,
     ExportStl,
+    ImportGltf,
+    ExportGltf,
     ExportImage,
     Add(Primitive),
     Select(u64),
@@ -156,6 +160,7 @@ pub enum Command {
     ToggleMeasurements,
     ToggleViewportDenoise,
     ToggleRenderDenoise,
+    ToggleFastDenoise,
     SetDenoiseQuality(DenoiseQuality),
     SetShader(ShaderKind),
     SetTextureMapping(TextureMapping),
@@ -189,6 +194,7 @@ pub enum Command {
     Prop(crate::props::PropCommand),
     Model(crate::edit_tools::ModelCommand),
     Dock(crate::ui::dock::DockCommand),
+    Sculpt(crate::sculpt::SculptCommand),
 }
 
 pub(crate) struct TransformDrag {
@@ -232,6 +238,8 @@ pub struct Studio {
     local_dimension_cache: std::cell::RefCell<Option<(u64, Option<Vec3>)>>,
     pub settings: RenderSettings,
     pub samples: u32,
+    /// Timing and Pause/Stop of the Rendered viewport's film.
+    pub(crate) render_progress: crate::ui::render_progress::RenderProgress,
     pub denoised_generation: Option<u64>,
     pub denoise_error: Option<String>,
     pub render_ms: f64,
@@ -283,7 +291,7 @@ pub struct Studio {
     pub(crate) path: Option<PathBuf>,
     pub(crate) scene_revision: u64,
     pub(crate) surface_query: OnceCell<meshmallow_core::SurfaceQuery>,
-    generation: u64,
+    pub(crate) generation: u64,
     field_replace: bool,
     exporting: bool,
     prompt_open: bool,
@@ -295,11 +303,14 @@ pub struct Studio {
     loading: bool,
     exporting_obj: bool,
     exporting_stl: bool,
+    exporting_gltf: bool,
     preview_load_id: u64,
     pub(crate) cad: crate::cad::CadState,
     pub(crate) cad_tool: crate::cad_tools::CadToolState,
     /// Polygon modelling tools, menus, modifier stack and UV editor.
     pub(crate) model: crate::edit_tools::ModelState,
+    /// Sculpt mode: brush settings and the open session.
+    pub(crate) sculpt: crate::sculpt::SculptState,
     /// Set at launch while the startup scene's part regenerates: the first
     /// presented frame waits for it (briefly) so the scene appears complete.
     startup_hold: Option<crate::platform::Instant>,
@@ -449,16 +460,14 @@ impl Studio {
                 exposure: 0.,
                 show_grid: true,
                 selected,
-                preview: PreviewSettings {
-                    scene_lights: true,
-                    ..Default::default()
-                },
+                preview: default_preview(),
                 denoise: Default::default(),
                 path_tracing: Default::default(),
                 view_transform: meshmallow_render::ViewTransform::Agx,
                 ..Default::default()
             },
             samples: 0,
+            render_progress: Default::default(),
             denoised_generation: None,
             denoise_error: None,
             render_ms: 0.,
@@ -527,10 +536,12 @@ impl Studio {
             loading: false,
             exporting_obj: false,
             exporting_stl: false,
+            exporting_gltf: false,
             preview_load_id: 0,
             cad: crate::cad::CadState::new(cx),
             cad_tool: Default::default(),
             model: Default::default(),
+            sculpt: Default::default(),
             startup_hold: Some(crate::platform::Instant::now()),
             anim: Default::default(),
         };
@@ -790,13 +801,24 @@ impl Studio {
     }
 
     fn request(&self) -> Request {
+        let mut settings = self.settings.clone();
+        settings.max_samples = self.requested_samples(settings.max_samples);
         Request {
             scene: self.scene_snapshot.clone(),
             camera: self.scene.camera,
             world: self.scene.world.clone(),
-            settings: self.settings.clone(),
+            settings,
             revision: self.scene_revision,
             generation: self.generation,
+            live: self.sculpt_live(),
+        }
+    }
+
+    /// Ask the worker again for the same film, with the current sample
+    /// target: Pause holds it, Resume continues it. No new generation.
+    pub(crate) fn request_more_samples(&mut self) {
+        if !self.needs_render {
+            self.worker.request(self.request());
         }
     }
 
@@ -814,10 +836,14 @@ impl Studio {
         self.generation += 1;
         self.denoised_generation = None;
         self.denoise_error = None;
-        self.settings.selected = self.selected;
+        // Sculpting shows the surface itself, without a selection outline.
+        self.settings.selected = self.selected.filter(|_| !self.is_sculpting());
         self.settings.edit_wireframe = self.edit_mode.is_component() && !self.cage_overlay_active();
         self.settings.edit_vertices = self.edit_mode == EditMode::Vertex;
+        // The UV editor's checker also shows on the mesh in Material Preview.
+        self.settings.uv_checker = self.uv_editor_visible() && self.model.uv.checker;
         self.samples = 0;
+        self.render_progress.restart();
         if !self.needs_render {
             self.needs_render = true;
             let entity = cx.weak_entity();
@@ -881,7 +907,14 @@ impl Studio {
                 // Switching back to raw between denoising updates causes flicker.
                 if self.denoised_generation != Some(self.generation) {
                     self.frame = Some(frame);
-                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image) {
+                    // Frames presented in place keep one image per film; it
+                    // stays in GPUI's atlas until the film changes.
+                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image)
+                        && !self
+                            .frame_image
+                            .as_ref()
+                            .is_some_and(|image| Arc::ptr_eq(image, &previous))
+                    {
                         cx.drop_image(previous, None);
                     }
                 }
@@ -931,6 +964,7 @@ impl Studio {
                 changed = true;
             }
         }
+        self.observe_render_progress();
         if changed {
             cx.notify();
         }
@@ -1027,6 +1061,10 @@ impl Studio {
             self.palette_open = false;
             self.help_open = false;
         }
+        if self.sculpt_before_command(command, cx) {
+            cx.notify();
+            return;
+        }
         if self.draw_before_command(command, cx) {
             cx.notify();
             return;
@@ -1081,6 +1119,7 @@ impl Studio {
             Command::New => self.new_scene(cx),
             Command::Open => self.choose_open(false, cx),
             Command::ImportObj => self.choose_open(true, cx),
+            Command::ImportGltf => self.choose_gltf_import(cx),
             Command::ImportStl | Command::ExportStl => {
                 self.navigation = None;
                 self.stl_dialog = Some(StlDialog {
@@ -1100,7 +1139,7 @@ impl Studio {
                     self.choose_save(Command::SaveAs, cx);
                 }
             }
-            Command::SaveAs | Command::ExportObj | Command::ExportImage => {
+            Command::SaveAs | Command::ExportObj | Command::ExportGltf | Command::ExportImage => {
                 self.choose_save(command, cx)
             }
             Command::Add(primitive) => {
@@ -1528,6 +1567,7 @@ impl Studio {
             }
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_) => {
                 self.history.checkpoint(&self.scene);
                 match command {
@@ -1536,6 +1576,9 @@ impl Studio {
                     }
                     Command::ToggleRenderDenoise => {
                         self.settings.denoise.render = !self.settings.denoise.render
+                    }
+                    Command::ToggleFastDenoise => {
+                        self.settings.denoise.fast_preview = !self.settings.denoise.fast_preview
                     }
                     Command::SetDenoiseQuality(quality) => self.settings.denoise.quality = quality,
                     _ => unreachable!(),
@@ -1642,10 +1685,7 @@ impl Studio {
             Command::ResetPreview => {
                 self.preview_load_id += 1;
                 self.preview_loading = false;
-                self.settings.preview = PreviewSettings {
-                    scene_lights: true,
-                    ..Default::default()
-                };
+                self.settings.preview = default_preview();
                 self.status = "Preview lighting reset".into();
                 self.invalidate(false, cx);
             }
@@ -1656,7 +1696,7 @@ impl Studio {
             Command::Timeline(command) => self.execute_timeline(command, window, cx),
             Command::Anim(command) => self.execute_anim(command, window, cx),
             Command::Prop(command) => self.execute_prop(command, window, cx),
-            Command::Model(_) => {}
+            Command::Model(_) | Command::Sculpt(_) => {}
             Command::Dock(command) => self.execute_dock(command, window, cx),
         }
         cx.notify();
@@ -1798,6 +1838,76 @@ impl Studio {
         .detach();
     }
 
+    fn choose_gltf_import(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.status = "A project open or import is already in progress".into();
+            cx.notify();
+            return;
+        }
+        let epoch = self.project_epoch;
+        let generation = self.generation;
+        let receiver = crate::platform::prompt_for_paths(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import glTF".into()),
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                if !s.accepts_document_result(epoch, generation) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            s.open_gltf_from(path.clone(), cx);
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_gltf_from(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_document(path, Some(MeshImport::Gltf), cx);
+    }
+
+    /// Open or import a file dropped on the window, by its extension.
+    pub(crate) fn open_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let Some(path) = paths.paths().first().cloned() else {
+            return;
+        };
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match extension.as_str() {
+            "gltf" | "glb" => self.open_gltf_from(path, cx),
+            "obj" => self.open_from(path, true, cx),
+            "stl" => self.open_stl_from(path, self.stl_unit, cx),
+            "step" | "stp" => self.import_step_from(path, cx),
+            "mallow" if self.dirty => {
+                self.status = "Save or discard your changes, then drop the project again".into();
+                cx.notify();
+            }
+            "mallow" => self.open_from(path, false, cx),
+            _ => {
+                self.status =
+                    "Drop a .mallow project or a .gltf, .glb, .obj, .stl or .step file".into();
+                cx.notify();
+            }
+        }
+    }
+
     fn accepts_document_result(&self, epoch: u64, generation: u64) -> bool {
         !self.updates.restart_pending
             && self.project_epoch == epoch
@@ -1825,6 +1935,7 @@ impl Studio {
         self.status = match format {
             Some(MeshImport::Obj) => "Importing OBJ…",
             Some(MeshImport::Stl(_)) => "Importing STL…",
+            Some(MeshImport::Gltf) => "Importing glTF…",
             None => "Opening project…",
         }
         .into();
@@ -1836,14 +1947,25 @@ impl Studio {
         let source = path.clone();
         let load = cx.background_executor().spawn(async move {
             if let Some(mut scene) = snapshot {
-                let id = match format.unwrap() {
-                    MeshImport::Obj => scene.import_obj(&source)?,
-                    MeshImport::Stl(unit) => scene.import_stl(&source, unit.metres())?,
+                // What to select, what to frame, and what the import skipped.
+                let (selected, framed, notes) = match format.unwrap() {
+                    MeshImport::Obj => {
+                        let id = scene.import_obj(&source)?;
+                        (vec![id], vec![id], Vec::new())
+                    }
+                    MeshImport::Stl(unit) => {
+                        let id = scene.import_stl(&source, unit.metres())?;
+                        (vec![id], vec![id], Vec::new())
+                    }
+                    MeshImport::Gltf => {
+                        let report = scene.import_gltf(&source)?;
+                        (report.roots, report.objects, report.notes)
+                    }
                 };
-                if let Some((center, radius)) = scene.bounds(id) {
+                if let Some((center, radius)) = scene.bounds_of(&framed) {
                     scene.camera.frame(center, radius);
                 }
-                Ok::<_, anyhow::Error>((scene, Some(id)))
+                Ok::<_, anyhow::Error>((scene, Some((selected, notes))))
             } else {
                 Scene::load(&source).map(|scene| (scene, None))
             }
@@ -1865,16 +1987,21 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((scene, Some(id))) => {
+                    Ok((scene, Some((ids, notes)))) => {
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
-                        s.selected = Some(id);
-                        s.objects_selected.clear();
-                        s.clear_components();
+                        if let [id] = ids[..] {
+                            s.selected = Some(id);
+                            s.objects_selected.clear();
+                            s.clear_components();
+                        } else {
+                            let active = ids.first().copied();
+                            s.select_objects(ids.into_iter().collect(), active);
+                        }
                         s.dirty = true;
                         s.navigation = None;
-                        s.status = format!("Imported {}", path.display());
+                        s.status = with_notes(format!("Imported {}", path.display()), &notes);
                         s.invalidate(true, cx);
                     }
                     Ok((scene, None)) => {
@@ -1916,10 +2043,15 @@ impl Studio {
             self.status = "An OBJ export is already running".into();
             return;
         }
+        if kind == Command::ExportGltf && self.exporting_gltf {
+            self.status = "A glTF export is already running".into();
+            return;
+        }
         let epoch = self.project_epoch;
         let generation = self.generation;
         let extension = match kind {
             Command::ExportObj => "obj",
+            Command::ExportGltf => "glb",
             Command::ExportImage => "png",
             _ => "mallow",
         };
@@ -1946,6 +2078,9 @@ impl Studio {
                         match kind {
                             Command::ExportObj => {
                                 s.export_obj_to(path, cx);
+                            }
+                            Command::ExportGltf => {
+                                s.export_gltf_to(path, cx);
                             }
                             Command::ExportImage => {
                                 s.export_image_to(path, cx);
@@ -1986,6 +2121,43 @@ impl Studio {
                 s.status = match result {
                     Ok(()) => format!("OBJ exported · {}", path.display()),
                     Err(error) => format!("OBJ export failed: {error:#}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Write the visible scene as glTF: `.gltf` JSON for that extension,
+    /// binary `.glb` otherwise.
+    pub(crate) fn export_gltf_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.exporting_gltf {
+            self.status = "A glTF export is already running".into();
+            cx.notify();
+            return;
+        }
+        self.exporting_gltf = true;
+        self.status = "Exporting glTF…".into();
+        let scene = self.scene.clone();
+        let epoch = self.project_epoch;
+        let destination = path.clone();
+        let options = meshmallow_core::GltfExportOptions::for_file_name(&path.to_string_lossy());
+        let export = cx
+            .background_executor()
+            .spawn(async move { scene.export_gltf(&destination, &options) });
+        cx.spawn(async move |this, cx| {
+            let result = export.await;
+            let _ = this.update(cx, |s, cx| {
+                s.exporting_gltf = false;
+                if s.project_epoch != epoch {
+                    return;
+                }
+                s.status = match result {
+                    Ok(export) => {
+                        with_notes(format!("glTF exported · {}", path.display()), &export.notes)
+                    }
+                    Err(error) => format!("glTF export failed: {error:#}"),
                 };
                 cx.notify();
             });
@@ -2221,6 +2393,9 @@ impl Studio {
         if let Field::Model(model) = field {
             return self.model_field_text(model).unwrap_or_else(|| "—".into());
         }
+        if let Field::Sculpt(sculpt) = field {
+            return self.sculpt_field_text(sculpt).unwrap_or_else(|| "—".into());
+        }
         self.field_numeric_value(field)
             .map(|value| match field {
                 Field::Translation(_)
@@ -2292,6 +2467,7 @@ impl Studio {
             Field::Feature(field) => self.feature_field_value(field),
             Field::Prop(prop) => prop.value(self),
             Field::Model(field) => self.model_field_value(field),
+            Field::Sculpt(field) => self.sculpt_field_value(field),
         }
     }
 
@@ -2353,6 +2529,7 @@ impl Studio {
             Field::Name => "Object name · Enter apply · Esc cancel",
             Field::Feature(field) => field.entry_hint(),
             Field::Prop(prop) => prop.hint(),
+            Field::Sculpt(field) => field.hint(),
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }.into();
         cx.notify();
@@ -2478,6 +2655,10 @@ impl Studio {
         }
         if let Field::Model(field) = field {
             self.commit_model_field(field, &text, cx);
+            return;
+        }
+        if let Field::Sculpt(field) = field {
+            self.commit_sculpt_field(field, &text, cx);
             return;
         }
         if field == Field::Name {
@@ -2953,6 +3134,10 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
+        if self.sculpt_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.model_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -3163,12 +3348,14 @@ impl Render for Studio {
             self.invalidate(false, cx);
         }
         self.sync_material_editor(window, cx);
+        self.sync_inspector_context();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()
             .id("meshmallow-root")
             .size_full()
             .track_focus(&self.focus)
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| s.open_dropped(paths, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_up(
@@ -3177,6 +3364,7 @@ impl Render for Studio {
                     s.draw_mouse_up(event, cx);
                     s.cad_tool_mouse_up(event, cx);
                     s.model_mouse_up(event, cx);
+                    s.sculpt_mouse_up(event, cx);
                     if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
                         s.finish_transform(false, cx);
                     }
@@ -3187,6 +3375,26 @@ impl Render for Studio {
                 }),
             )
             .child(chrome)
+    }
+}
+
+/// The app's preview lighting at startup and after Reset: the renderer's
+/// default with the scene's own lights on, so lamps placed in the scene show
+/// in Material Preview.
+pub(crate) fn default_preview() -> PreviewSettings {
+    PreviewSettings {
+        scene_lights: true,
+        ..Default::default()
+    }
+}
+
+/// A status line with the first of an exchange's notes and how many more
+/// there are.
+fn with_notes(status: String, notes: &[String]) -> String {
+    match notes {
+        [] => status,
+        [note] => format!("{status} · {note}"),
+        [note, rest @ ..] => format!("{status} · {note} (+{} more)", rest.len()),
     }
 }
 
@@ -3246,6 +3454,8 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ("Export image (PNG)…", "", Command::ExportImage),
         ("Export Wavefront OBJ…", "", Command::ExportObj),
         ("Export STL…", "", Command::ExportStl),
+        ("Import glTF (.gltf, .glb)…", "", Command::ImportGltf),
+        ("Export glTF (.glb, .gltf)…", "", Command::ExportGltf),
         ("Import STEP…", "", Command::Cad(CadCommand::ImportStep)),
         ("Export STEP…", "", Command::Cad(CadCommand::ExportStep)),
         // Add
@@ -3535,6 +3745,11 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             "",
             Command::ToggleRenderDenoise,
         ),
+        (
+            "Toggle fast GPU denoising preview",
+            "",
+            Command::ToggleFastDenoise,
+        ),
         // View
         ("Frame selected", "F", Command::FrameSelected),
         ("Frame all visible geometry", "Home", Command::FrameAll),
@@ -3581,6 +3796,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
     .into_iter()
     .chain(crate::anim::palette_commands())
     .chain(crate::edit_tools::palette_commands())
+    .chain(crate::sculpt::hud::palette_commands())
     .filter(|(label, _, _)| {
         query
             .split_whitespace()

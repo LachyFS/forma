@@ -757,6 +757,7 @@ fn denoising_preferences_migrate_round_trip_and_validate() {
         render: true,
         start_sample: 32,
         quality: DenoiseQuality::High,
+        fast_preview: false,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("denoise.mallow");

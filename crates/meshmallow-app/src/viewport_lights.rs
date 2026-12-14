@@ -1,11 +1,18 @@
-//! Light gizmos over the viewport: a small icon at each light, a line along
-//! the direction it shines, an area light's outline and a spot light's cone.
-//! Icons are picked in screen space before surfaces, so clicking one selects
-//! its light, which then moves and rotates with the usual transform tools.
+//! Light gizmos over the viewport. Every light draws a small glyph of its
+//! type at its position (a rayed dot for a point, a rayed ring for a sun, a
+//! lamp wedge for a spot, a panel for an area light) and an area light its
+//! true outline. Only the selected light adds where it shines (a short aim
+//! arrow, a spot's cone) and a name pill; in Rendered the unselected glyphs
+//! step aside so the image stays clean. A selected light out of frame shows
+//! as a pill at the viewport edge pointing to it, never as a stray line.
+//! Glyphs are picked in screen space before surfaces, so clicking one
+//! selects its light, which then moves and rotates with the usual tools.
 use crate::theme::Colors;
 use crate::viewport::project;
 use glam::{Mat4, Vec2, Vec3};
-use gpui::{Bounds, PathBuilder, Pixels, Point, Rgba, Window, point, px, rgb};
+use gpui::{
+    App, Bounds, PathBuilder, Pixels, Point, Rgba, TextRun, Window, fill, point, px, rgb, size,
+};
 use meshmallow_core::{AreaShape, Camera, LightKind, ObjectData, Scene};
 use std::collections::BTreeSet;
 
@@ -35,6 +42,8 @@ pub(crate) struct LightGlyph {
     /// The light's colour for display, 0xRRGGBB.
     pub color: u32,
     pub selected: bool,
+    /// Name and power for the selected light's pill: "Key · 900 W".
+    pub label: String,
 }
 
 /// Gizmos for every visible light in `scene`.
@@ -77,6 +86,11 @@ pub(crate) fn glyphs(scene: &Scene, selected: &BTreeSet<u64>) -> Vec<LightGlyph>
                     .then_some((light.spot_angle, light.spot_blend)),
                 color: crate::ui::light_inspector::display_rgb(light),
                 selected: selected.contains(&object.id),
+                label: format!(
+                    "{} · {}",
+                    object.name,
+                    meshmallow_core::lighting::power_label(light)
+                ),
             })
         })
         .collect()
@@ -104,16 +118,6 @@ fn area_outline(shape: AreaShape, width: f32, height: f32) -> Vec<Vec3> {
 }
 
 /// Camera-space depth of `point`, or the orthographic distance.
-/// How far an area or spot light's direction line runs: down to the ground
-/// plane it points at, as Blender draws it, so the aim reads even when the
-/// light itself is out of frame. `None` when it points level or up.
-fn aim_reach(position: Vec3, direction: Vec3) -> Option<f32> {
-    if position.y <= 0. || direction.y > -0.05 {
-        return None;
-    }
-    Some((position.y / -direction.y).min(100.))
-}
-
 fn depth(camera: &Camera, view: Mat4, point: Vec3) -> f32 {
     if camera.orthographic {
         camera.distance
@@ -212,7 +216,202 @@ fn disc(window: &mut Window, center: Point<Pixels>, radius: f32, color: Rgba) {
     }
 }
 
-/// Paint every light gizmo. Selected lights draw in the accent.
+/// A closed polygon outline through `points`.
+fn polygon(points: &[Point<Pixels>]) -> Vec<Point<Pixels>> {
+    let mut closed = points.to_vec();
+    if let Some(first) = points.first() {
+        closed.push(*first);
+    }
+    closed
+}
+
+fn fill_polygon(window: &mut Window, points: &[Point<Pixels>], color: Rgba) {
+    if points.len() < 3 {
+        return;
+    }
+    let mut path = PathBuilder::fill();
+    path.move_to(points[0]);
+    for p in &points[1..] {
+        path.line_to(*p);
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn to_vec(p: Point<Pixels>) -> Vec2 {
+    Vec2::new(p.x.into(), p.y.into())
+}
+
+fn to_point(v: Vec2) -> Point<Pixels> {
+    point(px(v.x), px(v.y))
+}
+
+/// The glyph of one light type at `at`, in screen space: a point is a
+/// bright dot with four short rays, a sun a ring with eight, a spot a lamp
+/// wedge opening along `aim`, an area light a small panel. Each carries a
+/// dot of the light's own colour.
+fn type_glyph(
+    window: &mut Window,
+    glyph: &LightGlyph,
+    at: Point<Pixels>,
+    aim: Vec2,
+    color: Rgba,
+    weight: f32,
+) {
+    let halo = ink(0x000000, 0.4);
+    let c = to_vec(at);
+    match glyph.kind {
+        LightKind::Sun => {
+            stroke(window, &circle(at, ICON_RADIUS, 20), halo, weight + 2.);
+            stroke(window, &circle(at, ICON_RADIUS, 20), color, weight);
+            for ray in 0..8 {
+                let angle = ray as f32 / 8. * std::f32::consts::TAU;
+                let d = Vec2::new(angle.cos(), angle.sin());
+                haloed(
+                    window,
+                    &[
+                        to_point(c + d * (ICON_RADIUS + 2.5)),
+                        to_point(c + d * (ICON_RADIUS + 5.)),
+                    ],
+                    color,
+                    1.,
+                );
+            }
+        }
+        LightKind::Spot => {
+            // A trapezoid lamp head opening toward where the spot aims.
+            let along = if aim.length() > 0.1 {
+                aim.normalize()
+            } else {
+                Vec2::Y
+            };
+            let side = along.perp();
+            let back = c - along * 5.;
+            let front = c + along * 6.;
+            let head = [
+                to_point(back - side * 3.),
+                to_point(back + side * 3.),
+                to_point(front + side * 7.),
+                to_point(front - side * 7.),
+            ];
+            stroke(window, &polygon(&head), halo, weight + 2.);
+            fill_polygon(window, &head, ink(0x000000, 0.25));
+            stroke(window, &polygon(&head), color, weight);
+        }
+        LightKind::Area => {
+            let half = ICON_RADIUS;
+            let panel = [
+                to_point(c + Vec2::new(-half, -half * 0.7)),
+                to_point(c + Vec2::new(half, -half * 0.7)),
+                to_point(c + Vec2::new(half, half * 0.7)),
+                to_point(c + Vec2::new(-half, half * 0.7)),
+            ];
+            stroke(window, &polygon(&panel), halo, weight + 2.);
+            fill_polygon(window, &panel, ink(0x000000, 0.25));
+            stroke(window, &polygon(&panel), color, weight);
+        }
+        _ => {
+            stroke(window, &circle(at, ICON_RADIUS - 1., 20), halo, weight + 2.);
+            stroke(window, &circle(at, ICON_RADIUS - 1., 20), color, weight);
+            for ray in 0..4 {
+                let angle = (ray as f32 + 0.5) / 4. * std::f32::consts::TAU;
+                let d = Vec2::new(angle.cos(), angle.sin());
+                haloed(
+                    window,
+                    &[
+                        to_point(c + d * (ICON_RADIUS + 1.5)),
+                        to_point(c + d * (ICON_RADIUS + 4.5)),
+                    ],
+                    color,
+                    1.,
+                );
+            }
+        }
+    }
+    disc(window, at, 2.75, ink(0x000000, 0.4));
+    disc(window, at, 2.25, rgb(glyph.color));
+}
+
+/// An arrow from `from` to `to` with a small head, haloed.
+fn arrow(window: &mut Window, from: Vec2, to: Vec2, color: Rgba) {
+    let span = to - from;
+    if span.length() < 6. {
+        return;
+    }
+    let along = span.normalize();
+    let side = along.perp();
+    haloed(window, &[to_point(from), to_point(to)], color, 1.25);
+    let head = [
+        to_point(to),
+        to_point(to - along * 7. + side * 3.5),
+        to_point(to - along * 7. - side * 3.5),
+    ];
+    stroke(window, &polygon(&head), ink(0x000000, 0.4), 2.);
+    fill_polygon(window, &head, color);
+}
+
+/// A small dark pill with `text`, its left edge at `origin`. Returns its
+/// bounds.
+fn pill(
+    window: &mut Window,
+    cx: &mut App,
+    text: &str,
+    origin: Point<Pixels>,
+    ink_color: u32,
+) -> Bounds<Pixels> {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: rgb(ink_color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(11.), &[run], None);
+    let bounds = Bounds::new(origin, size(line.width + px(12.), px(20.)));
+    window.paint_quad(
+        fill(bounds, gpui::rgba(0x151618e6))
+            .corner_radii(px(5.))
+            .border_widths(px(1.))
+            .border_color(gpui::rgba(0xffffff1f)),
+    );
+    let _ = line.paint(
+        origin + point(px(6.), px(2.)),
+        px(16.),
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    bounds
+}
+
+/// Where a selected light outside the frame is pointed to from: the edge of
+/// `bounds` (inset by `margin`) along the ray from the centre toward
+/// `target`, or `None` when the light is in frame.
+fn edge_anchor(target: Vec2, bounds: Bounds<Pixels>, margin: f32) -> Option<(Vec2, Vec2)> {
+    let min = to_vec(bounds.origin) + Vec2::splat(margin);
+    let max = to_vec(bounds.bottom_right()) - Vec2::splat(margin);
+    if target.cmpge(min).all() && target.cmple(max).all() {
+        return None;
+    }
+    let center = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    let toward = target - center;
+    if toward.length() < 1e-3 || half.min_element() <= 0. {
+        return None;
+    }
+    let scale = (toward.x.abs() / half.x).max(toward.y.abs() / half.y);
+    Some((center + toward / scale, toward.normalize()))
+}
+
+/// Paint every light gizmo. The selected light draws in the accent with
+/// its aim and name; in Rendered only the selected light shows at all.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     glyphs: &[LightGlyph],
     camera: &Camera,
@@ -220,92 +419,116 @@ pub(crate) fn paint(
     matrix: Mat4,
     bounds: Bounds<Pixels>,
     t: Colors,
+    rendered: bool,
     window: &mut Window,
+    cx: &mut App,
 ) {
     for glyph in glyphs {
-        let Some(at) = project(glyph.position, matrix, bounds) else {
+        if rendered && !glyph.selected {
             continue;
-        };
-        let length = depth(camera, view, glyph.position).max(0.001) * SCREEN_LENGTH;
-        let color = if glyph.selected {
-            ink(t.accent, 1.)
-        } else {
-            ink(INK, 0.9)
-        };
+        }
         let projected = |points: &[Vec3]| -> Option<Vec<Point<Pixels>>> {
             points.iter().map(|p| project(*p, matrix, bounds)).collect()
         };
+        let color = if glyph.selected {
+            ink(t.accent, 1.)
+        } else {
+            ink(INK, 0.85)
+        };
+        // The area's true size and shape, quiet unless selected.
         if !glyph.outline.is_empty()
             && let Some(outline) = projected(&glyph.outline)
         {
-            haloed(window, &outline, color, 1.25);
-        }
-        if let Some((angle, blend)) = glyph.spot {
-            let reach = length * 1.25;
-            let center = glyph.position + glyph.direction * reach;
-            let ring = |radius: f32| -> Vec<Vec3> {
-                (0..=32)
-                    .map(|step| {
-                        let a = step as f32 / 32. * std::f32::consts::TAU;
-                        center + (glyph.across[0] * a.cos() + glyph.across[1] * a.sin()) * radius
-                    })
-                    .collect()
-            };
-            let radius = reach * (angle * 0.5).tan();
-            if let Some(rim) = projected(&ring(radius)) {
-                haloed(window, &rim, color, 1.);
-                for quarter in [0, 8, 16, 24] {
-                    haloed(window, &[at, rim[quarter]], ink(INK, 0.55), 1.);
-                }
-            }
-            if blend > 0.01
-                && let Some(inner) = projected(&ring(radius * (1. - blend)))
-            {
-                stroke(window, &inner, ink(INK, 0.45), 1.);
-            }
-        }
-        if glyph.kind != LightKind::Point {
-            let reach = if glyph.kind == LightKind::Sun {
-                length * 1.6
+            if glyph.selected {
+                haloed(window, &outline, color, 1.5);
             } else {
-                aim_reach(glyph.position, glyph.direction).unwrap_or(length)
-            };
-            if let Some(end) = project(glyph.position + glyph.direction * reach, matrix, bounds) {
-                // Start at the ring, so the line never crosses the icon.
-                let a = Vec2::new(at.x.into(), at.y.into());
-                let b = Vec2::new(end.x.into(), end.y.into());
-                let span = b - a;
-                if span.length() > ICON_RADIUS + 2. {
-                    let start = a + span.normalize() * (ICON_RADIUS + 1.5);
-                    haloed(window, &[point(px(start.x), px(start.y)), end], color, 1.);
-                }
+                stroke(window, &outline, ink(INK, 0.4), 1.);
             }
         }
-        // The icon: a ring around a dot of the light's colour; a sun adds
-        // short rays.
-        stroke(
+        let Some(at) = project(glyph.position, matrix, bounds) else {
+            continue;
+        };
+        let c = to_vec(at);
+        if glyph.selected
+            && let Some((anchor, toward)) = edge_anchor(c, bounds, 24.)
+        {
+            // Rendered keeps the frame clean: an out-of-frame light says so
+            // in the outliner and inspector only.
+            if rendered {
+                continue;
+            }
+            // Out of frame: a pill at the edge, its arrow toward the light.
+            let tip = anchor + toward * 10.;
+            arrow(window, anchor - toward * 6., tip, color);
+            let label = format!("{} out of view", glyph.label);
+            let width = 12. + label.len() as f32 * 6.2;
+            // Clear of the tool rail and the top bars.
+            let left = to_vec(bounds.origin).x + 64.;
+            let right = to_vec(bounds.bottom_right()).x - width - 8.;
+            let top = to_vec(bounds.origin).y + 60.;
+            let bottom = to_vec(bounds.bottom_right()).y - 28.;
+            let origin = Vec2::new(
+                (anchor.x - width * 0.5 - toward.x * (width * 0.5 + 14.))
+                    .clamp(left, right.max(left)),
+                (anchor.y - 10. - toward.y * 22.).clamp(top, bottom.max(top)),
+            );
+            pill(window, cx, &label, to_point(origin), t.accent_text);
+            continue;
+        }
+        let length = depth(camera, view, glyph.position).max(0.001) * SCREEN_LENGTH;
+        let aim = project(glyph.position + glyph.direction * length, matrix, bounds)
+            .map(|end| to_vec(end) - c)
+            .unwrap_or(Vec2::Y);
+        if glyph.selected && !rendered {
+            if let Some((angle, blend)) = glyph.spot {
+                let reach = length * 1.25;
+                let center = glyph.position + glyph.direction * reach;
+                let ring = |radius: f32| -> Vec<Vec3> {
+                    (0..=32)
+                        .map(|step| {
+                            let a = step as f32 / 32. * std::f32::consts::TAU;
+                            center
+                                + (glyph.across[0] * a.cos() + glyph.across[1] * a.sin()) * radius
+                        })
+                        .collect()
+                };
+                let radius = reach * (angle * 0.5).tan();
+                if let Some(rim) = projected(&ring(radius)) {
+                    haloed(window, &rim, color, 1.);
+                    for quarter in [0, 8, 16, 24] {
+                        haloed(window, &[at, rim[quarter]], ink(INK, 0.5), 1.);
+                    }
+                }
+                if blend > 0.01
+                    && let Some(inner) = projected(&ring(radius * (1. - blend)))
+                {
+                    stroke(window, &inner, ink(INK, 0.45), 1.);
+                }
+            }
+            // Where it shines: a short arrow from the glyph, the same length
+            // on screen at any distance. A point light shines everywhere.
+            if glyph.kind != LightKind::Point && aim.length() > ICON_RADIUS + 8. {
+                let along = aim.normalize();
+                arrow(window, c + along * (ICON_RADIUS + 4.), c + aim, color);
+            }
+        }
+        type_glyph(
             window,
-            &circle(at, ICON_RADIUS, 20),
-            ink(0x000000, 0.35),
-            3.,
-        );
-        stroke(
-            window,
-            &circle(at, ICON_RADIUS, 20),
+            glyph,
+            at,
+            aim,
             color,
             if glyph.selected { 1.75 } else { 1.25 },
         );
-        if glyph.kind == LightKind::Sun {
-            for ray in 0..8 {
-                let angle = ray as f32 / 8. * std::f32::consts::TAU;
-                let direction = point(px(angle.cos()), px(angle.sin()));
-                let inner = at + direction * (ICON_RADIUS + 2.5);
-                let outer = at + direction * (ICON_RADIUS + 5.5);
-                haloed(window, &[inner, outer], color, 1.);
-            }
+        if glyph.selected {
+            pill(
+                window,
+                cx,
+                &glyph.label,
+                at + point(px(ICON_RADIUS + 10.), px(-10.)),
+                t.text,
+            );
         }
-        disc(window, at, 2.75, ink(0x000000, 0.35));
-        disc(window, at, 2.25, rgb(glyph.color));
     }
 }
 
@@ -352,12 +575,19 @@ pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn aimed_lines_reach_the_ground_they_point_at() {
-        use glam::Vec3;
-        let reach = super::aim_reach(Vec3::new(3., 6., 4.), Vec3::new(0., -1., 0.));
-        assert_eq!(reach, Some(6.));
-        assert_eq!(super::aim_reach(Vec3::new(0., 2., 0.), Vec3::X), None);
-        assert_eq!(super::aim_reach(Vec3::new(0., -1., 0.), Vec3::NEG_Y), None);
+    fn a_light_out_of_frame_is_pointed_to_from_the_edge() {
+        use gpui::{Bounds, point, px, size};
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        // In frame: no edge pill.
+        assert_eq!(
+            super::edge_anchor(glam::Vec2::new(400., 300.), bounds, 24.),
+            None
+        );
+        // Far above the frame: the pill sits on the top edge, pointing up.
+        let (anchor, toward) =
+            super::edge_anchor(glam::Vec2::new(400., -900.), bounds, 24.).unwrap();
+        assert!((anchor.y - 24.).abs() < 1e-3 && (anchor.x - 400.).abs() < 1e-3);
+        assert!(toward.y < -0.99);
     }
 
     use super::{frame, glyphs, nearest, pick};

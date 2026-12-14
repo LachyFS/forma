@@ -1095,21 +1095,67 @@ fn part_summary(
             None => card.into_any_element(),
         });
     }
+    // The list folds away by default: the History strip under the viewport
+    // carries the same features. A running tool opens it, since its feature
+    // lands here, and so does a rollback, which the list explains.
+    let total = part.features.len();
+    let history_open = s.panels.history_open || pending.is_some() || marker < total;
+    let forced = !s.panels.history_open && history_open;
     summary
         .child(
-            div()
-                .pt(px(SP_2))
-                .pb(px(SP_1))
-                .text_size(px(TEXT_SM))
-                .font_weight(WEIGHT_MEDIUM)
-                .text_color(rgb(t.text_muted))
-                .child("History"),
+            row()
+                .id("part-history-toggle")
+                .h(px(H_SM))
+                .mt(px(SP_1))
+                .gap(px(SP_1_5))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .group("part-history-toggle")
+                .child(icon(
+                    if history_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.,
+                    t.text_faint,
+                ))
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .font_weight(WEIGHT_MEDIUM)
+                        .text_color(rgb(t.text_muted))
+                        .group_hover("part-history-toggle", move |d| d.text_color(rgb(t.text)))
+                        .child("History"),
+                )
+                .child(
+                    div()
+                        .tabular()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_faint))
+                        .child(format!("{total}")),
+                )
+                .tooltip(tip(
+                    t,
+                    if forced {
+                        "Shown while the history is rolled back or a feature is being added"
+                    } else if history_open {
+                        "Hide the feature list"
+                    } else {
+                        "Show the feature list"
+                    },
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.panels.history_open = !s.panels.history_open;
+                    cx.notify();
+                })),
         )
-        .children({
+        .children(history_open.then(|| {
             // A running tool's feature lands at the rollback marker, where
             // Done inserts it; the rows after it renumber.
             let shift = pending.as_ref().map_or(0, |_| 1);
-            let total = part.features.len();
             // The rail marks the last built feature; a pending feature takes
             // that place itself, so then nothing else carries it.
             let current = (pending.is_none() && marker > 0).then(|| marker - 1);
@@ -1138,8 +1184,8 @@ fn part_summary(
                     rollback_divider(t, marker, total).into_any_element(),
                 );
             }
-            rows
-        })
+            col().gap(px(SP_1)).children(rows)
+        }))
         // While a tool runs, only the history (where its feature lands)
         // stays at full strength.
         .child(

@@ -8,18 +8,43 @@ use meshmallow_core::{Mesh, Scene};
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 pub(crate) struct Triangle {
+    /// Corner positions; `w` is the corner's U of the active UV map.
     pub v0: [f32; 4],
     pub v1: [f32; 4],
     pub v2: [f32; 4],
+    /// Corner normals; `w` is the corner's V of the active UV map.
     pub n0: [f32; 4],
     pub n1: [f32; 4],
     pub n2: [f32; 4],
+    /// `w` is the per-corner sculpt mask (`pack_mask`).
     pub base_color: [f32; 4],
     pub emission: [f32; 4],
     pub params: [f32; 4],
     pub generated0: [f32; 4],
     pub generated1: [f32; 4],
+    /// `w` is 1 when the corners carry UVs (see `Triangle::set_uvs`).
     pub generated2: [f32; 4],
+}
+
+impl Triangle {
+    /// Store the active UV map's corner coordinates in the spare lanes, as
+    /// `mesh_corner_uvs` in shader.wgsl reads them. Native Metal ignores them.
+    pub fn set_uvs(&mut self, uvs: [glam::Vec2; 3]) {
+        for (corner, uv) in uvs.into_iter().enumerate() {
+            [&mut self.v0, &mut self.v1, &mut self.v2][corner][3] = uv.x;
+            [&mut self.n0, &mut self.n1, &mut self.n2][corner][3] = uv.y;
+        }
+        self.generated2[3] = 1.0;
+    }
+
+    /// The corner UVs, when the triangle has them.
+    #[cfg(test)]
+    pub fn uvs(&self) -> Option<[glam::Vec2; 3]> {
+        (self.generated2[3] > 0.5).then(|| {
+            [(self.v0, self.n0), (self.v1, self.n1), (self.v2, self.n2)]
+                .map(|(v, n)| glam::Vec2::new(v[3], n[3]))
+        })
+    }
 }
 
 impl Triangle {
@@ -84,6 +109,18 @@ pub(crate) struct Geometry {
     pub lights: Vec<u32>,
 }
 
+/// Where one object's triangles landed in a built [`Geometry`], so a live
+/// mesh (a sculpt in progress) can patch them in place.
+pub(crate) struct TrackedObject {
+    pub object: u64,
+    pub transform: glam::Mat4,
+    pub vertex_count: usize,
+    /// The GPU triangle index of each tracked triangle.
+    pub slots: Vec<u32>,
+    /// The mesh vertices at each tracked triangle's corners.
+    pub corners: Vec<[u32; 3]>,
+}
+
 fn vec4(v: Vec3) -> [f32; 4] {
     [v.x, v.y, v.z, 0.0]
 }
@@ -100,6 +137,27 @@ struct MeshTriangle {
     /// creases and open boundaries of meshes. Same corner convention as
     /// `edge_bits`.
     feature_bits: u32,
+    /// Corner coordinates in the active UV map, if the mesh has one.
+    uvs: Option<[glam::Vec2; 3]>,
+}
+
+/// UVs of the triangulated corners `triangle` of polygon `polygon`.
+fn corner_uvs(
+    mesh: &Mesh,
+    map: &meshmallow_core::UvMap,
+    polygon: usize,
+    triangle: [u32; 3],
+) -> Option<[glam::Vec2; 3]> {
+    let vertices = mesh.faces.get(polygon)?;
+    let corners = map.uvs.get(polygon)?;
+    if corners.len() != vertices.len() {
+        return None;
+    }
+    let mut uvs = [glam::Vec2::ZERO; 3];
+    for (uv, vertex) in uvs.iter_mut().zip(triangle) {
+        *uv = corners[vertices.iter().position(|&v| v == vertex)?];
+    }
+    uvs.iter().all(|uv| uv.is_finite()).then_some(uvs)
 }
 
 /// Dihedral angle above which a mesh edge reads as a crease, as in CAD views.
@@ -222,7 +280,9 @@ impl MeshGeometry {
             .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         let span = (max - min).max(Vec3::splat(1e-6));
         let generated = mesh.positions.iter().map(|p| (*p - min) / span).collect();
-        let indices = mesh.triangles();
+        let (indices, polygons): (Vec<[u32; 3]>, Vec<usize>) =
+            mesh.triangles_with_faces().into_iter().unzip();
+        let uv_map = mesh.active_uv_map();
         // Grouped meshes (CAD part tessellations) draw only edges between
         // groups, never the diagonals inside a tessellated B-rep face.
         let edges: HashSet<_> = if mesh.has_groups() {
@@ -281,7 +341,7 @@ impl MeshGeometry {
             })
             .collect();
         let mut triangles = Vec::with_capacity(indices.len());
-        for (face, geometric) in indices.into_iter().zip(face_normals) {
+        for ((face, geometric), polygon) in indices.into_iter().zip(face_normals).zip(polygons) {
             if geometric.length_squared() < 0.5 {
                 continue;
             }
@@ -313,6 +373,7 @@ impl MeshGeometry {
                 normals,
                 edge_bits,
                 feature_bits,
+                uvs: uv_map.and_then(|map| corner_uvs(mesh, map, polygon, face)),
             });
         }
         Self {
@@ -324,6 +385,50 @@ impl MeshGeometry {
 
 impl Geometry {
     pub fn from_scene(scene: &Scene) -> Self {
+        Self::from_scene_tracking(scene, None).0
+    }
+
+    /// [`Geometry::from_scene`], also reporting where the triangles of mesh
+    /// object `track` went. Nothing is tracked when the object is hidden or
+    /// drawn through modifiers (its vertices are not the mesh's).
+    pub fn from_scene_tracking(scene: &Scene, track: Option<u64>) -> (Self, Option<TrackedObject>) {
+        let (triangles, tracked) = Self::collect_tracking(scene, track);
+        let (geometry, order) = Self::build_ordered(triangles, tracked.is_some());
+        let tracked = tracked.map(|(mut tracked, start)| {
+            let mut slot_of = vec![0u32; order.len()];
+            for (slot, &original) in order.iter().enumerate() {
+                slot_of[original as usize] = slot as u32;
+            }
+            tracked.slots = (0..tracked.corners.len())
+                .map(|k| slot_of[start + k])
+                .collect();
+            tracked
+        });
+        (geometry, tracked)
+    }
+
+    /// Triangles in the order of `triangles` with no BVH, for traversals
+    /// that build their own (`accel.rs`).
+    pub fn unsorted(triangles: Vec<Triangle>) -> Self {
+        Self {
+            lights: emissive(&triangles),
+            triangles,
+            nodes: Vec::new(),
+        }
+    }
+
+    /// Every visible triangle of the scene in world space, in object order.
+    pub fn collect(scene: &Scene) -> Vec<Triangle> {
+        Self::collect_tracking(scene, None).0
+    }
+
+    /// [`Geometry::collect`], also returning object `track`'s triangles (with
+    /// no slots yet) and the index of its first one.
+    fn collect_tracking(
+        scene: &Scene,
+        track: Option<u64>,
+    ) -> (Vec<Triangle>, Option<(TrackedObject, usize)>) {
+        let mut tracked: Option<(TrackedObject, usize)> = None;
         let mut triangles = Vec::new();
         let mut mesh_users = HashMap::<u64, usize>::new();
         for object in &scene.objects {
@@ -367,6 +472,25 @@ impl Geometry {
                 .iter()
                 .position(|m| Some(&m.id) == object.data.material_ids().first())
                 .unwrap_or(0);
+            // The sculpt mask rides in base_color.w, a byte per corner.
+            let mask = instance
+                .mesh
+                .weight_layer(meshmallow_core::sculpt::MASK_LAYER)
+                .map(|layer| layer.weights.as_slice())
+                .filter(|weights| weights.len() == instance.mesh.positions.len());
+            let mask_at = |vertex: u32| mask.map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0));
+            if track == Some(object.id) && std::ptr::eq(instance.mesh, instance.base_mesh) {
+                tracked = Some((
+                    TrackedObject {
+                        object: object.id,
+                        transform,
+                        vertex_count: instance.mesh.positions.len(),
+                        slots: Vec::new(),
+                        corners: prepared.triangles.iter().map(|t| t.vertices).collect(),
+                    },
+                    triangles.len(),
+                ));
+            }
             for triangle in &prepared.triangles {
                 let face = triangle.vertices;
                 let normals = triangle.normals.map(|normal| {
@@ -374,7 +498,7 @@ impl Geometry {
                         .transform_vector3(normal)
                         .normalize_or_zero()
                 });
-                triangles.push(Triangle {
+                let mut gpu = Triangle {
                     generated0: prepared.generated[face[0] as usize]
                         .extend(material_index as f32)
                         .to_array(),
@@ -389,7 +513,12 @@ impl Geometry {
                     n0: vec4(normals[0]),
                     n1: vec4(normals[1]),
                     n2: vec4(normals[2]),
-                    base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
+                    base_color: instance
+                        .material
+                        .base_color
+                        .clamp(Vec3::ZERO, Vec3::ONE)
+                        .extend(pack_mask(face.map(mask_at)))
+                        .to_array(),
                     emission: instance
                         .material
                         .emission()
@@ -404,16 +533,27 @@ impl Geometry {
                         (object_index + 1) as f32,
                         triangle.edge_bits as f32,
                     ],
-                });
+                };
+                if let Some(uvs) = triangle.uvs {
+                    gpu.set_uvs(uvs);
+                }
+                triangles.push(gpu);
             }
         }
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
         drop(shared);
-        Self::build(triangles)
+        (triangles, tracked)
     }
 
-    fn build(triangles: Vec<Triangle>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn build(triangles: Vec<Triangle>) -> Self {
+        Self::build_ordered(triangles, false).0
+    }
+
+    /// Build, also returning (when `keep_order`) the input index of each
+    /// output triangle.
+    fn build_ordered(triangles: Vec<Triangle>, keep_order: bool) -> (Self, Vec<u32>) {
         // Partition compact split inputs rather than 192-byte triangles, and
         // read each triangle's bounds and centroid once instead of at every
         // level and axis. Leaves address a contiguous range, so gathering the
@@ -435,20 +575,41 @@ impl Geometry {
             .iter()
             .map(|item| triangles[item.index as usize])
             .collect();
-        let lights = triangles
-            .iter()
-            .enumerate()
-            .filter(|(_, tri)| {
-                Vec3::from_slice(&tri.emission).max_element() > 0.0 || tri.emission[3] > 0.0
-            })
-            .map(|(i, _)| i as u32)
-            .collect();
-        Self {
-            triangles,
-            nodes,
-            lights,
-        }
+        let lights = emissive(&triangles);
+        let order = if keep_order {
+            items.iter().map(|item| item.index).collect()
+        } else {
+            Vec::new()
+        };
+        (
+            Self {
+                triangles,
+                nodes,
+                lights,
+            },
+            order,
+        )
     }
+}
+
+/// A triangle's per-corner sculpt mask (0 to 1) as `base_color.w` carries
+/// it: one byte per corner, an integer exact in an f32 (`mask_at` in
+/// shader.wgsl reads it).
+pub(crate) fn pack_mask(mask: [f32; 3]) -> f32 {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (byte(mask[0]) | byte(mask[1]) << 8 | byte(mask[2]) << 16) as f32
+}
+
+/// Indices of the triangles that emit (or may, through custom code).
+fn emissive(triangles: &[Triangle]) -> Vec<u32> {
+    triangles
+        .iter()
+        .enumerate()
+        .filter(|(_, tri)| {
+            Vec3::from_slice(&tri.emission).max_element() > 0.0 || tri.emission[3] > 0.0
+        })
+        .map(|(i, _)| i as u32)
+        .collect()
 }
 
 /// Binned SAH partitions reduce ray traversal cost without expensive full sorting.
@@ -708,6 +869,36 @@ mod tests {
                 .triangles
                 .iter()
                 .all(|triangle| (triangle.params[3] as u32).count_ones() == 3)
+        );
+    }
+
+    #[test]
+    fn triangles_carry_the_active_uv_map_per_corner() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        let id = scene.add(Primitive::Plane);
+        let mesh = scene.object_mesh(id).unwrap().clone();
+        let map = mesh.active_uv_map().unwrap();
+        let triangles = Geometry::collect(&scene);
+        assert_eq!(triangles.len(), 2);
+        for (triangle, (corners, polygon)) in triangles.iter().zip(mesh.triangles_with_faces()) {
+            let uvs = triangle.uvs().unwrap();
+            for (uv, vertex) in uvs.into_iter().zip(corners) {
+                let corner = mesh.faces[polygon].iter().position(|&v| v == vertex);
+                assert_eq!(uv, map.uvs[polygon][corner.unwrap()]);
+            }
+        }
+        // A mesh without a UV map leaves the lanes empty.
+        scene
+            .object_mesh_mut(id)
+            .unwrap()
+            .attributes
+            .uv_maps
+            .clear();
+        assert!(
+            Geometry::collect(&scene)
+                .iter()
+                .all(|triangle| triangle.uvs().is_none())
         );
     }
 

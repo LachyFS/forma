@@ -71,6 +71,12 @@ float preview_selection_coverage(float2 pixel, Hit hit, device const Triangle *t
     for (uint i = 0u; i < 8u; ++i) {
         if (!preview_selected_hit(camera_ray(pixel + offsets[i] * SELECTION_WIDTH, u), selected)) return 0.92f;
     }
+    // The halo: a soft wash just inside the band.
+    for (uint i = 0u; i < 8u; ++i) {
+        if (!preview_selected_hit(camera_ray(pixel + offsets[i] * SELECTION_WIDTH * HALO_REACH, u), selected)) {
+            return SELECTION_HALO * 0.92f;
+        }
+    }
     return 0.0f;
 }
 float preview_smooth_selection(float coverage, float2 pixel, constant Uniforms &u,
@@ -148,7 +154,7 @@ kernel void solid_main(device const Triangle *triangles [[buffer(0)]],
     float band = preview_selection_coverage(pixel, hit, triangles, u, selected_acceleration);
     float coverage = preview_smooth_selection(band, pixel, u, selected_acceleration);
 #else
-    float band = selection_coverage(pixel, hit, triangles, nodes, u);
+    float band = selection_coverage(pixel, hit, SELECTION_WIDTH, triangles, nodes, u);
     float coverage = smooth_selection(band, pixel, triangles, nodes, u);
 #endif
     // The outline replaces the line work under it rather than mixing with it.
@@ -338,7 +344,7 @@ kernel void preview_main(device const Triangle *triangles [[buffer(0)]],
     float band = preview_selection_coverage(pixel, center_hit, triangles, u, selected_acceleration);
     float coverage = preview_smooth_selection(band, pixel, u, selected_acceleration);
 #else
-    float band = selection_coverage(pixel, center_hit, triangles, nodes, u);
+    float band = selection_coverage(pixel, center_hit, SELECTION_WIDTH, triangles, nodes, u);
     float coverage = smooth_selection(band, pixel, triangles, nodes, u);
 #endif
     // The outline replaces the line work under it rather than mixing with it.

@@ -183,7 +183,14 @@ pub struct Report {
     /// Renderer start-up, scene upload and PNG writing.
     pub setup_seconds: f64,
     pub gpu_ms_per_sample: f64,
+    /// GPU time of the sampling passes alone per sample, from timestamp
+    /// queries, where the adapter supports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kernel_ms_per_sample: Option<f64>,
     pub backend: String,
+    /// The wgpu renderer's ray traversal: hardware, wide or binary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traversal: Option<&'static str>,
     pub device: String,
     pub camera: String,
     pub world: String,
@@ -284,6 +291,7 @@ pub fn render_with(
         setup,
         seconds,
         gpu_ms,
+        kernel_ms_per_sample,
     } = sample(renderer, revision, scene, options)?;
     let mode = options.mode.render_mode();
     let writing = Instant::now();
@@ -315,7 +323,9 @@ pub fn render_with(
         seconds: round(seconds),
         setup_seconds: round(setup + writing.elapsed().as_secs_f64()),
         gpu_ms_per_sample: round(gpu_ms / f64::from(frame.samples.max(1))),
+        kernel_ms_per_sample: kernel_ms_per_sample.map(round),
         backend: renderer.backend().to_string(),
+        traversal: renderer.traversal().map(|traversal| traversal.label()),
         device: renderer.device_name(),
         camera: options.camera.clone(),
         world: world.label(),
@@ -336,6 +346,9 @@ struct Sampled {
     /// Wall time of the sampling loop.
     seconds: f64,
     gpu_ms: f64,
+    /// GPU time of a sampling pass, averaged over the frames with
+    /// timestamps.
+    kernel_ms_per_sample: Option<f64>,
 }
 
 /// Prepare the scene and sample it to the sample count or time limit.
@@ -388,9 +401,22 @@ fn sample(
     let setup = started.elapsed().as_secs_f64();
     let sampling = Instant::now();
     let mut gpu_ms = 0.0;
+    // Timestamped GPU milliseconds and the samples they cover.
+    let mut kernel = (0.0, 0);
+    let mut batch = 1;
+    let mut taken = 0;
     let frame = loop {
-        let frame = renderer.render(&scene, &settings, revision)?;
+        let frame = renderer.render_samples(&scene, &settings, revision, batch)?;
         gpu_ms += frame.elapsed_ms;
+        let sampled = frame.samples.saturating_sub(taken).max(1);
+        taken = frame.samples;
+        batch = next_batch(
+            frame.elapsed_ms / f64::from(sampled),
+            time_limit.map(|limit| limit.saturating_sub(sampling.elapsed())),
+        );
+        if let Some(ms) = frame.gpu_ms {
+            kernel = (kernel.0 + ms, kernel.1 + sampled);
+        }
         if frame.samples >= target
             || frame.converged
             || time_limit.is_some_and(|limit| sampling.elapsed() >= limit)
@@ -409,7 +435,21 @@ fn sample(
         setup,
         seconds,
         gpu_ms,
+        kernel_ms_per_sample: (kernel.1 > 0).then(|| kernel.0 / f64::from(kernel.1)),
     })
+}
+
+/// Samples to submit together next. Batches spare the GPU a readback wait
+/// per sample; they are capped near a second of work, and under a time
+/// limit to the samples that still fit.
+fn next_batch(ms_per_sample: f64, remaining: Option<Duration>) -> u32 {
+    const MAX_BATCH_MS: f64 = 1000.0;
+    let ms = ms_per_sample.max(0.01);
+    let mut samples = MAX_BATCH_MS / ms;
+    if let Some(remaining) = remaining {
+        samples = samples.min(remaining.as_secs_f64() * 1000.0 / ms);
+    }
+    samples.clamp(1.0, 32.0) as u32
 }
 
 fn round(value: f64) -> f64 {

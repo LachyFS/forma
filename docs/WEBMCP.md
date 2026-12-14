@@ -21,7 +21,7 @@ test it, and how Meshmallow implements it.
 | Chrome | Dev trial since M146 behind a flag. Origin trial "WebMCP" from M149, extended to M162; an extension to M166 was requested on 11 December 2026 and is not confirmed. Stable is 160. ChromeStatus says Chrome plans to ship WebMCP based on the new (version 2) API before M166. |
 | Edge | Its own origin trial from Edge 150. |
 | Firefox, Safari | No implementation found. |
-| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Meshmallow's 24 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
+| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Meshmallow's 29 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
 
 Sources: the spec and its repository (`index.bs`, `README.md`,
 `implementation-status.md`, `generalized-tool-calling.md`), Chromium's
@@ -237,9 +237,16 @@ Polyfills, for browsers without the API:
 
 The bridge, step by step:
 
-1. Once the Studio window is open, `webmcp::register` looks for
-   `document.modelContext`, then the early-2026 `navigator.modelContext`. If
-   neither exists it registers nothing (the direct calls below still work).
+1. As soon as the module starts, before GPUI and the Studio
+   (`host::register`, called first in `start()`), `webmcp::register` looks
+   for `document.modelContext`, then the early-2026
+   `navigator.modelContext`. If neither exists it registers nothing (the
+   direct calls below still work). Calls that arrive before the Studio is up
+   wait for it: `host::ready` hands the Studio over once its window is open
+   and the autosave has been restored, so an agent never edits a scene the
+   restore then replaces. If the page gives up on starting (no graphics, a
+   trap), `index.html` calls the module's `stopped()` and waiting calls fail
+   with "Meshmallow stopped before it was ready".
 2. For each tool it builds the descriptor (`name`, `title`, `description`,
    `inputSchema`, `outputSchema`, and `annotations` with `readOnlyHint`,
    `consequentialHint` and `untrustedContentHint`) and adds an `execute`
@@ -250,8 +257,13 @@ The bridge, step by step:
    calling from inside another callback never re-enters Rust that is
    already running. It reads the input (an object, or a JSON string as
    early Chrome builds passed), runs the tool against the Studio, and
-   resolves to a plain object or rejects with an `Error` whose message is
-   meant for the agent.
+   resolves to a plain object. A tool that fails resolves to
+   `{ "ok": false, "error": "<message for the agent>" }` instead of
+   rejecting, because Chrome replaces a rejection's message with a generic
+   one before the agent sees it (table below). Aborting the `signal` in
+   `execute`'s options rejects at once with the signal's reason (an
+   `AbortError`) and drops the call: a call still waiting for the Studio
+   never runs, and `render_viewport_png` stops waiting for samples.
 4. Edits run through the Studio's own path: `meshmallow_core::ops` applies
    them as one transaction, the Studio records one undo step, marks the
    document dirty, invalidates CAD and redraws. A failing op leaves the
@@ -268,16 +280,22 @@ The bridge, step by step:
    no UI for this feed yet.
 7. `window.meshmallowWebMcp` and a `meshmallow:webmcp` event tell the page
    what was registered and on which surface. `window.meshmallow` offers
-   `tools` (the descriptors) and `callTool(name, input)`, which runs the
-   same code without WebMCP, for scripts and tests.
+   `tools` (the descriptors) and `callTool(name, input, { signal })`, which
+   runs the same code without WebMCP, for scripts and tests. It rejects
+   with the tool's message when the tool fails.
 
-What the agent sees when a call fails depends on how it calls:
+Why failures resolve: Chrome 158 does not pass a rejection's message on.
 
-| Caller | Error it gets |
+| Caller | What a rejected `execute` gives it |
 | --- | --- |
-| The shim, or `window.meshmallow.callTool` | The tool's message, for example `op 1 (set): No object named ...` |
+| The shim | The `Error` itself |
 | Chrome's `document.modelContext.executeTool` (158) | Only `OperationError: Tool execution failed.`; Chrome logs the message to the console as `WebMCP tool execution failed: ...` |
 | DevTools `WebMCP.invokeTool` (158) | `toolResponded` with `status: "Error"`, an empty `errorText`, and the tool's `Error` in `exception.description` |
+
+So every caller gets `{ "ok": false, "error": "op 1 (set): No object
+named ..." }` as the result instead, the shape the MCP spec recommends for
+tool errors (a result the model reads, not a protocol error). Successful
+results of tools that change the scene carry `"ok": true`.
 
 The tools:
 
@@ -291,6 +309,16 @@ The tools:
 | `parent` | | Parent or unparent an object (`ParentOp`). |
 | `material` | | Apply a preset and fields to an object's first material (`MaterialOp`). |
 | `view` | | Move the view camera (`ViewOp`). |
+| `add_geometry_nodes` | | Add a Geometry Nodes modifier with a starter graph, `passthrough` or `scatter_on_surface` (`AddGeometryNodesOp`). |
+| `add_node` | | Add a node to the graph, with input `values` and `settings` (`AddNodeOp`). |
+| `remove_node` | | Remove a node and its links (`RemoveNodeOp`). |
+| `link_nodes` | | Link an output to an input; omitted sockets pick the first fit (`LinkNodesOp`). |
+| `unlink_nodes` | | Remove the links into an input (`UnlinkNodesOp`). |
+| `set_node` | | Change a node's inputs and settings, rename or move it (`SetNodeOp`). |
+| `expose_input` | | Make a node input a field on the modifier (`ExposeInputOp`). |
+| `set_modifier_input` | | Set exposed inputs by name (`SetModifierInputOp`). |
+| `get_node_graph` | read-only, untrusted | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated result or the error naming the failing node (`ops::node_graph`). |
+| `list_node_kinds` | read-only | Every geometry node type with its settings, sockets and defaults (`ops::node_kinds`). |
 | `get_scene_info` | read-only, untrusted | The scene as `mallow info --json` describes it, plus project, selection and viewport state. |
 | `get_object` | read-only, untrusted | One object in full. |
 | `list_materials` | read-only, untrusted | Scene materials and the preset names. |
@@ -305,14 +333,22 @@ The tools:
 | `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
 | `load_scene_json` | consequential | Replace the scene with a `.mallow` document (validated, undoable). |
 | `save_scene_json` | read-only, untrusted | The scene as a `.mallow` document. |
+| `import_gltf` | untrusted | Add a glTF 2.0 file, given as base64 `data` (`.glb`, or `.gltf` with data URIs) or as a `.gltf` document in `gltf`; selects and frames the new objects, lists skipped features in `notes` (one undo step). |
+| `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
-The eight scene-op tools take the op's JSON without its `op` tag, exactly
-as `mallow exec` does, and their input schemas are generated from the op
+The op tools (the eight scene ops above, the keyframe ops and the eight
+geometry node ops) take the op's JSON without its `op` tag, exactly as
+`mallow exec` does, and their input schemas are generated from the op
 types with `schemars`, with every `$ref` inlined so agents that do not
 resolve references still see every field. All inputs reject unknown
-fields. The `meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`)
-explains how an agent connects, with examples and pitfalls.
+fields. The geometry node tools are the same ops as `mallow nodes`: every
+edit re-evaluates the object and its outcome notes carry the result
+(`Result: 6724 vertices, 12801 faces`) or the error naming the failing
+node. When the Studio's node tab is open on that modifier, the graph
+updates as the agent edits it, and each edit is one undo step. The
+`meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`) explains how an
+agent connects, with examples and pitfalls.
 
 Trying it:
 
@@ -325,12 +361,12 @@ node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP and the Dev
 
 ## Not done yet
 
-- **Cancellation.** `execute` ignores the `signal` in its options, so an
-  agent cannot cancel a call; `render_viewport_png`'s `timeout_ms` is the
-  only bound on a long call.
-- **`waitForToolsUntil`.** The tools register about 3 seconds after load,
-  once the Studio is up. Agents that list tools earlier see none; announcing
-  the wait with `waitForToolsUntil` (Chrome 160) would fix that.
+- **Before the module runs.** The tools appear once the WebAssembly module
+  has been downloaded and instantiated, not with the HTML. `index.html`
+  calls `waitForToolsUntil` with a promise that settles at registration
+  (or when the page gives up), but Chrome 158 does not have that method
+  (it arrives in 160), so there agents that list tools during the module
+  download see none yet.
 - **Files.** No tool opens, saves, imports or exports files; those stay
   with the user (the Studio's File commands) and the `mallow` CLI.
 - **An agent panel.** The agent-call feed exists in Rust and in the page,

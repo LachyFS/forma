@@ -1,5 +1,8 @@
-//! The Nodes tab: the selected material's shader graph on a pannable,
-//! zoomable canvas.
+//! The Nodes tab: a node graph on a pannable, zoomable canvas. It edits
+//! either the selected material's shader graph or the graph of the
+//! selected mesh's geometry nodes modifier, picked by the Shader and
+//! Geometry switch in the tab's toolbar. Both use the same canvas: the
+//! [`EditorKind`] hooks hold the few things that differ.
 //!
 //! Node geometry is computed in canvas units (logical pixels at 100% zoom)
 //! by [`layout`]. Drawing and hit testing both use it, so all pointer
@@ -18,9 +21,11 @@ use crate::ui::dock::{self, DockTab, pointer_capture};
 use crate::ui::tokens::*;
 use gpui::{prelude::*, *};
 use meshmallow_core::Material;
+use meshmallow_core::geometry_nodes::{GeoNodeKind, GeometryGraph, GeometryPreset};
 use meshmallow_core::shader_graph::{
-    self as sg, Category, Fallback, Node, NodeKind, OPENPBR_GROUPS, OPENPBR_INPUTS,
-    RampInterpolation, RampStop, ShaderGraph, SocketDef, SocketType, Value,
+    self as sg, Category, Fallback, GraphIssue, GraphKind, GraphNode, NodeGraph, NodeKind,
+    OPENPBR_GROUPS, OPENPBR_INPUTS, RampInterpolation, RampStop, ShaderGraph, SocketDef,
+    SocketType, Value,
 };
 use std::collections::{HashMap, HashSet};
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -29,13 +34,18 @@ const HEADER: f32 = 28.;
 const ROW: f32 = 22.;
 const PAD: f32 = 6.;
 const INSET: f32 = 8.;
-const PREVIEW: f32 = 92.;
+const PREVIEW: f32 = 64.;
 const SURFACE_PREVIEW: f32 = 100.;
 const RAMP: f32 = 36.;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 2.;
 /// Search shows at most this many results.
 const RESULTS: usize = 7;
+/// Arrange: space between columns and between nodes in a column.
+const COLUMN_GAP: f32 = 56.;
+const NODE_GAP: f32 = 28.;
+const MINIMAP_W: f32 = 184.;
+const MINIMAP_H: f32 = 116.;
 
 pub(crate) fn category_color(category: Category) -> u32 {
     match category {
@@ -46,6 +56,10 @@ pub(crate) fn category_color(category: Category) -> u32 {
         Category::Converter => 0x9ca3ad,
         Category::Shader => 0x6fd39a,
         Category::Output => 0xf2757a,
+        Category::Geometry | Category::Mesh => 0x2fc4a8,
+        Category::Primitive => 0x4fb6c9,
+        Category::Point | Category::Instances => 0x6aa8d8,
+        Category::Utilities => 0x9ca3ad,
     }
 }
 
@@ -55,26 +69,202 @@ pub(crate) fn socket_color(ty: SocketType) -> u32 {
         SocketType::Color => 0xe3c35a,
         SocketType::Vector => 0x5f9ff5,
         SocketType::Shader => 0x6fd39a,
+        SocketType::Geometry => 0x2fc4a8,
+        SocketType::Integer => 0x6a9f6e,
+        SocketType::Boolean => 0xd88ca8,
     }
 }
 
-fn node_width(kind: &NodeKind) -> f32 {
-    match kind {
-        NodeKind::OpenPbrSurface => 224.,
-        NodeKind::ColorRamp { .. } => 212.,
-        NodeKind::MaterialOutput => 140.,
-        kind if kind.compact() => 150.,
-        kind if kind.previews() => 184.,
-        _ => 170.,
-    }
+/// Which graph the canvas edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Domain {
+    /// The selected object's material.
+    #[default]
+    Shader,
+    /// The selected mesh's geometry nodes modifier.
+    Geometry,
 }
 
-fn preview_height(kind: &NodeKind) -> f32 {
-    if matches!(kind, NodeKind::OpenPbrSurface) {
-        SURFACE_PREVIEW
-    } else {
+/// The graph on the canvas, so a new graph is framed once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GraphKey {
+    Material(u64),
+    /// Object and modifier index.
+    Modifier(u64, usize),
+}
+
+/// A node kind the canvas can draw and edit. Shader and geometry graphs
+/// share every editor behaviour; these hooks hold what differs between
+/// them.
+pub(crate) trait EditorKind: GraphKind + 'static {
+    /// Nodes carry unique names that scripts and agents address them by.
+    const NAMED: bool = false;
+    /// The graph of this kind the canvas edits, if any.
+    fn graph(s: &Studio) -> Option<&NodeGraph<Self>>;
+    /// Change that graph; `record` starts an undo step.
+    fn edit(
+        s: &mut Studio,
+        record: bool,
+        cx: &mut Context<Studio>,
+        edit: impl FnOnce(&mut NodeGraph<Self>),
+    );
+    /// Problems to mark on the nodes they belong to.
+    fn issues(s: &Studio, graph: &NodeGraph<Self>) -> Vec<GraphIssue>;
+    /// The graph's output: never deleted or offered by search, and the
+    /// rightmost column when arranging.
+    fn is_output(&self) -> bool;
+    /// Width in canvas units.
+    fn width(&self) -> f32 {
+        if self.compact() {
+            166.
+        } else if self.previews() {
+            184.
+        } else {
+            170.
+        }
+    }
+    fn preview_height(&self) -> f32 {
         PREVIEW
     }
+    /// The stops of a color ramp edited on the node.
+    fn ramp(&self) -> Option<(&[RampStop], RampInterpolation)> {
+        None
+    }
+    fn ramp_mut(&mut self) -> Option<(&mut Vec<RampStop>, RampInterpolation)> {
+        None
+    }
+    /// Groups the node folds its inputs into (the OpenPBR lobes).
+    fn groups(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// The object the node reads, for nodes that read one (Object Info).
+    fn object(&self) -> Option<Option<u64>> {
+        None
+    }
+    fn set_object(&mut self, _object: Option<u64>) {}
+}
+
+impl EditorKind for NodeKind {
+    fn graph(s: &Studio) -> Option<&ShaderGraph> {
+        s.authoring_graph()
+    }
+    fn edit(
+        s: &mut Studio,
+        record: bool,
+        cx: &mut Context<Studio>,
+        edit: impl FnOnce(&mut ShaderGraph),
+    ) {
+        s.edit_graph(record, cx, |graph, _| edit(graph));
+    }
+    fn issues(_: &Studio, graph: &ShaderGraph) -> Vec<GraphIssue> {
+        graph.issues()
+    }
+    fn is_output(&self) -> bool {
+        matches!(self, NodeKind::MaterialOutput)
+    }
+    fn width(&self) -> f32 {
+        match self {
+            NodeKind::OpenPbrSurface => 224.,
+            NodeKind::ColorRamp { .. } => 212.,
+            NodeKind::MaterialOutput => 140.,
+            kind if kind.compact() => 166.,
+            kind if kind.previews() => 184.,
+            _ => 170.,
+        }
+    }
+    fn preview_height(&self) -> f32 {
+        if matches!(self, NodeKind::OpenPbrSurface) {
+            SURFACE_PREVIEW
+        } else {
+            PREVIEW
+        }
+    }
+    fn ramp(&self) -> Option<(&[RampStop], RampInterpolation)> {
+        match self {
+            NodeKind::ColorRamp {
+                stops,
+                interpolation,
+            } => Some((stops, *interpolation)),
+            _ => None,
+        }
+    }
+    fn ramp_mut(&mut self) -> Option<(&mut Vec<RampStop>, RampInterpolation)> {
+        match self {
+            NodeKind::ColorRamp {
+                stops,
+                interpolation,
+            } => Some((stops, *interpolation)),
+            _ => None,
+        }
+    }
+    fn groups(&self) -> &'static [&'static str] {
+        if matches!(self, NodeKind::OpenPbrSurface) {
+            OPENPBR_GROUPS
+        } else {
+            &[]
+        }
+    }
+}
+
+impl EditorKind for GeoNodeKind {
+    const NAMED: bool = true;
+    fn graph(s: &Studio) -> Option<&GeometryGraph> {
+        s.geometry_graph()
+    }
+    fn edit(
+        s: &mut Studio,
+        record: bool,
+        cx: &mut Context<Studio>,
+        edit: impl FnOnce(&mut GeometryGraph),
+    ) {
+        s.edit_geometry_graph(record, cx, edit);
+    }
+    fn issues(s: &Studio, graph: &GeometryGraph) -> Vec<GraphIssue> {
+        let mut issues = graph.structure_issues();
+        if let Some(message) = s.geometry_issue() {
+            // Evaluation errors read "Node 'Name': what went wrong".
+            let node = message
+                .strip_prefix("Node '")
+                .and_then(|rest| rest.split_once("': "))
+                .and_then(|(name, _)| {
+                    graph
+                        .nodes
+                        .iter()
+                        .find(|node| meshmallow_core::geometry_nodes::display_name(node) == name)
+                })
+                .map(|node| node.id);
+            issues.push(GraphIssue { node, message });
+        }
+        issues
+    }
+    fn is_output(&self) -> bool {
+        matches!(self, GeoNodeKind::GroupOutput)
+    }
+    fn width(&self) -> f32 {
+        if self.compact() { 150. } else { 176. }
+    }
+    fn object(&self) -> Option<Option<u64>> {
+        match self {
+            GeoNodeKind::ObjectInfo { object, .. } => Some(*object),
+            _ => None,
+        }
+    }
+    fn set_object(&mut self, chosen: Option<u64>) {
+        if let GeoNodeKind::ObjectInfo { object, .. } = self {
+            *object = chosen;
+        }
+    }
+}
+
+/// Call a `Studio` method generic over the node kind of the graph on the
+/// canvas.
+macro_rules! per_domain {
+    ($s:expr, $method:ident($($arg:expr),* $(,)?)) => {
+        match $s.material_editor.nodes.domain {
+            Domain::Shader => $s.$method::<NodeKind>($($arg),*),
+            Domain::Geometry => $s.$method::<GeoNodeKind>($($arg),*),
+        }
+    };
 }
 
 /// A number that scrubs or takes typed input.
@@ -98,10 +288,16 @@ pub(crate) enum Hit {
     Output(u32, &'static str),
     Input(u32, &'static str),
     Collapse(u32),
+    /// The preview switch at the right of a previewing node's header.
+    Preview(u32),
     Header(u32),
     Value(ValueTarget),
     Color(ColorTarget),
     Option(u32, usize),
+    /// A boolean input's check box.
+    Toggle(u32, &'static str),
+    /// The object picker of a node that reads an object.
+    Object(u32),
     Group(u32, &'static str),
     RampBar(u32, f32),
     RampAdd(u32),
@@ -159,7 +355,9 @@ pub(crate) struct Search {
 
 pub(crate) struct OptionMenu {
     pub(crate) node: u32,
-    pub(crate) option: usize,
+    /// The setting it chooses: an index into the node's options, or None
+    /// for the object picker.
+    pub(crate) option: Option<usize>,
     pub(crate) screen: [f32; 2],
 }
 
@@ -191,7 +389,7 @@ pub(crate) struct NodeView {
     /// The selected stop of each color ramp.
     pub(crate) ramp_stop: HashMap<u32, usize>,
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(crate) framed_for: Option<u64>,
+    pub(crate) framed_for: Option<GraphKey>,
     pub(crate) needs_frame: bool,
     pub(crate) previews: HashMap<u32, Arc<RenderImage>>,
     pub(crate) previewed: Option<Previewed>,
@@ -199,6 +397,16 @@ pub(crate) struct NodeView {
     /// The last pointer position over the canvas, canvas-local.
     pub(crate) pointer: [f32; 2],
     pub(crate) hover: Hit,
+    pub(crate) minimap: bool,
+    /// The minimap's bounds and its mapping: graph origin, scale, offset.
+    pub(crate) minimap_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) minimap_map: Rc<Cell<[f32; 5]>>,
+    /// Where the material menu opened, while it is open.
+    pub(crate) materials: Option<Point<Pixels>>,
+    pub(crate) domain: Domain,
+    /// The geometry nodes modifier last opened from the stack, as (object,
+    /// index); see `Studio::geometry_target`.
+    pub(crate) geometry: Option<(u64, usize)>,
 }
 
 impl NodeView {
@@ -222,6 +430,12 @@ impl NodeView {
             preview_request: 0,
             pointer: [0.; 2],
             hover: Hit::Empty,
+            minimap: true,
+            minimap_bounds: Rc::new(Cell::new(Bounds::default())),
+            minimap_map: Rc::new(Cell::new([0., 0., 1., 0., 0.])),
+            materials: None,
+            domain: Domain::Shader,
+            geometry: None,
         }
     }
 
@@ -259,8 +473,10 @@ impl NodeView {
 
 #[derive(Clone, Copy)]
 enum RowKind {
-    Output(&'static SocketDef),
+    Output(SocketDef),
     Option(usize),
+    /// The object picker.
+    Object,
     Preview,
     RampBar,
     RampStop,
@@ -283,14 +499,18 @@ struct Layout {
     rows: Vec<Row>,
 }
 
-fn unlinked_vector_constant(graph: &ShaderGraph, node: &Node, def: &SocketDef) -> bool {
+fn unlinked_vector_constant<K: EditorKind>(
+    graph: &NodeGraph<K>,
+    node: &GraphNode<K>,
+    def: &SocketDef,
+) -> bool {
     def.ty == SocketType::Vector
         && matches!(def.fallback, Fallback::Value(_))
         && graph.link_into(node.id, def.name).is_none()
 }
 
-fn layout(view: &NodeView, graph: &ShaderGraph, node: &Node) -> Layout {
-    let width = node_width(&node.kind);
+fn layout<K: EditorKind>(view: &NodeView, graph: &NodeGraph<K>, node: &GraphNode<K>) -> Layout {
+    let width = node.kind.width();
     let mut rows = Vec::new();
     if node.collapsed {
         return Layout {
@@ -304,26 +524,35 @@ fn layout(view: &NodeView, graph: &ShaderGraph, node: &Node) -> Layout {
         rows.push(Row { kind, y, h });
         y += h;
     };
-    for def in node.kind.outputs() {
+    for def in graph.outputs_of(node).iter() {
         if node.kind.output_visible(def.name) {
-            push(&mut rows, RowKind::Output(def), ROW);
+            push(&mut rows, RowKind::Output(*def), ROW);
         }
     }
     for index in 0..node.kind.options().len() {
         push(&mut rows, RowKind::Option(index), ROW + 2.);
     }
-    if matches!(node.kind, NodeKind::ColorRamp { .. }) {
+    if node.kind.object().is_some() {
+        push(&mut rows, RowKind::Object, ROW + 2.);
+    }
+    if node.kind.ramp().is_some() {
         push(&mut rows, RowKind::RampBar, RAMP);
         push(&mut rows, RowKind::RampStop, ROW + 2.);
     }
     if node.preview && node.kind.previews() {
-        push(&mut rows, RowKind::Preview, preview_height(&node.kind) + 6.);
+        push(&mut rows, RowKind::Preview, node.kind.preview_height() + 6.);
     }
-    if matches!(node.kind, NodeKind::OpenPbrSurface) {
-        for group in OPENPBR_GROUPS {
+    let groups = node.kind.groups();
+    if !groups.is_empty() {
+        for group in groups {
             push(&mut rows, RowKind::Group(group), ROW);
             if view.group_open(node.id, group) {
-                for def in OPENPBR_INPUTS.iter().filter(|d| d.group == Some(*group)) {
+                for def in node
+                    .kind
+                    .inputs()
+                    .iter()
+                    .filter(|d| d.group == Some(*group))
+                {
                     push(&mut rows, RowKind::Input(def), ROW);
                 }
             }
@@ -348,10 +577,10 @@ fn layout(view: &NodeView, graph: &ShaderGraph, node: &Node) -> Layout {
 }
 
 /// A socket's center in canvas units, or None when it is hidden.
-fn socket_at(
+fn socket_at<K: EditorKind>(
     view: &NodeView,
-    graph: &ShaderGraph,
-    node: &Node,
+    graph: &NodeGraph<K>,
+    node: &GraphNode<K>,
     name: &str,
     output: bool,
 ) -> Option<[f32; 2]> {
@@ -365,7 +594,7 @@ fn socket_at(
             .find(|row| matches!(row.kind, RowKind::Output(def) if def.name == name))?;
         row.y + ROW / 2.
     } else {
-        let def = node.kind.input(name)?;
+        let def = node.input_def(name)?;
         match layout.rows.iter().find(
             |row| matches!(row.kind, RowKind::Input(d) | RowKind::Vector(d) if d.name == name),
         ) {
@@ -385,8 +614,11 @@ fn socket_at(
 }
 
 /// Nodes back to front: selected nodes draw on top.
-fn draw_order<'a>(view: &NodeView, graph: &'a ShaderGraph) -> Vec<&'a Node> {
-    let mut nodes: Vec<&Node> = graph
+fn draw_order<'a, K: EditorKind>(
+    view: &NodeView,
+    graph: &'a NodeGraph<K>,
+) -> Vec<&'a GraphNode<K>> {
+    let mut nodes: Vec<&GraphNode<K>> = graph
         .nodes
         .iter()
         .filter(|node| !view.selected.contains(&node.id))
@@ -400,12 +632,12 @@ fn draw_order<'a>(view: &NodeView, graph: &'a ShaderGraph) -> Vec<&'a Node> {
     nodes
 }
 
-fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
+fn hit_test<K: EditorKind>(view: &NodeView, graph: &NodeGraph<K>, local: [f32; 2]) -> Hit {
     let g = view.to_graph(local);
     let radius = (9. / view.zoom).max(5.);
     let near = |p: [f32; 2]| (p[0] - g[0]).hypot(p[1] - g[1]) <= radius;
     for node in draw_order(view, graph).into_iter().rev() {
-        for def in node.kind.outputs() {
+        for def in graph.outputs_of(node).iter() {
             if node.kind.output_visible(def.name)
                 && socket_at(view, graph, node, def.name, true).is_some_and(near)
             {
@@ -414,6 +646,7 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
         }
         for def in node.kind.inputs() {
             let shown = node.kind.input_visible(def.name)
+                && !node.kind.socketless(def.name)
                 && (!node.collapsed || graph.link_into(node.id, def.name).is_some());
             if shown && socket_at(view, graph, node, def.name, false).is_some_and(near) {
                 // A closed OpenPBR group shows its linked inputs only.
@@ -434,6 +667,8 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
         if y < HEADER {
             return if x < 24. {
                 Hit::Collapse(node.id)
+            } else if x > layout.width - 26. && node.kind.previews() && !node.collapsed {
+                Hit::Preview(node.id)
             } else {
                 Hit::Header(node.id)
             };
@@ -446,6 +681,7 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
             return match row.kind {
                 RowKind::Output(_) | RowKind::Preview => Hit::Body(node.id),
                 RowKind::Option(index) => Hit::Option(node.id, index),
+                RowKind::Object => Hit::Object(node.id),
                 RowKind::Group(group) => Hit::Group(node.id, group),
                 RowKind::RampBar => Hit::RampBar(node.id, ((x - INSET) / inner).clamp(0., 1.)),
                 RowKind::RampStop => {
@@ -483,12 +719,15 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
                                     input: def.name,
                                 })
                             }
-                            (Fallback::Value(_), SocketType::Float) => {
+                            (Fallback::Value(_), SocketType::Float | SocketType::Integer) => {
                                 Hit::Value(ValueTarget::Input {
                                     node: node.id,
                                     input: def.name,
                                     component: None,
                                 })
+                            }
+                            (Fallback::Value(_), SocketType::Boolean) => {
+                                Hit::Toggle(node.id, def.name)
                             }
                             _ => Hit::Body(node.id),
                         }
@@ -514,35 +753,29 @@ fn hit_test(view: &NodeView, graph: &ShaderGraph, local: [f32; 2]) -> Hit {
     Hit::Empty
 }
 
-fn value_of(material: &Material, target: ValueTarget) -> Option<f32> {
-    let graph = material.graph.as_ref();
+fn value_of<K: EditorKind>(s: &Studio, graph: &NodeGraph<K>, target: ValueTarget) -> Option<f32> {
     match target {
         ValueTarget::Input {
             node,
             input,
             component,
         } => {
-            let value = graph?.node(node)?.value(input)?;
+            let value = graph.node(node)?.value(input)?;
             Some(match component {
                 Some(c) => value.vec3()[c],
                 None => value.float(),
             })
         }
-        ValueTarget::Material(name) => Some(sg::material_value(material, name)?.float()),
-        ValueTarget::RampPosition { node, stop } => match &graph?.node(node)?.kind {
-            NodeKind::ColorRamp { stops, .. } => Some(stops.get(stop)?.position),
-            _ => None,
-        },
+        ValueTarget::Material(name) => Some(sg::material_value(s.authoring()?, name)?.float()),
+        ValueTarget::RampPosition { node, stop } => {
+            Some(graph.node(node)?.kind.ramp()?.0.get(stop)?.position)
+        }
     }
 }
 
-fn range_of(material: &Material, target: ValueTarget) -> (f32, f32) {
+fn range_of<K: EditorKind>(graph: &NodeGraph<K>, target: ValueTarget) -> (f32, f32) {
     let def = match target {
-        ValueTarget::Input { node, input, .. } => material
-            .graph
-            .as_ref()
-            .and_then(|g| g.node(node))
-            .and_then(|n| n.kind.input(input)),
+        ValueTarget::Input { node, input, .. } => graph.node(node).and_then(|n| n.input_def(input)),
         ValueTarget::Material(name) => OPENPBR_INPUTS.iter().find(|d| d.name == name),
         ValueTarget::RampPosition { .. } => return (0., 1.),
     };
@@ -608,8 +841,8 @@ pub(crate) fn render_previews(
         .iter()
         .filter(|node| node.preview && node.kind.previews() && !node.collapsed)
         .filter_map(|node| {
-            let width = (node_width(&node.kind) - 2. * INSET) * 2.;
-            let height = preview_height(&node.kind) * 2.;
+            let width = (node.kind.width() - 2. * INSET) * 2.;
+            let height = node.kind.preview_height() * 2.;
             let preview = sg::eval::preview(graph, material, node.id, width as u32, height as u32)?;
             Some((node.id, preview_image(&preview)?))
         })
@@ -634,8 +867,12 @@ impl Studio {
     }
 
     pub(crate) fn frame_graph(&mut self, cx: &mut Context<Self>) {
+        per_domain!(self, frame_nodes(cx));
+    }
+
+    fn frame_nodes<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
         let view = &self.material_editor.nodes;
-        let Some(graph) = self.authoring_graph() else {
+        let Some(graph) = K::graph(self) else {
             return;
         };
         let size = view.bounds.get().size;
@@ -701,32 +938,35 @@ impl Studio {
         cx.notify();
     }
 
-    pub(crate) fn add_node(
+    pub(crate) fn add_node<K: EditorKind>(
         &mut self,
-        kind: NodeKind,
+        kind: K,
         at: [f32; 2],
         connect: Option<((u32, &'static str), bool)>,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
-        if self
-            .authoring_graph()
-            .is_some_and(|g| g.nodes.len() >= sg::MAX_NODES)
-        {
+        if K::graph(self).is_some_and(|g| g.nodes.len() >= sg::MAX_NODES) {
             self.status = format!("Graphs hold at most {} nodes", sg::MAX_NODES);
             return None;
         }
         let mut added = None;
-        self.edit_graph(true, cx, |graph, _| {
+        K::edit(self, true, cx, |graph| {
             let id = graph.add_node(kind.clone(), at);
+            if K::NAMED {
+                let name = graph.unique_node_name(kind.label());
+                if let Some(node) = graph.node_mut(id) {
+                    node.name = name;
+                }
+            }
             added = Some(id);
             let Some(((other, socket), other_is_output)) = connect else {
                 return;
             };
             let Some(other_ty) = graph.node(other).and_then(|n| {
                 if other_is_output {
-                    n.kind.output(socket)
+                    graph.output_def(n, socket)
                 } else {
-                    n.kind.input(socket)
+                    n.input_def(socket).copied()
                 }
                 .map(|d| d.ty)
             }) else {
@@ -736,15 +976,22 @@ impl Studio {
                 let mut inputs: Vec<&SocketDef> = kind
                     .inputs()
                     .iter()
-                    .filter(|d| kind.input_visible(d.name) && other_ty.connects_to(d.ty))
+                    .filter(|d| {
+                        kind.input_visible(d.name)
+                            && !kind.socketless(d.name)
+                            && other_ty.connects_to(d.ty)
+                    })
                     .collect();
                 inputs.sort_by_key(|d| d.ty != other_ty);
                 if let Some(def) = inputs.first() {
                     let _ = graph.connect(other, socket, id, def.name);
                 }
             } else {
-                let mut outputs: Vec<&SocketDef> = kind
-                    .outputs()
+                let outputs = graph
+                    .node(id)
+                    .map(|n| graph.outputs_of(n))
+                    .unwrap_or_default();
+                let mut outputs: Vec<&SocketDef> = outputs
                     .iter()
                     .filter(|d| kind.output_visible(d.name) && d.ty.connects_to(other_ty))
                     .collect();
@@ -760,33 +1007,29 @@ impl Studio {
         added
     }
 
-    fn delete_selected_nodes(&mut self, cx: &mut Context<Self>) {
+    fn delete_selected_nodes<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<u32> = self.material_editor.nodes.selected.clone();
-        let Some(graph) = self.authoring_graph() else {
+        let Some(graph) = K::graph(self) else {
             return;
         };
         let ids: Vec<u32> = ids
             .into_iter()
-            .filter(|id| {
-                graph
-                    .node(*id)
-                    .is_some_and(|n| !matches!(n.kind, NodeKind::MaterialOutput))
-            })
+            .filter(|id| graph.node(*id).is_some_and(|n| !n.kind.is_output()))
             .collect();
         if ids.is_empty() {
             return;
         }
-        self.edit_graph(true, cx, |graph, _| graph.remove_nodes(&ids));
+        K::edit(self, true, cx, |graph| graph.remove_nodes(&ids));
         self.material_editor.nodes.selected.clear();
     }
 
-    fn duplicate_selected_nodes(&mut self, cx: &mut Context<Self>) {
+    fn duplicate_selected_nodes<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
         let ids = self.material_editor.nodes.selected.clone();
         if ids.is_empty() {
             return;
         }
         let mut copies = Vec::new();
-        self.edit_graph(true, cx, |graph, _| {
+        K::edit(self, true, cx, |graph| {
             copies = graph.duplicate(&ids, [32., 32.]);
         });
         if !copies.is_empty() {
@@ -794,8 +1037,8 @@ impl Studio {
         }
     }
 
-    fn toggle_collapse(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
-        self.edit_graph(true, cx, |graph, _| {
+    fn toggle_collapse<K: EditorKind>(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
+        K::edit(self, true, cx, |graph| {
             let collapse = ids
                 .iter()
                 .any(|id| graph.node(*id).is_some_and(|n| !n.collapsed));
@@ -807,8 +1050,147 @@ impl Studio {
         });
     }
 
-    fn set_node_option(&mut self, node: u32, option: usize, choice: usize, cx: &mut Context<Self>) {
-        self.edit_graph(true, cx, |graph, _| {
+    fn toggle_preview<K: EditorKind>(&mut self, node: u32, cx: &mut Context<Self>) {
+        K::edit(self, true, cx, |graph| {
+            if let Some(node) = graph.node_mut(node) {
+                node.preview = !node.preview;
+            }
+        });
+    }
+
+    /// Lay the graph out left to right (see [`arrange`]) and frame it.
+    pub(crate) fn arrange_graph(&mut self, record: bool, cx: &mut Context<Self>) {
+        per_domain!(self, arrange_nodes(record, cx));
+    }
+
+    fn arrange_nodes<K: EditorKind>(&mut self, record: bool, cx: &mut Context<Self>) {
+        let Some(graph) = K::graph(self) else {
+            return;
+        };
+        let view = &self.material_editor.nodes;
+        let positions = arrange(
+            graph,
+            |node| {
+                let l = layout(view, graph, node);
+                (l.width, l.height)
+            },
+            |node, input| {
+                socket_at(view, graph, node, input, false).map(|p| p[1] - node.position[1])
+            },
+        );
+        K::edit(self, record, cx, |graph| {
+            for (id, position) in positions {
+                if let Some(node) = graph.node_mut(id) {
+                    node.position = position;
+                }
+            }
+        });
+        self.material_editor.nodes.needs_frame = true;
+        self.status = "Arranged the graph left to right".into();
+        cx.notify();
+    }
+
+    /// Point the selected object's first material slot at `material`.
+    fn assign_slot_material(&mut self, material: u64, cx: &mut Context<Self>) {
+        self.material_editor.nodes.materials = None;
+        let Some(object) = self.selected else {
+            return;
+        };
+        if self.authoring_material() == Some(material) {
+            cx.notify();
+            return;
+        }
+        self.history.checkpoint(&self.scene);
+        match self.scene.assign_material(object, 0, material) {
+            Ok(()) => {
+                let name = self
+                    .scene
+                    .material(material)
+                    .map(|data| data.name.clone())
+                    .unwrap_or_default();
+                self.status = format!("Material slot uses {name}");
+                self.dirty = true;
+            }
+            Err(error) => self.status = format!("{error:#}"),
+        }
+        self.invalidate(true, cx);
+    }
+
+    /// A new material, or a copy of the current one, in the first slot.
+    fn new_slot_material(&mut self, duplicate: bool, cx: &mut Context<Self>) {
+        self.material_editor.nodes.materials = None;
+        let Some(object) = self.selected else {
+            return;
+        };
+        let source = self
+            .authoring_material()
+            .and_then(|id| self.scene.material(id))
+            .filter(|_| duplicate)
+            .map(|data| (data.name.clone(), data.material.clone()));
+        let (name, material) = source.unwrap_or_else(|| {
+            let mut material = Material {
+                graph: Some(ShaderGraph::new_default()),
+                ..Material::default()
+            };
+            let _ = material.sync_graph();
+            ("Material".to_owned(), material)
+        });
+        self.history.checkpoint(&self.scene);
+        let created = self
+            .scene
+            .create_material_data(name, material)
+            .and_then(|id| self.scene.assign_material(object, 0, id).map(|_| id));
+        match created {
+            Ok(id) => {
+                let name = self
+                    .scene
+                    .material(id)
+                    .map(|data| data.name.clone())
+                    .unwrap_or_default();
+                self.status = if duplicate {
+                    format!("Duplicated the material as {name}")
+                } else {
+                    format!("New material {name}")
+                };
+                self.dirty = true;
+            }
+            Err(error) => self.status = format!("{error:#}"),
+        }
+        self.invalidate(true, cx);
+    }
+
+    /// Center the canvas on the graph point under `position` in the minimap.
+    fn minimap_jump(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let view = &mut self.material_editor.nodes;
+        let bounds = view.minimap_bounds.get();
+        let [lo_x, lo_y, scale, ox, oy] = view.minimap_map.get();
+        if scale <= 0. {
+            return;
+        }
+        let local = [
+            f32::from(position.x - bounds.left()),
+            f32::from(position.y - bounds.top()),
+        ];
+        let g = [
+            lo_x + (local[0] - ox) / scale,
+            lo_y + (local[1] - oy) / scale,
+        ];
+        let size = view.bounds.get().size;
+        view.pan = [
+            f32::from(size.width) / 2. - g[0] * view.zoom,
+            f32::from(size.height) / 2. - g[1] * view.zoom,
+        ];
+        cx.notify();
+    }
+
+    fn set_node_option<K: EditorKind>(
+        &mut self,
+        node: u32,
+        option: usize,
+        choice: usize,
+        cx: &mut Context<Self>,
+    ) {
+        K::edit(self, true, cx, |graph| {
             if let Some(n) = graph.node_mut(node) {
                 n.kind.set_option(option, choice);
             }
@@ -816,7 +1198,32 @@ impl Studio {
         self.material_editor.nodes.menu = None;
     }
 
-    fn set_value_of(
+    /// Point a node that reads an object (Object Info) at `object`.
+    fn set_node_object<K: EditorKind>(
+        &mut self,
+        node: u32,
+        object: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        K::edit(self, true, cx, |graph| {
+            if let Some(n) = graph.node_mut(node) {
+                n.kind.set_object(object);
+            }
+        });
+        self.material_editor.nodes.menu = None;
+    }
+
+    fn toggle_input<K: EditorKind>(&mut self, node: u32, input: &str, cx: &mut Context<Self>) {
+        K::edit(self, true, cx, |graph| {
+            let on = graph
+                .node(node)
+                .and_then(|n| n.value(input))
+                .is_some_and(|v| v.float() > 0.5);
+            graph.set_value(node, input, Value::Float(if on { 0. } else { 1. }));
+        });
+    }
+
+    fn set_value_of<K: EditorKind>(
         &mut self,
         target: ValueTarget,
         value: f32,
@@ -831,8 +1238,13 @@ impl Studio {
                 node,
                 input,
                 component,
-            } => self.edit_graph(record, cx, |graph, _| {
+            } => K::edit(self, record, cx, |graph| {
+                let integer = graph
+                    .node(node)
+                    .and_then(|n| n.input_def(input))
+                    .is_some_and(|d| d.ty == SocketType::Integer);
                 let value = match component {
+                    None if integer => Value::Float(value.round()),
                     None => Value::Float(value),
                     Some(c) => {
                         let mut v = graph
@@ -848,9 +1260,8 @@ impl Studio {
             ValueTarget::Material(name) => self.edit_graph(record, cx, |_, material| {
                 sg::set_material_value(material, name, Value::Float(value))
             }),
-            ValueTarget::RampPosition { node, stop } => self.edit_graph(record, cx, |graph, _| {
-                if let Some(NodeKind::ColorRamp { stops, .. }) =
-                    graph.node_mut(node).map(|n| &mut n.kind)
+            ValueTarget::RampPosition { node, stop } => K::edit(self, record, cx, |graph| {
+                if let Some((stops, _)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut())
                     && let Some(s) = stops.get_mut(stop)
                 {
                     s.position = value.clamp(0., 1.);
@@ -859,28 +1270,26 @@ impl Studio {
         }
     }
 
-    fn commit_node_typing(&mut self, cx: &mut Context<Self>) {
+    fn commit_node_typing<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
         let Some(typing) = self.material_editor.nodes.typing.take() else {
             return;
         };
         let text = typing.text.trim().replace('\u{2212}', "-");
         if let Ok(value) = text.parse::<f32>() {
-            self.set_value_of(typing.target, value, true, cx);
+            self.set_value_of::<K>(typing.target, value, true, cx);
             if let ValueTarget::RampPosition { node, .. } = typing.target {
-                self.finish_ramp_drag(node, cx);
+                self.finish_ramp_drag::<K>(node, cx);
             }
         }
         cx.notify();
     }
 
     /// Re-sort a ramp after its stop moved and keep the moved stop selected.
-    fn finish_ramp_drag(&mut self, node: u32, cx: &mut Context<Self>) {
+    fn finish_ramp_drag<K: EditorKind>(&mut self, node: u32, cx: &mut Context<Self>) {
         let selected = self.material_editor.nodes.ramp_stop.get(&node).copied();
         let mut new_index = None;
-        self.edit_graph(false, cx, |graph, _| {
-            if let Some(NodeKind::ColorRamp { stops, .. }) =
-                graph.node_mut(node).map(|n| &mut n.kind)
-            {
+        K::edit(self, false, cx, |graph| {
+            if let Some((stops, _)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut()) {
                 let moved = selected.and_then(|i| stops.get(i).copied());
                 sort_stops(stops);
                 new_index = moved.and_then(|m| {
@@ -895,7 +1304,13 @@ impl Studio {
         }
     }
 
-    fn ramp_edit(&mut self, node: u32, add: bool, at: Option<f32>, cx: &mut Context<Self>) {
+    fn ramp_edit<K: EditorKind>(
+        &mut self,
+        node: u32,
+        add: bool,
+        at: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self
             .material_editor
             .nodes
@@ -904,11 +1319,8 @@ impl Studio {
             .copied()
             .unwrap_or(0);
         let mut select = None;
-        self.edit_graph(true, cx, |graph, _| {
-            let Some(NodeKind::ColorRamp {
-                stops,
-                interpolation,
-            }) = graph.node_mut(node).map(|n| &mut n.kind)
+        K::edit(self, true, cx, |graph| {
+            let Some((stops, interpolation)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut())
             else {
                 return;
             };
@@ -921,7 +1333,7 @@ impl Studio {
                     let b = stops.get(selected + 1).map_or(1., |s| s.position);
                     (a + b) / 2.
                 });
-                let color = ramp_color(stops, *interpolation, position);
+                let color = ramp_color(stops, interpolation, position);
                 stops.push(RampStop { position, color });
                 sort_stops(stops);
                 select = stops.iter().position(|s| s.position == position);
@@ -941,10 +1353,19 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        per_domain!(self, node_press(event, window, cx));
+    }
+
+    fn node_press<K: EditorKind>(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.stop_propagation();
         window.focus(&self.material_editor.nodes.focus, cx);
         if self.material_editor.nodes.typing.is_some() {
-            self.commit_node_typing(cx);
+            self.commit_node_typing::<K>(cx);
         }
         let had_popover = self.material_editor.nodes.search.is_some()
             || self.material_editor.nodes.menu.is_some()
@@ -952,7 +1373,7 @@ impl Studio {
         self.material_editor.nodes.search = None;
         self.material_editor.nodes.menu = None;
         self.material_editor.color = None;
-        let Some(graph) = self.authoring_graph() else {
+        let Some(graph) = K::graph(self) else {
             return;
         };
         let view = &self.material_editor.nodes;
@@ -975,7 +1396,7 @@ impl Studio {
                     Some(link) => {
                         let from = graph
                             .node(link.from)
-                            .and_then(|n| n.kind.output(&link.output))
+                            .and_then(|n| graph.output_def(n, &link.output))
                             .map(|d| d.name)
                             .unwrap_or("");
                         Drag::Link {
@@ -993,21 +1414,28 @@ impl Studio {
                     },
                 });
             }
-            Hit::Collapse(node) => self.toggle_collapse(vec![node], cx),
+            Hit::Collapse(node) => self.toggle_collapse::<K>(vec![node], cx),
+            Hit::Preview(node) => self.toggle_preview::<K>(node, cx),
+            Hit::Toggle(node, input) => self.toggle_input::<K>(node, input, cx),
             Hit::Group(node, group) => {
                 let toggled = &mut self.material_editor.nodes.toggled_groups;
                 if !toggled.remove(&(node, group)) {
                     toggled.insert((node, group));
                 }
             }
-            Hit::Option(node, option) => {
+            Hit::Option(node, _) | Hit::Object(node) => {
+                let option = match hit {
+                    Hit::Option(_, option) => Some(option),
+                    _ => None,
+                };
                 if !had_popover {
                     let row_y = graph.node(node).map_or(0., |n| {
                         let l = layout(view, graph, n);
-                        let row = l
-                            .rows
-                            .iter()
-                            .find(|r| matches!(r.kind, RowKind::Option(i) if i == option));
+                        let row = l.rows.iter().find(|r| match (r.kind, option) {
+                            (RowKind::Option(i), Some(option)) => i == option,
+                            (RowKind::Object, None) => true,
+                            _ => false,
+                        });
                         n.position[1] + row.map_or(HEADER, |r| r.y + r.h)
                     });
                     let x = graph.node(node).map_or(0., |n| n.position[0] + INSET);
@@ -1027,9 +1455,9 @@ impl Studio {
             }
             Hit::Value(target) => {
                 if double {
-                    self.start_typing(target);
-                } else if let Some(material) = self.authoring() {
-                    let start = value_of(material, target).unwrap_or(0.);
+                    self.start_typing::<K>(target);
+                } else {
+                    let start = value_of(self, graph, target).unwrap_or(0.);
                     drag = Some(Drag::Scrub {
                         target,
                         start_x: local[0],
@@ -1041,10 +1469,8 @@ impl Studio {
             }
             Hit::RampBar(node, t) => {
                 if double {
-                    self.ramp_edit(node, true, Some(t), cx);
-                } else if let Some(NodeKind::ColorRamp { stops, .. }) =
-                    graph.node(node).map(|n| &n.kind)
-                {
+                    self.ramp_edit::<K>(node, true, Some(t), cx);
+                } else if let Some((stops, _)) = graph.node(node).and_then(|n| n.kind.ramp()) {
                     let nearest = stops
                         .iter()
                         .enumerate()
@@ -1062,8 +1488,8 @@ impl Studio {
                     });
                 }
             }
-            Hit::RampAdd(node) => self.ramp_edit(node, true, None, cx),
-            Hit::RampRemove(node) => self.ramp_edit(node, false, None, cx),
+            Hit::RampAdd(node) => self.ramp_edit::<K>(node, true, None, cx),
+            Hit::RampRemove(node) => self.ramp_edit::<K>(node, false, None, cx),
             Hit::Header(node) | Hit::Body(node) => {
                 let view = &mut self.material_editor.nodes;
                 if shift {
@@ -1080,8 +1506,8 @@ impl Studio {
                     view.selected.push(node);
                 }
                 if double && matches!(hit, Hit::Header(_)) {
-                    self.toggle_collapse(vec![node], cx);
-                } else if let Some(graph) = self.authoring_graph() {
+                    self.toggle_collapse::<K>(vec![node], cx);
+                } else if let Some(graph) = K::graph(self) {
                     let view = &self.material_editor.nodes;
                     let origins = view
                         .selected
@@ -1114,10 +1540,9 @@ impl Studio {
         cx.notify();
     }
 
-    fn start_typing(&mut self, target: ValueTarget) {
-        let text = self
-            .authoring()
-            .and_then(|m| value_of(m, target))
+    fn start_typing<K: EditorKind>(&mut self, target: ValueTarget) {
+        let text = K::graph(self)
+            .and_then(|graph| value_of(self, graph, target))
             .map_or(String::new(), |v| {
                 let text = format!("{v:.4}");
                 let text = text.trim_end_matches('0');
@@ -1149,7 +1574,7 @@ impl Studio {
     ) {
         cx.stop_propagation();
         window.focus(&self.material_editor.nodes.focus, cx);
-        if self.authoring_graph().is_none() {
+        if self.node_target().is_none() {
             return;
         }
         let local = self.material_editor.nodes.local(event.position);
@@ -1167,13 +1592,15 @@ impl Studio {
             return;
         }
         let local = view.local(event.position);
-        let hit = self
-            .authoring_graph()
-            .map_or(Hit::Empty, |graph| hit_test(view, graph, local));
+        let hit = match view.domain {
+            Domain::Shader => NodeKind::graph(self).map(|graph| hit_test(view, graph, local)),
+            Domain::Geometry => GeoNodeKind::graph(self).map(|graph| hit_test(view, graph, local)),
+        }
+        .unwrap_or(Hit::Empty);
         let view = &mut self.material_editor.nodes;
         view.pointer = local;
         let hover = match hit {
-            Hit::Output(..) | Hit::Input(..) | Hit::Value(_) => hit,
+            Hit::Output(..) | Hit::Input(..) | Hit::Value(_) | Hit::Preview(_) => hit,
             _ => Hit::Empty,
         };
         if view.hover != hover {
@@ -1227,6 +1654,15 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        per_domain!(self, node_key_in(event, window, cx));
+    }
+
+    fn node_key_in<K: EditorKind>(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let command = crate::command_modifier(mods);
@@ -1238,7 +1674,7 @@ impl Studio {
         // An open value field takes typing first.
         if let Some(typing) = self.material_editor.nodes.typing.as_mut() {
             match key {
-                "enter" | "tab" => self.commit_node_typing(cx),
+                "enter" | "tab" => self.commit_node_typing::<K>(cx),
                 "escape" => self.material_editor.nodes.typing = None,
                 "backspace" => {
                     typing.text.pop();
@@ -1257,11 +1693,11 @@ impl Studio {
             return;
         }
         if let Some(search) = self.material_editor.nodes.search.as_mut() {
-            let count = search_results(&search.query).len();
+            let count = search_results::<K>(&search.query).len();
             match key {
                 "escape" => self.material_editor.nodes.search = None,
                 "enter" => {
-                    let results = search_results(&search.query);
+                    let results = search_results::<K>(&search.query);
                     if let Some(kind) = results.get(search.index).cloned() {
                         let (at, connect) = (search.at, search.connect);
                         self.material_editor.nodes.search = None;
@@ -1297,28 +1733,29 @@ impl Studio {
             cx.notify();
             return;
         }
-        let has_graph = self.authoring_graph().is_some();
+        let has_graph = K::graph(self).is_some();
         let pointer = self.material_editor.nodes.pointer;
         match key {
             "a" if mods.shift && !command && has_graph => {
                 self.open_node_search(pointer, String::new(), None, cx)
             }
             "a" if command && has_graph => {
-                let ids = self
-                    .authoring_graph()
+                let ids = K::graph(self)
                     .map(|g| g.nodes.iter().map(|n| n.id).collect())
                     .unwrap_or_default();
                 self.material_editor.nodes.selected = ids;
             }
-            "d" if (command || mods.shift) && has_graph => self.duplicate_selected_nodes(cx),
-            "x" | "delete" | "backspace" if !command && has_graph => self.delete_selected_nodes(cx),
+            "d" if (command || mods.shift) && has_graph => self.duplicate_selected_nodes::<K>(cx),
+            "x" | "delete" | "backspace" if !command && has_graph => {
+                self.delete_selected_nodes::<K>(cx)
+            }
             "h" if !command && !mods.shift && has_graph => {
                 let ids = self.material_editor.nodes.selected.clone();
                 if !ids.is_empty() {
-                    self.toggle_collapse(ids, cx);
+                    self.toggle_collapse::<K>(ids, cx);
                 }
             }
-            "home" if has_graph => self.frame_graph(cx),
+            "home" if has_graph => self.frame_nodes::<K>(cx),
             "escape" => {
                 if self.material_editor.nodes.selected.is_empty() {
                     window.focus(&self.focus, cx);
@@ -1346,6 +1783,18 @@ impl Studio {
 }
 
 fn drag_moved(s: &mut Studio, position: Point<Pixels>, mods: Modifiers, cx: &mut Context<Studio>) {
+    match s.material_editor.nodes.domain {
+        Domain::Shader => drag_moved_in::<NodeKind>(s, position, mods, cx),
+        Domain::Geometry => drag_moved_in::<GeoNodeKind>(s, position, mods, cx),
+    }
+}
+
+fn drag_moved_in<K: EditorKind>(
+    s: &mut Studio,
+    position: Point<Pixels>,
+    mods: Modifiers,
+    cx: &mut Context<Studio>,
+) {
     let view = &mut s.material_editor.nodes;
     let local = view.local(position);
     view.pointer = local;
@@ -1388,7 +1837,7 @@ fn drag_moved(s: &mut Studio, position: Point<Pixels>, mods: Modifiers, cx: &mut
                     (*id, p)
                 })
                 .collect();
-            s.edit_graph(record, cx, |graph, _| {
+            K::edit(s, record, cx, |graph| {
                 for (id, p) in &moves {
                     if let Some(node) = graph.node_mut(*id) {
                         node.position = *p;
@@ -1412,10 +1861,10 @@ fn drag_moved(s: &mut Studio, position: Point<Pixels>, mods: Modifiers, cx: &mut
             let start = *start;
             let record = !*recorded;
             *recorded = true;
-            let Some(material) = s.authoring() else {
+            let Some(graph) = K::graph(s) else {
                 return;
             };
-            let (min, max) = range_of(material, target);
+            let (min, max) = range_of(graph, target);
             let span = max - min;
             let mut per_pixel = if span.is_finite() && span > 0. && span <= 1000. {
                 span / 240.
@@ -1432,7 +1881,7 @@ fn drag_moved(s: &mut Studio, position: Point<Pixels>, mods: Modifiers, cx: &mut
             if mods.control {
                 value = (value * 10.).round() / 10.;
             }
-            s.set_value_of(target, value, record, cx);
+            s.set_value_of::<K>(target, value, record, cx);
         }
         Drag::RampStop {
             node,
@@ -1442,21 +1891,34 @@ fn drag_moved(s: &mut Studio, position: Point<Pixels>, mods: Modifiers, cx: &mut
             let (node, stop) = (*node, *stop);
             let record = !*recorded;
             *recorded = true;
-            let Some(graph) = s.authoring_graph() else {
+            let Some(graph) = K::graph(s) else {
                 return;
             };
             let Some(n) = graph.node(node) else {
                 return;
             };
-            let width = node_width(&n.kind);
+            let width = n.kind.width();
             let x = graph_point[0] - n.position[0];
             let t = ((x - INSET) / (width - 2. * INSET)).clamp(0., 1.);
-            s.set_value_of(ValueTarget::RampPosition { node, stop }, t, record, cx);
+            s.set_value_of::<K>(ValueTarget::RampPosition { node, stop }, t, record, cx);
         }
     }
 }
 
 fn drag_released(
+    s: &mut Studio,
+    position: Point<Pixels>,
+    mods: Modifiers,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    match s.material_editor.nodes.domain {
+        Domain::Shader => drag_released_in::<NodeKind>(s, position, mods, window, cx),
+        Domain::Geometry => drag_released_in::<GeoNodeKind>(s, position, mods, window, cx),
+    }
+}
+
+fn drag_released_in<K: EditorKind>(
     s: &mut Studio,
     position: Point<Pixels>,
     _: Modifiers,
@@ -1474,7 +1936,7 @@ fn drag_released(
             current,
             additive,
         } => {
-            let Some(graph) = s.authoring_graph() else {
+            let Some(graph) = K::graph(s) else {
                 return;
             };
             let view = &s.material_editor.nodes;
@@ -1508,7 +1970,7 @@ fn drag_released(
             detached,
             ..
         } => {
-            let Some(graph) = s.authoring_graph() else {
+            let Some(graph) = K::graph(s) else {
                 return;
             };
             let hit = hit_test(&s.material_editor.nodes, graph, local);
@@ -1522,10 +1984,14 @@ fn drag_released(
                     // Dropped back where it came from.
                 } else {
                     let check = graph.can_connect(from, output, to, input);
+                    // A re-routed link leaves only its own wire, even from
+                    // a socket that takes several.
+                    let moved =
+                        detached.and_then(|(node, input)| graph.link_into(node, input).cloned());
                     match check {
-                        Ok(()) => s.edit_graph(true, cx, |graph, _| {
-                            if let Some((node, input)) = detached {
-                                graph.disconnect(node, input);
+                        Ok(()) => K::edit(s, true, cx, |graph| {
+                            if let Some(link) = &moved {
+                                graph.disconnect_link(link);
                             }
                             let _ = graph.connect(from, output, to, input);
                         }),
@@ -1533,8 +1999,11 @@ fn drag_released(
                     }
                 }
             } else if let Some((node, input)) = detached {
-                s.edit_graph(true, cx, |graph, _| {
-                    graph.disconnect(node, input);
+                let moved = graph.link_into(node, input).cloned();
+                K::edit(s, true, cx, |graph| {
+                    if let Some(link) = &moved {
+                        graph.disconnect_link(link);
+                    }
                 });
             } else if hit == Hit::Empty {
                 // Dropping a new link on empty canvas offers a node for it.
@@ -1543,17 +2012,17 @@ fn drag_released(
         }
         Drag::Scrub { target, moved, .. } => {
             if !moved {
-                s.start_typing(target);
+                s.start_typing::<K>(target);
             }
             if let ValueTarget::RampPosition { node, .. } = target
                 && moved
             {
-                s.finish_ramp_drag(node, cx);
+                s.finish_ramp_drag::<K>(node, cx);
             }
         }
         Drag::RampStop { node, recorded, .. } => {
             if recorded {
-                s.finish_ramp_drag(node, cx);
+                s.finish_ramp_drag::<K>(node, cx);
             }
         }
         Drag::Pan { .. } | Drag::Move { .. } => {}
@@ -1563,12 +2032,12 @@ fn drag_released(
 }
 
 /// Node kinds matching every word of `query`, best first.
-pub(crate) fn search_results(query: &str) -> Vec<NodeKind> {
+pub(crate) fn search_results<K: EditorKind>(query: &str) -> Vec<K> {
     let query = query.trim().to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
-    let mut results: Vec<(usize, NodeKind)> = NodeKind::catalog()
+    let mut results: Vec<(usize, K)> = K::catalog()
         .into_iter()
-        .filter(|kind| !matches!(kind, NodeKind::MaterialOutput))
+        .filter(|kind| !kind.is_output())
         .filter_map(|kind| {
             let label = kind.label().to_lowercase();
             let haystack = format!(
@@ -1610,27 +2079,159 @@ pub(crate) fn tab() -> DockTab {
 }
 
 fn shown(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) {
-    if s.material_editor.nodes.framed_for != s.authoring_material() {
+    if s.material_editor.nodes.framed_for != s.node_target() {
         s.material_editor.nodes.needs_frame = true;
     }
     window.focus(&s.material_editor.nodes.focus, cx);
 }
 
+/// Shader or Geometry: which graph the tab edits, as one segmented choice
+/// like the dock's own tabs.
+fn domain_switch(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    let current = s.material_editor.nodes.domain;
+    let mut track = segmented(t);
+    for (domain, id, label, glyph, detail) in [
+        (
+            Domain::Shader,
+            "nodes-domain-shader",
+            "Shader",
+            Icon::Material,
+            "The selected object's material",
+        ),
+        (
+            Domain::Geometry,
+            "nodes-domain-geometry",
+            "Geometry",
+            Icon::Mesh,
+            "The selected mesh's geometry nodes modifier",
+        ),
+    ] {
+        let on = current == domain;
+        track = track.child(
+            segment(t, id, on, H_MD - 6.)
+                .px(px(SP_2))
+                .child(icon(
+                    glyph,
+                    ICON_SM,
+                    if on { t.accent_text } else { t.text_muted },
+                ))
+                .child(label)
+                .tooltip(tip_detail(t, label, detail, None))
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.set_node_domain(domain, window, cx);
+                })),
+        );
+    }
+    track
+}
+
 fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyElement {
+    let bar = row().gap(px(SP_1_5)).child(domain_switch(t, s, cx));
+    if s.material_editor.nodes.domain == Domain::Geometry {
+        return geometry_toolbar(t, s, bar, cx).into_any_element();
+    }
     let Some(material) = s.authoring() else {
-        return div().into_any_element();
+        return bar.into_any_element();
     };
-    let name = s
-        .authoring_material()
-        .and_then(|id| s.scene.material(id))
-        .map(|data| data.name.clone())
-        .unwrap_or_default();
-    let mut bar = row().gap(px(SP_2)).child(
-        div()
-            .text_size(px(TEXT_SM))
-            .text_color(rgb(t.text_faint))
-            .child(name),
-    );
+    let current = s.authoring_material();
+    let data = current.and_then(|id| s.scene.material(id));
+    let name = data.map(|data| data.name.clone()).unwrap_or_default();
+    let users = current.map_or(0, |id| s.scene.material_users(id));
+    let open = s.material_editor.nodes.materials.is_some();
+    // The material slot: what this object wears, a menu of the scene's
+    // materials, and new and duplicate beside it.
+    let slot = row()
+        .id("nodes-material-slot")
+        .h(px(H_SM))
+        .pl(px(SP_1_5))
+        .pr(px(SP_1))
+        .gap(px(SP_1_5))
+        .rounded(px(R_SM))
+        .bg(rgb(t.field))
+        .border_1()
+        .border_color(if open {
+            rgb(t.focus).into()
+        } else {
+            field_edge(t)
+        })
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(t.field_hover)))
+        .text_size(px(TEXT_MD))
+        .child(
+            div()
+                .size(px(12.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(tint(0x000000, 0.35))
+                .bg(rgb(swatch(material.base_color.to_array()))),
+        )
+        .child(
+            div()
+                .max_w(px(150.))
+                .truncate()
+                .text_color(rgb(t.text))
+                .child(name),
+        )
+        .when(users > 1, |d| {
+            d.child(
+                div()
+                    .text_size(px(TEXT_SM))
+                    .text_color(rgb(t.text_faint))
+                    .tabular()
+                    .child(format!("{users} users")),
+            )
+        })
+        .child(icon(Icon::ChevronDown, ICON_SM, t.text_faint))
+        .tooltip(tip_detail(
+            t,
+            "Material",
+            "The selected object's material · click to switch",
+            None,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let view = &mut s.material_editor.nodes;
+                view.materials = if view.materials.is_some() {
+                    None
+                } else {
+                    Some(event.position)
+                };
+                cx.notify();
+            }),
+        );
+    let mut bar = bar
+        .child(vrule(t, 16.))
+        .child(slot)
+        .child(
+            icon_button(t, "nodes-material-new", Icon::NewPart, false, H_SM)
+                .tooltip(tip_detail(
+                    t,
+                    "New material",
+                    "A fresh OpenPBR graph in this slot",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.new_slot_material(false, cx);
+                })),
+        )
+        .child(
+            icon_button(t, "nodes-material-duplicate", Icon::Duplicate, false, H_SM)
+                .tooltip(tip_detail(
+                    t,
+                    "Duplicate material",
+                    "Edit a copy without changing other objects",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.new_slot_material(true, cx);
+                })),
+        );
     if let Some(graph) = material.graph.as_ref() {
         let issues = graph.issues();
         let editor = &s.material_editor;
@@ -1666,45 +2267,423 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
             .or_else(|| issues.first().map(|i| i.message.clone()))
             .unwrap_or_else(|| format!("{} nodes · {} links", graph.nodes.len(), graph.links.len()))
             .into();
-        bar = bar
-            .child(
+        bar = view_controls(
+            t,
+            s,
+            bar.child(
                 div()
                     .id("nodes-status")
                     .child(dock::status_pill(ink, text))
                     .tooltip(tip(t, detail, None)),
-            )
-            .child(
-                div()
-                    .w(px(38.))
-                    .text_size(px(TEXT_SM))
-                    .text_color(rgb(t.text_muted))
-                    .tabular()
-                    .child(format!("{:.0}%", s.material_editor.nodes.zoom * 100.)),
-            )
-            .child(
-                button(t, "nodes-add", "Add", Some(Icon::Plus), Tone::Ghost)
-                    .tooltip(tip(t, "Add a node", Some("Shift A")))
-                    .on_click(cx.listener(|s, _, window, cx| {
-                        cx.stop_propagation();
-                        let size = s.material_editor.nodes.bounds.get().size;
-                        let center = [f32::from(size.width) / 2. - 150., 40.];
-                        window.focus(&s.material_editor.nodes.focus, cx);
-                        s.open_node_search(center, String::new(), None, cx);
-                    })),
-            )
-            .child(
-                icon_button(t, "nodes-frame", Icon::FrameAll, false, H_SM)
-                    .tooltip(tip(t, "Frame all nodes", Some("Home")))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.frame_graph(cx);
-                    })),
-            );
+            ),
+            cx,
+        );
     }
     bar.into_any_element()
 }
 
-fn content(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyElement {
+/// The geometry side's toolbar: the modifier being edited, its state, and
+/// the view controls.
+fn geometry_toolbar(t: Colors, s: &Studio, bar: Div, cx: &mut Context<Studio>) -> Div {
+    let Some((object, index)) = s.geometry_target() else {
+        return bar;
+    };
+    let Some(graph) = s.geometry_graph() else {
+        return bar;
+    };
+    let name = s
+        .scene
+        .object_modifiers(object)
+        .and_then(|stack| stack.get(index))
+        .map(|m| m.name.clone())
+        .unwrap_or_default();
+    let owner = s
+        .scene
+        .object(object)
+        .map(|o| o.name.clone())
+        .unwrap_or_default();
+    let label = row()
+        .id("nodes-geometry-modifier")
+        .h(px(H_SM))
+        .px(px(SP_1_5))
+        .gap(px(SP_1_5))
+        .rounded(px(R_SM))
+        .bg(rgb(t.field))
+        .border_1()
+        .border_color(field_edge(t))
+        .text_size(px(TEXT_MD))
+        .child(icon(Icon::Mesh, ICON_SM, t.text_muted))
+        .child(
+            div()
+                .max_w(px(150.))
+                .truncate()
+                .text_color(rgb(t.text))
+                .child(name),
+        )
+        .child(
+            div()
+                .max_w(px(110.))
+                .truncate()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child(owner),
+        )
+        .tooltip(tip_detail(
+            t,
+            "Geometry nodes modifier",
+            "Its exposed inputs also show on the modifier's row in the Object panel",
+            None,
+        ));
+    let issue = s.geometry_issue();
+    let faces = s
+        .scene
+        .mesh_instance(object)
+        .map_or(0, |instance| instance.mesh.faces.len());
+    let (ink, text): (u32, SharedString) = if issue.is_some() {
+        (t.danger, "Error".into())
+    } else {
+        (t.success, format!("{faces} faces").into())
+    };
+    let detail: SharedString = issue
+        .unwrap_or_else(|| {
+            format!(
+                "Up to date · {} nodes · {} links",
+                graph.nodes.len(),
+                graph.links.len()
+            )
+        })
+        .into();
+    view_controls(
+        t,
+        s,
+        bar.child(vrule(t, 16.)).child(label).child(
+            div()
+                .id("nodes-status")
+                .child(dock::status_pill(ink, text))
+                .tooltip(tip(t, detail, None)),
+        ),
+        cx,
+    )
+}
+
+/// Zoom, Fit, Arrange, Minimap and Add node, shared by both sides.
+fn view_controls(t: Colors, s: &Studio, bar: Div, cx: &mut Context<Studio>) -> Div {
+    let minimap = s.material_editor.nodes.minimap;
+    bar.child(vrule(t, 16.))
+        .child(
+            row()
+                .id("nodes-zoom")
+                .h(px(H_SM))
+                .px(px(SP_1_5))
+                .gap(px(SP_1))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(t.control_hover)))
+                .text_size(px(TEXT_MD))
+                .child(div().text_color(rgb(t.text_faint)).child("Zoom"))
+                .child(
+                    div()
+                        .min_w(px(34.))
+                        .text_color(rgb(t.text))
+                        .tabular()
+                        .child(format!("{:.0}%", s.material_editor.nodes.zoom * 100.)),
+                )
+                .tooltip(tip_detail(
+                    t,
+                    "Zoom",
+                    "Click for 100% · pinch or ⌘ scroll zooms",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    let size = s.material_editor.nodes.bounds.get().size;
+                    let center = [f32::from(size.width) / 2., f32::from(size.height) / 2.];
+                    s.zoom_nodes_at(center, 1., cx);
+                })),
+        )
+        .child(
+            button(t, "nodes-frame", "Fit", Some(Icon::FrameAll), Tone::Ghost)
+                .tooltip(tip(t, "Frame all nodes", Some("Home")))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.frame_graph(cx);
+                })),
+        )
+        .child(
+            button(t, "nodes-arrange", "Arrange", None, Tone::Ghost)
+                .tooltip(tip_detail(
+                    t,
+                    "Arrange",
+                    "Lay the graph out left to right so wires do not cross",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.arrange_graph(true, cx);
+                })),
+        )
+        .child(
+            button(
+                t,
+                "nodes-minimap",
+                "Minimap",
+                Some(Icon::Minimap),
+                if minimap { Tone::Selected } else { Tone::Ghost },
+            )
+            .tooltip(tip(
+                t,
+                if minimap {
+                    "Hide the minimap"
+                } else {
+                    "Show the minimap"
+                },
+                None,
+            ))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                let view = &mut s.material_editor.nodes;
+                view.minimap = !view.minimap;
+                cx.notify();
+            })),
+        )
+        .child(vrule(t, 16.))
+        .child(
+            button(t, "nodes-add", "Add node", Some(Icon::Plus), Tone::Ghost)
+                .tooltip(tip(t, "Add a node", Some("Shift A")))
+                .on_click(cx.listener(|s, _, window, cx| {
+                    cx.stop_propagation();
+                    let size = s.material_editor.nodes.bounds.get().size;
+                    let center = [f32::from(size.width) / 2. - 150., 40.];
+                    window.focus(&s.material_editor.nodes.focus, cx);
+                    s.open_node_search(center, String::new(), None, cx);
+                })),
+        )
+}
+
+/// The scene's materials, with new and duplicate, for the slot menu.
+fn material_menu(
+    t: Colors,
+    s: &Studio,
+    at: Point<Pixels>,
+    window: &Window,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    let current = s.authoring_material();
+    let mut card = popover(t)
+        .id("nodes-material-menu")
+        .w(px(260.))
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    for (index, data) in s.scene.materials.iter().enumerate() {
+        let id = data.id;
+        let on = current == Some(id);
+        let users = s.scene.material_users(id);
+        card = card.child(
+            row()
+                .id(("nodes-material", index))
+                .h(px(H_MD))
+                .px(px(SP_2))
+                .gap(px(SP_2))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(t.control_hover)))
+                .text_size(px(TEXT_MD))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(tint(0x000000, 0.35))
+                        .bg(rgb(swatch(data.material.base_color.to_array()))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(rgb(t.text))
+                        .child(data.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_faint))
+                        .tabular()
+                        .child(match users {
+                            0 => "unused".to_owned(),
+                            1 => "1 user".to_owned(),
+                            n => format!("{n} users"),
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(ICON_SM))
+                        .when(on, |d| d.child(icon(Icon::Check, ICON_SM, t.accent_text))),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.assign_slot_material(id, cx);
+                })),
+        );
+    }
+    let action = |id: &'static str,
+                  glyph: Icon,
+                  label: &'static str,
+                  duplicate: bool,
+                  cx: &mut Context<Studio>| {
+        row()
+            .id(id)
+            .h(px(H_MD))
+            .px(px(SP_2))
+            .gap(px(SP_2))
+            .rounded(px(R_SM))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(t.control_hover)))
+            .text_size(px(TEXT_MD))
+            .text_color(rgb(t.text))
+            .child(icon(glyph, ICON_SM, t.text_muted))
+            .child(label)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.new_slot_material(duplicate, cx);
+            }))
+    };
+    card = card
+        .child(div().my(px(SP_1)).h(px(1.)).bg(rgb(t.hairline)))
+        .child(action(
+            "nodes-material-menu-new",
+            Icon::NewPart,
+            "New material",
+            false,
+            cx,
+        ))
+        .child(action(
+            "nodes-material-menu-duplicate",
+            Icon::Duplicate,
+            "Duplicate material",
+            true,
+            cx,
+        ));
+    let size = window.viewport_size();
+    deferred(
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .w(size.width)
+                .h(size.height)
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.material_editor.nodes.materials = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(at + point(px(0.), px(14.)))
+                        .snap_to_window_with_margin(px(SP_2))
+                        .child(card),
+                ),
+        ),
+    )
+    .with_priority(2)
+}
+
+/// Positions that lay a graph out left to right. Each node sits one column
+/// left of the furthest node it feeds, so the output is rightmost and every
+/// wire runs forward. Columns are top aligned; within a column, nodes go in
+/// the order of the heights of the inputs they feed, so wires into one
+/// column do not cross. `size` gives a node's width and height, `input_y` an
+/// input socket's height within its node.
+fn arrange<K: EditorKind>(
+    graph: &NodeGraph<K>,
+    size: impl Fn(&GraphNode<K>) -> (f32, f32),
+    input_y: impl Fn(&GraphNode<K>, &str) -> Option<f32>,
+) -> Vec<(u32, [f32; 2])> {
+    let mut rank: HashMap<u32, usize> = graph.nodes.iter().map(|node| (node.id, 0)).collect();
+    for _ in 0..graph.nodes.len() {
+        let mut changed = false;
+        for link in &graph.links {
+            let next = rank.get(&link.to).copied().unwrap_or(0) + 1;
+            if let Some(rank) = rank.get_mut(&link.from)
+                && *rank < next
+            {
+                *rank = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Loose nodes that feed nothing stand beside the output, not on it.
+    for node in &graph.nodes {
+        let feeds = graph.links.iter().any(|link| link.from == node.id);
+        if !feeds
+            && !node.kind.is_output()
+            && let Some(rank) = rank.get_mut(&node.id)
+        {
+            *rank = (*rank).max(1);
+        }
+    }
+    let columns = rank.values().copied().max().unwrap_or(0) + 1;
+    let mut placed: HashMap<u32, [f32; 2]> = HashMap::new();
+    let mut left_of_next = 0f32;
+    for column in 0..columns {
+        let mut members: Vec<(f32, usize, &GraphNode<K>)> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| rank.get(&node.id) == Some(&column))
+            .map(|(order, node)| {
+                let targets: Vec<f32> = graph
+                    .links
+                    .iter()
+                    .filter(|link| link.from == node.id)
+                    .filter_map(|link| {
+                        let to = graph.node(link.to)?;
+                        Some(placed.get(&link.to)?[1] + input_y(to, &link.input)?)
+                    })
+                    .collect();
+                let key = if targets.is_empty() {
+                    f32::MAX
+                } else {
+                    targets.iter().sum::<f32>() / targets.len() as f32
+                };
+                (key, order, node)
+            })
+            .collect();
+        members.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let width = members
+            .iter()
+            .map(|(_, _, node)| size(node).0)
+            .fold(0f32, f32::max);
+        let x = if column == 0 {
+            0.
+        } else {
+            left_of_next - COLUMN_GAP - width
+        };
+        let mut y = 0.;
+        for (_, _, node) in members {
+            placed.insert(node.id, [x, y]);
+            y += size(node).1 + NODE_GAP;
+        }
+        left_of_next = x;
+    }
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| Some((node.id, *placed.get(&node.id)?)))
+        .collect()
+}
+
+fn content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> AnyElement {
+    if s.material_editor.nodes.domain == Domain::Geometry {
+        return geometry_content(t, s, window, cx);
+    }
     let Some(material) = s.authoring() else {
         return dock::empty(
             t,
@@ -1743,7 +2722,61 @@ fn content(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
         )
         .into_any_element();
     };
-    canvas_view(t, s, material, graph, cx).into_any_element()
+    canvas_view(t, s, graph, window, cx).into_any_element()
+}
+
+/// The Geometry side of the tab: the selected mesh's geometry nodes graph,
+/// or a way to add one.
+fn geometry_content(
+    t: Colors,
+    s: &Studio,
+    window: &Window,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    if let Some(graph) = s.geometry_graph() {
+        return canvas_view(t, s, graph, window, cx).into_any_element();
+    }
+    if s.modifier_target().is_none() {
+        return dock::empty(
+            t,
+            Icon::Mesh,
+            "No mesh selected",
+            "Select a mesh object to build or change it with geometry nodes.",
+        )
+        .into_any_element();
+    }
+    let action = |id: &'static str, label: &'static str, preset: GeometryPreset, tone| {
+        button(t, id, label, Some(Icon::Plus), tone).on_click(cx.listener(
+            move |s, _, window, cx| {
+                cx.stop_propagation();
+                s.add_geometry_nodes(preset, window, cx);
+            },
+        ))
+    };
+    dock::empty(
+        t,
+        Icon::Mesh,
+        "No geometry nodes on this object",
+        "A Geometry Nodes modifier builds or changes the mesh with a node graph. Start from an empty graph or a scatter setup.",
+    )
+    .child(
+        row()
+            .gap(px(SP_2))
+            .pt(px(SP_1))
+            .child(action(
+                "geometry-nodes-new",
+                "Geometry nodes",
+                GeometryPreset::Passthrough,
+                Tone::Primary,
+            ))
+            .child(action(
+                "geometry-nodes-scatter",
+                "Scatter on surface",
+                GeometryPreset::ScatterOnSurface,
+                Tone::Secondary,
+            )),
+    )
+    .into_any_element()
 }
 
 struct Wire {
@@ -1753,11 +2786,123 @@ struct Wire {
     strong: bool,
 }
 
-fn canvas_view(
+/// The whole graph in a corner, with the canvas's view as a frame; click or
+/// drag in it to move the view.
+fn minimap<K: EditorKind>(
+    t: Colors,
+    view: &NodeView,
+    graph: &NodeGraph<K>,
+    cx: &mut Context<Studio>,
+) -> impl IntoElement {
+    let rects: Vec<([f32; 4], u32, bool)> = graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let l = layout(view, graph, node);
+            (
+                [node.position[0], node.position[1], l.width, l.height],
+                category_color(node.kind.category()),
+                view.selected.contains(&node.id),
+            )
+        })
+        .collect();
+    let canvas_size = view.bounds.get().size;
+    let a = view.to_graph([0., 0.]);
+    let b = view.to_graph([f32::from(canvas_size.width), f32::from(canvas_size.height)]);
+    let visible = [a[0], a[1], b[0] - a[0], b[1] - a[1]];
+    let mut lo = [visible[0], visible[1]];
+    let mut hi = [visible[0] + visible[2], visible[1] + visible[3]];
+    for (r, _, _) in &rects {
+        lo = [lo[0].min(r[0]), lo[1].min(r[1])];
+        hi = [hi[0].max(r[0] + r[2]), hi[1].max(r[1] + r[3])];
+    }
+    let margin = 8.;
+    let (bw, bh) = ((hi[0] - lo[0]).max(1.), (hi[1] - lo[1]).max(1.));
+    let scale = ((MINIMAP_W - 2. * margin) / bw).min((MINIMAP_H - 2. * margin) / bh);
+    let offset = [(MINIMAP_W - bw * scale) / 2., (MINIMAP_H - bh * scale) / 2.];
+    view.minimap_map
+        .set([lo[0], lo[1], scale, offset[0], offset[1]]);
+    let bounds_cell = view.minimap_bounds.clone();
+    let (body, frame) = (tint(t.text, 0.16), t.accent);
+    let ring = tint(t.accent, 0.9);
+    div()
+        .id("nodes-minimap")
+        .absolute()
+        .right(px(SP_3))
+        .bottom(px(SP_3))
+        .w(px(MINIMAP_W))
+        .h(px(MINIMAP_H))
+        .rounded(px(R_MD))
+        .overflow_hidden()
+        .bg(rgba(t.hud))
+        .border_1()
+        .border_color(rgba(t.hud_border))
+        .shadow(elevation(t, 1))
+        .cursor(CursorStyle::PointingHand)
+        .child(
+            canvas(
+                move |bounds, _, _| bounds_cell.set(bounds),
+                move |bounds, _, window, _| {
+                    let o = bounds.origin;
+                    let at = |x: f32, y: f32| {
+                        point(
+                            o.x + px(offset[0] + (x - lo[0]) * scale),
+                            o.y + px(offset[1] + (y - lo[1]) * scale),
+                        )
+                    };
+                    for (r, color, selected) in &rects {
+                        let w = (r[2] * scale).max(2.);
+                        let h = (r[3] * scale).max(2.);
+                        let mut quad = fill(Bounds::new(at(r[0], r[1]), size(px(w), px(h))), body)
+                            .corner_radii(px(2.));
+                        if *selected {
+                            quad = quad.border_widths(px(1.)).border_color(ring);
+                        }
+                        window.paint_quad(quad);
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(at(r[0], r[1]), size(px(w), px(2.))),
+                                rgb(*color),
+                            )
+                            .corner_radii(px(1.)),
+                        );
+                    }
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                at(visible[0], visible[1]),
+                                size(px(visible[2] * scale), px(visible[3] * scale)),
+                            ),
+                            tint(frame, 0.06),
+                        )
+                        .border_widths(px(1.))
+                        .border_color(tint(frame, 0.85))
+                        .corner_radii(px(2.)),
+                    );
+                },
+            )
+            .size_full(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                s.minimap_jump(event.position, cx);
+            }),
+        )
+        .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                cx.stop_propagation();
+                s.minimap_jump(event.position, cx);
+            }
+        }))
+}
+
+fn canvas_view<K: EditorKind>(
     t: Colors,
     s: &Studio,
-    material: &Material,
-    graph: &ShaderGraph,
+    graph: &NodeGraph<K>,
+    window: &Window,
     cx: &mut Context<Studio>,
 ) -> impl IntoElement {
     let view = &s.material_editor.nodes;
@@ -1777,7 +2922,7 @@ fn canvas_view(
         let (Some(from_node), Some(to_node)) = (graph.node(link.from), graph.node(link.to)) else {
             continue;
         };
-        let Some(ty) = from_node.kind.output(&link.output).map(|d| d.ty) else {
+        let Some(ty) = graph.output_def(from_node, &link.output).map(|d| d.ty) else {
             continue;
         };
         let (Some(a), Some(b)) = (
@@ -1801,9 +2946,9 @@ fn canvas_view(
             ..
         }) => graph.node(anchor.0).and_then(|node| {
             let def = if *from_output {
-                node.kind.output(anchor.1)
+                graph.output_def(node, anchor.1)
             } else {
-                node.kind.input(anchor.1)
+                node.input_def(anchor.1).copied()
             }?;
             let p = view.to_local(socket_at(view, graph, node, anchor.1, *from_output)?);
             let (from, to) = if *from_output {
@@ -1895,7 +3040,7 @@ fn canvas_view(
     .absolute()
     .size_full();
 
-    let issues = graph.issues();
+    let issues = K::issues(s, graph);
     let mut surface = div()
         .id("node-canvas")
         .relative()
@@ -1919,9 +3064,9 @@ fn canvas_view(
         .child(backdrop);
     for node in draw_order(view, graph) {
         let warn = issues.iter().any(|issue| issue.node == Some(node.id));
-        surface = surface.child(node_element(t, s, material, graph, node, warn));
+        surface = surface.child(node_element(t, s, graph, node, warn));
     }
-    if graph.nodes.len() <= 2 && !graph.is_active() || graph.nodes.len() <= 2 {
+    if graph.nodes.len() <= 2 {
         surface = surface.child(
             div()
                 .absolute()
@@ -1932,22 +3077,27 @@ fn canvas_view(
                 .child("Shift A or right click adds a node · Drag from a socket to connect"),
         );
     }
+    if view.minimap && !graph.nodes.is_empty() {
+        surface = surface.child(minimap(t, view, graph, cx));
+    }
     surface = surface
-        .children(search_popover(t, s, cx))
+        .children(search_popover::<K>(t, s, cx))
         .children(option_menu(t, s, graph, cx))
         .children(color_popover(t, s, cx));
+    if let Some(at) = view.materials {
+        surface = surface.child(material_menu(t, s, at, window, cx));
+    }
     if view.drag.is_some() {
         surface = surface.child(pointer_capture(cx, drag_moved, drag_released));
     }
     surface
 }
 
-fn node_element(
+fn node_element<K: EditorKind>(
     t: Colors,
     s: &Studio,
-    material: &Material,
-    graph: &ShaderGraph,
-    node: &Node,
+    graph: &NodeGraph<K>,
+    node: &GraphNode<K>,
     warn: bool,
 ) -> impl IntoElement {
     let view = &s.material_editor.nodes;
@@ -1975,8 +3125,8 @@ fn node_element(
             t.border
         }))
         .shadow(elevation(t, if selected { 2 } else { 1 }))
-        .text_size(text(TEXT_SM))
-        .text_color(rgb(t.text_muted));
+        .text_size(text(TEXT_LG))
+        .text_color(rgb(t.text));
     // Header with the category stripe.
     element = element.child(
         div()
@@ -2018,35 +3168,78 @@ fn node_element(
                         t.text_faint,
                     ))
                     .child(
-                        div()
+                        row()
                             .flex_1()
                             .min_w(px(0.))
+                            .gap(px(5. * z))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(text(TEXT_MD))
-                            .font_weight(WEIGHT_SEMIBOLD)
-                            .text_color(rgb(t.text))
-                            .child(node.kind.label()),
+                            .text_size(text(14.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_weight(WEIGHT_SEMIBOLD)
+                                    .text_color(rgb(t.text))
+                                    .child(if node.name.is_empty() {
+                                        SharedString::from(node.kind.label())
+                                    } else {
+                                        SharedString::from(node.name.clone())
+                                    }),
+                            )
+                            // A renamed node still says what it is, unless
+                            // its name already starts the same way.
+                            .when(renamed(&node.name, node.kind.label()), |d| {
+                                d.child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .text_size(text(TEXT_SM))
+                                        .text_color(rgb(t.text_faint))
+                                        .child(node.kind.label()),
+                                )
+                            }),
                     )
                     .when(warn, |d| {
                         d.child(icon(Icon::Warning, (12. * z).max(4.), t.warning))
+                    })
+                    // The preview folds away from its own switch.
+                    .when(node.kind.previews() && !node.collapsed, |d| {
+                        let hot = view.hover == Hit::Preview(node.id);
+                        d.child(icon(
+                            if node.preview {
+                                Icon::Image
+                            } else {
+                                Icon::EyeOff
+                            },
+                            (13. * z).max(4.),
+                            if hot {
+                                t.text
+                            } else if node.preview {
+                                t.text_muted
+                            } else {
+                                t.text_faint
+                            },
+                        ))
                     }),
             ),
     );
     if !node.collapsed {
         for row in &layout.rows {
-            element = element.child(row_element(t, s, material, graph, node, *row, layout.width));
+            element = element.child(row_element(t, s, graph, node, *row, layout.width));
         }
     }
     // Sockets.
     let radius = (5. * z).max(2.5);
-    let socket = |p: [f32; 2], ty: SocketType, hot: bool| {
+    // Sockets that take several links are drawn as tall pills.
+    let socket = |p: [f32; 2], ty: SocketType, hot: bool, multi: bool| {
         let r = if hot { radius * 1.35 } else { radius };
+        let h = if multi { r * 3.2 } else { 2. * r };
         div()
             .absolute()
             .left(px((p[0] - node.position[0]) * z - r))
-            .top(px((p[1] - node.position[1]) * z - r))
-            .size(px(2. * r))
+            .top(px((p[1] - node.position[1]) * z - h / 2.))
+            .w(px(2. * r))
+            .h(px(h))
             .rounded_full()
             .bg(rgb(socket_color(ty)))
             .border(px((1.5 * z).max(1.)))
@@ -2054,7 +3247,7 @@ fn node_element(
     };
     let mut drawn_groups: Vec<&str> = Vec::new();
     for def in node.kind.inputs() {
-        if !node.kind.input_visible(def.name) {
+        if !node.kind.input_visible(def.name) || node.kind.socketless(def.name) {
             continue;
         }
         let linked = graph.link_into(node.id, def.name).is_some();
@@ -2071,19 +3264,27 @@ fn node_element(
         }
         if let Some(p) = socket_at(view, graph, node, def.name, false) {
             let hot = view.hover == Hit::Input(node.id, def.name);
-            element = element.child(socket(p, def.ty, hot));
+            let multi = node.kind.multi_input(def.name);
+            element = element.child(socket(p, def.ty, hot, multi));
         }
     }
-    for def in node.kind.outputs() {
+    for def in graph.outputs_of(node).iter() {
         if !node.kind.output_visible(def.name) {
             continue;
         }
         if let Some(p) = socket_at(view, graph, node, def.name, true) {
             let hot = view.hover == Hit::Output(node.id, def.name);
-            element = element.child(socket(p, def.ty, hot));
+            element = element.child(socket(p, def.ty, hot, false));
         }
     }
     element
+}
+
+/// Whether a node's name hides its type: "Pebble" on an Ico sphere, but not
+/// "Distribute" on Distribute points on faces.
+fn renamed(name: &str, label: &str) -> bool {
+    let first = |text: &str| text.split_whitespace().next().unwrap_or("").to_lowercase();
+    !name.is_empty() && first(name) != first(label)
 }
 
 /// A slider-style number field: fill for its share of the range, label at
@@ -2097,6 +3298,7 @@ fn number_field(
     range: (f32, f32),
     typing: Option<&str>,
     hot: bool,
+    whole: bool,
 ) -> Div {
     let (min, max) = range;
     let share = if (max - min).is_finite() && max > min {
@@ -2113,15 +3315,28 @@ fn number_field(
         .border_1()
         .border_color(rgb(if typing.is_some() { t.focus } else { t.border }))
         .overflow_hidden()
-        .when(typing.is_none() && share > 0., |d| {
+        .when(typing.is_none() && !hot, |d| {
             d.child(
                 div()
                     .absolute()
-                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px((2. * z).max(1.)))
+                    .bg(tint(t.text, 0.08)),
+            )
+        })
+        .when(typing.is_none() && share > 0., |d| {
+            // Under the pointer the fill shows the whole share; at rest a
+            // thin meter along the bottom says where the value sits.
+            d.child(
+                div()
+                    .absolute()
                     .bottom_0()
                     .left_0()
                     .w(relative(share))
-                    .bg(rgb(t.accent_soft)),
+                    .when(hot, |d| d.top_0().bg(rgb(t.accent_soft)))
+                    .when(!hot, |d| d.h(px((2. * z).max(1.))).bg(tint(t.accent, 0.6))),
             )
         })
         .child(
@@ -2142,17 +3357,22 @@ fn number_field(
                     div()
                         .tabular()
                         .text_color(rgb(t.text))
-                        .child(typed.unwrap_or_else(|| format_value(value))),
+                        .child(typed.unwrap_or_else(|| {
+                            if whole {
+                                typeset_minus(&format!("{}", value.round() as i64))
+                            } else {
+                                format_value(value)
+                            }
+                        })),
                 ),
         )
 }
 
-fn row_element(
+fn row_element<K: EditorKind>(
     t: Colors,
     s: &Studio,
-    material: &Material,
-    graph: &ShaderGraph,
-    node: &Node,
+    graph: &NodeGraph<K>,
+    node: &GraphNode<K>,
     slot: Row,
     width: f32,
 ) -> AnyElement {
@@ -2173,7 +3393,7 @@ fn row_element(
             .top(px(top * z))
             .h(px(height * z))
     };
-    let label_row = |label: &'static str, right: bool| {
+    let label_row = |label: SharedString, right: bool| {
         row()
             .absolute()
             .top_0()
@@ -2193,7 +3413,7 @@ fn row_element(
     };
     match slot.kind {
         RowKind::Output(def) => container
-            .child(label_row(def.label, true))
+            .child(label_row(graph.socket_label(&def).to_owned().into(), true))
             .into_any_element(),
         RowKind::Option(index) => {
             let options = node.kind.options();
@@ -2201,7 +3421,7 @@ fn row_element(
             let open = view
                 .menu
                 .as_ref()
-                .is_some_and(|m| m.node == node.id && m.option == index);
+                .is_some_and(|m| m.node == node.id && m.option == Some(index));
             container
                 .child(
                     control(2., ROW - 2.).child(
@@ -2225,9 +3445,52 @@ fn row_element(
                 )
                 .into_any_element()
         }
+        RowKind::Object => {
+            let open = view
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.node == node.id && m.option.is_none());
+            let chosen = node
+                .kind
+                .object()
+                .flatten()
+                .and_then(|id| s.scene.object(id))
+                .map(|object| object.name.clone());
+            let missing = chosen.is_none();
+            container
+                .child(
+                    control(2., ROW - 2.).child(
+                        row()
+                            .size_full()
+                            .px(px(6. * z))
+                            .gap(px(4. * z))
+                            .rounded(px(4. * z))
+                            .bg(rgb(t.control))
+                            .border_1()
+                            .border_color(rgb(if open {
+                                t.focus
+                            } else if missing {
+                                t.warning
+                            } else {
+                                t.border
+                            }))
+                            .child(icon(Icon::Cube, (11. * z).max(4.), t.text_faint))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(if missing { t.text_faint } else { t.text }))
+                                    .child(chosen.unwrap_or_else(|| "Choose an object".into())),
+                            )
+                            .child(icon(Icon::ChevronDown, (11. * z).max(4.), t.text_faint)),
+                    ),
+                )
+                .into_any_element()
+        }
         RowKind::Preview => {
             let image = view.previews.get(&node.id).cloned();
-            let h = preview_height(&node.kind);
+            let h = node.kind.preview_height();
             container
                 .child(
                     control(2., h)
@@ -2242,13 +3505,12 @@ fn row_element(
                 .into_any_element()
         }
         RowKind::RampBar => {
-            let (stops, interpolation) = match &node.kind {
-                NodeKind::ColorRamp {
-                    stops,
-                    interpolation,
-                } => (stops.clone(), *interpolation),
-                _ => (Vec::new(), RampInterpolation::Linear),
-            };
+            let (stops, interpolation) = node
+                .kind
+                .ramp()
+                .map_or((Vec::new(), RampInterpolation::Linear), |(stops, mode)| {
+                    (stops.to_vec(), mode)
+                });
             let selected = view.ramp_stop.get(&node.id).copied().unwrap_or(0);
             let border = t.border_strong;
             let ring = t.text;
@@ -2318,16 +3580,16 @@ fn row_element(
         }
         RowKind::RampStop => {
             let stop = view.ramp_stop.get(&node.id).copied().unwrap_or(0);
-            let color = match &node.kind {
-                NodeKind::ColorRamp { stops, .. } => stops.get(stop).map(|s| s.color),
-                _ => None,
-            }
-            .unwrap_or([0., 0., 0., 1.]);
+            let color = node
+                .kind
+                .ramp()
+                .and_then(|(stops, _)| stops.get(stop).map(|s| s.color))
+                .unwrap_or([0., 0., 0., 1.]);
             let target = ValueTarget::RampPosition {
                 node: node.id,
                 stop,
             };
-            let position = value_of(material, target).unwrap_or(0.);
+            let position = value_of(s, graph, target).unwrap_or(0.);
             let field_w = width - 2. * INSET - 40. - 50.;
             container
                 .child(
@@ -2357,6 +3619,7 @@ fn row_element(
                             (0., 1.),
                             typed_for(target),
                             view.hover == Hit::Value(target),
+                            false,
                         )),
                 )
                 .child(
@@ -2391,7 +3654,9 @@ fn row_element(
         }
         RowKind::Group(group) => {
             let open = view.group_open(node.id, group);
-            let linked = OPENPBR_INPUTS
+            let linked = node
+                .kind
+                .inputs()
                 .iter()
                 .filter(|d| d.group == Some(group) && graph.link_into(node.id, d.name).is_some())
                 .count();
@@ -2433,13 +3698,61 @@ fn row_element(
         RowKind::Input(def) => {
             let linked = graph.link_into(node.id, def.name).is_some();
             if linked {
+                let count = graph
+                    .links
+                    .iter()
+                    .filter(|l| l.to == node.id && l.input == def.name)
+                    .count();
+                let label = if count > 1 {
+                    format!("{} · {count} links", def.label)
+                } else {
+                    def.label.to_owned()
+                };
                 return container
-                    .child(label_row(def.label, false))
+                    .child(label_row(label.into(), false))
                     .into_any_element();
             }
             let material_input = matches!(def.fallback, Fallback::Material);
             match (def.ty, def.fallback) {
-                (SocketType::Float, Fallback::Value(_) | Fallback::Material) => {
+                (SocketType::Boolean, Fallback::Value(_)) => {
+                    let on = node.value(def.name).is_some_and(|v| v.float() > 0.5);
+                    let hot = view.hover == Hit::Toggle(node.id, def.name);
+                    container
+                        .child(
+                            row()
+                                .absolute()
+                                .top_0()
+                                .h(px(ROW * z))
+                                .left(px(12. * z))
+                                .right(px(12. * z))
+                                .gap(px(6. * z))
+                                .child(
+                                    div()
+                                        .size(px((12. * z).max(4.)))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3. * z))
+                                        .border_1()
+                                        .border_color(rgb(if on || hot {
+                                            t.accent
+                                        } else {
+                                            t.border_strong
+                                        }))
+                                        .bg(rgb(if on { t.accent } else { t.field }))
+                                        .when(on, |d| {
+                                            d.child(icon(Icon::Check, (10. * z).max(4.), t.overlay))
+                                        }),
+                                )
+                                .child(
+                                    div().overflow_hidden().whitespace_nowrap().child(def.label),
+                                ),
+                        )
+                        .into_any_element()
+                }
+                (SocketType::Float | SocketType::Integer, Fallback::Value(_))
+                | (SocketType::Float, Fallback::Material) => {
                     let target = if material_input {
                         ValueTarget::Material(def.name)
                     } else {
@@ -2449,7 +3762,7 @@ fn row_element(
                             component: None,
                         }
                     };
-                    let value = value_of(material, target).unwrap_or(0.);
+                    let value = value_of(s, graph, target).unwrap_or(0.);
                     container
                         .child(control(2., ROW - 4.).child(number_field(
                             t,
@@ -2459,6 +3772,7 @@ fn row_element(
                             (def.min, def.max),
                             typed_for(target),
                             view.hover == Hit::Value(target),
+                            def.ty == SocketType::Integer,
                         )))
                         .into_any_element()
                 }
@@ -2478,7 +3792,7 @@ fn row_element(
                         .as_ref()
                         .is_some_and(|c| c.target == target);
                     container
-                        .child(label_row(def.label, false))
+                        .child(label_row(def.label.into(), false))
                         .child(
                             div()
                                 .absolute()
@@ -2494,7 +3808,7 @@ fn row_element(
                         .into_any_element()
                 }
                 (_, Fallback::Coord(coord)) => container
-                    .child(label_row(def.label, false))
+                    .child(label_row(def.label.into(), false))
                     .child(
                         row()
                             .absolute()
@@ -2502,15 +3816,11 @@ fn row_element(
                             .h(px(ROW * z))
                             .right(px(12. * z))
                             .text_color(rgb(t.text_faint))
-                            .child(match coord {
-                                sg::Coord::Generated => "Generated",
-                                sg::Coord::Uv => "UV",
-                                sg::Coord::Normal => "Normal",
-                            }),
+                            .child(coord.label()),
                     )
                     .into_any_element(),
                 _ => container
-                    .child(label_row(def.label, false))
+                    .child(label_row(def.label.into(), false))
                     .into_any_element(),
             }
         }
@@ -2528,7 +3838,7 @@ fn row_element(
                     input: def.name,
                     component: Some(component),
                 };
-                let value = value_of(material, target).unwrap_or(0.);
+                let value = value_of(s, graph, target).unwrap_or(0.);
                 let typing = typed_for(target);
                 let hot = view.hover == Hit::Value(target);
                 fields = fields.child(
@@ -2565,17 +3875,21 @@ fn row_element(
                 );
             }
             container
-                .child(label_row(def.label, false))
+                .child(label_row(def.label.into(), false))
                 .child(fields)
                 .into_any_element()
         }
     }
 }
 
-fn search_popover(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<AnyElement> {
+fn search_popover<K: EditorKind>(
+    t: Colors,
+    s: &Studio,
+    cx: &mut Context<Studio>,
+) -> Option<AnyElement> {
     let view = &s.material_editor.nodes;
     let search = view.search.as_ref()?;
-    let results = search_results(&search.query);
+    let results = search_results::<K>(&search.query);
     let start = search.index.saturating_sub(RESULTS - 1);
     let mut list = col().gap(px(1.));
     for (index, kind) in results.iter().enumerate().skip(start).take(RESULTS) {
@@ -2613,7 +3927,7 @@ fn search_popover(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Any
                         let Some(search) = s.material_editor.nodes.search.take() else {
                             return;
                         };
-                        s.add_node(kind.clone(), search.at, search.connect, cx);
+                        s.add_node::<K>(kind.clone(), search.at, search.connect, cx);
                         window.focus(&s.material_editor.nodes.focus, cx);
                         cx.notify();
                     }),
@@ -2684,18 +3998,21 @@ fn search_popover(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Any
     )
 }
 
-fn option_menu(
+fn option_menu<K: EditorKind>(
     t: Colors,
     s: &Studio,
-    graph: &ShaderGraph,
+    graph: &NodeGraph<K>,
     cx: &mut Context<Studio>,
 ) -> Option<AnyElement> {
     let view = &s.material_editor.nodes;
     let menu = view.menu.as_ref()?;
     let node = graph.node(menu.node)?;
+    let Some(option) = menu.option else {
+        return object_menu(t, s, node, menu, cx);
+    };
     let options = node.kind.options();
-    let (title, choices, current) = options.get(menu.option)?.clone();
-    let (id, option) = (menu.node, menu.option);
+    let (title, choices, current) = options.get(option)?.clone();
+    let id = menu.node;
     let mut card = popover(t)
         .id("node-option-menu")
         .min_w(px(160.))
@@ -2729,7 +4046,7 @@ fn option_menu(
                     MouseButton::Left,
                     cx.listener(move |s, _, window, cx| {
                         cx.stop_propagation();
-                        s.set_node_option(id, option, index, cx);
+                        s.set_node_option::<K>(id, option, index, cx);
                         window.focus(&s.material_editor.nodes.focus, cx);
                     }),
                 ),
@@ -2747,21 +4064,173 @@ fn option_menu(
     )
 }
 
+/// The objects a node can read: meshes other than the one the graph is on.
+fn object_menu<K: EditorKind>(
+    t: Colors,
+    s: &Studio,
+    node: &GraphNode<K>,
+    menu: &OptionMenu,
+    cx: &mut Context<Studio>,
+) -> Option<AnyElement> {
+    let current = node.kind.object()?;
+    let owner = s.geometry_target().map(|(object, _)| object);
+    let id = node.id;
+    let mut card = popover(t)
+        .id("node-object-menu")
+        .min_w(px(180.))
+        .max_h(px(280.))
+        .overflow_y_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(SP_2))
+                .pt(px(SP_1))
+                .pb(px(2.))
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child("Object"),
+        );
+    let candidates: Vec<(u64, String)> = s
+        .scene
+        .objects
+        .iter()
+        .filter(|object| Some(object.id) != owner && object.data.is_editable_mesh())
+        .map(|object| (object.id, object.name.clone()))
+        .collect();
+    if candidates.is_empty() {
+        card = card.child(
+            div()
+                .px(px(SP_2))
+                .py(px(SP_1))
+                .text_size(px(TEXT_MD))
+                .text_color(rgb(t.text_faint))
+                .child("Add another mesh object to read"),
+        );
+    }
+    for (index, (object, name)) in candidates.into_iter().enumerate() {
+        card = card.child(
+            row()
+                .id(("node-object", index))
+                .h(px(H_SM + 2.))
+                .px(px(SP_2))
+                .gap(px(SP_2))
+                .rounded(px(R_SM))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(t.control_hover)))
+                .text_size(px(TEXT_MD))
+                .text_color(rgb(t.text))
+                .child(div().w(px(ICON_SM)).when(current == Some(object), |d| {
+                    d.child(icon(Icon::Check, ICON_SM, t.accent_text))
+                }))
+                .child(name)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.set_node_object::<K>(id, Some(object), cx);
+                        window.focus(&s.material_editor.nodes.focus, cx);
+                    }),
+                ),
+        );
+    }
+    let view = &s.material_editor.nodes;
+    Some(
+        deferred(
+            anchored()
+                .position(view.window(menu.screen))
+                .snap_to_window_with_margin(px(8.))
+                .child(card),
+        )
+        .with_priority(2)
+        .into_any_element(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{NodeKind, RampInterpolation, RampStop, ramp_color, search_results};
+    use super::{
+        GeoNodeKind, GraphKind, NodeKind, RampInterpolation, RampStop, ShaderGraph, arrange,
+        ramp_color, search_results,
+    };
+
+    #[test]
+    fn arrange_runs_left_to_right_and_orders_columns_by_their_targets() {
+        let mut graph = ShaderGraph::new_default();
+        let surface = graph.surface_node().unwrap();
+        let output = graph.output_node().unwrap();
+        let noise = graph.add_node(NodeKind::Noise, [500., 500.]);
+        let bump = graph.add_node(NodeKind::Bump { invert: false }, [0., 0.]);
+        let ramp = graph.add_node(
+            NodeKind::ColorRamp {
+                interpolation: RampInterpolation::Linear,
+                stops: Vec::new(),
+            },
+            [900., 900.],
+        );
+        for (from, out, to, input) in [
+            (noise, "fac", ramp, "fac"),
+            (noise, "fac", bump, "height"),
+            (ramp, "color", surface, "base_color"),
+            (bump, "normal", surface, "normal"),
+        ] {
+            graph.connect(from, out, to, input).unwrap();
+        }
+        // Base color sits high on the surface node, the normal low.
+        let positions = arrange(
+            &graph,
+            |_| (100., 120.),
+            |_, input| Some(if input == "normal" { 110. } else { 40. }),
+        );
+        let at = |id: u32| positions.iter().find(|(n, _)| *n == id).unwrap().1;
+        assert!(at(output)[0] > at(surface)[0]);
+        assert!(at(surface)[0] > at(ramp)[0]);
+        assert_eq!(at(ramp)[0], at(bump)[0]);
+        assert!(at(ramp)[1] < at(bump)[1], "the ramp feeds the higher input");
+        assert!(at(noise)[0] < at(ramp)[0]);
+    }
 
     #[test]
     fn search_ranks_label_prefixes_first() {
-        let results = search_results("noi");
+        let results = search_results::<NodeKind>("noi");
         assert_eq!(results.first().map(|k| k.label()), Some("Noise texture"));
-        assert!(search_results("cells").iter().any(|k| k.id() == "voronoi"));
-        assert!(search_results("zzzz").is_empty());
         assert!(
-            !search_results("")
+            search_results::<NodeKind>("cells")
+                .iter()
+                .any(|k| k.id() == "voronoi")
+        );
+        assert!(search_results::<NodeKind>("zzzz").is_empty());
+        assert!(
+            !search_results::<NodeKind>("")
                 .iter()
                 .any(|k| matches!(k, NodeKind::MaterialOutput))
         );
+    }
+
+    #[test]
+    fn geometry_search_offers_geometry_nodes_but_not_the_output() {
+        let scatter = search_results::<GeoNodeKind>("distribute");
+        assert_eq!(
+            scatter.first().map(|k| k.id()),
+            Some("distribute_points_on_faces")
+        );
+        assert!(
+            search_results::<GeoNodeKind>("instance")
+                .iter()
+                .any(|k| k.id() == "instance_on_points")
+        );
+        assert!(
+            !search_results::<GeoNodeKind>("")
+                .iter()
+                .any(|k| matches!(k, GeoNodeKind::GroupOutput))
+        );
+    }
+
+    #[test]
+    fn renamed_nodes_show_their_type() {
+        assert!(super::renamed("Pebble", "Ico sphere"));
+        assert!(!super::renamed("Distribute", "Distribute points on faces"));
+        assert!(!super::renamed("Random scale", "Random value"));
+        assert!(!super::renamed("", "Math"));
     }
 
     #[test]

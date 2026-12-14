@@ -690,8 +690,21 @@ resource use but are not tested interactive-performance guarantees.
 
 Wireframe and Rendered use software BVH traversal; Solid and Material Preview can
 share native Metal ray-tracing acceleration structures. Opaque preview scenes
-use a specialized pipeline without glass continuation state. wgpu modes use the shared
-software BVH on the GPU. Geometry validation, triangulation, BVH construction,
+use a specialized pipeline without glass continuation state. wgpu modes pick a
+ray traversal per device (`accel.rs`): hardware ray queries over one triangle
+acceleration structure where the adapter has them, otherwise an eight-wide
+compressed BVH (`wide_bvh.rs`) collapsed from the binned-SAH binary BVH, which
+`MESHMALLOW_TRAVERSAL=binary` keeps as the reference. Every traversal returns
+the reference closest hit, so films match within noise. The wide BVH matches
+bit for bit in the regression test; on the shots, a few paths past the fourth
+bounce diverge where the shader compiler rounds the inlined triangle test
+differently. Ray queries match up to intersection rounding. Browsers use the
+wide BVH. While Sculpt mode shares a live mesh with the renderer, every
+device traces the binary BVH, whose nodes the patch pass refits in place
+under each stroke (`live.rs`, `patch.wgsl`); wgpu 31 can only rebuild a
+hardware acceleration structure, which costs far more than a frame at a
+million triangles. The binary kernels compile on the first attach, and
+leaving Sculpt returns to the device's own traversal. Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
 run on background executors. Snapshot cloning, picking, subdivision and transform
 validation still run on the UI thread and can pause on large meshes. B-rep
