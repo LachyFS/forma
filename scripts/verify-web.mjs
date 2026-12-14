@@ -50,8 +50,10 @@ const option = (name, fallback) => {
 const root = resolve(new URL("..", import.meta.url).pathname);
 const dist = join(root, "web", "dist");
 const out = resolve(option("--out", join(tmpdir(), "meshmallow-web")));
-const chrome = option("--chrome", process.env.CHROME ??
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+const chrome = option("--chrome", process.env.CHROME ?? ({
+  darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  win32: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+}[process.platform] ?? "google-chrome"));
 const nativeWebMcp = flag("--native-webmcp");
 const harness = flag("--harness");
 const label = option("--label", nativeWebMcp ? "native-webmcp" : "web");
@@ -82,7 +84,11 @@ const query = harness ? "?webmcp=harness" : nativeWebMcp ? "" : "?webmcp=shim";
 const url = `http://127.0.0.1:${server.address().port}/${query}`;
 
 const profile = mkdtempSync(join(tmpdir(), "meshmallow-chrome-"));
-const features = nativeWebMcp ? ["WebMCP"] : [];
+const features = [
+  ...(nativeWebMcp ? ["WebMCP"] : []),
+  // Linux Chrome exposes WebGPU only on Vulkan.
+  ...(process.platform === "linux" ? ["Vulkan", "VulkanFromANGLE"] : []),
+];
 const chromeArgs = [
   `--user-data-dir=${profile}`,
   "--remote-debugging-port=0",
@@ -94,10 +100,19 @@ const chromeArgs = [
   // size; forcing it on the browser keeps both in step.
   `--force-device-scale-factor=${scale}`,
   "--hide-scrollbars",
+  // A headed window behind others would otherwise get throttled frames.
+  "--disable-backgrounding-occluded-windows",
+  "--disable-renderer-backgrounding",
+  "--disable-background-timer-throttling",
   "--enable-unsafe-webgpu",
   "--enable-gpu",
   "--ignore-gpu-blocklist",
   ...(process.platform === "darwin" ? ["--use-angle=metal"] : []),
+  // Linux compositors throttle frame callbacks for covered windows, so a
+  // headed run there would orbit at about 1 fps without these.
+  ...(process.platform === "linux"
+    ? ["--use-angle=vulkan", "--disable-gpu-vsync", "--disable-frame-rate-limit"]
+    : []),
   ...(features.length ? [`--enable-features=${features.join(",")}`] : []),
   ...(flag("--headed") ? [] : ["--headless=new"]),
   "about:blank",
@@ -130,7 +145,8 @@ const stats = (values) => {
 try {
   // Chrome writes the port it picked to DevToolsActivePort.
   let port;
-  for (let attempt = 0; attempt < 100 && !port; attempt += 1) {
+  // A fresh profile can take more than 10 s to start on Linux.
+  for (let attempt = 0; attempt < 300 && !port; attempt += 1) {
     const file = join(profile, "DevToolsActivePort");
     if (existsSync(file)) port = readFileSync(file, "utf8").split("\n")[0];
     else await sleep(100);
@@ -296,7 +312,7 @@ try {
     const started = Date.now();
     let state = null;
     for (let waited = 0; waited < 120_000 && !state; waited += 100) {
-      state = await evaluate("document.documentElement.dataset.meshmallow ?? null");
+      state = await evaluate("document.documentElement?.dataset.meshmallow ?? null");
       if (!state) await sleep(100);
       if (waited % 5000 === 0) console.error(`  waiting for the page: ${Math.round((Date.now() - started) / 1000)} s`);
     }
@@ -316,7 +332,7 @@ try {
       const early = globalThis.meshmallowEarly = {
         toolsAtMs: Math.round(performance.now()),
         tools: event.detail.tools.length,
-        state: document.documentElement.dataset.meshmallow ?? null,
+        state: document.documentElement?.dataset.meshmallow ?? null,
       };
       window.meshmallow.callTool("get_scene_info", { include_objects: false }).then(
         (info) => { early.answeredAtMs = Math.round(performance.now()); early.objects = info.stats.objects; },
@@ -556,7 +572,7 @@ try {
     await send("Page.reload", { ignoreCache: false });
     const restartedAt = Date.now();
     for (let waited = 0; waited < 10_000; waited += 100) {
-      if (await evaluate("document.documentElement.dataset.meshmallow ?? null") === null) break;
+      if (await evaluate("document.documentElement?.dataset.meshmallow ?? null") === null) break;
       await sleep(100);
     }
     const restarted = await boot();
