@@ -292,6 +292,66 @@ impl StudioHandle {
         self.selection(cx)
     }
 
+    /// Faces of the current edit-mode selection of `object`, ascending. In
+    /// edge and vertex modes a face counts when all its corners are
+    /// selected. Empty unless `object` is the active object in an edit mode.
+    pub fn selected_faces(&self, cx: &mut App, object: u64) -> Result<Vec<usize>> {
+        self.update(cx, |studio, _, _| {
+            if studio.edit_mode.is_component() && studio.selected == Some(object) {
+                studio.selected_faces().into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// Make `object` the only selected object, enter face edit mode and
+    /// select exactly `faces` (an empty list clears the face selection).
+    pub fn select_faces(
+        &self,
+        cx: &mut App,
+        object: u64,
+        faces: &[usize],
+    ) -> Result<SelectionInfo> {
+        self.update(cx, |studio, window, cx| {
+            studio.ensure_idle_for_agent()?;
+            let target = studio
+                .scene
+                .object(object)
+                .with_context(|| format!("There is no object #{object}"))?;
+            if !target.data.is_editable_mesh() {
+                bail!(
+                    "{} (#{object}) is not an editable mesh; faces can only be selected on meshes",
+                    target.name
+                );
+            }
+            let count = studio
+                .scene
+                .object_mesh(object)
+                .map_or(0, |m| m.faces.len());
+            if let Some(face) = faces.iter().find(|&&face| face >= count) {
+                bail!("Face {face} is out of range: the mesh has {count} faces");
+            }
+            studio.agent_select(&[object], Some(object), cx)?;
+            if studio.edit_mode != EditMode::Face {
+                studio.agent_command(Command::SetEditMode(EditMode::Face), window, cx);
+            }
+            studio.set_components(
+                faces
+                    .iter()
+                    .map(|&face| meshmallow_core::MeshElement::Face(face))
+                    .collect(),
+            );
+            studio.status = match faces.len() {
+                1 => "Selected 1 face".into(),
+                n => format!("Selected {n} faces"),
+            };
+            studio.invalidate(false, cx);
+            Ok(())
+        })??;
+        self.selection(cx)
+    }
+
     /// Undo the last edit. Returns whether anything changed.
     pub fn undo(&self, cx: &mut App) -> Result<bool> {
         self.history_step(cx, Command::Undo)
