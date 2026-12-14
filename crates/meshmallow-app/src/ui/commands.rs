@@ -677,7 +677,7 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::CadTool(ToolCommand::PushPull) => "press pull offset face",
         Command::ToggleTheme => "appearance dark light preferences",
         Command::ToggleHelp => "help keys hotkeys reference",
-        Command::ExportImage => "render screenshot",
+        Command::ExportImage => "render screenshot png jpeg jpg",
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
         Command::Prop(command) => command.keywords(),
