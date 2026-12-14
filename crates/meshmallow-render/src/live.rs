@@ -6,6 +6,12 @@
 //! worker instead. The renderer remembers where the object's triangles went
 //! in its GPU arrays ([`Tracking`]) and, for each frame, rewrites only the
 //! triangles around changed vertices and refits the BVH nodes above them.
+//!
+//! The refitted nodes are the binary BVH's, so while a live mesh is attached
+//! the renderer traces with the binary traversal (`Renderer::set_live_mesh`):
+//! wgpu cannot refit a hardware acceleration structure, and the wide BVH's
+//! compressed nodes have no refit pass. Each triangle keeps its UVs and base
+//! colour through patches; the mask rides in `base_color.w` ([`pack_mask`]).
 use std::{
     collections::VecDeque,
     sync::{

@@ -699,7 +699,12 @@ the reference closest hit, so films match within noise. The wide BVH matches
 bit for bit in the regression test; on the shots, a few paths past the fourth
 bounce diverge where the shader compiler rounds the inlined triangle test
 differently. Ray queries match up to intersection rounding. Browsers use the
-wide BVH. Geometry validation, triangulation, BVH construction,
+wide BVH. While Sculpt mode shares a live mesh with the renderer, every
+device traces the binary BVH, whose nodes the patch pass refits in place
+under each stroke (`live.rs`, `patch.wgsl`); wgpu 31 can only rebuild a
+hardware acceleration structure, which costs far more than a frame at a
+million triangles. The binary kernels compile on the first attach, and
+leaving Sculpt returns to the device's own traversal. Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
 run on background executors. Snapshot cloning, picking, subdivision and transform
 validation still run on the UI thread and can pause on large meshes. B-rep
