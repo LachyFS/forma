@@ -622,6 +622,47 @@ fn tab_button(
     }))
 }
 
+/// Edit mode's Selection: the median of the selected vertices in world
+/// space. Typing or dragging a value moves the selection.
+fn selection_section(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> Div {
+    let count = s.component_vertices().len();
+    let contents = if count == 0 {
+        col().child(
+            div()
+                .py(px(SP_1))
+                .whitespace_normal()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child("Select vertices, edges or faces to move them by value"),
+        )
+    } else {
+        col().child(vector_row(
+            t,
+            s,
+            "Median",
+            "m",
+            "selection-median",
+            |axis| Field::Model(crate::edit_tools::ModelField::Median(axis as u8)),
+            [
+                "Median X · moves the selection",
+                "Median Y · moves the selection",
+                "Median Z · moves the selection",
+            ],
+            stacked,
+            cx,
+        ))
+    };
+    section(
+        t,
+        s,
+        PanelSection::Selection,
+        "Selection",
+        (count > 0).then(|| super::format::plural(count, "vertex", "vertices").into()),
+        contents,
+        cx,
+    )
+}
+
 fn transform(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> Div {
     let actions = [
         ("apply-scale", "Scale", Command::ApplyScale),
@@ -1007,14 +1048,22 @@ fn object_page(
     // keeps it. A feature picked in the history is the one exception: its
     // values lead, so selecting it in the strip shows at the top.
     let feature_leads = s.selected_feature().is_some();
+    // In Edit mode the selection leads and the object's own transform
+    // folds beneath it, named so the two never read as one.
+    let editing = s.mesh_editing();
     let transform = col()
         .flex_shrink_0()
         .when(dimmed, |d| d.opacity(0.4))
+        .when(editing, |d| d.child(selection_section(t, s, stacked, cx)))
         .child(section(
             t,
             s,
             PanelSection::Transform,
-            "Transform",
+            if editing {
+                "Object transform"
+            } else {
+                "Transform"
+            },
             None,
             transform(t, s, stacked, cx),
             cx,

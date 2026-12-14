@@ -289,6 +289,8 @@ pub enum ModelField {
         integer: bool,
     },
     Radius,
+    /// One axis of the median of the selected vertices, in world space.
+    Median(u8),
 }
 
 impl ModelField {
@@ -299,7 +301,7 @@ impl ModelField {
             Self::Modifier(_, param) => param.scrub_step(),
             Self::NodeInput { integer: true, .. } => (0.1, 0),
             Self::NodeInput { .. } => (0.01, 3),
-            Self::Radius => (0.01, 2),
+            Self::Radius | Self::Median(_) => (0.01, 2),
         }
     }
 
@@ -330,6 +332,11 @@ impl ModelField {
                 step(&group)
             }
             Self::NodeInput { .. } | Self::Radius => self,
+            Self::Median(axis) => Self::Median(if backwards {
+                (axis + 2) % 3
+            } else {
+                (axis + 1) % 3
+            }),
         }
     }
 }
@@ -821,6 +828,11 @@ impl Studio {
                 ..
             } => self.node_input_value(modifier as usize, input as usize, component as usize),
             ModelField::Radius => Some(self.model.proportional.radius),
+            ModelField::Median(axis) => self
+                .mesh_editing()
+                .then(|| self.selection_center())
+                .flatten()
+                .map(|center| center[axis.min(2) as usize]),
         }
     }
 
@@ -841,6 +853,7 @@ impl Studio {
                 }
             }
             ModelField::Radius => crate::sketch::overlay::format_length(value),
+            ModelField::Median(_) => crate::transform::format_precision_value(value),
         })
     }
 
@@ -856,7 +869,7 @@ impl Studio {
             ModelField::Modifier(_, param) => param.unit(),
             ModelField::NodeInput { integer: true, .. } => Unit::Count,
             ModelField::NodeInput { .. } => Unit::Plain,
-            ModelField::Radius => Unit::Length,
+            ModelField::Radius | ModelField::Median(_) => Unit::Length,
         };
         let parsed = match unit {
             Unit::Length => crate::transform::distance_value(text),
@@ -898,7 +911,52 @@ impl Studio {
                 self.model.proportional.radius = value.clamp(0.001, 1000.);
                 self.refresh_transform(cx);
             }
+            ModelField::Median(axis) => self.move_selection_median(axis.min(2) as usize, value, cx),
         }
+    }
+
+    /// Move the selected vertices so their median sits at `value` on
+    /// `axis` (world space). One undo step, or part of a scrub's.
+    pub(crate) fn move_selection_median(
+        &mut self,
+        axis: usize,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(id), Some(center)) = (self.selected, self.selection_center()) else {
+            self.status = "Select vertices, edges or faces to move".into();
+            cx.notify();
+            return;
+        };
+        if !self.mesh_editing() {
+            return;
+        }
+        let mut delta = glam::Vec3::ZERO;
+        delta[axis] = value - center[axis];
+        if delta.length_squared() < 1e-14 {
+            self.status = "Value unchanged".into();
+            cx.notify();
+            return;
+        }
+        let vertices = self.component_vertices();
+        let Some(world) = self.scene.world_transform(id) else {
+            return;
+        };
+        if !self.panels.is_scrubbing() {
+            self.history.checkpoint(&self.scene);
+        }
+        let Some(mesh) = self.scene.object_mesh_mut(id) else {
+            return;
+        };
+        mesh.transform_vertices(&vertices, world, glam::Mat4::from_translation(delta));
+        self.dirty = true;
+        self.status = format!(
+            "Moved {} · median {} {} m",
+            crate::ui::format::plural(vertices.len(), "vertex", "vertices"),
+            ["X", "Y", "Z"][axis],
+            crate::transform::format_precision_value(value)
+        );
+        self.invalidate(true, cx);
     }
 }
 

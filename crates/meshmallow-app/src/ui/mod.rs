@@ -56,9 +56,11 @@ pub(crate) enum PanelSection {
     Sketch,
     Part,
     Sculpt,
+    /// Edit mode's selected vertices: their median, moved by value.
+    Selection,
 }
 
-const SECTION_COUNT: usize = 11;
+const SECTION_COUNT: usize = 12;
 
 impl PanelSection {
     fn contains_field(self, field: Field) -> bool {
@@ -78,26 +80,34 @@ impl PanelSection {
                 Field::Samples | Field::Bounces | Field::Exposure | Field::WorldStrength
             ) | (Self::Denoise, Field::DenoiseStart)
                 | (Self::Part, Field::Feature(_))
+                | (
+                    Self::Selection,
+                    Field::Model(crate::edit_tools::ModelField::Median(_))
+                )
         )
     }
 
     fn tab(self) -> InspectorTab {
         match self {
-            Self::Transform | Self::Geometry | Self::Sketch | Self::Part | Self::Sculpt => {
-                InspectorTab::Object
-            }
+            Self::Transform
+            | Self::Geometry
+            | Self::Sketch
+            | Self::Part
+            | Self::Sculpt
+            | Self::Selection => InspectorTab::Object,
             Self::Surface | Self::Textures => InspectorTab::Material,
             Self::Render | Self::Denoise | Self::Lighting | Self::Display => InspectorTab::Render,
         }
     }
 
-    const FIELD_SECTIONS: [Self; 6] = [
+    const FIELD_SECTIONS: [Self; 7] = [
         Self::Transform,
         Self::Surface,
         Self::Textures,
         Self::Render,
         Self::Denoise,
         Self::Part,
+        Self::Selection,
     ];
 }
 
@@ -235,6 +245,7 @@ impl Default for PanelState {
             PanelSection::Sketch,
             PanelSection::Part,
             PanelSection::Sculpt,
+            PanelSection::Selection,
         ] {
             open[section as usize] = true;
         }
@@ -881,12 +892,13 @@ impl Studio {
     }
 
     /// Transform steps aside while live work owns the panel: a running CAD
-    /// tool, or a timeline feature whose values lead the page. Its location
+    /// tool, a timeline feature whose values lead the page, or Edit mode on
+    /// a mesh, where the selection's median leads instead. Its location
     /// and scale rows describe the object, not the operation, and folding
     /// them leaves room for what is being edited. The user's own choice
     /// returns once the work ends.
     pub(crate) fn transform_yields(&self) -> bool {
-        self.cad_tool.tool.is_some() || self.selected_feature().is_some()
+        self.cad_tool.tool.is_some() || self.selected_feature().is_some() || self.mesh_editing()
     }
 
     /// Whether `section` shows its contents this frame.
