@@ -208,7 +208,9 @@ pub fn run_studio_with(
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            focus: !unattended,
+            // GNOME keeps an unfocused new X11 window hidden, and GPUI stops
+            // drawing a hidden window, so captures there need the focus.
+            focus: !unattended || cfg!(target_os = "linux"),
             window_min_size: Some(size(px(1000.), px(650.))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Meshmallow".into()),

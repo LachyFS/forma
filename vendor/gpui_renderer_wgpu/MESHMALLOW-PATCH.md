@@ -32,7 +32,16 @@ behaves exactly as published.
    otherwise set. The browser build uses it so Inter has the weight it has
    through Core Text in the native macOS app. The defaults are upstream's.
 
-`src/gpui_renderer_wgpu.rs` declares the two modules and re-exports their
+4. **Frame capture for `--ui-capture` on Linux** (`src/frame_capture.rs`,
+   new, and `src/wgpu_renderer.rs`). `capture_next_frame()` asks the next
+   `WgpuRenderer::draw` to render the same scene once more into an
+   offscreen texture and send its pixels back. The headless renderer's
+   readback moved into `WgpuRendererCore::read_texture` so both share it.
+   Linux needs this because Wayland cannot read a window and Xwayland with
+   the NVIDIA driver returns stale copies of one. Compiled only with the
+   `test-support` feature (Meshmallow's `offscreen-capture`).
+
+`src/gpui_renderer_wgpu.rs` declares the new modules and re-exports their
 public items. The registry's `.cargo-ok` marker and the crate's own
 `Cargo.lock` (ignored by Cargo for dependencies) were not copied. No new
 dependencies.
@@ -44,8 +53,8 @@ diff -r ~/.cargo/registry/src/index.crates.io-*/gpui_renderer_wgpu-0.3.0 vendor/
 ```
 
 Expected output: hunks in the five files named above, `Only in` lines for
-`.cargo-ok`, `Cargo.lock`, `src/text_tuning.rs`, `src/web_sharing.rs` and
-this file.
+`.cargo-ok`, `Cargo.lock`, `src/frame_capture.rs`, `src/text_tuning.rs`,
+`src/web_sharing.rs` and this file.
 
 Drop this patch if GPUI gains a supported way to share its WebGPU device and
 to draw application textures (upstream `PaintSurface` covers this on macOS

@@ -2095,9 +2095,17 @@ async fn check_shader_workflow(window: WindowHandle<Studio>, cx: &mut AsyncApp) 
 /// window screenshot API; compositor routing remains a platform manual check.
 #[cfg(not(target_os = "macos"))]
 pub(crate) async fn prepare_capture(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
-    window.update(cx, |_, window, _| window.refresh())?;
+    window.update(cx, |_, window, _| {
+        // An obscured X11 window gets no frames; keep it on top so it draws.
+        #[cfg(target_os = "linux")]
+        if let Err(error) = crate::capture::raise_x11(window) {
+            println!("window_raise_unavailable={error:#}");
+        }
+        window.refresh();
+    })?;
+    // Unoptimised builds can take most of 100 ms to draw one frame.
     cx.background_executor()
-        .timer(Duration::from_millis(100))
+        .timer(Duration::from_millis(250))
         .await;
     Ok(())
 }

@@ -10,7 +10,7 @@
 //! test's CoreGraphics capture. Other platforms save the viewport frame only.
 use crate::app::{Command, EditMode, Field, Studio};
 use crate::sketch::demo;
-use crate::smoke::{capture_window, prepare_capture};
+use crate::smoke::prepare_capture;
 use crate::theme::Theme;
 use crate::ui::{Anchor, InspectorTab, MenuKind, PanelSection};
 use anyhow::{Result, ensure};
@@ -1048,8 +1048,11 @@ async fn run(
         }
         prepare_capture(window, cx).await?;
         let path = output.join(format!("{}.png", scenario.name));
+        #[cfg(all(target_os = "linux", feature = "offscreen-capture"))]
+        renderer_frame(window, cx).await?.save(&path)?;
+        #[cfg(not(all(target_os = "linux", feature = "offscreen-capture")))]
         window.update(cx, |s, w, _| {
-            crate::edit_tools::capture::save_window(s, w, &path, capture_window)
+            crate::edit_tools::capture::save_window(s, w, &path, crate::smoke::capture_window)
         })??;
         println!("ui_capture={}", path.display());
         count += 1;
@@ -1065,22 +1068,51 @@ async fn run(
     Ok(count)
 }
 
-/// Reads this application's own X11 window. Works on Xorg, Xvfb and Xwayland
-/// (rootless Xwayland refuses root-window reads, but not reads of our window).
+/// The next frame GPUI draws for `window`, read back from its renderer. On
+/// Linux the window system is no help: Wayland cannot read a window, and
+/// Xwayland with the NVIDIA driver can return an old copy of one.
+#[cfg(all(target_os = "linux", feature = "offscreen-capture"))]
+async fn renderer_frame(
+    window: WindowHandle<Studio>,
+    cx: &mut AsyncApp,
+) -> Result<image::RgbaImage> {
+    use std::sync::mpsc::TryRecvError;
+    let frame = gpui_renderer_wgpu::capture_next_frame();
+    window.update(cx, |_, w, _| w.refresh())?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match frame.try_recv() {
+            Ok(image) => return image,
+            Err(TryRecvError::Disconnected) => anyhow::bail!("the renderer dropped the capture"),
+            Err(TryRecvError::Empty) => {
+                ensure!(
+                    Instant::now() < deadline,
+                    "the window drew no frame within 10 seconds"
+                );
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        }
+    }
+}
+
+/// This process's top-level X11 client window: its id and size in pixels.
+/// GPUI's X11 backend does not expose raw window handles, so find it by its
+/// _NET_WM_PID, preferring the window whose size matches `window`.
 #[cfg(target_os = "linux")]
-pub(crate) fn capture_x11(window: &gpui::Window, path: &Path) -> Result<()> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, ImageFormat};
-    // GPUI's X11 backend does not expose raw window handles, so find our own
-    // top-level window by its _NET_WM_PID and the current logical size.
+fn own_x11_window(
+    conn: &impl x11rb::connection::Connection,
+    root: u32,
+    window: &gpui::Window,
+) -> Result<(u32, u16, u16)> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let size = window.bounds().size;
     let scale = window.scale_factor();
     let expected = (
         (f32::from(size.width) * scale).round() as u16,
         (f32::from(size.height) * scale).round() as u16,
     );
-    let (conn, screen) = x11rb::connect(None)?;
-    let root = conn.setup().roots[screen].root;
     let pid_atom = conn.intern_atom(true, b"_NET_WM_PID")?.reply()?.atom;
     ensure!(pid_atom != 0, "X11 server has no _NET_WM_PID atom");
     let pid = std::process::id();
@@ -1116,8 +1148,42 @@ pub(crate) fn capture_x11(window: &gpui::Window, path: &Path) -> Result<()> {
             break;
         }
     }
-    let (id, width, height) =
-        best.ok_or_else(|| anyhow::anyhow!("no X11 window belongs to this process"))?;
+    best.ok_or_else(|| anyhow::anyhow!("no X11 window belongs to this process"))
+}
+
+/// Asks the window manager to keep this process's X11 window above the
+/// others. GNOME's compositor stacks an unfocused new window under its guard
+/// window, GPUI then sees it as fully obscured and stops drawing, and a read
+/// returns stale pixels; an always-on-top window keeps drawing.
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_x11(window: &gpui::Window) -> Result<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let (id, _, _) = own_x11_window(&conn, root, window)?;
+    let state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+    let above = conn
+        .intern_atom(false, b"_NET_WM_STATE_ABOVE")?
+        .reply()?
+        .atom;
+    // _NET_WM_STATE_ADD, from a pager-like source so it is not refused.
+    let event = ClientMessageEvent::new(32, id, state, [1, above, 0, 2, 0]);
+    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    conn.send_event(false, root, mask, event)?;
+    conn.flush()?;
+    Ok(())
+}
+
+/// Reads this application's own X11 window. Works on Xorg, Xvfb and Xwayland
+/// (rootless Xwayland refuses root-window reads, but not reads of our window).
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_x11(window: &gpui::Window, path: &Path) -> Result<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let (id, width, height) = own_x11_window(&conn, root, window)?;
     let reply = match conn
         .get_image(ImageFormat::Z_PIXMAP, id, 0, 0, width, height, !0)?
         .reply()

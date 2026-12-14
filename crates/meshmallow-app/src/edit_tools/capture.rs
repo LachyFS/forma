@@ -240,6 +240,7 @@ fn bevel_tool(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
 /// Save one capture. With `--features offscreen-capture` GPUI renders its last
 /// scene into a texture, which works while the screen is locked; otherwise
 /// `compositor` reads the window as the user sees it.
+#[cfg(not(all(target_os = "linux", feature = "offscreen-capture")))]
 pub(crate) fn save_window(
     s: &Studio,
     window: &Window,
