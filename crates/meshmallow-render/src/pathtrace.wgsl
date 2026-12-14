@@ -1361,12 +1361,20 @@ fn medium_direct(ray: Ray, span: f32, md: Medium, medium: u32, probs: vec3<f32>,
             e = equiangular(ray, range.x, range.y, light.position);
         }
     }
+    // One distance per segment from either technique, weighted by the power
+    // heuristic as Cycles does: a distance the other technique favours
+    // carries little, which keeps samples small under the indirect clamp.
+    let equi = local && u_technique < 0.5;
     var t: f32;
-    if local && u_technique < 0.5 { t = equiangular_sample(e, u_distance.y); }
+    if equi { t = equiangular_sample(e, u_distance.y); }
     else { t = flight_truncated_sample(sigma_t, probs, span, u_distance); }
     t = clamp(t, 0.0, span);
-    var pdf_t = flight_truncated_pdf(sigma_t, probs, span, t);
-    if local { pdf_t = 0.5 * (pdf_t + equiangular_pdf(e, t)); }
+    let pdf_flight = flight_truncated_pdf(sigma_t, probs, span, t);
+    var pdf_t = pdf_flight;
+    if local {
+        let pdf_equi = equiangular_pdf(e, t);
+        pdf_t = 0.5 * (pdf_equi * pdf_equi + pdf_flight * pdf_flight) / select(pdf_flight, pdf_equi, equi);
+    }
     if !(pdf_t > 0.0) { return vec3(0.0); }
     let x = ray.origin + ray.direction * t;
     let ls = sample_light_entry(entry, x, ray.direction, u);
