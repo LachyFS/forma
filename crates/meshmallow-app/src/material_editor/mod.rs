@@ -53,6 +53,28 @@ impl MaterialEditor {
     }
 }
 
+/// What sets a material's surface in place of its own OpenPBR values. The
+/// inspector shows those values read-only while one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceDriver {
+    /// Code generated from the material's node graph.
+    Graph,
+    /// Hand-written shader code.
+    Code,
+}
+
+/// Whether a node graph or shader code drives `material`. A detached
+/// material (OpenPBR again, its graph and code kept) is driven by neither.
+pub(crate) fn surface_driver(material: &Material) -> Option<SurfaceDriver> {
+    (material.shader == ShaderKind::Custom).then(|| {
+        if material.code_from_graph() {
+            SurfaceDriver::Graph
+        } else {
+            SurfaceDriver::Code
+        }
+    })
+}
+
 /// What a color popover edits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ColorTarget {
@@ -806,4 +828,42 @@ pub(crate) fn preview_image(preview: &sg::eval::Preview) -> Option<Arc<RenderIma
     Some(Arc::new(RenderImage::new(smallvec::smallvec![
         image::Frame::new(image)
     ])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SurfaceDriver, surface_driver};
+    use meshmallow_core::shader_graph::ShaderGraph;
+    use meshmallow_core::{Material, ShaderKind};
+
+    #[test]
+    fn surface_driver_tells_graphs_from_code_and_detached_materials() {
+        let mut material = Material::default();
+        assert_eq!(surface_driver(&material), None, "plain OpenPBR");
+        material.shader = ShaderKind::Glass;
+        assert_eq!(surface_driver(&material), None, "glass shortcut");
+
+        // Hand-written code.
+        material.shader = ShaderKind::Custom;
+        material.custom_code = "surface.base_color = vec3f(1.0);".into();
+        assert_eq!(surface_driver(&material), Some(SurfaceDriver::Code));
+
+        // A graph whose generated code is the material's code.
+        material.graph = Some(ShaderGraph::new_default());
+        material.sync_graph().unwrap();
+        assert_eq!(surface_driver(&material), Some(SurfaceDriver::Graph));
+
+        // Typed over the generated code: the code drives, not the graph.
+        material.custom_code = "surface.roughness = 0.2;".into();
+        assert_eq!(surface_driver(&material), Some(SurfaceDriver::Code));
+
+        // Detached: OpenPBR drives again; the graph and code are kept, and
+        // the next graph sync takes over once more.
+        material.sync_graph().unwrap();
+        material.shader = ShaderKind::Pbr;
+        assert_eq!(surface_driver(&material), None);
+        assert!(material.graph.is_some() && material.code_from_graph());
+        material.sync_graph().unwrap();
+        assert_eq!(surface_driver(&material), Some(SurfaceDriver::Graph));
+    }
 }
