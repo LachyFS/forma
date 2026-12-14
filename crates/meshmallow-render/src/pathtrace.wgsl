@@ -1439,6 +1439,8 @@ fn denoise_albedo(s: Surface) -> vec3<f32> {
     return mix(dielectric, base, s.metallic);
 }
 
+// Sample dimensions a path vertex draws at most, subsurface walks aside.
+const SOBOL_VERTEX_DIMENSIONS: u32 = 16u;
 // ----------------------------------------------------------------------------
 fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f32> {
     var ray = initial_ray; var hit = primary; var traced = true;
@@ -1448,7 +1450,13 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
     var depth = 0u; var transparent = 0u; var volume_events = 0u;
     var exit_pending = false; var exit_surface = default_surface();
     let max_depth = clamp(u.scene.w, 1u, 32u);
+    var iteration = 0u;
     loop {
+        // Each vertex starts at its own block of sample dimensions, so its
+        // decisions draw the same dimensions in every sample of the pixel;
+        // a block a long subsurface walk overran is skipped.
+        if mm_sobol { *rng = max(*rng, 1u + iteration * SOBOL_VERTEX_DIMENSIONS); }
+        iteration += 1u;
         var s: Surface; var wo: vec3<f32>;
         if exit_pending {
             s = exit_surface; wo = s.normal; exit_pending = false;

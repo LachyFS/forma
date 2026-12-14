@@ -87,12 +87,57 @@ fn hash_u32(input: u32) -> u32 {
     x ^= x >> 15u; x *= 0x846ca68bu;
     return x ^ (x >> 16u);
 }
+// Rendered samples are Owen-scrambled Sobol points (Burley 2020), Cycles'
+// Sobol-Burley pattern: with mm_sobol set, the state counts dimensions and
+// each call takes the next one (a 1D or 2D set) of sample mm_sobol_index,
+// shuffled and scrambled per pixel by mm_sobol_seed. Without it the state
+// is a PCG stream.
+var<private> mm_sobol: bool = false;
+var<private> mm_sobol_index: u32;
+var<private> mm_sobol_seed: u32;
+// Owen scrambling of a bit-reversed integer (Cycles' reversed_bit_owen).
+fn owen_reversed(x: u32, seed: u32) -> u32 {
+    var n = x;
+    n ^= n * 0x3d20adeau; n += seed; n *= (seed >> 16u) | 1u;
+    n ^= n * 0x05526c56u; n ^= n * 0x53a22864u;
+    return n;
+}
+fn hash_hp(input: u32) -> u32 {
+    var x = input;
+    x ^= x >> 16u; x *= 0x21f0aaadu;
+    x ^= x >> 15u; x *= 0xd35a2d97u;
+    x ^= x >> 15u;
+    return x ^ 0xe6fe3bebu;
+}
+// Sobol's second dimension of index n, bit-reversed: Pascal's triangle mod 2
+// takes bit q to the XOR of the index bits whose positions contain q.
+fn sobol_pascal(n: u32) -> u32 {
+    var x = n;
+    x ^= (x >> 1u) & 0x55555555u; x ^= (x >> 2u) & 0x33333333u; x ^= (x >> 4u) & 0x0f0f0f0fu;
+    x ^= (x >> 8u) & 0x00ff00ffu; x ^= (x >> 16u) & 0x0000ffffu;
+    return x;
+}
+fn sobol_float(reversed: u32, seed: u32) -> f32 {
+    return f32(reverseBits(owen_reversed(reversed, seed)) >> 8u) * (1.0 / 16777216.0);
+}
 fn random_float(state: ptr<function, u32>) -> f32 {
+    if mm_sobol {
+        let seed = mm_sobol_seed ^ hash_hp(*state);
+        *state += 1u;
+        let n = reverseBits(owen_reversed(reverseBits(mm_sobol_index), seed ^ 0xbff95bfeu));
+        return sobol_float(n, seed ^ 0x635c77bdu);
+    }
     *state = *state * 747796405u + 2891336453u;
     let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
     return f32(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
 }
 fn random_pair(state: ptr<function, u32>) -> vec2<f32> {
+    if mm_sobol {
+        let seed = mm_sobol_seed ^ hash_hp(*state);
+        *state += 1u;
+        let n = reverseBits(owen_reversed(reverseBits(mm_sobol_index), seed ^ 0xf8ade99au));
+        return vec2(sobol_float(n, seed ^ 0xe0aaaf76u), sobol_float(sobol_pascal(n), seed ^ 0x94964d4eu));
+    }
     let x = random_float(state);
     return vec2(x, random_float(state));
 }
@@ -944,7 +989,11 @@ fn render_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     // target. Selecting an object therefore costs neither a sample nor the film.
     let refresh = u.settings.w > 0.5;
     var jitter = vec2(0.5);
-    if progressive && !refresh { jitter = random_pair(&rng); }
+    if progressive && !refresh {
+        mm_sobol = true; mm_sobol_index = u.image.z; mm_sobol_seed = hash_u32(index ^ 0x2c1b3c6du);
+        rng = 0u;
+        jitter = random_pair(&rng);
+    }
     let pixel = vec2<f32>(gid) + jitter;
     let ray = camera_ray(pixel); let primary = trace(ray, FAR, false);
     var color: vec3<f32>;
