@@ -351,6 +351,17 @@ By default (`--view-transform meshmallow`) the script follows the scene's
 `render.view_transform`. New scenes use AgX, which Blender's own AgX view
 matches (mean error 0.30 of 255 over 3,598 test colours), and Standard maps
 to Blender's Standard. Older scenes keep the ACES-style curve below.
+`--view-transform agx`, `aces` or `standard` pins one of Meshmallow's
+transforms whatever the scene saves, as `mallow render --view-transform`
+does; any other value is passed to Blender as a view name.
+
+The render shots pin `aces` for both renderers (`view_transform` in
+`docs/shots/shots.json`). It is the one transform where both images go
+through the same function: Cycles writes linear light and the script applies
+Meshmallow's curve to it, so a difference in the side-by-sides is a
+difference in light, never in tone mapping. AgX through Blender's OCIO
+lookup table is close but not identical, and the shot scenes save a mix of
+AgX and ACES.
 
 Meshmallow's display transform is exposure, then
 `x(2.51x + 0.03) / (x(2.43x + 0.59) + 0.14)` (Narkowicz's ACES fit,
