@@ -1,7 +1,7 @@
 //! Write a scene as glTF 2.0: one node per exported object with the
 //! hierarchy kept, evaluated meshes (modifiers applied, parts as their
-//! tessellation) with normals and UVs, materials, cameras, lights and
-//! keyframe animation.
+//! tessellation) with normals and UVs, one primitive per used material
+//! slot, materials, cameras, lights and keyframe animation.
 use super::animation::{
     ChannelOut, Interp, TransformCurves, rotation_channel, sample_frames, vec3_channel,
 };
@@ -69,15 +69,19 @@ struct Primitive {
     indices: Vec<u32>,
 }
 
-/// Split the mesh's corners into glTF vertices. Normals are angle-weighted
-/// and smooth only across edges flatter than 45 degrees, which is how the
-/// renderer shades the same mesh. UV maps follow, the active one first, with
-/// V flipped to glTF's top-down convention.
-fn primitive(mesh: &Mesh) -> Option<Primitive> {
+/// Split the mesh's corners into glTF vertices, one primitive per used
+/// material slot (`slots` slots; a face index past the last slot uses the
+/// last one, as it renders), in slot order. Normals are angle-weighted and
+/// smooth only across edges flatter than 45 degrees, which is how the
+/// renderer shades the same mesh, also across slot borders. UV maps follow,
+/// the active one first, with V flipped to glTF's top-down convention.
+fn primitives(mesh: &Mesh, slots: usize) -> Vec<(usize, Primitive)> {
     let triangles = mesh.triangles_with_faces();
     if triangles.is_empty() {
-        return None;
+        return Vec::new();
     }
+    let last = slots.max(1) - 1;
+    let slot_of = |face: usize| (mesh.face_material(face) as usize).min(last);
     let p = &mesh.positions;
     let mut incident: Vec<Vec<(Vec3, f32)>> = vec![Vec::new(); p.len()];
     let geometric: Vec<Vec3> = triangles
@@ -108,16 +112,22 @@ fn primitive(mesh: &Mesh) -> Option<Primitive> {
             .filter(|(i, _)| *i != attributes.active_uv_map)
             .map(|(_, map)| map),
     );
-    let mut out = Primitive {
-        positions: Vec::new(),
-        normals: Vec::new(),
-        uvs: vec![Vec::new(); maps.len()],
-        indices: Vec::with_capacity(triangles.len() * 3),
-    };
-    // A glTF vertex per distinct (vertex, normal bits, UV bits per map).
+    // Per used slot: the primitive and its glTF vertex per distinct
+    // (vertex, normal bits, UV bits per map).
     type Corner = (u32, [u32; 3], Vec<[u32; 2]>);
-    let mut vertices: HashMap<Corner, u32> = HashMap::new();
+    let mut outputs: BTreeMap<usize, (Primitive, HashMap<Corner, u32>)> = BTreeMap::new();
     for ((triangle, face), n) in triangles.iter().zip(&geometric) {
+        let (out, vertices) = outputs.entry(slot_of(*face)).or_insert_with(|| {
+            (
+                Primitive {
+                    positions: Vec::new(),
+                    normals: Vec::new(),
+                    uvs: vec![Vec::new(); maps.len()],
+                    indices: Vec::new(),
+                },
+                HashMap::new(),
+            )
+        });
         let polygon = &mesh.faces[*face];
         for &vertex in triangle {
             let mut normal = incident[vertex as usize]
@@ -160,7 +170,10 @@ fn primitive(mesh: &Mesh) -> Option<Primitive> {
             out.indices.push(index);
         }
     }
-    Some(out)
+    outputs
+        .into_iter()
+        .map(|(slot, (primitive, _))| (slot, primitive))
+        .collect()
 }
 
 struct Writer<'a> {
@@ -173,8 +186,8 @@ struct Writer<'a> {
     used: BTreeSet<String>,
     /// (material id, textured) to glTF material.
     materials: HashMap<(u64, bool), usize>,
-    /// (mesh id, material id) to glTF mesh, for unmodified shared meshes.
-    meshes: HashMap<(u64, Option<u64>), usize>,
+    /// (mesh id, slot materials) to glTF mesh, for unmodified shared meshes.
+    meshes: HashMap<(u64, Vec<u64>), usize>,
     lights: Vec<Value>,
 }
 
@@ -484,7 +497,8 @@ impl Writer<'_> {
     }
 
     /// The glTF mesh of a mesh or part object: its evaluated mesh (modifiers
-    /// applied, parts as their tessellation) with its first material.
+    /// applied, parts as their tessellation) with one primitive per material
+    /// slot its faces use, each with that slot's material.
     fn mesh(&mut self, object: &Object) -> Result<Option<usize>> {
         let Some(mesh_id) = object.mesh_id() else {
             self.notes.push(format!(
@@ -496,59 +510,65 @@ impl Writer<'_> {
         let Some(evaluated) = self.scene.evaluated_mesh(object.id, EvalMode::Viewport) else {
             return Ok(None);
         };
-        let material_id = object.data.material_ids().first().copied();
+        let slots = object.data.material_ids().to_vec();
         let unmodified = match &object.data {
             ObjectData::Mesh { modifiers, .. } => modifiers.is_empty(),
             _ => true,
         };
-        if unmodified && let Some(&index) = self.meshes.get(&(mesh_id, material_id)) {
+        let key = (mesh_id, slots.clone());
+        if unmodified && let Some(&index) = self.meshes.get(&key) {
             return Ok(Some(index));
         }
-        let Some(data) = primitive(evaluated) else {
+        let parts = primitives(evaluated, slots.len());
+        if parts.is_empty() {
             return Ok(None);
-        };
-        let textured = !data.uvs.is_empty();
-        let material = match material_id {
-            Some(id) => Some(self.material(id, textured)?),
-            None => None,
-        };
-        let vertex_count = data.positions.len() / 3;
-        let mut attributes = BTreeMap::new();
-        attributes.insert(
-            "POSITION".into(),
-            self.bin
-                .floats(&data.positions, "VEC3", Some(ARRAY_BUFFER), true),
-        );
-        attributes.insert(
-            "NORMAL".into(),
-            self.bin
-                .floats(&data.normals, "VEC3", Some(ARRAY_BUFFER), false),
-        );
-        for (set, uvs) in data.uvs.iter().enumerate() {
-            attributes.insert(
-                format!("TEXCOORD_{set}"),
-                self.bin.floats(uvs, "VEC2", Some(ARRAY_BUFFER), false),
-            );
         }
-        let indices = self.bin.indices(&data.indices, vertex_count);
-        let name = self
-            .scene
-            .mesh(mesh_id)
-            .map_or_else(|| object.name.clone(), |data| data.name.clone());
-        self.root.meshes.push(MeshDef {
-            name: Some(name),
-            primitives: vec![PrimitiveDef {
+        let mut defs = Vec::with_capacity(parts.len());
+        for (slot, data) in parts {
+            let textured = !data.uvs.is_empty();
+            let material = match slots.get(slot) {
+                Some(&id) => Some(self.material(id, textured)?),
+                None => None,
+            };
+            let vertex_count = data.positions.len() / 3;
+            let mut attributes = BTreeMap::new();
+            attributes.insert(
+                "POSITION".into(),
+                self.bin
+                    .floats(&data.positions, "VEC3", Some(ARRAY_BUFFER), true),
+            );
+            attributes.insert(
+                "NORMAL".into(),
+                self.bin
+                    .floats(&data.normals, "VEC3", Some(ARRAY_BUFFER), false),
+            );
+            for (set, uvs) in data.uvs.iter().enumerate() {
+                attributes.insert(
+                    format!("TEXCOORD_{set}"),
+                    self.bin.floats(uvs, "VEC2", Some(ARRAY_BUFFER), false),
+                );
+            }
+            let indices = self.bin.indices(&data.indices, vertex_count);
+            defs.push(PrimitiveDef {
                 attributes,
                 indices: Some(indices),
                 material,
                 mode: None,
                 targets: Vec::new(),
                 extensions: Map::new(),
-            }],
+            });
+        }
+        let name = self
+            .scene
+            .mesh(mesh_id)
+            .map_or_else(|| object.name.clone(), |data| data.name.clone());
+        self.root.meshes.push(MeshDef {
+            name: Some(name),
+            primitives: defs,
         });
         let index = self.root.meshes.len() - 1;
         if unmodified {
-            self.meshes.insert((mesh_id, material_id), index);
+            self.meshes.insert(key, index);
         }
         Ok(Some(index))
     }

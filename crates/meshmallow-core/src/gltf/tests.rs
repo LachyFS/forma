@@ -672,7 +672,7 @@ fn white_png() -> String {
 }
 
 #[test]
-fn imports_textures_and_splits_multi_material_meshes() {
+fn imports_textures_and_multi_material_meshes_as_slots() {
     let mut buffer = Buffer::default();
     let (p0, uv0, i0) = buffer.quad(0.0);
     let (p1, uv1, i1) = buffer.quad(2.0);
@@ -707,10 +707,10 @@ fn imports_textures_and_splits_multi_material_meshes() {
     let bytes = buffer.finish(document, None);
     let mut scene = Scene::empty();
     let report = scene.import_gltf_bytes("quad.gltf", &bytes).unwrap();
-    assert_eq!(report.objects.len(), 3, "{:?}", report.notes);
+    assert_eq!(report.objects.len(), 1, "{:?}", report.notes);
     assert_eq!(
         (report.meshes, report.textures, report.textures_skipped),
-        (2, 1, 1)
+        (1, 1, 1)
     );
     assert!(
         report
@@ -728,12 +728,19 @@ fn imports_textures_and_splits_multi_material_meshes() {
         "{:?}",
         report.notes
     );
+    // One object, one slot per primitive material, faces tagged by slot.
     let quad = by_name(&scene, "Quad");
-    assert_eq!(quad.kind(), "empty");
+    assert_eq!(quad.kind(), "mesh");
     assert_eq!(report.roots, [quad.id]);
-    let painted = by_name(&scene, "Quad · Painted");
-    assert_eq!(painted.parent, Some(quad.id));
-    let material = scene.object_material(painted.id).unwrap();
+    let slots = scene.material_slots(quad.id);
+    assert_eq!(slots.len(), 2);
+    let names: Vec<&str> = slots
+        .iter()
+        .map(|&id| scene.material(id).unwrap().name.as_str())
+        .collect();
+    assert_eq!(names, ["Painted", "Steel"]);
+    assert_eq!(scene.slot_face_counts(quad.id), vec![2, 2]);
+    let material = scene.slot_material(quad.id, 0).unwrap();
     let texture = material.textures[TextureSlot::BaseColor as usize]
         .as_ref()
         .expect("base color texture");
@@ -746,25 +753,24 @@ fn imports_textures_and_splits_multi_material_meshes() {
         material.graph.is_some(),
         "textures are wired as image nodes"
     );
-    let mesh = scene.object_mesh(painted.id).unwrap();
-    assert_eq!((mesh.positions.len(), mesh.faces.len()), (4, 2));
+    let mesh = scene.object_mesh(quad.id).unwrap();
+    assert_eq!((mesh.positions.len(), mesh.faces.len()), (8, 4));
+    assert_eq!(mesh.attributes.material_indices, vec![0, 0, 1, 1]);
     // V flips from glTF's top-down to Meshmallow's bottom-up.
     assert_eq!(
         mesh.attributes.uv_maps[0].uvs[0][0],
         crate::Vec2::new(0.0, 0.0)
     );
-    let steel = scene
-        .object_material(by_name(&scene, "Quad · Steel").id)
-        .unwrap();
+    let steel = scene.slot_material(quad.id, 1).unwrap();
     assert_eq!(
         (steel.base_metalness, steel.specular_roughness),
         (1.0, 0.25)
     );
     close(
-        scene.world_transform(painted.id).unwrap().w_axis.y,
+        scene.world_transform(quad.id).unwrap().w_axis.y,
         1.0,
         0.0,
-        "child placement",
+        "placement",
     );
 }
 
@@ -1011,4 +1017,126 @@ fn fine_linear_rotation_keys_stay_one_to_one() {
     assert_eq!(sampler["interpolation"], "LINEAR");
     let count = json["accessors"][sampler["input"].as_u64().unwrap() as usize]["count"].clone();
     assert_eq!(count, 24);
+}
+
+/// A cube whose top face uses a second material slot.
+fn two_slot_cube_scene() -> (Scene, u64) {
+    let mut scene = Scene::empty();
+    let mut mesh = Mesh::primitive(Primitive::Cube);
+    let top: Vec<usize> = (0..mesh.faces.len())
+        .filter(|&f| mesh.face_normal(f).y > 0.99)
+        .collect();
+    mesh.assign_material(top, 1).unwrap();
+    let mesh = scene.create_mesh_data("Cube", mesh).unwrap();
+    let paint = |color: [f32; 3]| crate::Material {
+        base_color: Vec3::from_array(color),
+        ..crate::Material::default()
+    };
+    let red = scene
+        .create_material_data("Red", paint([0.8, 0.1, 0.1]))
+        .unwrap();
+    let blue = scene
+        .create_material_data("Blue", paint([0.1, 0.1, 0.8]))
+        .unwrap();
+    let cube = scene
+        .instantiate_mesh("Cube", mesh, vec![red, blue])
+        .unwrap();
+    (scene, cube)
+}
+
+#[test]
+fn export_writes_one_primitive_per_used_slot_and_reimports_the_slots() {
+    let (mut scene, cube) = two_slot_cube_scene();
+    // An unused third slot is not written.
+    let green = scene
+        .create_material_data("Green", crate::Material::default())
+        .unwrap();
+    scene.push_material_slot(cube, green).unwrap();
+    for binary in [true, false] {
+        let export = scene
+            .export_gltf_bytes(&GltfExportOptions {
+                binary,
+                ..GltfExportOptions::default()
+            })
+            .unwrap();
+        let json: Value = if binary {
+            let length = u32::from_le_bytes(export.bytes[12..16].try_into().unwrap()) as usize;
+            serde_json::from_slice(&export.bytes[20..20 + length]).unwrap()
+        } else {
+            serde_json::from_slice(&export.bytes).unwrap()
+        };
+        let primitives = json["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 2, "one primitive per used slot");
+        let material_names: Vec<&str> = primitives
+            .iter()
+            .map(|p| {
+                json["materials"][p["material"].as_u64().unwrap() as usize]["name"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(material_names, ["Red", "Blue"]);
+
+        let mut copy = Scene::empty();
+        let report = copy
+            .import_gltf_bytes(if binary { "cube.glb" } else { "cube.gltf" }, &export.bytes)
+            .unwrap();
+        assert_eq!(report.objects.len(), 1, "{:?}", report.notes);
+        let id = report.objects[0];
+        let names: Vec<&str> = copy
+            .material_slots(id)
+            .iter()
+            .map(|&m| copy.material(m).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, ["Red", "Blue"]);
+        // Each quad exports as two triangles.
+        assert_eq!(copy.slot_face_counts(id), vec![10, 2]);
+        let mesh = copy.object_mesh(id).unwrap();
+        for face in 0..mesh.faces.len() {
+            let top = mesh.face_normal(face).y > 0.99;
+            assert_eq!(mesh.face_material(face), u32::from(top));
+        }
+        assert_eq!(mesh.positions.len(), 8, "slots share welded corners");
+        close3(
+            copy.slot_material(id, 1).unwrap().base_color,
+            Vec3::new(0.1, 0.1, 0.8),
+            1.0e-6,
+            "slot material",
+        );
+    }
+}
+
+#[test]
+fn linked_meshes_with_different_slot_materials_export_separately() {
+    let (mut scene, cube) = two_slot_cube_scene();
+    let mesh = scene.object(cube).unwrap().mesh_id().unwrap();
+    let slots = scene.material_slots(cube).to_vec();
+    let same = scene.instantiate_mesh("Same", mesh, slots.clone()).unwrap();
+    let swapped = scene
+        .instantiate_mesh("Swapped", mesh, vec![slots[1], slots[0]])
+        .unwrap();
+    scene.object_mut(same).unwrap().transform.translation = Vec3::X * 3.0;
+    scene.object_mut(swapped).unwrap().transform.translation = Vec3::X * 6.0;
+    let export = scene
+        .export_gltf_bytes(&GltfExportOptions {
+            binary: false,
+            ..GltfExportOptions::default()
+        })
+        .unwrap();
+    let json: Value = serde_json::from_slice(&export.bytes).unwrap();
+    assert_eq!(json["meshes"].as_array().unwrap().len(), 2);
+    let mut copy = Scene::empty();
+    copy.import_gltf_bytes("cubes.gltf", &export.bytes).unwrap();
+    let names = |object: &Object| -> Vec<String> {
+        copy.material_slots(object.id)
+            .iter()
+            .map(|&m| copy.material(m).unwrap().name.clone())
+            .collect()
+    };
+    assert_eq!(names(by_name(&copy, "Same")), ["Red", "Blue"]);
+    assert_eq!(names(by_name(&copy, "Swapped")), ["Blue", "Red"]);
+    assert_eq!(
+        copy.slot_face_counts(by_name(&copy, "Swapped").id),
+        vec![10, 2]
+    );
 }
