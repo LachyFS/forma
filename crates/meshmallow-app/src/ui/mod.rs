@@ -12,6 +12,7 @@ pub(crate) mod commands;
 pub(crate) mod components;
 pub(crate) mod dock;
 mod feature_inspector;
+pub(crate) mod format;
 mod hud;
 mod inspector;
 pub(crate) mod light_inspector;
@@ -56,9 +57,11 @@ pub(crate) enum PanelSection {
     Sketch,
     Part,
     Sculpt,
+    /// Edit mode's selected vertices: their median, moved by value.
+    Selection,
 }
 
-const SECTION_COUNT: usize = 11;
+const SECTION_COUNT: usize = 12;
 
 impl PanelSection {
     fn contains_field(self, field: Field) -> bool {
@@ -78,26 +81,34 @@ impl PanelSection {
                 Field::Samples | Field::Bounces | Field::Exposure | Field::WorldStrength
             ) | (Self::Denoise, Field::DenoiseStart)
                 | (Self::Part, Field::Feature(_))
+                | (
+                    Self::Selection,
+                    Field::Model(crate::edit_tools::ModelField::Median(_))
+                )
         )
     }
 
     fn tab(self) -> InspectorTab {
         match self {
-            Self::Transform | Self::Geometry | Self::Sketch | Self::Part | Self::Sculpt => {
-                InspectorTab::Object
-            }
+            Self::Transform
+            | Self::Geometry
+            | Self::Sketch
+            | Self::Part
+            | Self::Sculpt
+            | Self::Selection => InspectorTab::Object,
             Self::Surface | Self::Textures => InspectorTab::Material,
             Self::Render | Self::Denoise | Self::Lighting | Self::Display => InspectorTab::Render,
         }
     }
 
-    const FIELD_SECTIONS: [Self; 6] = [
+    const FIELD_SECTIONS: [Self; 7] = [
         Self::Transform,
         Self::Surface,
         Self::Textures,
         Self::Render,
         Self::Denoise,
         Self::Part,
+        Self::Selection,
     ];
 }
 
@@ -212,6 +223,16 @@ pub(crate) struct PanelState {
     pub(crate) dock_material_seen: bool,
 }
 
+impl PanelState {
+    /// The default layout, with the Render page's folded sections as an
+    /// earlier session left them.
+    pub(crate) fn with_render_sections(render: render_tab::RenderUi) -> Self {
+        let mut panels = Self::default();
+        panels.props.render = render;
+        panels
+    }
+}
+
 impl Default for PanelState {
     fn default() -> Self {
         let mut open = [false; SECTION_COUNT];
@@ -225,6 +246,7 @@ impl Default for PanelState {
             PanelSection::Sketch,
             PanelSection::Part,
             PanelSection::Sculpt,
+            PanelSection::Selection,
         ] {
             open[section as usize] = true;
         }
@@ -389,12 +411,15 @@ impl PanelState {
         height.clamp(OUTLINER_MIN_HEIGHT, maximum)
     }
 
-    /// Fits `rows` outliner rows by default, up to 40% of the sidebar, until
+    /// Fits `rows` outliner rows by default, with no empty band under a
+    /// small scene, up to 40% of the sidebar (then the list scrolls), until
     /// the user drags the split.
     pub(crate) fn outliner_height(&self, sidebar_height: f32, rows: usize) -> f32 {
         let height = self.outliner_height.unwrap_or_else(|| {
-            (outliner::HEADER + rows as f32 * outliner::ROW + SP_3)
-                .clamp(150., (sidebar_height * 0.4).max(150.))
+            (outliner::HEADER + rows as f32 * outliner::ROW + outliner::FOOTER).clamp(
+                OUTLINER_MIN_HEIGHT,
+                (sidebar_height * 0.4).max(OUTLINER_MIN_HEIGHT),
+            )
         });
         Self::clamp_outliner_height(height, sidebar_height)
     }
@@ -587,6 +612,7 @@ mod panel_tests {
         SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, VIEWPORT_MIN_WIDTH, scrub_step,
     };
     use crate::app::Command;
+    use crate::ui::tokens::SP_2;
 
     #[test]
     fn revealing_a_field_opens_its_section_and_page() {
@@ -640,8 +666,11 @@ mod panel_tests {
         );
         assert!(PanelState::clamp_sidebar_width(560., 1000.) <= 1000. - VIEWPORT_MIN_WIDTH);
         let panels = PanelState::default();
-        assert_eq!(panels.outliner_height(584., 0), 150.);
-        assert!((panels.outliner_height(584., 6) - (36. + 6. * 26. + 12.)).abs() < 0.01);
+        assert_eq!(panels.outliner_height(584., 0), OUTLINER_MIN_HEIGHT);
+        // A small scene gets its rows and no more: the root collection and
+        // two objects.
+        assert!((panels.outliner_height(584., 3) - (36. + 3. * 26. + SP_2)).abs() < 0.01);
+        assert!((panels.outliner_height(584., 6) - (36. + 6. * 26. + SP_2)).abs() < 0.01);
         assert!((panels.outliner_height(584., 500) - 584. * 0.4).abs() < 0.01);
         assert_eq!(
             PanelState::clamp_outliner_height(9000., 584.),
@@ -864,12 +893,13 @@ impl Studio {
     }
 
     /// Transform steps aside while live work owns the panel: a running CAD
-    /// tool, or a timeline feature whose values lead the page. Its location
+    /// tool, a timeline feature whose values lead the page, or Edit mode on
+    /// a mesh, where the selection's median leads instead. Its location
     /// and scale rows describe the object, not the operation, and folding
     /// them leaves room for what is being edited. The user's own choice
     /// returns once the work ends.
     pub(crate) fn transform_yields(&self) -> bool {
-        self.cad_tool.tool.is_some() || self.selected_feature().is_some()
+        self.cad_tool.tool.is_some() || self.selected_feature().is_some() || self.mesh_editing()
     }
 
     /// Whether `section` shows its contents this frame.

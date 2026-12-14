@@ -77,6 +77,19 @@ pub(crate) struct Colors {
     pub accent_border: u32,
     /// Keyboard focus ring.
     pub focus: u32,
+    // Roles kept apart from the accent, so selection never reads as an
+    // action or as work in progress.
+    /// Fills of primary action buttons (Export, Render image, Done): a
+    /// high-contrast neutral, distinct from the accent's selection.
+    pub primary: u32,
+    pub primary_hover: u32,
+    /// Ink on primary fills.
+    pub on_primary: u32,
+    /// Tool previews and work in progress: loop cut and knife lines,
+    /// insertion lines and drop targets. An amber, never the accent.
+    pub preview: u32,
+    /// Soft fill behind previews and drop targets.
+    pub preview_soft: u32,
     // Status.
     pub danger: u32,
     pub warning: u32,
@@ -158,6 +171,11 @@ impl Theme {
                 accent_soft_hover: 0x26443b,
                 accent_border: 0x3b6d5f,
                 focus: 0x6ccfb2,
+                primary: 0xe9ece9,
+                primary_hover: 0xffffff,
+                on_primary: 0x131416,
+                preview: 0xffa64a,
+                preview_soft: 0x3a2b1b,
                 danger: 0xf2757a,
                 warning: 0xe9b45f,
                 success: 0x6fd39a,
@@ -195,6 +213,11 @@ impl Theme {
                 accent_soft_hover: 0xcdeadf,
                 accent_border: 0x86c8b4,
                 focus: 0x1a7f61,
+                primary: 0x1f2329,
+                primary_hover: 0x30353d,
+                on_primary: 0xffffff,
+                preview: 0xb85f00,
+                preview_soft: 0xfbe8d0,
                 danger: 0xc23b3b,
                 warning: 0xa4620c,
                 success: 0x2d8653,
@@ -231,6 +254,11 @@ impl Theme {
                 accent_soft_hover: 0x1c3958,
                 accent_border: 0x2e5784,
                 focus: 0x6fbcff,
+                primary: 0xe4ebf7,
+                primary_hover: 0xffffff,
+                on_primary: 0x0b101b,
+                preview: 0xffae57,
+                preview_soft: 0x352a20,
                 danger: 0xff8088,
                 warning: 0xf2c27a,
                 success: 0x74d6a2,
@@ -267,6 +295,11 @@ impl Theme {
                 accent_soft_hover: 0x48204e,
                 accent_border: 0x7d3a70,
                 focus: 0xff6fd2,
+                primary: 0xf7ecff,
+                primary_hover: 0xffffff,
+                on_primary: 0x1a1227,
+                preview: 0xffb04a,
+                preview_soft: 0x3c2a20,
                 danger: 0xff7a8a,
                 warning: 0xffc078,
                 success: 0x7be0b0,
@@ -303,6 +336,11 @@ impl Theme {
                 accent_soft_hover: 0xcde0bb,
                 accent_border: 0x92b581,
                 focus: 0x3f7d33,
+                primary: 0x232d1d,
+                primary_hover: 0x34402c,
+                on_primary: 0xffffff,
+                preview: 0xa85a00,
+                preview_soft: 0xf3e1c6,
                 danger: 0xb8403c,
                 warning: 0x97600f,
                 success: 0x2f7d45,
@@ -487,6 +525,8 @@ mod tests {
                 ("accent/selection", t.accent_text, t.accent_soft),
                 ("accent/selection hover", t.accent_text, t.accent_soft_hover),
                 ("on accent", t.on_accent, t.accent),
+                ("on primary", t.on_primary, t.primary),
+                ("on primary hover", t.on_primary, t.primary_hover),
                 ("text/selection", t.text, t.accent_soft),
             ] {
                 let ratio = contrast(ink, background);
@@ -517,6 +557,7 @@ mod tests {
                 ("warning", t.warning),
                 ("success", t.success),
                 ("accent fill", t.accent),
+                ("preview", t.preview),
             ] {
                 let ratio = contrast(ink, t.surface);
                 assert!(
@@ -541,6 +582,45 @@ mod tests {
             (r - g) / delta + 4.
         };
         sector * 60.
+    }
+
+    #[test]
+    fn previews_and_primary_actions_never_read_as_selection() {
+        for theme in Theme::ALL {
+            let t = theme.colors();
+            let distance = |a: f32, b: f32| {
+                let d = (a - b).abs() % 360.;
+                d.min(360. - d)
+            };
+            // Previews are amber: far from the accent, and neither purple
+            // nor a desaturated beige.
+            let preview = hue(t.preview);
+            assert!(
+                (20.0..=45.0).contains(&preview),
+                "{} preview hue {preview}",
+                theme.name()
+            );
+            assert!(
+                distance(preview, hue(t.accent)) >= 60.,
+                "{} preview is too close to the accent",
+                theme.name()
+            );
+            let [r, g, b] = [16, 8, 0].map(|shift| ((t.preview >> shift) & 255) as f32);
+            assert!(
+                (r.max(g).max(b) - r.min(g).min(b)) / r.max(g).max(b) > 0.6,
+                "{} preview is not saturated enough to read as amber",
+                theme.name()
+            );
+            // Primary buttons are a neutral, not the selection's accent.
+            let [r, g, b] = [16, 8, 0].map(|shift| ((t.primary >> shift) & 255) as f32);
+            assert!(
+                r.max(g).max(b) - r.min(g).min(b) < 24.,
+                "{} primary is tinted like the accent",
+                theme.name()
+            );
+            assert_ne!(t.primary, t.accent);
+            assert_ne!(t.primary, t.accent_soft);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Native smoke workflow for the edit tools, through real keystrokes: ⌘B
 //! adds a Bevel modifier as one undo step, Edit mode draws and picks the
-//! cage, O toggles proportional editing, U unwraps, ⌘R starts and Esc
+//! cage, the Selection median moves the selection, O toggles proportional editing, U unwraps, ⌘R starts and Esc
 //! cancels a loop cut without touching the mesh.
 use crate::app::{Command, EditMode, Studio};
 use crate::smoke::{keys, settle, wait_for};
@@ -63,6 +63,28 @@ pub(crate) async fn check_edit_tools_workflow(
         ensure!(cage == Some(6), "edit mode is not on the cage: {cage:?}");
         Ok(())
     })??;
+
+    // Selection: the median of the selected vertices, typed, moves them
+    // as one undo step.
+    let start = window
+        .update(cx, |s, _, _| s.selection_center())?
+        .ok_or_else(|| anyhow::anyhow!("no selection median in Edit mode"))?;
+    window.update(cx, |s, _, cx| s.move_selection_median(0, start.x + 0.5, cx))?;
+    window.update(cx, |s, _, _| -> Result<()> {
+        let moved = s.selection_center().unwrap_or(start);
+        ensure!(
+            (moved.x - start.x - 0.5).abs() < 1e-4 && (moved.y - start.y).abs() < 1e-4,
+            "the median did not move the selection: {start} to {moved}"
+        );
+        Ok(())
+    })??;
+    keys(window, &["cmd-z"], cx).await?;
+    wait_for(window, cx, |s| {
+        s.selection_center()
+            .is_some_and(|center| (center - start).length() < 1e-4)
+    })
+    .await?;
+    println!("edit_selection_median_pass");
 
     // O toggles proportional editing and back.
     let before = window.update(cx, |s, _, _| s.model.proportional.enabled)?;

@@ -2669,7 +2669,7 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
 
 /// 24992 as "24,992".
 pub(crate) fn grouped(count: usize) -> String {
-    crate::sculpt::grouped(count)
+    crate::ui::format::count(count)
 }
 
 /// The graph's state as quiet text with a dot: status, not a control.
@@ -2738,7 +2738,10 @@ fn geometry_toolbar(t: Colors, s: &Studio, bar: Div, cx: &mut Context<Studio>) -
     let (ink, text): (u32, SharedString) = if issue.is_some() {
         (t.danger, "Error".into())
     } else {
-        (t.success, format!("{} faces", grouped(faces)).into())
+        (
+            t.success,
+            crate::ui::format::plural(faces, "face", "faces").into(),
+        )
     };
     let detail: SharedString = issue
         .unwrap_or_else(|| {

@@ -162,7 +162,7 @@ impl Studio {
             on_command(
                 button_base(t, "draw-finish", Tone::Primary, H_MD)
                     .w(px(H_MD))
-                    .child(icon(Icon::Check, ICON_MD, t.on_accent))
+                    .child(icon(Icon::Check, ICON_MD, t.on_primary))
                     .tooltip(command_tip(t, draw(DrawCommand::Finish))),
                 draw(DrawCommand::Finish),
                 cx,

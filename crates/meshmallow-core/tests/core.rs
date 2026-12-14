@@ -491,7 +491,7 @@ fn render_preferences_round_trip_and_follow_undo_redo() {
         max_bounces: 16,
         ..Default::default()
     };
-    scene.render = preferences;
+    scene.render = preferences.clone();
     scene.save(&path).unwrap();
     assert_eq!(Scene::load(&path).unwrap().render, preferences);
     assert!(history.undo(&mut scene));

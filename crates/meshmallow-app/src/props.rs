@@ -83,15 +83,21 @@ impl Prop {
         }
     }
 
-    /// Edited as free text (a hex colour) rather than an expression.
+    /// Edited as free text (a hex color, an output folder or file name)
+    /// rather than an expression.
     pub(crate) fn is_text(self) -> bool {
-        matches!(self, Prop::Color(p) if p.is_text())
+        match self {
+            Prop::Color(p) => p.is_text(),
+            Prop::Render(p) => p.is_text(),
+            _ => false,
+        }
     }
 
     /// Text shown and edited in place of the formatted number, if any.
     pub(crate) fn text(self, s: &Studio) -> Option<String> {
         match self {
             Prop::Color(p) => p.text(s),
+            Prop::Render(p) => p.text(s),
             _ => None,
         }
     }
@@ -216,18 +222,28 @@ impl Studio {
     /// each move applies live without history; `finish_panel_drag` records
     /// the whole drag as one undo step.
     pub(crate) fn commit_prop(&mut self, prop: Prop, text: &str, cx: &mut Context<Self>) {
-        let Some(value) = prop.parse(text).filter(|value| value.is_finite()) else {
-            self.status = "Enter a number; units are optional, e.g. 300 W or 5600 K".into();
-            cx.notify();
-            return;
-        };
         let before = self.scene.clone();
-        if let Err(error) = prop.apply(self, value) {
-            self.scene = before;
-            self.status = error;
-            cx.notify();
-            return;
-        }
+        let applied = match prop {
+            // Folder and file name are stored as typed, not parsed.
+            Prop::Render(render) if render.is_text() => render.apply_text(self, text),
+            _ => {
+                let Some(value) = prop.parse(text).filter(|value| value.is_finite()) else {
+                    self.status = "Enter a number; units are optional, e.g. 300 W or 5600 K".into();
+                    cx.notify();
+                    return;
+                };
+                prop.apply(self, value).map(|()| "Value updated".to_owned())
+            }
+        };
+        let status = match applied {
+            Ok(status) => status,
+            Err(error) => {
+                self.scene = before;
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         self.active_field = None;
         if self.scene == before {
             self.status = "Value unchanged".into();
@@ -238,7 +254,7 @@ impl Studio {
             self.history.checkpoint(&before);
         }
         self.dirty = true;
-        self.status = "Value updated".into();
+        self.status = status;
         self.restore_render_preferences();
         self.invalidate(true, cx);
     }

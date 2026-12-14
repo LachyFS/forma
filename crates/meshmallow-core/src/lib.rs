@@ -112,11 +112,11 @@ pub use modifiers::{
     StackEvaluation, evaluate_modifier_stack, evaluate_modifiers, evaluate_modifiers_with,
 };
 pub use object_ops::ApplyTransform;
-pub use render_settings::{RenderQuality, ViewTransform, WorldSource};
+pub use render_settings::{ImageFormat, RenderOutput, RenderQuality, ViewTransform, WorldSource};
 pub use scene::{
     AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,
     Light, LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,
-    RenderPreferences, Scene, Transform, World,
+    Pass, RenderPreferences, Scene, Transform, World,
 };
 
 pub use gltf::{GltfExport, GltfExportOptions, GltfImport};

@@ -1,5 +1,10 @@
 //! Scene outliner: collections and objects as a tree, with kind icons,
-//! selection, visibility and inline rename.
+//! selection, viewport and render visibility, and inline rename.
+//!
+//! Each row ends in the same columns: trailing facts (a light's power, a
+//! collection's count) right-aligned in one column, then the row toggles
+//! (lock, viewport eye, render camera). Toggles show on hover, and stay
+//! shown while they are off, so a hidden object says so at a glance.
 use super::assets::{Icon, icon};
 use super::components::*;
 use super::tokens::*;
@@ -12,7 +17,15 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(super) const ROW: f32 = 26.;
 pub(super) const HEADER: f32 = 36.;
+/// Space under the last row.
+pub(super) const FOOTER: f32 = SP_2;
 const INDENT: f32 = 14.;
+/// One row toggle's square.
+const TOGGLE: f32 = H_XS;
+/// The toggle column: lock, eye and camera.
+const TOGGLES_W: f32 = TOGGLE * 3.;
+/// The trailing facts column (a light's power, a collection's count).
+const META_W: f32 = 48.;
 
 /// Icon for an object's kind. Unknown kinds (for example a future CAD part)
 /// fall back on their kind name.
@@ -162,6 +175,7 @@ fn object_row(
     let selected = tree.selected.contains(&id);
     let active = tree.active == Some(id);
     let visible = object.visible;
+    let rendered = object.render_visible;
     let selectable = object.selectable;
     let kind = object_kind(tree.scene, object);
     let renaming = active && s.panels.rename_in_outliner && s.field_is_active(Field::Name);
@@ -240,65 +254,92 @@ fn object_row(
                 .child(object.name.clone())
                 .into_any_element()
         })
-        .children(
-            (!renaming)
-                .then(|| super::light_inspector::outliner_summary(t, object, visible))
-                .flatten(),
-        )
-        // Row toggles: lock (selectable) and visibility. Each shows on
-        // hover, and stays shown while it is off, so a locked or hidden
-        // object says so without hovering.
+        .when(!renaming, |d| {
+            d.child(meta_column(
+                super::light_inspector::outliner_summary(t, object, visible),
+            ))
+        })
+        // Row toggles: lock (selectable), viewport visibility and render
+        // visibility. Each shows on hover, and stays shown while it is off,
+        // so a locked or hidden object says so without hovering.
         .child(
-            div()
-                .flex()
-                .when(selectable, |d| {
-                    d.opacity(0.).group_hover(group.clone(), |d| d.opacity(1.))
-                })
+            row()
+                .w(px(TOGGLES_W))
+                .flex_shrink_0()
                 .child(
-                    icon_button(
-                        t,
-                        SharedString::from(format!("selectable-{id}")),
-                        Icon::Lock,
-                        false,
-                        H_XS,
-                    )
-                    .tooltip(tip(
-                        t,
-                        if selectable {
-                            "Lock · clicks in the viewport pass through it"
-                        } else {
-                            "Unlock · make it selectable in the viewport"
-                        },
-                        None,
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.toggle_selectable(id, cx);
-                    })),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .when(visible, |d| {
-                    d.opacity(0.).group_hover(group.clone(), |d| d.opacity(1.))
-                })
-                .child(on_command(
+                    toggle_slot(group.clone(), selectable).child(
+                        icon_button(
+                            t,
+                            SharedString::from(format!("selectable-{id}")),
+                            Icon::Lock,
+                            false,
+                            TOGGLE,
+                        )
+                        .tooltip(tip(
+                            t,
+                            if selectable {
+                                "Lock · clicks in the viewport pass through it"
+                            } else {
+                                "Unlock · make it selectable in the viewport"
+                            },
+                            None,
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.toggle_selectable(id, cx);
+                        })),
+                    ),
+                )
+                .child(toggle_slot(group.clone(), visible).child(on_command(
                     icon_button(
                         t,
                         SharedString::from(format!("visibility-{id}")),
                         if visible { Icon::Eye } else { Icon::EyeOff },
                         false,
-                        H_XS,
+                        TOGGLE,
                     )
-                    .tooltip(tip(
+                    .tooltip(tip_detail(
                         t,
-                        if visible { "Hide" } else { "Show" },
+                        if visible {
+                            "Hide in the viewport"
+                        } else {
+                            "Show in the viewport"
+                        },
+                        "Hidden objects are left out of the viewport and of renders",
                         None,
                     )),
                     Command::ToggleVisible(id),
                     cx,
-                )),
+                )))
+                .child(
+                    toggle_slot(group.clone(), rendered).child(
+                        icon_button(
+                            t,
+                            SharedString::from(format!("render-visibility-{id}")),
+                            if rendered {
+                                Icon::Camera
+                            } else {
+                                Icon::CameraOff
+                            },
+                            false,
+                            TOGGLE,
+                        )
+                        .tooltip(tip_detail(
+                            t,
+                            if rendered {
+                                "Hide in renders"
+                            } else {
+                                "Show in renders"
+                            },
+                            "Rendered and image renders leave it out; Solid and Material Preview still draw it",
+                            None,
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.toggle_render_visible(id, cx);
+                        })),
+                    ),
+                ),
         )
         .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
             if event.modifiers().shift && s.edit_mode == EditMode::Object {
@@ -346,7 +387,7 @@ fn collection_rows(
             .h(px(ROW))
             .flex_shrink_0()
             .pl(px(SP_1 + depth as f32 * INDENT))
-            .pr(px(SP_2))
+            .pr(px(SP_1))
             .mx(px(SP_1))
             .gap(px(SP_1_5))
             .rounded(px(R_SM))
@@ -389,11 +430,14 @@ fn collection_rows(
                     }))
                     .child(collection.name.clone()),
             )
-            .child(
-                caption(t, count.to_string())
+            .child(meta_column(Some(
+                caption(t, super::format::count(count))
                     .tabular()
                     .text_color(rgb(t.text_faint)),
-            )
+            )))
+            // The toggle column stays clear, so counts line up with the
+            // facts of the object rows beneath.
+            .child(div().w(px(TOGGLES_W)).flex_shrink_0())
             .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
@@ -485,7 +529,47 @@ pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         )
 }
 
+/// The right-aligned column for a row's trailing fact, the same width on
+/// every row so the facts share one right edge.
+fn meta_column(content: Option<Div>) -> Div {
+    row()
+        .w(px(META_W))
+        .flex_shrink_0()
+        .justify_end()
+        .children(content)
+}
+
+/// One toggle's place in the toggle column: hidden until the row is
+/// hovered while `on`, always shown while off.
+fn toggle_slot(group: SharedString, on: bool) -> Div {
+    div()
+        .flex()
+        .when(on, |d| d.opacity(0.).group_hover(group, |d| d.opacity(1.)))
+}
+
 impl Studio {
+    /// Include or leave out an object in Rendered and image renders. The
+    /// viewport's Solid and Material Preview draw it either way. One undo
+    /// step.
+    pub(crate) fn toggle_render_visible(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.history.checkpoint(&self.scene);
+        let Some(object) = self.scene.object_mut(id) else {
+            return;
+        };
+        object.render_visible = !object.render_visible;
+        self.status = format!(
+            "{} {}",
+            if object.render_visible {
+                "Shown in renders:"
+            } else {
+                "Hidden in renders:"
+            },
+            object.name
+        );
+        self.dirty = true;
+        self.invalidate(true, cx);
+    }
+
     /// Lock or unlock an object: a locked object stays visible but clicks in
     /// the viewport pass through it. One undo step.
     pub(crate) fn toggle_selectable(&mut self, id: u64, cx: &mut Context<Self>) {

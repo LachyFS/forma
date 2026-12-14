@@ -5,8 +5,11 @@
 //! [`DockTab`] names the tab and supplies its content, an optional toolbar
 //! for the right of the strip, and a hook that runs when the tab is shown.
 //!
-//! ⌘J shows or hides the panel (the strip stays), ⌘⌥1 to ⌘⌥4 pick tabs by
-//! position, and the split button shows a second tab beside the active one.
+//! Closed, the dock takes no room at all: its tabs fold into a slim switch
+//! at the left of the status bar ([`statusbar_toggles`]), so the viewport
+//! keeps the full height. ⌘J shows or hides the panel, ⌘⌥1 to ⌘⌥4 pick tabs
+//! by position, and the split button shows a second tab beside the active
+//! one.
 use super::assets::{Icon, icon};
 use super::components::*;
 use super::tokens::*;
@@ -282,6 +285,65 @@ fn resize_released(
     cx.notify();
 }
 
+/// Width the closed dock's status bar switch takes, for the status bar's
+/// hint budget. Zero while the dock is open: the strip shows the tabs then.
+pub(crate) fn statusbar_toggles_width(s: &Studio) -> f32 {
+    if s.panels.dock.open {
+        0.
+    } else {
+        tabs().len() as f32 * 64. + 16.
+    }
+}
+
+/// The closed dock's tabs as a slim switch for the status bar. Picking one
+/// opens the dock on it; the strip and its tabs return with the panel.
+pub(crate) fn statusbar_toggles(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
+    if s.panels.dock.open {
+        return None;
+    }
+    let mut track = row().h(px(STATUSBAR_SWITCH)).flex_shrink_0().gap(px(1.));
+    for (index, tab) in tabs().into_iter().enumerate() {
+        let id = tab.id;
+        track = track.child(
+            row()
+                .id(ElementId::Name(format!("statusbar-dock-{id}").into()))
+                .h_full()
+                .px(px(SP_1_5))
+                .gap(px(SP_1))
+                .rounded(px(R_SM))
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_muted))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(t.control_hover)).text_color(rgb(t.text)))
+                .child(icon(tab.icon, 12., t.text_faint))
+                .child(tab.label)
+                .tooltip(tip_detail(
+                    t,
+                    match id {
+                        "nodes" => "Open the node editor",
+                        "code" => "Open the shader code",
+                        _ => tab.label,
+                    },
+                    "Docks under the viewport · ⌘J hides it again",
+                    Some(match index {
+                        0 => crate::platform_shortcut("⌘ ⌥ 1", "Ctrl Alt 1"),
+                        1 => crate::platform_shortcut("⌘ ⌥ 2", "Ctrl Alt 2"),
+                        2 => crate::platform_shortcut("⌘ ⌥ 3", "Ctrl Alt 3"),
+                        _ => crate::platform_shortcut("⌘ ⌥ 4", "Ctrl Alt 4"),
+                    }),
+                ))
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    cx.stop_propagation();
+                    s.execute(Command::Dock(DockCommand::Show(id)), window, cx);
+                })),
+        );
+    }
+    Some(track)
+}
+
+/// Height of the status bar's dock switch.
+const STATUSBAR_SWITCH: f32 = 20.;
+
 /// The viewport with the dock beneath it.
 pub(super) fn with_dock(
     t: Colors,
@@ -324,21 +386,22 @@ pub(super) fn with_dock(
                 .overflow_hidden()
                 .child(viewport),
         )
-        .child(
-            col()
-                .id("dock")
-                .relative()
-                .flex_shrink_0()
-                .w_full()
-                .h(px(if dock.open { height } else { STRIP }))
-                .bg(rgb(t.surface))
-                .border_t_1()
-                .border_color(rgb(t.hairline))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(dock.open, |d| d.child(resize_handle(t, s, cx)))
-                .child(strip(t, s, &tabs, active, split, window, cx))
-                .when(dock.open, |d| {
-                    d.child(
+        // Closed, the dock is not drawn: the status bar holds its switch.
+        .when(dock.open, |d| {
+            d.child(
+                col()
+                    .id("dock")
+                    .relative()
+                    .flex_shrink_0()
+                    .w_full()
+                    .h(px(height))
+                    .bg(rgb(t.surface))
+                    .border_t_1()
+                    .border_color(rgb(t.hairline))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(resize_handle(t, s, cx))
+                    .child(strip(t, s, &tabs, active, split, window, cx))
+                    .child(
                         row()
                             .flex_1()
                             .min_h(px(0.))
@@ -352,11 +415,11 @@ pub(super) fn with_dock(
                                     .child(pane(&tabs[index], t, s, window, cx))
                             }),
                     )
-                })
-                .when(dock.resizing(), |d| {
-                    d.child(pointer_capture(cx, resize_moved, resize_released))
-                }),
-        )
+                    .when(dock.resizing(), |d| {
+                        d.child(pointer_capture(cx, resize_moved, resize_released))
+                    }),
+            )
+        })
         .into_any_element()
 }
 

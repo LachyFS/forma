@@ -171,8 +171,14 @@ impl Studio {
         progress.hold = hold;
         self.status = match hold {
             Hold::Running => "Rendering resumed".into(),
-            Hold::Paused => format!("Paused at {} samples", self.samples),
-            Hold::Stopped => format!("Stopped at {} samples", self.samples),
+            Hold::Paused => format!(
+                "Paused at {}",
+                super::format::plural(self.samples as usize, "sample", "samples")
+            ),
+            Hold::Stopped => format!(
+                "Stopped at {}",
+                super::format::plural(self.samples as usize, "sample", "samples")
+            ),
         };
         self.request_more_samples();
         cx.notify();
@@ -230,7 +236,11 @@ fn hold_button(
 pub(crate) fn strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Stateful<Div>> {
     let progress = s.render_progress()?;
     let denoise = super::inspector::denoise_brief(s);
-    let counts = format!("{} / {} samples", progress.samples, progress.target);
+    let counts = format!(
+        "{} / {} samples",
+        super::format::count(progress.samples as usize),
+        super::format::count(progress.target as usize)
+    );
     let state = match (progress.done, progress.hold) {
         (true, _) => "Rendered",
         (_, Hold::Paused) => "Paused",
@@ -333,22 +343,6 @@ pub(crate) fn strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<S
                 None,
             )),
     )
-}
-
-/// The Sampling header's summary: "129 / 1024 · 0:28 left".
-pub(crate) fn sampling_detail(s: &Studio) -> Option<String> {
-    let progress = s.render_progress()?;
-    Some(match (&progress.left, progress.done, progress.hold) {
-        (_, true, _) => format!("{} samples · {}", progress.samples, progress.elapsed),
-        (_, false, Hold::Paused) => format!("{} / {} · paused", progress.samples, progress.target),
-        (_, false, Hold::Stopped) => {
-            format!("{} / {} · stopped", progress.samples, progress.target)
-        }
-        (Some(left), false, Hold::Running) => {
-            format!("{} / {} · {left} left", progress.samples, progress.target)
-        }
-        (None, false, Hold::Running) => format!("{} / {}", progress.samples, progress.target),
-    })
 }
 
 #[cfg(test)]

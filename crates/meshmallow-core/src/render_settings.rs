@@ -37,8 +37,8 @@ impl ViewTransform {
     pub fn note(self) -> &'static str {
         match self {
             Self::Standard => "Plain sRGB. Bright light clips, for graphics and UI work",
-            Self::Agx => "Blender's default. Bright colors fade softly to white",
-            Self::Aces => "Punchy filmic contrast, as earlier Meshmallow versions",
+            Self::Agx => "Soft highlights. Bright colors fade gently to white",
+            Self::Aces => "Punchier contrast, the look of earlier Meshmallow versions",
         }
     }
 
@@ -147,6 +147,127 @@ impl WorldSource {
     }
 }
 
+/// The file format of rendered images.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    /// 8 bits per channel PNG, as the viewport shows it.
+    #[default]
+    Png8,
+    /// 16 bits per channel PNG, transformed from the linear film so smooth
+    /// gradients keep their steps for grading.
+    Png16,
+    /// Lossy JPEG at [`RenderOutput::jpeg_quality`].
+    Jpeg,
+}
+
+impl ImageFormat {
+    pub const ALL: [Self; 3] = [Self::Png8, Self::Png16, Self::Jpeg];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png8 => "PNG 8-bit",
+            Self::Png16 => "PNG 16-bit",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    /// The file extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png8 | Self::Png16 => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+
+    /// The format a file name's extension asks for, if it names one.
+    pub fn from_path(path: &std::path::Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "png" => Some(Self::Png8),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            _ => None,
+        }
+    }
+}
+
+/// Where rendered images go: Render image in the app, and `mallow render`
+/// when no `-o` is given.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderOutput {
+    /// Folder for images. Empty means the folder of the scene file (the
+    /// working folder for a scene not saved yet); a relative folder, such
+    /// as `renders`, sits beside the scene file.
+    pub folder: String,
+    /// File name without extension. The format adds `.png` or `.jpg`.
+    pub file_name: String,
+    pub format: ImageFormat,
+    /// JPEG quality from 1 to 100.
+    pub jpeg_quality: u8,
+}
+
+impl Default for RenderOutput {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            file_name: "render".into(),
+            format: ImageFormat::Png8,
+            jpeg_quality: 90,
+        }
+    }
+}
+
+impl RenderOutput {
+    /// Check the quality, file name and folder are usable.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=100).contains(&self.jpeg_quality),
+            "JPEG quality must be 1 to 100"
+        );
+        let name = self.file_name.trim();
+        anyhow::ensure!(
+            !name.is_empty()
+                && !name.contains(['/', '\\'])
+                && name != "."
+                && name != ".."
+                && name.len() <= 200,
+            "The output file name must be a plain name such as render"
+        );
+        anyhow::ensure!(self.folder.len() <= 4096, "The output folder is too long");
+        Ok(())
+    }
+
+    /// The image path for a scene saved at `scene_path` (None while
+    /// unsaved): the folder, resolved against the scene's own folder when
+    /// relative or empty, then the file name and the format's extension.
+    pub fn path(&self, scene_path: Option<&std::path::Path>) -> std::path::PathBuf {
+        let base = scene_path
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let folder = base.join(self.folder.trim());
+        let name = self.file_name.trim();
+        let name = if name.is_empty() { "render" } else { name };
+        folder.join(format!("{name}.{}", self.format.extension()))
+    }
+
+    /// One line describing the output, such as `render.png · PNG 8-bit`.
+    pub fn summary(&self) -> String {
+        let name = self.file_name.trim();
+        let mut text = format!(
+            "{}.{} · {}",
+            if name.is_empty() { "render" } else { name },
+            self.format.extension(),
+            self.format.label()
+        );
+        if self.format == ImageFormat::Jpeg {
+            text.push_str(&format!(" {}", self.jpeg_quality));
+        }
+        text
+    }
+}
+
 pub(crate) fn default_indirect_clamp() -> f32 {
     // Cycles' default Clamp Indirect.
     10.0
@@ -232,6 +353,82 @@ mod tests {
         assert_eq!(restored.render, scene.render);
         assert_eq!(restored.world, scene.world);
         assert_eq!(RenderQuality::of(&restored.render), RenderQuality::Final);
+    }
+
+    #[test]
+    fn output_settings_round_trip_and_default_for_old_projects() {
+        // Projects saved before output settings existed get the defaults.
+        let render: RenderPreferences =
+            serde_json::from_str(r#"{"exposure":0.0,"max_samples":64,"max_bounces":6}"#).unwrap();
+        assert_eq!(render.output, RenderOutput::default());
+        assert_eq!(render.output.format, ImageFormat::Png8);
+        let mut scene = crate::Scene::empty();
+        scene.render.output = RenderOutput {
+            folder: "/tmp/renders".into(),
+            file_name: "hero shot".into(),
+            format: ImageFormat::Jpeg,
+            jpeg_quality: 72,
+        };
+        let restored = crate::Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+        assert_eq!(restored.render.output, scene.render.output);
+        for format in ImageFormat::ALL {
+            let name = serde_json::to_string(&format).unwrap();
+            assert_eq!(serde_json::from_str::<ImageFormat>(&name).unwrap(), format);
+        }
+        assert_eq!(
+            serde_json::to_string(&ImageFormat::Png16).unwrap(),
+            "\"png16\""
+        );
+    }
+
+    #[test]
+    fn output_paths_follow_the_scene_file_and_the_format() {
+        let mut output = RenderOutput::default();
+        let scene = std::path::Path::new("/work/scenes/studio.mallow");
+        assert_eq!(
+            output.path(Some(scene)),
+            std::path::PathBuf::from("/work/scenes/render.png")
+        );
+        assert_eq!(output.path(None), std::path::PathBuf::from("render.png"));
+        output.folder = "renders".into();
+        assert_eq!(
+            output.path(Some(scene)),
+            std::path::PathBuf::from("/work/scenes/renders/render.png")
+        );
+        output.folder = "/out".into();
+        output.file_name = "final".into();
+        output.format = ImageFormat::Jpeg;
+        assert_eq!(
+            output.path(Some(scene)),
+            std::path::PathBuf::from("/out/final.jpg")
+        );
+        assert_eq!(output.summary(), "final.jpg · JPEG 90");
+        output.format = ImageFormat::Png16;
+        assert_eq!(output.summary(), "final.png · PNG 16-bit");
+        assert_eq!(
+            ImageFormat::from_path(std::path::Path::new("a/b.JPEG")),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(
+            ImageFormat::from_path(std::path::Path::new("a/b.exr")),
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_output_settings_are_rejected() {
+        let scene = crate::Scene::empty();
+        let edits: [fn(&mut crate::Scene); 4] = [
+            |s| s.render.output.jpeg_quality = 0,
+            |s| s.render.output.jpeg_quality = 101,
+            |s| s.render.output.file_name = "a/b".into(),
+            |s| s.render.output.file_name = "  ".into(),
+        ];
+        for edit in edits {
+            let mut edited = scene.clone();
+            edit(&mut edited);
+            assert!(edited.validate().is_err());
+        }
     }
 
     #[test]

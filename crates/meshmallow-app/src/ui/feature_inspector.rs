@@ -151,15 +151,7 @@ fn choice_row(
     }
 }
 
-fn thousands(value: usize) -> String {
-    if value >= 10_000 {
-        format!("{:.0}k", value as f64 / 1000.)
-    } else if value >= 1000 {
-        format!("{:.1}k", value as f64 / 1000.)
-    } else {
-        value.to_string()
-    }
-}
+use crate::ui::format::count as thousands;
 
 /// Operation choices for a feature kind.
 fn operations(feature: &Feature) -> Option<(FeatureOperation, &'static [FeatureOperation])> {

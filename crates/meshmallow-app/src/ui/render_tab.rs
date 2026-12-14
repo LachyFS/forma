@@ -1,6 +1,10 @@
 //! The Render page: scene-level settings saved with the project. Sampling,
-//! world lighting, colour management, denoising and the output image apply
+//! world lighting, color management, denoising and the output image apply
 //! to Rendered and to image renders; the viewport rows at the end do not.
+//!
+//! Render image sits pinned above the page, so the primary action never
+//! scrolls away. Sections fold, and which ones are folded is remembered
+//! between sessions beside the theme preference.
 use super::assets::Icon;
 use super::components::*;
 use super::prop_section::{Disclosure, disclosure};
@@ -10,8 +14,11 @@ use crate::props::{Prop, PropCommand, parse_with_units, with_unit};
 use crate::theme::Colors;
 use crate::ui::commands::CommandInfo;
 use gpui::{prelude::*, *};
-use meshmallow_core::{RenderQuality, Scene, ViewTransform, WorldSource};
-use meshmallow_render::{RenderEnvironment, RenderMode, RenderSettings, StudioLight};
+use meshmallow_core::{
+    ImageFormat, RenderOutput, RenderQuality, Scene, ViewTransform, WorldSource,
+};
+use meshmallow_render::{RenderEnvironment, RenderSettings, StudioLight};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderProp {
@@ -25,6 +32,11 @@ pub enum RenderProp {
     WorldRotation,
     OutputWidth,
     OutputHeight,
+    /// The output folder, edited as text.
+    OutputFolder,
+    /// The output file name without extension, edited as text.
+    OutputName,
+    JpegQuality,
 }
 
 const fn field(prop: RenderProp) -> Field {
@@ -45,6 +57,9 @@ const COLOR: &[Field] = &[field(RenderProp::Exposure)];
 const OUTPUT: &[Field] = &[
     field(RenderProp::OutputWidth),
     field(RenderProp::OutputHeight),
+    field(RenderProp::OutputFolder),
+    field(RenderProp::OutputName),
+    field(RenderProp::JpegQuality),
 ];
 
 impl RenderProp {
@@ -61,12 +76,63 @@ impl RenderProp {
             RenderProp::WorldRotation => world.rotation.to_degrees(),
             RenderProp::OutputWidth => render.output_width as f32,
             RenderProp::OutputHeight => render.output_height as f32,
+            RenderProp::JpegQuality => f32::from(render.output.jpeg_quality),
+            RenderProp::OutputFolder | RenderProp::OutputName => return None,
         })
+    }
+
+    /// Edited as free text (folder and file name) rather than a number.
+    pub(crate) fn is_text(self) -> bool {
+        matches!(self, RenderProp::OutputFolder | RenderProp::OutputName)
+    }
+
+    /// The text a text property shows and edits.
+    pub(crate) fn text(self, s: &Studio) -> Option<String> {
+        let output = &s.scene.render.output;
+        match self {
+            RenderProp::OutputFolder => Some(output.folder.clone()),
+            RenderProp::OutputName => Some(output.file_name.clone()),
+            _ => None,
+        }
+    }
+
+    /// Store typed text in the scene. Returns the status line.
+    pub(crate) fn apply_text(self, s: &mut Studio, text: &str) -> Result<String, String> {
+        let mut output = s.scene.render.output.clone();
+        let text = text.trim();
+        let status = match self {
+            RenderProp::OutputFolder => {
+                output.folder = text.to_owned();
+                if text.is_empty() {
+                    "Images save beside the scene file".to_owned()
+                } else {
+                    format!("Images save in {text}")
+                }
+            }
+            RenderProp::OutputName => {
+                // A typed extension picks nothing: the format adds its own.
+                let name = Path::new(text);
+                let name = match ImageFormat::from_path(name) {
+                    Some(_) => name
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    None => text.to_owned(),
+                };
+                output.file_name = name;
+                format!("Images save as {}", output.summary())
+            }
+            _ => return Err("Enter a number".into()),
+        };
+        output.validate().map_err(|error| error.to_string())?;
+        s.scene.render.output = output;
+        Ok(status)
     }
 
     pub(crate) fn format(self, value: f32) -> String {
         match self {
-            RenderProp::Samples | RenderProp::Bounces => with_unit(value.round(), 0, ""),
+            RenderProp::Samples => crate::ui::format::count(value.round().max(0.) as usize),
+            RenderProp::Bounces => with_unit(value.round(), 0, ""),
             RenderProp::NoiseThreshold | RenderProp::IndirectClamp if value <= 0. => "Off".into(),
             RenderProp::NoiseThreshold => with_unit(value, 3, ""),
             RenderProp::IndirectClamp => with_unit(value, 2, ""),
@@ -74,6 +140,8 @@ impl RenderProp {
             RenderProp::WorldStrength => with_unit(value, 2, ""),
             RenderProp::WorldRotation => with_unit(value, 1, "°"),
             RenderProp::OutputWidth | RenderProp::OutputHeight => with_unit(value, 0, "px"),
+            RenderProp::JpegQuality => with_unit(value.round(), 0, ""),
+            RenderProp::OutputFolder | RenderProp::OutputName => String::new(),
         }
     }
 
@@ -88,6 +156,7 @@ impl RenderProp {
             RenderProp::WorldRotation => parse_with_units(text, &["°"])
                 .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees)),
             RenderProp::OutputWidth | RenderProp::OutputHeight => parse_with_units(text, &["px"]),
+            RenderProp::OutputFolder | RenderProp::OutputName => None,
             _ => parse_with_units(text, &[]),
         }
     }
@@ -112,6 +181,12 @@ impl RenderProp {
             RenderProp::OutputHeight => {
                 render.output_height = (value.round() as u32).clamp(16, 8192)
             }
+            RenderProp::JpegQuality => {
+                render.output.jpeg_quality = value.round().clamp(1., 100.) as u8
+            }
+            RenderProp::OutputFolder | RenderProp::OutputName => {
+                return Err("Enter a name or a folder".into());
+            }
         }
         Ok(())
     }
@@ -126,12 +201,17 @@ impl RenderProp {
             RenderProp::WorldStrength => (0.01, 2),
             RenderProp::WorldRotation => (0.5, 1),
             RenderProp::OutputWidth | RenderProp::OutputHeight => (4., 0),
+            RenderProp::JpegQuality => (0.25, 0),
+            RenderProp::OutputFolder | RenderProp::OutputName => (0., 0),
         }
     }
 
     pub(crate) fn available(self, s: &Studio) -> bool {
         match self {
             RenderProp::WorldRotation => s.scene.world.source.is_environment(),
+            RenderProp::JpegQuality => s.scene.render.output.format == ImageFormat::Jpeg,
+            // The browser downloads images; there is no folder to choose.
+            RenderProp::OutputFolder => cfg!(not(target_family = "wasm")),
             _ => true,
         }
     }
@@ -144,7 +224,11 @@ impl RenderProp {
             | RenderProp::IndirectClamp => SAMPLING,
             RenderProp::WorldStrength | RenderProp::WorldRotation => WORLD,
             RenderProp::Exposure => COLOR,
-            RenderProp::OutputWidth | RenderProp::OutputHeight => OUTPUT,
+            RenderProp::OutputWidth
+            | RenderProp::OutputHeight
+            | RenderProp::OutputFolder
+            | RenderProp::OutputName
+            | RenderProp::JpegQuality => OUTPUT,
         }
     }
 
@@ -157,6 +241,15 @@ impl RenderProp {
                 "Largest bounced-light value per sample · 0 or Off disables clamping"
             }
             RenderProp::WorldRotation => "Angle · Degrees by default · Enter apply · Esc cancel",
+            RenderProp::OutputFolder => {
+                "Folder for images · A relative folder sits beside the scene file · Empty saves beside it · Enter apply · Esc cancel"
+            }
+            RenderProp::OutputName => {
+                "File name without extension · The format adds .png or .jpg · Enter apply · Esc cancel"
+            }
+            RenderProp::JpegQuality => {
+                "1 to 100 · Higher keeps more detail in a larger file · Enter apply · Esc cancel"
+            }
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
         }
     }
@@ -206,6 +299,11 @@ pub enum RenderCommand {
     SetWorldSource(WorldSource),
     LoadHdri,
     SetOutputSize(OutputSize),
+    SetImageFormat(ImageFormat),
+    /// Pick the output folder in a folder dialog.
+    ChooseOutputFolder,
+    /// Render at the output size and save to the output path.
+    RenderImage,
 }
 
 impl RenderCommand {
@@ -232,7 +330,7 @@ impl RenderCommand {
                 label: source.label(),
                 shortcut: None,
                 detail: Some(match source {
-                    WorldSource::Color => "Light the scene with one constant colour",
+                    WorldSource::Color => "Light the scene with one constant color",
                     WorldSource::Hdri => "Light the scene with a Radiance HDR panorama",
                     _ => "Light the scene with a built-in studio environment",
                 }),
@@ -251,6 +349,25 @@ impl RenderCommand {
                     OutputSize::Square => "Render at 2048 × 2048 px",
                 }),
             },
+            RenderCommand::SetImageFormat(format) => CommandInfo {
+                label: format.label(),
+                shortcut: None,
+                detail: Some(match format {
+                    ImageFormat::Png8 => "Lossless, 8 bits per channel: the usual choice",
+                    ImageFormat::Png16 => {
+                        "Lossless, 16 bits per channel: smooth gradients for grading"
+                    }
+                    ImageFormat::Jpeg => "Small files at the quality you set, no transparency",
+                }),
+            },
+            RenderCommand::ChooseOutputFolder => crate::props::explained(
+                "Choose output folder…",
+                "Pick where rendered images are saved",
+            ),
+            RenderCommand::RenderImage => crate::props::explained(
+                "Render image",
+                "Render at the output size and save it to the output file",
+            ),
         }
     }
 
@@ -259,7 +376,10 @@ impl RenderCommand {
             RenderCommand::SetQuality(_) => Icon::ShadingRendered,
             RenderCommand::SetViewTransform(_) => Icon::ShadingRendered,
             RenderCommand::SetWorldSource(_) | RenderCommand::LoadHdri => Icon::Lighting,
-            RenderCommand::SetOutputSize(_) => Icon::ExportImage,
+            RenderCommand::SetOutputSize(_)
+            | RenderCommand::SetImageFormat(_)
+            | RenderCommand::RenderImage => Icon::ExportImage,
+            RenderCommand::ChooseOutputFolder => Icon::Open,
         })
     }
 
@@ -275,10 +395,13 @@ impl RenderCommand {
                 "world environment hdri sky background"
             }
             RenderCommand::SetOutputSize(_) => "output resolution size image width height",
+            RenderCommand::SetImageFormat(_) => "output format png jpeg jpg 16-bit image file",
+            RenderCommand::ChooseOutputFolder => "output folder directory save location",
+            RenderCommand::RenderImage => "render image save final output export",
         }
     }
 
-    pub(crate) fn run(self, s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) {
+    pub(crate) fn run(self, s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) {
         match self {
             RenderCommand::SetQuality(quality) => s.edit_scene(
                 |scene| {
@@ -314,7 +437,110 @@ impl RenderCommand {
                 },
                 cx,
             ),
+            RenderCommand::SetImageFormat(format) => s.edit_scene(
+                |scene| {
+                    scene.render.output.format = format;
+                    Ok(format!("Images save as {}", scene.render.output.summary()))
+                },
+                cx,
+            ),
+            RenderCommand::ChooseOutputFolder => choose_output_folder(s, cx),
+            RenderCommand::RenderImage => match output_path(s) {
+                Some(path) => s.render_image_to(path, cx),
+                // Unsaved with a relative folder, or in the browser: ask.
+                None => s.execute(Command::ExportImage, window, cx),
+            },
         }
+    }
+}
+
+/// Where Render image saves, or `None` when it must ask: in the browser,
+/// or while an unsaved scene's output folder is relative to it.
+pub(crate) fn output_path(s: &Studio) -> Option<PathBuf> {
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
+    let output = &s.scene.render.output;
+    if s.path.is_none() && !Path::new(output.folder.trim()).is_absolute() {
+        return None;
+    }
+    Some(output.path(s.path.as_deref()))
+}
+
+/// The format and JPEG quality an image saved at `path` uses: the extension
+/// typed in a save dialog wins (`.jpg` saves JPEG), and a `.png` keeps the
+/// output's bit depth. The browser saves 8-bit PNG.
+pub(crate) fn image_encoding(output: &RenderOutput, path: &Path) -> (ImageFormat, u8) {
+    if cfg!(target_family = "wasm") {
+        return (ImageFormat::Png8, output.jpeg_quality);
+    }
+    let format = match ImageFormat::from_path(path) {
+        Some(ImageFormat::Png8) if output.format == ImageFormat::Png16 => ImageFormat::Png16,
+        Some(format) => format,
+        None => output.format,
+    };
+    (format, output.jpeg_quality)
+}
+
+/// Ask for a folder and make it the output folder: relative when it sits
+/// inside the scene's folder, so a project moves with its renders.
+fn choose_output_folder(s: &mut Studio, cx: &mut Context<Studio>) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose the folder for rendered images".into()),
+    });
+    let epoch = s.project_epoch;
+    cx.spawn(async move |this, cx| {
+        let Ok(Ok(Some(paths))) = receiver.await else {
+            return;
+        };
+        let Some(folder) = paths.into_iter().next() else {
+            return;
+        };
+        let _ = this.update(cx, |s, cx| {
+            if s.project_epoch != epoch {
+                return;
+            }
+            let folder = relative_folder(&folder, s.path.as_deref());
+            s.edit_scene(
+                |scene| {
+                    scene.render.output.folder = folder.clone();
+                    Ok(if folder.is_empty() {
+                        "Images save beside the scene file".into()
+                    } else {
+                        format!("Images save in {folder}")
+                    })
+                },
+                cx,
+            );
+        });
+    })
+    .detach();
+}
+
+/// `folder` as the output folder setting: relative to the scene's folder
+/// when inside it (empty when it is that folder), absolute otherwise.
+fn relative_folder(folder: &Path, scene: Option<&Path>) -> String {
+    let inside = scene
+        .and_then(Path::parent)
+        .and_then(|base| folder.strip_prefix(base).ok());
+    match inside {
+        Some(relative) => relative.to_string_lossy().into_owned(),
+        None => folder.to_string_lossy().into_owned(),
+    }
+}
+
+/// `path` for display: the home folder as `~`.
+fn display_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -402,9 +628,83 @@ pub(crate) fn environment(scene: &Scene) -> Option<RenderEnvironment> {
 pub(crate) struct RenderUi {
     /// Sections closed by hand, by `RenderSection` index.
     closed: [bool; 6],
+    /// Where the closed sections are remembered between sessions, if
+    /// anywhere: a file (a localStorage key in the browser) beside the
+    /// theme preference.
+    path: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy)]
+impl RenderUi {
+    /// The sections closed in an earlier session. Harnesses keep their
+    /// theme preference in their output folder, so they start fresh too.
+    pub(crate) fn remembered(theme_path: Option<&Path>) -> Self {
+        let path = theme_path.map(|theme| theme.with_file_name("render-sections"));
+        let mut ui = Self {
+            closed: [false; 6],
+            path,
+        };
+        if let Some(text) = ui.path.as_deref().and_then(load_text) {
+            ui.closed = closed_from_text(&text);
+        }
+        ui
+    }
+
+    fn toggle(&mut self, section: RenderSection) {
+        let closed = &mut self.closed[section as usize];
+        *closed = !*closed;
+        // Best effort: a read-only config folder only forgets the layout.
+        if let Some(path) = &self.path {
+            let _ = save_text(path, &closed_to_text(self.closed));
+        }
+    }
+}
+
+/// One section key per line for each closed section.
+fn closed_to_text(closed: [bool; 6]) -> String {
+    RenderSection::ALL
+        .iter()
+        .filter(|section| closed[**section as usize])
+        .map(|section| format!("{}\n", section.key()))
+        .collect()
+}
+
+fn closed_from_text(text: &str) -> [bool; 6] {
+    let mut closed = [false; 6];
+    for line in text.lines() {
+        if let Some(section) = RenderSection::ALL
+            .iter()
+            .find(|section| section.key() == line.trim())
+        {
+            closed[*section as usize] = true;
+        }
+    }
+    closed
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_text(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(target_family = "wasm")]
+fn load_text(path: &Path) -> Option<String> {
+    crate::platform::load_preference(path).ok().flatten()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn save_text(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
+}
+
+#[cfg(target_family = "wasm")]
+fn save_text(path: &Path, text: &str) -> std::io::Result<()> {
+    crate::platform::save_preference(path, text)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenderSection {
     Sampling,
     World,
@@ -414,10 +714,35 @@ enum RenderSection {
     Viewport,
 }
 
+impl RenderSection {
+    const ALL: [Self; 6] = [
+        Self::Sampling,
+        Self::World,
+        Self::Color,
+        Self::Denoise,
+        Self::Output,
+        Self::Viewport,
+    ];
+
+    /// The stable name saved for a closed section.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Sampling => "sampling",
+            Self::World => "world",
+            Self::Color => "color",
+            Self::Denoise => "denoise",
+            Self::Output => "output",
+            Self::Viewport => "viewport",
+        }
+    }
+}
+
 fn command(command: RenderCommand) -> Command {
     Command::Prop(PropCommand::Render(command))
 }
 
+/// A folding section. `detail` sums the section up in its header only
+/// while it is closed: open, the rows say it themselves.
 fn section(
     t: Colors,
     s: &Studio,
@@ -427,20 +752,17 @@ fn section(
     contents: impl FnOnce(&mut Context<Studio>) -> Div,
     cx: &mut Context<Studio>,
 ) -> Div {
-    let index = which as usize;
+    let open = !s.panels.props.render.closed[which as usize];
     disclosure(
         t,
         Disclosure {
             id: title,
             title,
-            detail,
-            open: !s.panels.props.render.closed[index],
+            detail: detail.filter(|_| !open),
+            open,
             dimmed: false,
         },
-        move |s| {
-            let closed = &mut s.panels.props.render.closed[index];
-            *closed = !*closed;
-        },
+        move |s| s.panels.props.render.toggle(which),
         contents,
         cx,
     )
@@ -490,14 +812,31 @@ fn choices<T: Copy + PartialEq + 'static>(
         }))
 }
 
-/// The primary action: render the image at the output size.
-fn render_button(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+/// The primary action, pinned above the page: render at the output size
+/// and save to the output file, or ask where when there is no file yet.
+pub(crate) fn render_button(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let render = &s.scene.render;
+    let path = output_path(s);
+    let asks = path.is_none();
+    let label = if asks {
+        "Render image…"
+    } else {
+        "Render image"
+    };
     let detail = format!(
-        "{} × {} px · up to {} samples · PNG",
-        render.output_width, render.output_height, render.max_samples
+        "{} × {} px · {}",
+        render.output_width,
+        render.output_height,
+        render.output.summary()
     );
+    let saves_to = match &path {
+        Some(path) => format!("Saves to {}", display_path(path)),
+        None if cfg!(target_family = "wasm") => "Downloads the image".into(),
+        None => "Asks where to save: the scene is not saved yet".into(),
+    };
+    let command = command(RenderCommand::RenderImage);
     col()
+        .flex_shrink_0()
         .px(px(SP_3))
         .py(px(SP_3))
         .gap(px(SP_1_5))
@@ -507,14 +846,14 @@ fn render_button(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             button(
                 t,
                 "render-image",
-                "Render image…",
+                label,
                 Some(Icon::ExportImage),
                 Tone::Primary,
             )
             .h(px(H_MD))
             .w_full()
-            .tooltip(tip_detail(t, "Render image…", detail.clone(), None)),
-            Command::ExportImage,
+            .tooltip(tip_detail(t, label, saves_to, None)),
+            command,
             cx,
         ))
         .child(caption(t, detail).text_color(rgb(t.text_faint)))
@@ -550,11 +889,14 @@ fn quality(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         })
 }
 
+/// Sampling settings. Live progress belongs to the viewport's render HUD
+/// alone; this section holds only the targets.
 fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let render = &s.scene.render;
-    let rendered = s.settings.mode == RenderMode::Rendered;
-    let detail = super::render_progress::sampling_detail(s)
-        .unwrap_or_else(|| format!("{} samples", render.max_samples));
+    let detail = format!(
+        "Up to {}",
+        super::format::plural(render.max_samples as usize, "sample", "samples")
+    );
     section(
         t,
         s,
@@ -562,24 +904,7 @@ fn sampling(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
         "Sampling",
         Some(detail.into()),
         |cx| {
-            let progress = (s.samples as f32 / render.max_samples.max(1) as f32).clamp(0., 1.);
             col()
-                .when(rendered, |d| {
-                    d.child(
-                        div()
-                            .mb(px(SP_1_5))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(t.control_active))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .w(relative(progress))
-                                    .bg(rgb(t.accent)),
-                            ),
-                    )
-                })
                 .child(field_row(
                     t,
                     s,
@@ -755,15 +1080,18 @@ fn color(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                         cx,
                     ),
                 ))
-                .child(row_of(
-                    t,
-                    "",
+                // Under the choices, aligned with them, wrapping as needed.
+                .child(
                     div()
-                        .flex_1()
+                        .pl(px(LABEL_W + SP_2))
+                        .pb(px(SP_1))
+                        .w_full()
+                        .min_w(px(0.))
+                        .whitespace_normal()
                         .text_size(px(TEXT_SM))
                         .text_color(rgb(t.text_faint))
                         .child(transform.note()),
-                ))
+                )
                 .child(field_row(
                     t,
                     s,
@@ -798,12 +1126,21 @@ fn denoise(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
 
 fn output(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let render = &s.scene.render;
+    let output = &render.output;
     section(
         t,
         s,
         RenderSection::Output,
         "Output",
-        Some(format!("{} × {}", render.output_width, render.output_height).into()),
+        Some(
+            format!(
+                "{} × {} · {}",
+                render.output_width,
+                render.output_height,
+                output.format.label()
+            )
+            .into(),
+        ),
         |cx| {
             let current = OutputSize::of(render.output_width, render.output_height);
             col()
@@ -836,19 +1173,132 @@ fn output(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                     RenderProp::OutputHeight,
                     cx,
                 ))
-                .child(row_of(
+                .children(folder_row(t, s, cx))
+                .child(text_row(
                     t,
-                    "Format",
-                    caption(t, "PNG · 8-bit sRGB").text_color(rgb(t.text_muted)),
+                    s,
+                    "output-name",
+                    "File name",
+                    RenderProp::OutputName,
+                    None,
+                    cx,
                 ))
-                .child(row_of(
-                    t,
-                    "Saves to",
-                    caption(t, "Chosen when you render").text_color(rgb(t.text_muted)),
-                ))
+                .child(format_row(t, s, cx))
+                .when(output.format == ImageFormat::Jpeg, |d| {
+                    d.child(field_row(
+                        t,
+                        s,
+                        "output-jpeg-quality",
+                        "Quality",
+                        RenderProp::JpegQuality,
+                        cx,
+                    ))
+                })
+                .child(saves_to(t, s))
         },
         cx,
     )
+}
+
+/// A text field row, showing `display` at rest when given.
+#[allow(clippy::too_many_arguments)]
+fn text_row(
+    t: Colors,
+    s: &Studio,
+    id: &'static str,
+    label: &'static str,
+    prop: RenderProp,
+    display: Option<String>,
+    cx: &mut Context<Studio>,
+) -> Div {
+    row_of(
+        t,
+        label,
+        numeric_field_showing(t, s, id, field(prop), FieldMark::None, label, display, cx).flex_1(),
+    )
+}
+
+/// The output folder: typed, or picked in a folder dialog. Empty reads as
+/// the scene's folder. The browser downloads images, so it has no folder.
+fn folder_row(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<Div> {
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
+    let folder = s.scene.render.output.folder.trim();
+    let display = folder.is_empty().then(|| "Scene folder".to_owned());
+    let pick = command(RenderCommand::ChooseOutputFolder);
+    Some(
+        text_row(
+            t,
+            s,
+            "output-folder",
+            "Folder",
+            RenderProp::OutputFolder,
+            display,
+            cx,
+        )
+        .child(on_command(
+            icon_button(t, "output-folder-choose", Icon::Open, false, H_SM)
+                .tooltip(command_tip(t, pick)),
+            pick,
+            cx,
+        )),
+    )
+}
+
+fn format_row(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
+    let current = s.scene.render.output.format;
+    if cfg!(target_family = "wasm") {
+        return row_of(
+            t,
+            "Format",
+            caption(t, "PNG 8-bit · The browser saves PNG").text_color(rgb(t.text_muted)),
+        );
+    }
+    row_of(
+        t,
+        "Format",
+        choices(
+            t,
+            "output-format",
+            &ImageFormat::ALL,
+            Some(current),
+            ImageFormat::label,
+            |format| command(RenderCommand::SetImageFormat(format)),
+            cx,
+        ),
+    )
+}
+
+/// The resolved path, wrapped rather than cut.
+fn saves_to(t: Colors, s: &Studio) -> Div {
+    let text = match output_path(s) {
+        Some(path) => display_path(&path),
+        None if cfg!(target_family = "wasm") => {
+            format!("Downloads as {}", s.scene.render.output.summary())
+        }
+        None => "Asked when you render, until the scene is saved".into(),
+    };
+    row()
+        .items_start()
+        .gap(px(SP_2))
+        .py(px(SP_1))
+        .child(
+            div()
+                .w(px(LABEL_W))
+                .flex_shrink_0()
+                .text_color(rgb(t.text_muted))
+                .child("Saves to"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .whitespace_normal()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_muted))
+                .child(text),
+        )
 }
 
 fn viewport(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
@@ -897,10 +1347,9 @@ fn viewport(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     )
 }
 
-/// The Render page.
+/// The Render page, under the pinned [`render_button`].
 pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     col()
-        .child(render_button(t, s, cx))
         .child(quality(t, s, cx))
         .child(sampling(t, s, cx))
         .child(world(t, s, cx))
@@ -912,10 +1361,66 @@ pub(crate) fn page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderProp, Scene, StudioLight, WorldSource, environment};
+    use super::{
+        ImageFormat, RenderOutput, RenderProp, RenderSection, Scene, StudioLight, WorldSource,
+        closed_from_text, closed_to_text, environment, image_encoding, relative_folder,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn closed_sections_are_remembered_by_name() {
+        let mut closed = [false; 6];
+        closed[RenderSection::World as usize] = true;
+        closed[RenderSection::Viewport as usize] = true;
+        let text = closed_to_text(closed);
+        assert_eq!(text, "world\nviewport\n");
+        assert_eq!(closed_from_text(&text), closed);
+        // Unknown and stray lines are ignored.
+        assert_eq!(closed_from_text("sampling\nnebula\n\n"), {
+            let mut only = [false; 6];
+            only[RenderSection::Sampling as usize] = true;
+            only
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn the_typed_extension_picks_the_format_and_png_keeps_its_depth() {
+        let mut output = RenderOutput::default();
+        assert_eq!(
+            image_encoding(&output, Path::new("a/b.jpg")),
+            (ImageFormat::Jpeg, 90)
+        );
+        assert_eq!(
+            image_encoding(&output, Path::new("a/b.png")).0,
+            ImageFormat::Png8
+        );
+        output.format = ImageFormat::Png16;
+        assert_eq!(
+            image_encoding(&output, Path::new("a/b.png")).0,
+            ImageFormat::Png16
+        );
+        assert_eq!(
+            image_encoding(&output, Path::new("a/b")).0,
+            ImageFormat::Png16
+        );
+    }
+
+    #[test]
+    fn folders_inside_the_scene_folder_are_saved_relative() {
+        let scene = Path::new("/work/scenes/studio.mallow");
+        assert_eq!(
+            relative_folder(Path::new("/work/scenes/renders"), Some(scene)),
+            "renders"
+        );
+        assert_eq!(relative_folder(Path::new("/work/scenes"), Some(scene)), "");
+        assert_eq!(relative_folder(Path::new("/out"), Some(scene)), "/out");
+        assert_eq!(relative_folder(Path::new("/out"), None), "/out");
+    }
 
     #[test]
     fn render_values_read_with_units_and_off() {
+        assert_eq!(RenderProp::Samples.format(1024.), "1,024");
         assert_eq!(RenderProp::NoiseThreshold.format(0.), "Off");
         assert_eq!(RenderProp::NoiseThreshold.format(0.03), "0.03");
         assert_eq!(RenderProp::Exposure.format(-1.5), "-1.5 EV");

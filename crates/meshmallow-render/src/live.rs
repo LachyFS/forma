@@ -518,7 +518,7 @@ fn write_triangle(triangle: &mut Triangle, data: &[[f32; 4]; PATCHED]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshmallow_core::{Primitive, Scene};
+    use meshmallow_core::{Pass, Primitive, Scene};
 
     fn sphere_scene() -> (Scene, u64) {
         let mut scene = Scene::empty();
@@ -533,7 +533,7 @@ mod tests {
     }
 
     fn fresh_base_color(scene: &Scene, id: u64) -> [f32; 3] {
-        let (geometry, tracked) = Geometry::from_scene_tracking(scene, Some(id));
+        let (geometry, tracked) = Geometry::from_scene_tracking(scene, Some(id), Pass::Viewport);
         let t = &geometry.triangles[tracked.unwrap().slots[0] as usize];
         [t.base_color[0], t.base_color[1], t.base_color[2]]
     }
@@ -563,7 +563,8 @@ mod tests {
     fn patches_match_a_full_rebuild() {
         let (mut scene, id) = sphere_scene();
         scene.object_mut(id).unwrap().transform.translation = Vec3::new(1.0, 2.0, 3.0);
-        let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let (mut geometry, tracked) =
+            Geometry::from_scene_tracking(&scene, Some(id), Pass::Viewport);
         let tracked = tracked.expect("the sphere is tracked");
         assert_eq!(tracked.slots.len(), geometry.triangles.len());
         let live = live_for(&scene, id);
@@ -619,7 +620,7 @@ mod tests {
         );
 
         // A full application agrees with the patch.
-        let (mut fresh, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let (mut fresh, tracked) = Geometry::from_scene_tracking(&scene, Some(id), Pass::Viewport);
         let mut full = Tracking::new(&fresh, tracked.unwrap(), live.session());
         full.apply_all(&mut fresh, &state);
         assert_bounds(&fresh.nodes, &fresh.triangles);
@@ -633,7 +634,8 @@ mod tests {
     fn patches_keep_uv_coordinates_and_base_color() {
         let mut scene = Scene::empty();
         let id = scene.add(Primitive::Plane);
-        let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let (mut geometry, tracked) =
+            Geometry::from_scene_tracking(&scene, Some(id), Pass::Viewport);
         let original = geometry.triangles.clone();
         assert!(
             original.iter().all(|t| t.uvs().is_some()),
@@ -690,7 +692,8 @@ mod tests {
             .unwrap();
         scene.push_material_slot(id, red).unwrap();
         scene.assign_faces_to_slot(id, [0], 1).unwrap();
-        let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let (mut geometry, tracked) =
+            Geometry::from_scene_tracking(&scene, Some(id), Pass::Viewport);
         let original = geometry.triangles.clone();
         let colors: std::collections::BTreeSet<[u32; 3]> = original
             .iter()

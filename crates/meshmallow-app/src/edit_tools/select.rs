@@ -68,7 +68,7 @@ fn plural(count: usize, mode: EditMode) -> String {
         EditMode::Edge => ("edge", "edges"),
         _ => ("face", "faces"),
     };
-    format!("{count} {}", if count == 1 { one } else { many })
+    crate::ui::format::plural(count, one, many)
 }
 
 impl Studio {

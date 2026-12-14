@@ -183,7 +183,7 @@ impl ColorProp {
     }
 
     pub(crate) fn hint(self) -> &'static str {
-        "Hex colour, e.g. #E8A33D or E8A33D · Enter apply · Esc cancel"
+        "Hex color, e.g. #E8A33D or E8A33D · Enter apply · Esc cancel"
     }
 
     pub(crate) fn is_text(self) -> bool {
@@ -438,7 +438,7 @@ impl Studio {
         if *drag.before != self.scene {
             self.history.checkpoint(&drag.before);
             self.dirty = true;
-            self.status = "Colour updated".into();
+            self.status = "Color updated".into();
             if let Some(linear) = drag.target.get(self) {
                 self.panels.props.color.remember(to_srgb(linear));
             }
@@ -455,7 +455,7 @@ impl Studio {
             |scene| {
                 target.write(scene, selected, slot, to_linear(srgb))?;
                 Ok(format!(
-                    "Colour {}",
+                    "Color {}",
                     ColorProp::Hex(target).format(packed as f32)
                 ))
             },
@@ -520,9 +520,9 @@ pub(crate) fn color_row(
         .tooltip(tip(
             t,
             if open {
-                "Close the colour picker"
+                "Close the color picker"
             } else {
-                "Pick a colour"
+                "Pick a color"
             },
             None,
         ))
@@ -685,7 +685,7 @@ fn picker(t: Colors, s: &Studio, target: ColorTarget, srgb: Vec3, cx: &mut Conte
         SharedString::from(format!("picker-hex-{}", target.id())),
         Field::Prop(Prop::Color(ColorProp::Hex(target))),
         FieldMark::None,
-        "Hex colour",
+        "Hex color",
         cx,
     )
     .w(px(86.))

@@ -247,8 +247,15 @@ impl RenderWorker {
         wake.notify_one();
     }
 
-    /// Exports use a separate renderer and immutable scene snapshot. Editing can continue.
-    pub fn export(&self, mut request: Request, path: PathBuf) {
+    /// Exports use a separate renderer and immutable scene snapshot. Editing
+    /// can continue. `format` and `jpeg_quality` choose the encoding.
+    pub fn export(
+        &self,
+        mut request: Request,
+        path: PathBuf,
+        format: meshmallow_core::ImageFormat,
+        jpeg_quality: u8,
+    ) {
         request.settings.selected = None;
         request.settings.edit_wireframe = false;
         request.settings.edit_vertices = false;
@@ -272,16 +279,19 @@ impl RenderWorker {
                             break;
                         }
                     }
-                    if request.settings.mode.progressive() && request.settings.denoise.render {
+                    let denoise =
+                        request.settings.mode.progressive() && request.settings.denoise.render;
+                    let mut denoiser = if denoise {
                         output.publish(|output| {
                             output
                                 .messages
                                 .push_back(Ok("Denoising image · High quality".into()))
                         });
-                        renderer.export_denoised_png(&path, &mut Denoiser::new()?)
+                        Some(Denoiser::new()?)
                     } else {
-                        renderer.export_png(&path)
-                    }
+                        None
+                    };
+                    renderer.export_image(&path, format, jpeg_quality, denoiser.as_mut())
                 })();
                 output.publish(|output| {
                     output.messages.push_back(Ok(match result {

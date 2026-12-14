@@ -48,6 +48,7 @@ pub fn schema(topic: Topic) -> Result<Value> {
             "object": {
                 "name": "string (unique)",
                 "visible": "boolean",
+                "render_visible": "boolean; false leaves the object out of Rendered and image renders (the viewport still draws it)",
                 "selectable": "boolean",
                 "transform.*": "see `transform`; transform.rotation is radians, transform.rotation_deg takes degrees",
                 "material.*": "the object's first material slot, see `material` (the material op's `slot` edits others)",

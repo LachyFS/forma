@@ -127,6 +127,10 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
     let mut scene = document::load(&args.file)?;
     let parts = cad::regenerate_pending(&mut scene)?;
     out.parts(&parts);
+    let output = match &args.out {
+        Some(path) => path.clone(),
+        None => render::default_output(&scene, &args.file)?,
+    };
     let Some(frames) = args.frames.frames else {
         let evaluation = match args.frames.frame {
             Some(frame) => {
@@ -141,7 +145,7 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
         for warning in &evaluation.warnings {
             out.note(warning);
         }
-        let report = render::render(scene, &args.out, &args.options)?;
+        let report = render::render(scene, &output, &args.options)?;
         out.render(&report);
         return Ok(());
     };
@@ -153,7 +157,7 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
         i64::from(end) - i64::from(start) < MAX_FRAMES,
         "Render at most {MAX_FRAMES} frames at once"
     );
-    let pattern = Pattern::new(&args.out)?;
+    let pattern = Pattern::new(&output)?;
     // A sequence gets its own folder: create it, and the video's.
     let folders = [Some(pattern.path(start)), args.frames.mp4.clone()];
     for path in folders.iter().flatten() {

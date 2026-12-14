@@ -88,7 +88,7 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         ),
         Command::ExportImage => explained(
             "Export image…",
-            "Save a PNG of the viewport; it renders while you keep editing",
+            "Save the viewport as an image in the output format; it renders while you keep editing",
         ),
         Command::Add(Primitive::Cube) => explained("Cube", MESH_DETAIL),
         Command::Add(Primitive::Sphere) => explained("Sphere", MESH_DETAIL),

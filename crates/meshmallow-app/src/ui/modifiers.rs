@@ -854,6 +854,31 @@ pub(crate) fn summary(modifier: &Modifier, scene: &Scene) -> String {
     }
 }
 
+/// A summary on one line that drops whole " · " parts from the end when
+/// space runs short, never cutting one mid-word: each part is a nowrap
+/// item in a wrapping row one line tall, so a part that does not fit
+/// wraps out of sight.
+fn summary_line(text: &str) -> Div {
+    const LINE: f32 = 16.;
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .h(px(LINE))
+        .overflow_hidden()
+        .children(text.split(" · ").enumerate().map(|(index, part)| {
+            div()
+                .h(px(LINE))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(if index == 0 {
+                    part.to_owned()
+                } else {
+                    format!("\u{a0}· {part}")
+                })
+        }))
+}
+
 /// An exposed input's value as the modifier row shows it.
 pub(crate) fn input_text(ty: SocketType, value: Value) -> String {
     match ty {
@@ -1963,7 +1988,7 @@ fn insertion_line(t: Colors) -> Div {
         .mx(px(SP_1))
         .h(px(2.))
         .rounded_full()
-        .bg(rgb(t.accent))
+        .bg(rgb(t.preview))
 }
 
 fn rollback_marker(t: Colors, name: &str) -> Div {
@@ -2206,18 +2231,16 @@ fn modifier_row(
                 .child(modifier.name.clone()),
         )
         .child(
-            div()
+            summary_line(&summary_text)
                 .flex_1()
                 .min_w(px(0.))
-                .truncate()
                 .text_size(px(TEXT_SM))
                 .tabular()
                 .text_color(rgb(if issue.is_some() {
                     t.danger
                 } else {
                     t.text_faint
-                }))
-                .child(summary_text),
+                })),
         )
         .child(
             row()
@@ -2305,18 +2328,7 @@ fn stack_result(t: Colors, s: &Studio, object: u64) -> Div {
         )))
 }
 
-/// 12345 as "12,345".
-fn group_digits(value: usize) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::ui::format::count as group_digits;
 
 #[allow(clippy::too_many_arguments)]
 fn modifier_body(

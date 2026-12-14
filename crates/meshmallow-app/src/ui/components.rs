@@ -345,10 +345,10 @@ pub(crate) fn button_base(
             Some(t.border),
         ),
         Tone::Primary => (
-            hex(t.accent),
-            t.on_accent,
-            hex(t.accent_hover),
-            hex(t.accent_hover),
+            hex(t.primary),
+            t.on_primary,
+            hex(t.primary_hover),
+            hex(t.primary_hover),
             None,
         ),
         Tone::Selected => (
@@ -399,7 +399,7 @@ pub(crate) fn button(
     let ink = match resolved(tone) {
         Tone::Ghost => t.text_muted,
         Tone::Secondary => t.text_muted,
-        Tone::Primary => t.on_accent,
+        Tone::Primary => t.on_primary,
         Tone::Selected | Tone::Outline => t.accent_text,
     };
     button_base(t, id, tone, H_SM)
@@ -925,7 +925,11 @@ pub(crate) fn numeric_field_showing(
     let scrubbing = s.panels.scrubbing_field() == Some(f);
     let name = f.is_text();
     let value = match (display, mark) {
-        (_, _) if active || name => s.field_value(f),
+        (_, _) if active => s.field_value(f),
+        // A text field's resting stand-in, such as "Scene folder" for an
+        // empty folder; typed as-is, never with typeset minus signs.
+        (Some(display), _) if name => display,
+        (_, _) if name => s.field_value(f),
         (Some(display), _) => typeset_minus(&display),
         // Dense axis fields round their display; the exact value is edited.
         (None, FieldMark::Axis(_)) => {
@@ -982,8 +986,13 @@ pub(crate) fn numeric_field_showing(
         field = field.tooltip(tip_detail(
             t,
             tooltip,
-            if name {
+            if matches!(
+                f,
+                Field::Name | Field::Feature(crate::timeline::FeatureField::Name)
+            ) {
                 "Click to rename"
+            } else if name {
+                "Click to edit"
             } else {
                 "Drag to adjust · Shift for fine steps · Click to type a value or an expression such as 25mm, 1/8in or (2+3)*10cm"
             },

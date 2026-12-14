@@ -524,6 +524,28 @@ fn outline_display(outline_rgb: u32) -> Vec<u8> {
     vec![r, g, b, 255]
 }
 
+/// [`display_pixels`] at 16 bits per channel, RGBA, for 16-bit PNG exports.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn display_pixels16(
+    pixels: &[[f32; 4]],
+    exposure: f32,
+    transform: ViewTransform,
+) -> Vec<u16> {
+    let scale = 2.0_f64.powf(exposure.clamp(-20.0, 20.0) as f64);
+    let mut rgba = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        let linear = [0, 1, 2].map(|c| f64::from(pixel[c].max(0.0)) * scale);
+        let display = match transform {
+            ViewTransform::Aces => view_transform::aces(linear),
+            ViewTransform::Standard => view_transform::standard(linear),
+            ViewTransform::Agx => view_transform::agx(linear),
+        };
+        rgba.extend(display.map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16));
+        rgba.push(u16::MAX);
+    }
+    rgba
+}
+
 fn display_pixels(pixels: &[[f32; 4]], exposure: f32, transform: ViewTransform) -> Vec<u8> {
     let scale = 2.0_f64.powf(exposure.clamp(-20.0, 20.0) as f64);
     let mut rgba = Vec::with_capacity(pixels.len() * 4);

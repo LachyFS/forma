@@ -133,7 +133,12 @@ fn export_controls(
     let formats_open = s.palette_open && s.palette_exports_only;
     let primary = !s.scene.objects.is_empty();
     let (tone, ink, divider, open_fill) = if primary {
-        (Tone::Primary, t.on_accent, t.accent_hover, t.accent_hover)
+        (
+            Tone::Primary,
+            t.on_primary,
+            t.primary_hover,
+            t.primary_hover,
+        )
     } else {
         (Tone::Secondary, t.text_muted, t.border, t.control_active)
     };

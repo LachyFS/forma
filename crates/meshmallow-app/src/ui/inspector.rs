@@ -360,13 +360,7 @@ fn part_selection_facts(s: &Studio, id: u64) -> Option<PartSelection> {
     Some(facts)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!(
-        "{} {}",
-        crate::sculpt::grouped(n),
-        if n == 1 { one } else { many }
-    )
-}
+use super::format::plural;
 
 fn measure(value: f32) -> String {
     compact_number(crate::transform::format_precision_value(value), 4)
@@ -626,6 +620,47 @@ fn tab_button(
         cx.stop_propagation();
         s.set_inspector_tab(page, cx);
     }))
+}
+
+/// Edit mode's Selection: the median of the selected vertices in world
+/// space. Typing or dragging a value moves the selection.
+fn selection_section(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> Div {
+    let count = s.component_vertices().len();
+    let contents = if count == 0 {
+        col().child(
+            div()
+                .py(px(SP_1))
+                .whitespace_normal()
+                .text_size(px(TEXT_SM))
+                .text_color(rgb(t.text_faint))
+                .child("Select vertices, edges or faces to move them by value"),
+        )
+    } else {
+        col().child(vector_row(
+            t,
+            s,
+            "Median",
+            "m",
+            "selection-median",
+            |axis| Field::Model(crate::edit_tools::ModelField::Median(axis as u8)),
+            [
+                "Median X · moves the selection",
+                "Median Y · moves the selection",
+                "Median Z · moves the selection",
+            ],
+            stacked,
+            cx,
+        ))
+    };
+    section(
+        t,
+        s,
+        PanelSection::Selection,
+        "Selection",
+        (count > 0).then(|| super::format::plural(count, "vertex", "vertices").into()),
+        contents,
+        cx,
+    )
 }
 
 fn transform(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> Div {
@@ -1013,14 +1048,22 @@ fn object_page(
     // keeps it. A feature picked in the history is the one exception: its
     // values lead, so selecting it in the strip shows at the top.
     let feature_leads = s.selected_feature().is_some();
+    // In Edit mode the selection leads and the object's own transform
+    // folds beneath it, named so the two never read as one.
+    let editing = s.mesh_editing();
     let transform = col()
         .flex_shrink_0()
         .when(dimmed, |d| d.opacity(0.4))
+        .when(editing, |d| d.child(selection_section(t, s, stacked, cx)))
         .child(section(
             t,
             s,
             PanelSection::Transform,
-            "Transform",
+            if editing {
+                "Object transform"
+            } else {
+                "Transform"
+            },
             None,
             transform(t, s, stacked, cx),
             cx,
@@ -1065,7 +1108,7 @@ fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             t,
             Icon::Material,
             "No material",
-            "Select a mesh or a part to edit its material. Lights set their colour on the Object page.",
+            "Select a mesh or a part to edit its material. Lights set their color on the Object page.",
         ));
     };
     // The page edits the active material slot; the slot list picks it.
@@ -1350,6 +1393,9 @@ pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
         .flatten();
     let context = object_tab.then(|| context(t, s, cx)).flatten();
     let dimmed = live.is_some();
+    // Render image stays in reach while the settings beneath it scroll.
+    let pinned =
+        (s.panels.tab == InspectorTab::Render).then(|| super::render_tab::render_button(t, s, cx));
     let page = match s.panels.tab {
         // With nothing selected, the running tool is all there is to show.
         InspectorTab::Object if dimmed && s.selected.is_none() => col(),
@@ -1362,6 +1408,7 @@ pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
         .min_h(px(0.))
         .child(header(t, s, cx))
         .children(live)
+        .children(pinned)
         .child(
             div()
                 .relative()
@@ -1414,14 +1461,16 @@ pub(super) fn inspector(t: Colors, s: &Studio, width: f32, cx: &mut Context<Stud
 /// by the bottom edge reads as "scroll for more" and never as clipping. It is
 /// painted like the shadows and takes no input; the wheel still scrolls.
 pub(super) fn scroll_fades(t: Colors, scroll: &ScrollHandle, editing: bool) -> impl IntoElement {
-    const THUMB_W: f32 = 4.;
+    const THUMB_W: f32 = 5.;
     const THUMB_INSET: f32 = 2.;
     const THUMB_MIN: f32 = 28.;
     let scroll = scroll.clone();
     let (ink, clear) = scroll_shadow_inks(t);
+    // Firm enough to find at a glance against the panel, still quieter
+    // than any text.
     let thumb_ink = {
-        let mut ink = hex(t.text_faint);
-        ink.a = if t.dark { 0.42 } else { 0.5 };
+        let mut ink = hex(t.text_muted);
+        ink.a = if t.dark { 0.5 } else { 0.45 };
         ink
     };
     canvas(

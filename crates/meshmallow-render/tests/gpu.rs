@@ -626,3 +626,106 @@ fn batched_samples_accumulate_the_same_film() {
     assert_eq!(batched_frames, 2, "4 + 4 + 3 samples");
     assert!(batched == single, "batching changed the film");
 }
+
+/// Mean absolute difference per channel between two images of one size.
+fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / a.len() as f64
+}
+
+#[test]
+fn render_hidden_objects_are_left_out_of_rendered_images_only() {
+    let render = |scene: &Scene, mode: RenderMode| {
+        let mut renderer = Renderer::new().unwrap();
+        let settings = RenderSettings {
+            width: 64,
+            height: 48,
+            mode,
+            max_samples: 4,
+            ..Default::default()
+        };
+        loop {
+            let frame = renderer.render(scene, &settings, 1).unwrap();
+            if !mode.progressive() || frame.samples >= settings.max_samples || frame.converged {
+                break;
+            }
+        }
+        pixels(&mut renderer)
+    };
+    let scene = Scene::default();
+    let id = scene
+        .objects
+        .iter()
+        .find(|object| object.mesh_id().is_some())
+        .unwrap()
+        .id;
+    let mut hidden = scene.clone();
+    hidden.object_mut(id).unwrap().render_visible = false;
+    let mut removed = scene.clone();
+    removed.object_mut(id).unwrap().visible = false;
+    let shown_image = render(&scene, RenderMode::Rendered);
+    let hidden_image = render(&hidden, RenderMode::Rendered);
+    let removed_image = render(&removed, RenderMode::Rendered);
+    // Rendered draws the scene exactly as if the object were not there.
+    assert!(
+        mean_difference(&hidden_image, &removed_image) < 0.5,
+        "a render-hidden object still shows in Rendered"
+    );
+    assert!(mean_difference(&hidden_image, &shown_image) > 2.0);
+    // Solid keeps drawing it, so it stays editable.
+    assert_eq!(
+        render(&hidden, RenderMode::Solid),
+        render(&scene, RenderMode::Solid)
+    );
+}
+
+#[test]
+fn image_exports_write_png8_png16_and_jpeg() {
+    use meshmallow_core::ImageFormat;
+    let mut renderer = Renderer::new().unwrap();
+    let settings = RenderSettings {
+        width: 64,
+        height: 48,
+        mode: RenderMode::Rendered,
+        max_samples: 2,
+        ..Default::default()
+    };
+    let scene = Scene::default();
+    renderer.render(&scene, &settings, 1).unwrap();
+    renderer.render(&scene, &settings, 1).unwrap();
+    let folder = std::env::temp_dir().join(format!("meshmallow-export-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let eight = folder.join("eight.png");
+    renderer
+        .export_image(&eight, ImageFormat::Png8, 90, None)
+        .unwrap();
+    let eight = image::open(&eight).unwrap();
+    assert_eq!(eight.color(), image::ColorType::Rgba8);
+    let sixteen = folder.join("sixteen.png");
+    renderer
+        .export_image(&sixteen, ImageFormat::Png16, 90, None)
+        .unwrap();
+    let sixteen = image::open(&sixteen).unwrap();
+    assert_eq!(sixteen.color(), image::ColorType::Rgba16);
+    assert_eq!((sixteen.width(), sixteen.height()), (64, 48));
+    // The 16-bit image is the 8-bit one with more precision, not another look.
+    let deep = sixteen.into_rgb16().into_raw();
+    let shallow = eight.into_rgb8().into_raw();
+    let worst = deep
+        .iter()
+        .zip(&shallow)
+        .map(|(deep, shallow)| (f64::from(*deep) / 257.0 - f64::from(*shallow)).abs())
+        .fold(0.0, f64::max);
+    assert!(worst <= 2.0, "16-bit export differs by {worst} levels");
+    let jpeg = folder.join("photo.jpg");
+    renderer
+        .export_image(&jpeg, ImageFormat::Jpeg, 80, None)
+        .unwrap();
+    let jpeg = image::open(&jpeg).unwrap();
+    assert_eq!((jpeg.width(), jpeg.height()), (64, 48));
+    std::fs::remove_dir_all(folder).unwrap();
+}

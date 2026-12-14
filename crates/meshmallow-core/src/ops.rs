@@ -990,6 +990,7 @@ fn finite_vec(values: [f32; 3], what: &str) -> Result<Vec3> {
 enum Section {
     Name,
     Visible,
+    RenderVisible,
     Selectable,
     Transform,
     Material,
@@ -1007,6 +1008,7 @@ impl Section {
         match self {
             Self::Name => "name",
             Self::Visible => "visible",
+            Self::RenderVisible => "render_visible",
             Self::Selectable => "selectable",
             Self::Transform => "transform",
             Self::Material => "material",
@@ -1021,9 +1023,10 @@ impl Section {
     }
 }
 
-const OBJECT_SECTIONS: [Section; 9] = [
+const OBJECT_SECTIONS: [Section; 10] = [
     Section::Name,
     Section::Visible,
+    Section::RenderVisible,
     Section::Selectable,
     Section::Transform,
     Section::Material,
@@ -1183,13 +1186,14 @@ fn article(kind: &str) -> &'static str {
 fn read_section(scene: &Scene, subject: Subject, section: Section) -> Result<Value> {
     let value = match (subject, section) {
         (Subject::Scene, Section::World) => serde_json::to_value(&scene.world)?,
-        (Subject::Scene, Section::Render) => serde_json::to_value(scene.render)?,
+        (Subject::Scene, Section::Render) => serde_json::to_value(&scene.render)?,
         (Subject::Scene, Section::View) => serde_json::to_value(scene.camera)?,
         (Subject::Object(id), section) => {
             let object = scene.object(id).context("Object does not exist")?;
             match section {
                 Section::Name => Value::String(object.name.clone()),
                 Section::Visible => Value::Bool(object.visible),
+                Section::RenderVisible => Value::Bool(object.render_visible),
                 Section::Selectable => Value::Bool(object.selectable),
                 Section::Transform => serde_json::to_value(object.transform)?,
                 Section::Material => serde_json::to_value(
@@ -1256,13 +1260,13 @@ fn write_section(
                 rename_object(scene, id, &name)?;
                 Ok(Some(Value::String(name)))
             }
-            Section::Visible | Section::Selectable => {
+            Section::Visible | Section::RenderVisible | Section::Selectable => {
                 let flag = json.as_bool().context("Expected true or false")?;
                 let object = scene.object_mut(id).context("Object does not exist")?;
-                if section == Section::Visible {
-                    object.visible = flag;
-                } else {
-                    object.selectable = flag;
+                match section {
+                    Section::Visible => object.visible = flag,
+                    Section::RenderVisible => object.render_visible = flag,
+                    _ => object.selectable = flag,
                 }
                 Ok(Some(Value::Bool(flag)))
             }
@@ -2384,6 +2388,8 @@ pub struct ObjectInfo {
     pub children: Vec<String>,
     pub visible: bool,
     pub effectively_visible: bool,
+    /// Off when renders leave the object out (the viewport still draws it).
+    pub render_visible: bool,
     pub transform: TransformInfo,
     pub world_position: [f32; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2562,6 +2568,7 @@ pub fn info(scene: &Scene) -> SceneInfo {
                 .collect(),
             visible: object.visible,
             effectively_visible: visible,
+            render_visible: object.render_visible,
             transform: TransformInfo {
                 translation: round3(t.translation),
                 rotation_deg: round3(Vec3::from_array(t.rotation.to_array().map(f32::to_degrees))),
@@ -2624,7 +2631,7 @@ pub fn info(scene: &Scene) -> SceneInfo {
             orthographic: camera.orthographic,
         },
         world: serde_json::to_value(&scene.world).unwrap_or_default(),
-        render: serde_json::to_value(scene.render).unwrap_or_default(),
+        render: serde_json::to_value(&scene.render).unwrap_or_default(),
         hierarchy: hierarchy(scene, None),
         objects,
         materials,
@@ -2905,6 +2912,55 @@ mod tests {
         assert_eq!(light.kind, LightKind::Spot);
         assert_eq!(light.color.x, 1.0);
         assert!(light.color.y > 0.2 && light.color.y < 0.23 && light.color.z == 0.0);
+    }
+
+    #[test]
+    fn render_visibility_is_set_inspected_and_saved_only_when_off() {
+        let mut scene = scene_with(json!([
+            {"op": "add", "kind": "cube", "name": "Helper"},
+            {"op": "add", "kind": "sphere", "name": "Hero"}
+        ]));
+        let helper = resolve(&scene, "Helper").unwrap();
+        assert!(scene.object(helper).unwrap().render_visible);
+        // A scene without render-hidden objects saves exactly as before.
+        assert!(
+            !String::from_utf8(scene.to_bytes().unwrap())
+                .unwrap()
+                .contains("render_visible")
+        );
+        apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "Helper", "values": {"render_visible": false}})),
+        )
+        .unwrap();
+        assert!(!scene.object(helper).unwrap().render_visible);
+        assert!(scene.object(helper).unwrap().visible);
+        assert!(scene.is_drawn(helper, crate::Pass::Viewport));
+        assert!(!scene.is_drawn(helper, crate::Pass::Render));
+        assert!(scene.has_render_hidden());
+        let info = info(&scene);
+        let row = info
+            .objects
+            .iter()
+            .find(|row| row.name == "Helper")
+            .unwrap();
+        assert!(row.visible && !row.render_visible);
+        // It survives saving; files from before the flag load as rendered.
+        let restored = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+        assert!(!restored.object(helper).unwrap().render_visible);
+        let mut old: serde_json::Value = serde_json::to_value(Scene::empty()).unwrap();
+        old["objects"] = serde_json::to_value(&scene.objects).unwrap();
+        for object in old["objects"].as_array_mut().unwrap() {
+            object.as_object_mut().unwrap().remove("render_visible");
+        }
+        let loaded: Scene = serde_json::from_value(old).unwrap();
+        assert!(loaded.objects.iter().all(|object| object.render_visible));
+        let error = apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "Helper", "values": {"render_visible": "maybe"}})),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("true or false"));
     }
 
     #[test]
