@@ -76,7 +76,7 @@ impl Uniforms {
             // Display flags: 1 light backdrop, 2 ghosted scene while drawing,
             // bits 2-3 the view transform, 16 scene lights in Material Preview,
             // 32 the sculpt matcap in Solid, 64 the sculpt mask, 128 the UV
-            // checker in Material Preview.
+            // checker in Material Preview, bits 8-9 which matcap.
             cam_up: with_w(
                 vector(Vec3::Y),
                 (u32::from(settings.light_viewport)
@@ -90,7 +90,8 @@ impl Uniforms {
                     | u32::from(settings.show_mask) << 6
                     | u32::from(
                         settings.mode == RenderMode::MaterialPreview && settings.uv_checker,
-                    ) << 7) as f32,
+                    ) << 7
+                    | (settings.matcap as u32 & 3) << 8) as f32,
             ),
             // 24-bit RGB is exact in an f32 lane.
             cam_forward: with_w(

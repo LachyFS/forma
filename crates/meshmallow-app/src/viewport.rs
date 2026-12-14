@@ -1260,6 +1260,7 @@ impl Studio {
                 .is_some_and(|id| self.scene.is_effectively_visible(id))
         });
         let highlight = self.component_highlight();
+        let (face_wash, face_outline) = self.face_selection_style();
         let box_selection = self.box_select;
         #[cfg(target_os = "macos")]
         let surface = self
@@ -1362,7 +1363,7 @@ impl Studio {
                             .collect();
                         // Components select in the theme accent, like objects
                         // and B-rep faces: one selection colour in every mode.
-                        let tint = crate::sketch::overlay::ink(t.accent, 0.26);
+                        let tint = crate::sketch::overlay::ink(t.accent, face_wash);
                         crate::sketch::overlay::fill_polygons(window, &fills, tint);
                         // The visible parts of cut faces, as one non-zero
                         // fill, whatever their winding.
@@ -1379,7 +1380,7 @@ impl Studio {
                         .flat_map(|run| projector.polyline(run))
                         .collect();
                     let (width, marker) = match edit_mode {
-                        EditMode::Face => (1.5, 0.),
+                        EditMode::Face => (face_outline, 0.),
                         EditMode::Edge => (2.5, 5.),
                         _ if edit_mode.is_component() => (2., 7.),
                         _ => (2., 0.),

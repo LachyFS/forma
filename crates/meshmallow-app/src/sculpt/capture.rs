@@ -293,6 +293,20 @@ fn sculpt(s: &mut Studio, passes: &[Pass], cx: &mut Context<Studio>) {
     }
 }
 
+/// Hover the brush over the surface point seen from the head's centre
+/// along `direction`, as the pointer would.
+fn hover(s: &mut Studio, direction: Vec3) {
+    let point = s.sculpt.session.as_ref().and_then(|session| {
+        let direction = direction.normalize();
+        let hit = session.mesh.raycast(direction * 4.0, -direction)?;
+        Some(session.transform.transform_point3(hit.position))
+    });
+    if let Some(screen) = point.and_then(|p| s.world_to_screen(p)) {
+        s.last_mouse = screen;
+        s.update_sculpt_hover(screen, gpui::Modifiers::default());
+    }
+}
+
 fn u7(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     if head_scene(s, w, cx).is_none() {
         return;
@@ -305,7 +319,9 @@ fn u7(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         cx,
     );
     s.sculpt.radius_px = 54.0;
-    s.status = "Clay strips · Lay on flat strips of clay. Hold Ctrl to carve them away.".into();
+    // Mid stroke on the cheekbone, below the protected scalp.
+    hover(s, Vec3::new(0.5, -0.02, 0.8));
+    s.status.clear();
     cx.notify();
 }
 
@@ -317,15 +333,24 @@ fn brush_cursor(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.execute(Command::Sculpt(SculptCommand::Brush(Brush::Draw)), w, cx);
     s.sculpt.radius_px = 70.0;
     // Hover the left cheek, a little off centre.
-    let cheek = s.sculpt.session.as_ref().and_then(|session| {
-        let direction = Vec3::new(0.42, -0.12, 0.86).normalize();
-        let hit = session.mesh.raycast(direction * 4.0, -direction)?;
-        Some(session.transform.transform_point3(hit.position))
-    });
-    if let Some(screen) = cheek.and_then(|p| s.world_to_screen(p)) {
-        s.last_mouse = screen;
-        s.update_sculpt_hover(screen, gpui::Modifiers::default());
+    hover(s, Vec3::new(0.42, -0.12, 0.86));
+    s.status.clear();
+    cx.notify();
+}
+
+/// The brush rail with names, and the matcap list open.
+fn sculpt_menus(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    if head_scene(s, w, cx).is_none() {
+        return;
     }
+    sculpt(s, HEAD, cx);
+    s.sculpt.rail_labels = true;
+    s.execute(
+        Command::Sculpt(SculptCommand::SetMatcap(meshmallow_render::Matcap::Wax)),
+        w,
+        cx,
+    );
+    s.execute(Command::Sculpt(SculptCommand::MatcapMenu), w, cx);
     s.status.clear();
     cx.notify();
 }
@@ -353,6 +378,11 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "sculpt-brush",
             enter: brush_cursor,
+            leave,
+        },
+        Scenario {
+            name: "sculpt-menus",
+            enter: sculpt_menus,
             leave,
         },
     ]

@@ -9,10 +9,12 @@
 //!
 //! Keys draw by interpolation: a diamond for smooth and eased keys, a square
 //! for linear, a notched square for constant (stepped). A bar between two
-//! keys means the value holds. The curve view beside the dope sheet shows
-//! one channel's motion; drag the divider to widen it or expand it to the
-//! full strip.
-use super::components::{Tone, button_base, col, row, spacer, tip, tip_detail, vrule};
+//! keys means the value holds. The Curves view swaps the key rows for the
+//! curves of the active channel's group on the same ruler, with Bezier
+//! handles to drag.
+use super::components::{
+    Tone, button_base, col, row, segment, segmented, spacer, tip, tip_detail, vrule,
+};
 use super::tokens::*;
 use crate::anim::{AnimCommand, KeyState, channel_label};
 use crate::app::{Command, Field, Studio};
@@ -32,12 +34,10 @@ const HEADER_H: f32 = 32.;
 const RULER_H: f32 = 24.;
 const ROW: f32 = 22.;
 const NAMES_W: f32 = 220.;
-/// Default width of the curve view, and the least either side keeps.
-const GRAPH_W: f32 = 360.;
-const GRAPH_MIN: f32 = 200.;
-const TRACK_MIN: f32 = 200.;
-/// Height of the curve view's frame labels.
-const GRAPH_FOOT: f32 = 18.;
+/// Room above and below the curves.
+const GRAPH_PAD: f32 = 14.;
+/// Pointer distance that still hits a Bezier handle.
+const HANDLE_HIT: f32 = 6.;
 /// Rows that fit under the ruler.
 const VISIBLE_ROWS: usize = ((DOCK_HEIGHT - HEADER_H - RULER_H) / ROW) as usize;
 /// Pointer distance that still hits a key.
@@ -93,10 +93,21 @@ enum DockDrag {
         end: bool,
         before: Box<Scene>,
     },
-    /// The divider between the dope sheet and the curve view.
-    Split {
-        origin: f32,
-        width: f32,
+    /// A Bezier handle in the curve view.
+    Handle {
+        object: u64,
+        path: String,
+        key: usize,
+        right: bool,
+        before: Box<Scene>,
+    },
+    /// Keys in the curve view, by whole frames and by value.
+    CurveKeys {
+        origin: Point<Pixels>,
+        keys: BTreeSet<KeyRef>,
+        frames: i32,
+        value: f32,
+        before: Box<Scene>,
     },
 }
 
@@ -110,11 +121,11 @@ pub(crate) struct TimelineDockState {
     pub selection: BTreeSet<KeyRef>,
     /// The channel the curve view shows.
     pub channel: Option<(u64, String)>,
-    pub curves_hidden: bool,
-    /// The curve view fills the strip in place of the dope sheet.
-    pub curves_full: bool,
-    /// Width of the curve view, once its divider was dragged.
-    curves_width: Option<f32>,
+    /// The track shows curves in place of key rows, on the same ruler.
+    pub curves: bool,
+    /// The curve view's value range, held while a key or handle is dragged
+    /// so the curve does not slide under the pointer.
+    range_lock: Option<(f32, f32)>,
     /// The interpolation popover.
     pub menu: bool,
     /// The pointer is over the strip: T, Delete and ⌘C / ⌘V act on keys.
@@ -127,10 +138,6 @@ pub(crate) struct TimelineDockState {
 }
 
 impl TimelineDockState {
-    fn curves_width(&self) -> f32 {
-        self.curves_width.unwrap_or(GRAPH_W)
-    }
-
     /// Drop selected keys that no longer exist.
     pub(crate) fn forget_missing_keys(&mut self, scene: &Scene) {
         self.selection.retain(|key| {
@@ -188,6 +195,14 @@ impl TimelineDockState {
             }
             self.channel = Some((object, curve.path.clone()));
         }
+    }
+
+    /// Show `path`'s curve in the curve view with its key at `frame`
+    /// selected (captures).
+    pub(crate) fn show_curve(&mut self, object: u64, path: &str, frame: f32) {
+        self.curves = true;
+        self.channel = Some((object, path.to_owned()));
+        self.selection = [KeyRef::new(object, path, frame)].into_iter().collect();
     }
 
     /// Select every key of `object` at `frame`.
@@ -369,6 +384,187 @@ fn row_keys_at(curves: &[(u64, &FCurve)], frame: i64) -> Vec<KeyRef> {
                 .map(move |key| KeyRef::new(*object, &curve.path, key.frame))
         })
         .collect()
+}
+
+/// The channel the curve view centres on: the one picked in the list, else
+/// the selected object's first, else the first animated one.
+fn active_channel(
+    scene: &Scene,
+    dock: &TimelineDockState,
+    selected: Option<u64>,
+) -> Option<(u64, String)> {
+    let animation = &scene.animation;
+    dock.channel
+        .clone()
+        .filter(|(id, path)| animation.curve(*id, path).is_some())
+        .or_else(|| {
+            let id = selected?;
+            Some((id, animation.action(id)?.curves.first()?.path.clone()))
+        })
+        .or_else(|| {
+            let action = animation.actions.first()?;
+            Some((action.object, action.curves.first()?.path.clone()))
+        })
+}
+
+/// The channels the curve view draws for `active`: every component of its
+/// group (Location X, Y and Z), with `active` last so it draws on top.
+fn shown_paths(scene: &Scene, object: u64, active: &str) -> Vec<String> {
+    let mut paths: Vec<String> = match component_stem(active) {
+        Some((stem, _)) => scene
+            .animation
+            .action(object)
+            .map(|action| {
+                action
+                    .curves
+                    .iter()
+                    .filter(|curve| {
+                        curve.path != active
+                            && component_stem(&curve.path).is_some_and(|(s, _)| s == stem)
+                    })
+                    .map(|curve| curve.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    paths.push(active.to_owned());
+    paths
+}
+
+/// Values the curve view spans for `curves` over frames `lo..hi`: every
+/// sample, key and Bezier handle, padded, so every handle can be grabbed.
+fn value_range(curves: &[&FCurve], lo: f32, hi: f32) -> (f32, f32) {
+    let (mut min, mut max) = (f32::MAX, f32::MIN);
+    let mut take = |v: f32| {
+        if v.is_finite() {
+            min = min.min(v);
+            max = max.max(v);
+        }
+    };
+    for curve in curves {
+        for i in 0..=96 {
+            take(curve.evaluate(lo + (hi - lo) * i as f32 / 96.));
+        }
+        for key in &curve.keys {
+            take(key.value);
+            if key.interpolation == Interpolation::Bezier {
+                take(key.left.value);
+                take(key.right.value);
+            }
+        }
+    }
+    if min > max {
+        return (-1., 1.);
+    }
+    if max - min < 1.0e-4 {
+        min -= 0.5;
+        max += 0.5;
+    }
+    let pad = (max - min) * 0.06;
+    (min - pad, max + pad)
+}
+
+/// Value-to-pixel mapping of the curve view, below the ruler.
+#[derive(Clone, Copy, Debug)]
+struct ValueMap {
+    top: f32,
+    height: f32,
+    lo: f32,
+    hi: f32,
+}
+
+impl ValueMap {
+    fn new(track: Bounds<Pixels>, (lo, hi): (f32, f32)) -> Self {
+        Self {
+            top: f32::from(track.top()) + RULER_H + GRAPH_PAD,
+            height: (f32::from(track.size.height) - RULER_H - GRAPH_PAD * 2.).max(1.),
+            lo,
+            hi,
+        }
+    }
+    fn y(&self, value: f32) -> f32 {
+        self.top + self.height - (value - self.lo) / (self.hi - self.lo) * self.height
+    }
+    fn value(&self, y: f32) -> f32 {
+        self.lo + (self.top + self.height - y) / self.height * (self.hi - self.lo)
+    }
+}
+
+/// Value grid spacing: 1, 2 or 5 times a power of ten, at least `min_px`
+/// apart.
+fn value_step(per_unit: f32, min_px: f32) -> f32 {
+    if !per_unit.is_finite() || per_unit <= 0. {
+        return 1.;
+    }
+    let exponent = (min_px / per_unit).log10().floor() as i32;
+    for power in [exponent, exponent + 1] {
+        for factor in [1., 2., 5.] {
+            let step = factor * 10f32.powi(power);
+            if step * per_unit >= min_px {
+                return step;
+            }
+        }
+    }
+    10f32.powi(exponent + 2)
+}
+
+/// A value grid label: as many decimals as the grid step needs.
+fn grid_number(value: f32, step: f32) -> String {
+    let decimals = (-step.log10() - 1.0e-4).ceil().clamp(0., 4.) as usize;
+    let value = if value.abs() < step * 0.01 { 0. } else { value };
+    format!("{value:.decimals$}").replace('-', "\u{2212}")
+}
+
+/// Move the `right` (or left) handle of key `index` to `frame` and `value`,
+/// as Blender's graph editor does: automatic handles turn aligned and
+/// vector handles free, the handle stays on its side of the key, and an
+/// aligned partner turns to stay in line, keeping its length.
+pub(crate) fn drag_handle(
+    curve: &mut FCurve,
+    index: usize,
+    right: bool,
+    frame: f32,
+    value: f32,
+) -> bool {
+    let Some(key) = curve.keys.get_mut(index) else {
+        return false;
+    };
+    for handle in [&mut key.left, &mut key.right] {
+        handle.kind = match handle.kind {
+            HandleType::Auto | HandleType::AutoClamped => HandleType::Aligned,
+            kind => kind,
+        };
+    }
+    let (frame0, value0) = (key.frame, key.value);
+    let (moved, other) = if right {
+        (&mut key.right, &mut key.left)
+    } else {
+        (&mut key.left, &mut key.right)
+    };
+    if moved.kind == HandleType::Vector {
+        moved.kind = HandleType::Free;
+    }
+    moved.frame = if right {
+        frame.max(frame0)
+    } else {
+        frame.min(frame0)
+    };
+    moved.value = value;
+    if moved.kind == HandleType::Aligned && other.kind == HandleType::Aligned {
+        let length = |f: f32, v: f32| ((f - frame0).powi(2) + (v - value0).powi(2)).sqrt();
+        let (a, b) = (
+            length(moved.frame, moved.value),
+            length(other.frame, other.value),
+        );
+        if a > 1.0e-5 {
+            let scale = b / a;
+            other.frame = frame0 + (frame0 - moved.frame) * scale;
+            other.value = value0 + (value0 - moved.value) * scale;
+        }
+    }
+    curve.recalc_handles();
+    true
 }
 
 /// Frames shown across the track: the playback range and every key, padded.
@@ -717,6 +913,37 @@ struct RowPaint {
     highlighted: bool,
 }
 
+/// What the curve view paints.
+struct CurvePaint {
+    /// Curves and their colors, the active one last.
+    curves: Vec<(FCurve, u32)>,
+    /// Whether each key of the active curve is selected.
+    selected: Vec<bool>,
+    range: (f32, f32),
+}
+
+/// What the track shows under the ruler.
+enum Lanes {
+    Keys(Vec<RowPaint>),
+    Curves(Option<CurvePaint>),
+}
+
+/// The Bezier handles that shape the curve: a key's right handle when its
+/// segment is Bezier, its left one when the segment before it is.
+fn live_handles(curve: &FCurve) -> Vec<(usize, bool)> {
+    let keys = &curve.keys;
+    let mut handles = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 && keys[index - 1].interpolation == Interpolation::Bezier {
+            handles.push((index, false));
+        }
+        if index + 1 < keys.len() && key.interpolation == Interpolation::Bezier {
+            handles.push((index, true));
+        }
+    }
+    handles
+}
+
 /// The strip where `ui::render` mounts it: shown while the scene is
 /// animated, or as toggled with ⌥T.
 pub(crate) fn mounted(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Option<AnyElement> {
@@ -728,8 +955,6 @@ pub(crate) fn mounted(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Option
 pub(crate) fn timeline_dock(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
     let recording = s.anim.autokey;
     let rows = dock_rows(&s.scene, &s.anim.dock);
-    let show_curves = !s.anim.dock.curves_hidden && !rows.is_empty();
-    let full = show_curves && s.anim.dock.curves_full;
     let body = DOCK_HEIGHT - HEADER_H;
     col()
         .id("timeline-dock")
@@ -749,13 +974,9 @@ pub(crate) fn timeline_dock(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> 
                 .items_start()
                 .border_t_1()
                 .border_color(rgb(t.hairline))
-                .when(!full, |d| {
-                    d.child(names(s, t, &rows, cx))
-                        .child(vrule(t, body).bg(rgb(t.hairline)))
-                        .child(track(s, t, &rows, cx))
-                })
-                .when(show_curves && !full, |d| d.child(divider(t, body, cx)))
-                .when(show_curves, |d| d.child(curve_view(s, t, full, cx))),
+                .child(names(s, t, &rows, cx))
+                .child(vrule(t, body).bg(rgb(t.hairline)))
+                .child(track(s, t, &rows, cx)),
         )
         .when(s.anim.dock.menu, |d| d.child(ease_menu(s, t, cx)))
         .when(s.anim.dock.drag.is_some(), |d| d.child(drag_listener(cx)))
@@ -953,7 +1174,44 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                     )),
             )
         })
-        // Interpolation and curves act on keys: hidden until there are some.
+        // The view, interpolation and curves act on keys: hidden until
+        // there are some.
+        .when(animated, |d| {
+            let curves = s.anim.dock.curves;
+            d.child(
+                segmented(t)
+                    .child(
+                        segment(t, "timeline-view-keys", !curves, H_XS + 2.)
+                            .child("Dope sheet")
+                            .tooltip(tip_detail(
+                                t,
+                                "Dope sheet",
+                                "Every channel's keys in rows",
+                                None,
+                            ))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.anim.dock.curves = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        segment(t, "timeline-view-curves", curves, H_XS + 2.)
+                            .child("Curves")
+                            .tooltip(tip_detail(
+                                t,
+                                "Curves",
+                                "The picked channel and its siblings on the same ruler · drag keys and Bezier handles",
+                                None,
+                            ))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.anim.dock.curves = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
         .when(animated, |d| {
             d.child(
                 button_base(
@@ -982,29 +1240,6 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                 .on_click(cx.listener(|s, _, _, cx| {
                     cx.stop_propagation();
                     s.anim.dock.menu = !s.anim.dock.menu;
-                    cx.notify();
-                })),
-            )
-        })
-        .when(animated, |d| {
-            d.child(
-                button_base(
-                    t,
-                    "timeline-curves",
-                    if s.anim.dock.curves_hidden {
-                        Tone::Ghost
-                    } else {
-                        Tone::Selected
-                    },
-                    H_SM,
-                )
-                .px(px(SP_2))
-                .text_size(px(TEXT_MD))
-                .child("Curves")
-                .tooltip(tip(t, "Show the curve of the selected channel", None))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.anim.dock.curves_hidden = !s.anim.dock.curves_hidden;
                     cx.notify();
                 })),
             )
@@ -1168,7 +1403,25 @@ fn names(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
                 })),
         );
     }
+    // Rows past the strip: a thumb on the list's right edge shows where the
+    // visible ones sit, and the wheel scrolls.
+    let total = rows.len();
+    let scroll_thumb = (total > VISIBLE_ROWS).then(|| {
+        let track = VISIBLE_ROWS as f32 * ROW;
+        let height = (track * VISIBLE_ROWS as f32 / total as f32).max(18.);
+        let room = total - VISIBLE_ROWS;
+        let top = RULER_H + (track - height) * dock.scroll.min(room) as f32 / room as f32;
+        div()
+            .absolute()
+            .right(px(2.))
+            .top(px(top + 2.))
+            .w(px(3.))
+            .h(px(height - 4.))
+            .rounded_full()
+            .bg(rgb(t.border_strong))
+    });
     col()
+        .relative()
         .w(px(NAMES_W))
         .h_full()
         .flex_shrink_0()
@@ -1192,37 +1445,43 @@ fn names(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
                 .when(animated > 0, |d| d.child("Keys")),
         )
         .child(list)
+        .children(scroll_thumb)
 }
 
 fn track(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> impl IntoElement {
     let dock = &s.anim.dock;
     let timing = Timing::of(&s.scene.animation);
     let selected = s.selected_ids();
-    let paints: Vec<RowPaint> = rows
-        .iter()
-        .skip(dock.scroll)
-        .take(VISIBLE_ROWS)
-        .map(|kind| {
-            let curves = row_curves(&s.scene, kind);
-            let marks = row_marks(&curves, &dock.selection);
-            RowPaint {
-                marks,
-                kind: match kind {
-                    RowKind::Summary => 0,
-                    RowKind::Object(_) => 1,
-                    RowKind::Group(..) => 2,
-                    RowKind::Channel(..) => 3,
-                },
-                highlighted: match kind {
-                    RowKind::Object(id) => selected.contains(id),
-                    RowKind::Channel(id, path) => {
-                        dock.channel.as_ref() == Some(&(*id, path.clone()))
+    let lanes = if dock.curves && !rows.is_empty() {
+        Lanes::Curves(curve_paint(s, t, timing))
+    } else {
+        Lanes::Keys(
+            rows.iter()
+                .skip(dock.scroll)
+                .take(VISIBLE_ROWS)
+                .map(|kind| {
+                    let curves = row_curves(&s.scene, kind);
+                    let marks = row_marks(&curves, &dock.selection);
+                    RowPaint {
+                        marks,
+                        kind: match kind {
+                            RowKind::Summary => 0,
+                            RowKind::Object(_) => 1,
+                            RowKind::Group(..) => 2,
+                            RowKind::Channel(..) => 3,
+                        },
+                        highlighted: match kind {
+                            RowKind::Object(id) => selected.contains(id),
+                            RowKind::Channel(id, path) => {
+                                dock.channel.as_ref() == Some(&(*id, path.clone()))
+                            }
+                            _ => false,
+                        },
                     }
-                    _ => false,
-                },
-            }
-        })
-        .collect();
+                })
+                .collect(),
+        )
+    };
     let empty = rows.is_empty();
     let marquee = match &dock.drag {
         Some(DockDrag::Marquee { start, current, .. }) => Some((*start, *current)),
@@ -1230,6 +1489,7 @@ fn track(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
     };
     let delta = match &dock.drag {
         Some(DockDrag::Keys { delta, .. }) if *delta != 0 => Some(*delta),
+        Some(DockDrag::CurveKeys { frames, .. }) if *frames != 0 => Some(*frames),
         _ => None,
     };
     let bounds_cell = dock.track.clone();
@@ -1245,7 +1505,7 @@ fn track(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
             canvas(
                 move |bounds, _, _| bounds_cell.set(bounds),
                 move |bounds, _, window, cx| {
-                    paint_track(window, cx, bounds, t, timing, &paints, marquee, delta);
+                    paint_track(window, cx, bounds, t, timing, &lanes, marquee, delta);
                 },
             )
             .absolute()
@@ -1281,6 +1541,53 @@ fn track(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
         .on_scroll(cx.listener(Studio::dock_scroll))
 }
 
+/// The curves of the active channel's group, for painting.
+fn curve_paint(s: &Studio, t: Colors, timing: Timing) -> Option<CurvePaint> {
+    let dock = &s.anim.dock;
+    let (object, active) = active_channel(&s.scene, dock, s.selected)?;
+    let paths = shown_paths(&s.scene, object, &active);
+    let curves: Vec<(FCurve, u32)> = paths
+        .iter()
+        .filter_map(|path| {
+            let curve = s.scene.animation.curve(object, path)?.clone();
+            let color = component_stem(path).map_or(t.accent, |(_, index)| t.axis[index.min(2)]);
+            Some((curve, color))
+        })
+        .collect();
+    let (active_curve, _) = curves.last()?;
+    let selected = active_curve
+        .keys
+        .iter()
+        .map(|key| {
+            dock.selection
+                .contains(&KeyRef::new(object, &active, key.frame))
+        })
+        .collect();
+    let range = dock.range_lock.unwrap_or_else(|| {
+        let refs: Vec<&FCurve> = curves.iter().map(|(curve, _)| curve).collect();
+        value_range(&refs, timing.lo, timing.hi)
+    });
+    Some(CurvePaint {
+        curves,
+        selected,
+        range,
+    })
+}
+
+/// A selected key: larger, in the accent, on a soft accent halo.
+fn paint_selected_key(window: &mut Window, x: f32, y: f32, size: f32, shape: Shape, t: Colors) {
+    paint_key(
+        window,
+        x,
+        y,
+        size + 5.,
+        shape,
+        tint(t.accent, 0.3),
+        tint(t.accent, 0.),
+    );
+    paint_key(window, x, y, size, shape, hex(t.accent), hex(t.on_accent));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_track(
     window: &mut Window,
@@ -1288,7 +1595,7 @@ fn paint_track(
     bounds: Bounds<Pixels>,
     t: Colors,
     timing: Timing,
-    rows: &[RowPaint],
+    lanes: &Lanes,
     marquee: Option<(Point<Pixels>, Point<Pixels>)>,
     delta: Option<i32>,
 ) {
@@ -1304,6 +1611,12 @@ fn paint_track(
     let shade = tint(t.sunken, if t.dark { 0.55 } else { 0.35 });
     let range_left = map.x(start).max(left);
     let range_right = map.x(end).min(left + width);
+    if let Lanes::Curves(_) = lanes {
+        window.paint_quad(fill(
+            rect(left, rows_top, width, bottom - rows_top),
+            tint(t.sunken, 0.7),
+        ));
+    }
     if range_left > left {
         window.paint_quad(fill(rect(left, top, range_left - left, height), shade));
     }
@@ -1311,20 +1624,6 @@ fn paint_track(
         window.paint_quad(fill(
             rect(range_right, top, left + width - range_right, height),
             shade,
-        ));
-    }
-    // Rows.
-    for (index, row) in rows.iter().enumerate() {
-        let y = rows_top + index as f32 * ROW;
-        if row.kind == 0 {
-            window.paint_quad(fill(rect(left, y, width, ROW), tint(t.raised, 0.7)));
-        }
-        if row.highlighted {
-            window.paint_quad(fill(rect(left, y, width, ROW), tint(t.accent_soft, 0.55)));
-        }
-        window.paint_quad(fill(
-            rect(left, y + ROW - 1., width, 1.),
-            tint(t.hairline, 0.6),
         ));
     }
     // Grid at the ruler's labelled frames.
@@ -1339,39 +1638,14 @@ fn paint_track(
         ));
         frame += step;
     }
-    // Keys. Rows carry only keys and holds; the curve view draws motion.
-    for (index, row) in rows.iter().enumerate() {
-        let y = rows_top + index as f32 * ROW;
-        let mid = y + ROW * 0.5;
-        let size = if row.kind <= 1 { 11. } else { 10. };
-        for (k, mark) in row.marks.iter().enumerate() {
-            if mark.holds
-                && let Some(next) = row.marks.get(k + 1)
-            {
-                let (a, b) = (map.x(mark.frame), map.x(next.frame));
-                window.paint_quad(fill(
-                    rect(a, mid - 1., b - a, 2.),
-                    hex(if mark.selected && next.selected {
-                        t.accent
-                    } else {
-                        t.text_faint
-                    }),
-                ));
-            }
+    let values = match lanes {
+        Lanes::Keys(rows) => {
+            paint_rows(window, bounds, t, &map, rows);
+            None
         }
-        for mark in &row.marks {
-            let x = map.x(mark.frame);
-            if x < left - 6. || x > left + width + 6. {
-                continue;
-            }
-            let ink = if mark.selected {
-                hex(t.accent)
-            } else {
-                hex(t.text_muted)
-            };
-            paint_key(window, x, mid, size, mark.shape, ink, hex(t.surface));
-        }
-    }
+        Lanes::Curves(Some(curves)) => Some(paint_curves(window, bounds, t, &map, curves)),
+        Lanes::Curves(None) => None,
+    };
     // Ruler.
     window.paint_quad(fill(rect(left, top, width, RULER_H), hex(t.surface)));
     if range_left > left {
@@ -1387,6 +1661,9 @@ fn paint_track(
         rect(left, top + RULER_H - 1., width, 1.),
         hex(t.hairline),
     ));
+    // The playback range's first and last frames label its grips, so the
+    // ruler reads the same range as the header.
+    let (start_x, end_x) = (map.x(start), map.x(end));
     let minor = (step / 5.).max(1.);
     let mut frame = (map.lo / minor).ceil() * minor;
     while frame <= map.hi {
@@ -1397,7 +1674,8 @@ fn paint_track(
             rect(x, top + RULER_H - 1. - h, 1., h),
             hex(if major { t.text_faint } else { t.border_strong }),
         ));
-        if major {
+        let clear = (x - start_x).abs() > 22. && (x - end_x).abs() > 22.;
+        if major && clear {
             paint_text(
                 window,
                 cx,
@@ -1411,6 +1689,28 @@ fn paint_track(
         }
         frame += minor;
     }
+    for frame in [start, end] {
+        let x = map.x(frame);
+        let label = format!("{frame:.0}");
+        let w = label.len() as f32 * 7. + 10.;
+        window.paint_quad(
+            fill(
+                rect(x - w * 0.5, top + 3., w, 15.),
+                tint(t.border_strong, 0.55),
+            )
+            .corner_radii(px(R_XS + 1.)),
+        );
+        paint_text(
+            window,
+            cx,
+            &label,
+            x + 0.5,
+            top + 4.,
+            TEXT_SM,
+            hex(t.text),
+            Align::Center,
+        );
+    }
     // The playback range: a bar along the ruler's foot with grips.
     let bar_y = top + RULER_H - 4.;
     window.paint_quad(
@@ -1420,7 +1720,7 @@ fn paint_track(
         )
         .corner_radii(px(1.5)),
     );
-    for x in [map.x(start), map.x(end)] {
+    for x in [start_x, end_x] {
         window.paint_quad(
             fill(rect(x - 2.5, bar_y - 4., 5., 9.), hex(t.text_muted)).corner_radii(px(1.5)),
         );
@@ -1458,6 +1758,44 @@ fn paint_track(
         hex(t.surface),
         Align::Center,
     );
+    // Over the playhead: the value labels and the active curve's value at
+    // the playhead, so the line never cuts them.
+    if let (Lanes::Curves(Some(curves)), Some(values)) = (lanes, values) {
+        paint_value_labels(window, cx, bounds, t, &values);
+        if let Some((curve, color)) = curves.curves.last() {
+            let value = curve.evaluate(timing.frame);
+            let y = values.y(value);
+            window.paint_quad(
+                fill(rect(x - 3.5, y - 3.5, 7., 7.), hex(*color))
+                    .corner_radii(px(3.5))
+                    .border_widths(px(1.5))
+                    .border_color(hex(ink)),
+            );
+            let text = short_number(value);
+            let w = text.chars().count() as f32 * 6.5 + 10.;
+            let tag_x = if x + 10. + w > left + width {
+                x - 10. - w
+            } else {
+                x + 10.
+            };
+            window.paint_quad(
+                fill(rect(tag_x, y - 9., w, 18.), hex(t.raised))
+                    .corner_radii(px(R_XS + 1.))
+                    .border_widths(px(1.))
+                    .border_color(hex(t.border)),
+            );
+            paint_text(
+                window,
+                cx,
+                &text,
+                tag_x + w * 0.5,
+                y - 8.,
+                TEXT_SM,
+                hex(t.text),
+                Align::Center,
+            );
+        }
+    }
     if let Some(delta) = delta {
         paint_text(
             window,
@@ -1472,321 +1810,204 @@ fn paint_track(
     }
 }
 
-/// The divider between the dope sheet and the curve view: a hairline with a
-/// wider grab area that resizes the curve view.
-fn divider(t: Colors, height: f32, cx: &mut Context<Studio>) -> impl IntoElement {
-    div()
-        .id("timeline-curves-divider")
-        .w(px(5.))
-        .mx(px(-2.))
-        .h(px(height))
-        .flex_shrink_0()
-        .flex()
-        .justify_center()
-        .cursor(CursorStyle::ResizeLeftRight)
-        .group("timeline-divider")
-        .child(
-            div()
-                .w(px(1.))
-                .h_full()
-                .bg(rgb(t.hairline))
-                .group_hover("timeline-divider", move |d| d.bg(rgb(t.border_strong))),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|s, event: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                s.anim.dock.drag = Some(DockDrag::Split {
-                    origin: f32::from(event.position.x),
-                    width: s.anim.dock.curves_width(),
-                });
-                cx.notify();
-            }),
-        )
+/// The dope sheet's rows: their bands and keys.
+fn paint_rows(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    t: Colors,
+    map: &Map,
+    rows: &[RowPaint],
+) {
+    let left = f32::from(bounds.left());
+    let width = f32::from(bounds.size.width);
+    let rows_top = f32::from(bounds.top()) + RULER_H;
+    for (index, row) in rows.iter().enumerate() {
+        let y = rows_top + index as f32 * ROW;
+        if row.kind == 0 {
+            window.paint_quad(fill(rect(left, y, width, ROW), tint(t.raised, 0.7)));
+        }
+        if row.highlighted {
+            window.paint_quad(fill(rect(left, y, width, ROW), tint(t.accent_soft, 0.55)));
+        }
+        window.paint_quad(fill(
+            rect(left, y + ROW - 1., width, 1.),
+            tint(t.hairline, 0.6),
+        ));
+    }
+    // Keys. Rows carry only keys and holds; the curve view draws motion.
+    // Unselected keys are a quiet grey so the selection reads at a glance.
+    for (index, row) in rows.iter().enumerate() {
+        let y = rows_top + index as f32 * ROW;
+        let mid = y + ROW * 0.5;
+        let size = if row.kind <= 1 { 10. } else { 9. };
+        for (k, mark) in row.marks.iter().enumerate() {
+            if mark.holds
+                && let Some(next) = row.marks.get(k + 1)
+            {
+                let (a, b) = (map.x(mark.frame), map.x(next.frame));
+                window.paint_quad(fill(
+                    rect(a, mid - 1., b - a, 2.),
+                    hex(if mark.selected && next.selected {
+                        t.accent
+                    } else {
+                        t.text_faint
+                    }),
+                ));
+            }
+        }
+        for mark in &row.marks {
+            let x = map.x(mark.frame);
+            if x < left - 6. || x > left + width + 6. {
+                continue;
+            }
+            if mark.selected {
+                paint_selected_key(window, x, mid, size + 2., mark.shape, t);
+            } else {
+                paint_key(
+                    window,
+                    x,
+                    mid,
+                    size,
+                    mark.shape,
+                    hex(t.text_faint),
+                    hex(t.surface),
+                );
+            }
+        }
+    }
 }
 
-/// The lite curve view: one channel over the track's frames, with its keys,
-/// the selected keys' handles and the playhead.
-fn curve_view(s: &Studio, t: Colors, full: bool, cx: &mut Context<Studio>) -> impl IntoElement {
-    let dock = &s.anim.dock;
-    let channel = dock
-        .channel
-        .clone()
-        .filter(|(id, path)| s.scene.animation.curve(*id, path).is_some())
-        .or_else(|| {
-            let id = s.selected?;
-            let curve = s.scene.animation.action(id)?.curves.first()?;
-            Some((id, curve.path.clone()))
-        })
-        .or_else(|| {
-            let action = s.scene.animation.actions.first()?;
-            Some((action.object, action.curves.first()?.path.clone()))
-        });
-    let timing = Timing::of(&s.scene.animation);
-    let data = channel.as_ref().and_then(|(id, path)| {
-        let curve = s.scene.animation.curve(*id, path)?.clone();
-        let selected: Vec<bool> = curve
-            .keys
-            .iter()
-            .map(|key| dock.selection.contains(&KeyRef::new(*id, path, key.frame)))
+/// The curve view under the ruler: value grid, the group's curves, and the
+/// active curve's keys and Bezier handles. Returns its value mapping.
+fn paint_curves(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    t: Colors,
+    map: &Map,
+    paint: &CurvePaint,
+) -> ValueMap {
+    let values = ValueMap::new(bounds, paint.range);
+    let left = f32::from(bounds.left());
+    let width = f32::from(bounds.size.width);
+    let rows_top = f32::from(bounds.top()) + RULER_H;
+    let bottom = f32::from(bounds.bottom());
+    let per_unit = values.height / (values.hi - values.lo);
+    let step = value_step(per_unit, 26.);
+    let mut value = (values.lo / step).ceil() * step;
+    while value <= values.hi {
+        let y = values.y(value).round();
+        if y > rows_top && y < bottom {
+            let zero = value.abs() < step * 0.01;
+            window.paint_quad(fill(
+                rect(left, y, width, 1.),
+                tint(if zero { t.border_strong } else { t.hairline }, 0.8),
+            ));
+        }
+        value += step;
+    }
+    let count = paint.curves.len();
+    for (index, (curve, color)) in paint.curves.iter().enumerate() {
+        let active = index + 1 == count;
+        let points: Vec<(f32, f32)> = (0..=((width / 2.) as usize))
+            .map(|i| {
+                let x = left + i as f32 * 2.;
+                (x, values.y(curve.evaluate(map.frame(x))))
+            })
             .collect();
-        let object = s
-            .scene
-            .object(*id)
-            .map(|o| o.name.clone())
-            .unwrap_or_default();
-        Some((curve, selected, object, path.clone()))
-    });
-    let title: SharedString = data
-        .as_ref()
-        .map(|(_, _, object, path)| format!("{object} · {}", channel_label(path)))
-        .unwrap_or_else(|| "No channel".into())
-        .into();
-    let value = data
-        .as_ref()
-        .map(|(curve, ..)| short_number(curve.evaluate(timing.frame)))
-        .unwrap_or_default();
-    let axis = data
-        .as_ref()
-        .and_then(|(_, _, _, path)| component_stem(path).map(|(_, index)| index));
-    let width = dock.curves_width();
-    col()
-        .when(full, |d| d.flex_1().min_w(px(0.)))
-        .when(!full, |d| d.w(px(width)).flex_shrink_0())
-        .h_full()
-        .child(
-            row()
-                .h(px(RULER_H))
-                .pl(px(SP_2))
-                .pr(px(2.))
-                .gap(px(SP_1_5))
-                .border_b_1()
-                .border_color(rgb(t.hairline))
-                .when_some(axis, |d, axis| {
-                    d.child(
-                        div()
-                            .w(px(3.))
-                            .h(px(12.))
-                            .rounded_full()
-                            .bg(rgb(t.axis[axis.min(2)])),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(px(TEXT_SM))
-                        .text_color(rgb(t.text_muted))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .tabular()
-                        .text_size(px(TEXT_SM))
-                        .font_weight(WEIGHT_MEDIUM)
-                        .text_color(rgb(t.text))
-                        .child(value),
-                )
-                .child(
-                    button_base(t, "timeline-curves-full", Tone::Ghost, H_XS)
-                        .w(px(H_XS))
-                        .child(super::assets::icon(
-                            if full {
-                                super::assets::Icon::Collapse
-                            } else {
-                                super::assets::Icon::Expand
-                            },
-                            12.,
-                            t.text_muted,
-                        ))
-                        .tooltip(tip(
-                            t,
-                            if full {
-                                "Show the dope sheet beside the curves"
-                            } else {
-                                "Expand the curves to the full timeline"
-                            },
-                            None,
-                        ))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.anim.dock.curves_full = !s.anim.dock.curves_full;
-                            cx.notify();
-                        })),
-                ),
-        )
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    window.paint_quad(fill(bounds, hex(t.sunken)));
-                    if let Some((curve, selected, _, path)) = &data {
-                        paint_curve(window, cx, bounds, t, timing, curve, selected, path);
-                    }
-                },
+        if active {
+            polyline(window, &points, hex(*color), 2.);
+        } else {
+            polyline(window, &points, tint(*color, 0.4), 1.25);
+            for key in &curve.keys {
+                paint_key(
+                    window,
+                    map.x(key.frame),
+                    values.y(key.value),
+                    6.,
+                    Shape::Diamond,
+                    tint(*color, 0.6),
+                    hex(t.sunken),
+                );
+            }
+        }
+    }
+    let Some((curve, _)) = paint.curves.last() else {
+        return values;
+    };
+    // Handles of the active curve, brighter on selected keys.
+    for (index, right) in live_handles(curve) {
+        let key = &curve.keys[index];
+        let on = paint.selected.get(index).copied().unwrap_or(false);
+        let handle = if right { key.right } else { key.left };
+        let k = (map.x(key.frame), values.y(key.value));
+        let h = (map.x(handle.frame), values.y(handle.value));
+        polyline(
+            window,
+            &[k, h],
+            tint(
+                if on { t.text } else { t.text_faint },
+                if on { 0.8 } else { 0.55 },
+            ),
+            1.,
+        );
+        let r = if on { 3.5 } else { 3. };
+        window.paint_quad(
+            fill(
+                rect(h.0 - r, h.1 - r, r * 2., r * 2.),
+                hex(if on { t.text } else { t.sunken }),
             )
-            .flex_1()
-            .w_full(),
-        )
+            .corner_radii(px(r))
+            .border_widths(px(1.25))
+            .border_color(hex(if on { t.sunken } else { t.text_muted })),
+        );
+    }
+    for (key, on) in curve.keys.iter().zip(&paint.selected) {
+        let (x, y) = (map.x(key.frame), values.y(key.value));
+        let shape = shape_of(key.interpolation);
+        if *on {
+            paint_selected_key(window, x, y, 10., shape, t);
+        } else {
+            paint_key(window, x, y, 9., shape, hex(t.text_muted), hex(t.sunken));
+        }
+    }
+    values
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_curve(
+/// Value labels at the curve view's left edge, on a backing so the grid
+/// and playhead never cut them.
+fn paint_value_labels(
     window: &mut Window,
     cx: &mut App,
     bounds: Bounds<Pixels>,
     t: Colors,
-    timing: Timing,
-    curve: &FCurve,
-    selected: &[bool],
-    path: &str,
+    values: &ValueMap,
 ) {
-    // A gutter on the left keeps the value labels clear of the curve, and a
-    // foot holds the frame labels.
-    let inner = Bounds::new(
-        bounds.origin + point(px(28.), px(12.)),
-        size(
-            bounds.size.width - px(32.),
-            bounds.size.height - px(12. + GRAPH_FOOT + 6.),
-        ),
-    );
-    let map = Map::new(inner, timing);
-    let samples: Vec<(f32, f32)> = (0..=((map.width / 2.) as usize).max(2))
-        .map(|i| {
-            let x = map.left + i as f32 * 2.;
-            (x, curve.evaluate(map.frame(x)))
-        })
-        .collect();
-    let mut lo = samples.iter().map(|s| s.1).fold(f32::MAX, f32::min);
-    let mut hi = samples.iter().map(|s| s.1).fold(f32::MIN, f32::max);
-    for key in curve.keys.iter() {
-        lo = lo.min(key.value);
-        hi = hi.max(key.value);
-    }
-    if hi - lo < 1.0e-4 {
-        lo -= 0.5;
-        hi += 0.5;
-    }
-    let pad = (hi - lo) * 0.08;
-    let (lo, hi) = (lo - pad, hi + pad);
-    let top = f32::from(inner.top());
-    let h = f32::from(inner.size.height);
-    let y = |v: f32| top + h - (v - lo) / (hi - lo) * h;
     let left = f32::from(bounds.left());
-    let width = f32::from(bounds.size.width);
-    // Range shade and value guides.
-    let shade = tint(t.surface, if t.dark { 0.45 } else { 0.6 });
-    let (a, b) = (map.x(timing.start), map.x(timing.end));
-    if a > left {
-        window.paint_quad(fill(
-            rect(
-                left,
-                f32::from(bounds.top()),
-                a - left,
-                f32::from(bounds.size.height),
-            ),
-            shade,
-        ));
-    }
-    if b < left + width {
-        window.paint_quad(fill(
-            rect(
-                b,
-                f32::from(bounds.top()),
-                left + width - b,
-                f32::from(bounds.size.height),
-            ),
-            shade,
-        ));
-    }
-    for (value, label) in [(hi - pad, true), ((hi + lo) * 0.5, false), (lo + pad, true)] {
-        let gy = y(value).round();
-        window.paint_quad(fill(rect(left, gy, width, 1.), tint(t.hairline, 0.8)));
-        if label {
+    let rows_top = f32::from(bounds.top()) + RULER_H;
+    let bottom = f32::from(bounds.bottom());
+    let step = value_step(values.height / (values.hi - values.lo), 26.);
+    let mut value = (values.lo / step).ceil() * step;
+    while value <= values.hi {
+        let y = values.y(value).round();
+        if y - 8. > rows_top && y + 8. < bottom {
+            let text = grid_number(value, step);
+            let w = text.chars().count() as f32 * 6. + 8.;
+            window.paint_quad(
+                fill(rect(left + 3., y - 8., w, 16.), tint(t.surface, 0.92)).corner_radii(px(R_XS)),
+            );
             paint_text(
                 window,
                 cx,
-                &short_number(value),
-                left + 4.,
-                gy - 13.,
+                &text,
+                left + 3. + w * 0.5,
+                y - 7.,
                 TEXT_XS,
                 hex(t.text_faint),
-                Align::Left,
+                Align::Center,
             );
         }
+        value += step;
     }
-    // Frames along the foot, on the dope sheet's steps.
-    let foot = f32::from(bounds.bottom()) - GRAPH_FOOT;
-    window.paint_quad(fill(rect(left, foot, width, 1.), tint(t.hairline, 0.8)));
-    let step = tick_step(map.per_frame(), 44.);
-    let mut frame = (map.lo / step).ceil() * step;
-    while frame <= map.hi {
-        let x = map.x(frame).round();
-        window.paint_quad(fill(
-            rect(
-                x,
-                f32::from(bounds.top()),
-                1.,
-                foot - f32::from(bounds.top()),
-            ),
-            tint(t.hairline, 0.45),
-        ));
-        paint_text(
-            window,
-            cx,
-            &format!("{frame:.0}"),
-            x,
-            foot + 3.,
-            TEXT_XS,
-            hex(t.text_faint),
-            Align::Center,
-        );
-        frame += step;
-    }
-    let color = component_stem(path).map_or(t.accent, |(_, index)| t.axis[index.min(2)]);
-    let points: Vec<(f32, f32)> = samples.iter().map(|(x, v)| (*x, y(*v))).collect();
-    polyline(window, &points, hex(color), 1.75);
-    // Handles of selected Bezier keys.
-    for (key, on) in curve.keys.iter().zip(selected) {
-        if !*on || key.interpolation != Interpolation::Bezier {
-            continue;
-        }
-        let k = (map.x(key.frame), y(key.value));
-        for handle in [key.left, key.right] {
-            let h = (map.x(handle.frame), y(handle.value));
-            polyline(window, &[k, h], tint(t.text_muted, 0.8), 1.);
-            window.paint_quad(
-                fill(rect(h.0 - 2.5, h.1 - 2.5, 5., 5.), hex(t.text_muted)).corner_radii(px(2.5)),
-            );
-        }
-    }
-    for (key, on) in curve.keys.iter().zip(selected) {
-        let ink = if *on { hex(t.accent) } else { hex(t.text) };
-        paint_key(
-            window,
-            map.x(key.frame),
-            y(key.value),
-            8.,
-            shape_of(key.interpolation),
-            ink,
-            hex(t.sunken),
-        );
-    }
-    let ink = t.text;
-    let x = map.x(timing.frame).round();
-    window.paint_quad(fill(
-        rect(
-            x,
-            f32::from(bounds.top()),
-            1.,
-            f32::from(bounds.size.height),
-        ),
-        tint(ink, 0.7),
-    ));
-    let v = y(curve.evaluate(timing.frame));
-    window.paint_quad(fill(rect(x - 3., v - 3., 7., 7.), hex(ink)).corner_radii(px(3.5)));
 }
 
 fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
@@ -1864,8 +2085,8 @@ fn ease_menu(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElemen
         .id("timeline-ease-menu")
         .absolute()
         // Above the strip, its right edge over the interpolation button's
-        // (after the close button and Curves).
-        .right(px(SP_2 + H_SM + SP_2 + 60. + SP_2))
+        // (after the close button).
+        .right(px(SP_2 + H_SM + SP_2))
         .bottom(px(DOCK_HEIGHT + SP_1))
         .p(px(SP_2))
         .gap(px(SP_2))
@@ -1925,7 +2146,7 @@ fn drag_listener(cx: &mut Context<Studio>) -> impl IntoElement {
 // ---------------------------------------------------------------------------
 // Inspector decorations.
 
-/// How a field's key diamond draws.
+/// How a key toggle's diamond draws.
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
     Hollow,
@@ -1933,11 +2154,10 @@ enum Fill {
     Full,
 }
 
-/// Key state of an animatable inspector field: a diamond in its left slot
-/// and a matching wash. On an animated object every keyable field shows a
-/// hollow diamond; animated fields a half-filled one; a key on this frame a
-/// filled one; an edit not yet keyed a filled amber one. Also tracks the
-/// hovered field for `I`.
+/// Key state of an animatable inspector field, as a wash on the well: soft
+/// accent when animated, a stronger accent with an accent edge on a key at
+/// this frame, amber when edited and not keyed. The key toggle sits outside
+/// the fields ([`key_toggle`]). Also tracks the hovered field for `I`.
 pub(crate) fn decorate_field(
     field: Stateful<Div>,
     t: Colors,
@@ -1949,50 +2169,122 @@ pub(crate) fn decorate_field(
     let field = field.on_hover(cx.listener(move |s, hovered: &bool, _, _| {
         s.anim.hover_field(f, *hovered);
     }));
-    let (ink, shape, wash) = match s.field_key_state(f) {
-        Some(KeyState::Animated) => (t.accent, Fill::Half, Some(mix(t.field, t.accent, 0.12))),
-        Some(KeyState::Keyed) => (t.accent, Fill::Full, Some(mix(t.field, t.accent, 0.18))),
-        Some(KeyState::Changed) => (t.warning, Fill::Full, Some(mix(t.field, t.warning, 0.22))),
-        None if s.field_keyable(f) => (t.text_faint, Fill::Hollow, None),
-        None => return field,
+    if active {
+        return field;
+    }
+    match s.field_key_state(f) {
+        Some(KeyState::Animated) => field.bg(rgb(mix(t.field, t.accent, 0.14))),
+        Some(KeyState::Keyed) => field
+            .bg(rgb(mix(t.field, t.accent, 0.3)))
+            .border_color(rgb(t.accent_border)),
+        Some(KeyState::Changed) => field
+            .bg(rgb(mix(t.field, t.warning, 0.24)))
+            .border_color(rgb(mix(t.field, t.warning, 0.6))),
+        None => field,
+    }
+}
+
+/// Width of the key toggle after an inspector row.
+const KEY_TOGGLE_W: f32 = 18.;
+
+/// The key toggle after an animatable inspector row, outside its fields as
+/// in Blender: a hollow diamond when the value can be keyed, half filled
+/// when it is animated, filled on a key at this frame, amber when edited
+/// and not keyed. A click keys the row at the playhead, or removes the key
+/// on this frame. Rows of an object with no animation show nothing.
+pub(crate) fn key_toggle(
+    t: Colors,
+    s: &Studio,
+    f: Field,
+    cx: &mut Context<Studio>,
+) -> Option<AnyElement> {
+    let id = s.selected?;
+    s.scene.animation.action(id)?;
+    crate::anim::field_group(f)?;
+    if !s.field_keyable(f) {
+        // Keeps the row's fields in line with its keyable neighbours'.
+        return Some(div().w(px(KEY_TOGGLE_W)).flex_shrink_0().into_any_element());
+    }
+    let state = s.field_key_state(f);
+    let frame = short_number(s.scene.animation.frame);
+    let (ink, shape, title, detail) = match state {
+        Some(KeyState::Keyed) => (
+            t.accent,
+            Fill::Full,
+            "Delete key",
+            format!("Remove the key on frame {frame}"),
+        ),
+        Some(KeyState::Changed) => (
+            t.warning,
+            Fill::Full,
+            "Key the change",
+            format!(
+                "Keep this edit as a key on frame {frame}; otherwise it is lost when the frame changes"
+            ),
+        ),
+        Some(KeyState::Animated) => (
+            t.accent,
+            Fill::Half,
+            "Insert key",
+            format!("Animated · key the value on frame {frame}"),
+        ),
+        None => (
+            t.text_faint,
+            Fill::Hollow,
+            "Insert key",
+            format!("Key the value on frame {frame}"),
+        ),
     };
-    let edge = wash.unwrap_or(t.field);
-    field
-        .pl(px(SP_2 + 10.))
-        .when_some(wash.filter(|_| !active), |d, wash| d.bg(rgb(wash)))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let x = f32::from(bounds.left()) + 5.;
-                    let y = f32::from(bounds.top()) + f32::from(bounds.size.height) * 0.5;
-                    const SIZE: f32 = 9.;
-                    if shape == Fill::Full {
+    let edge = t.surface;
+    Some(
+        div()
+            .id(SharedString::from(format!("key-toggle-{f:?}")))
+            .w(px(KEY_TOGGLE_W))
+            .h(px(H_SM))
+            .flex_shrink_0()
+            .rounded(px(R_SM))
+            .cursor_pointer()
+            .hover(move |d| d.bg(rgb(t.control_hover)))
+            .tooltip(tip_detail(t, title, detail, Some("I")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                if s.field_key_state(f) == Some(KeyState::Keyed) {
+                    s.unkey_field(f, cx);
+                } else {
+                    s.key_field(f, cx);
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let x = f32::from(bounds.left()) + f32::from(bounds.size.width) * 0.5;
+                        let y = f32::from(bounds.top()) + f32::from(bounds.size.height) * 0.5;
+                        const SIZE: f32 = 10.;
                         paint_key(window, x, y, SIZE, Shape::Diamond, hex(ink), hex(edge));
-                        return;
-                    }
-                    paint_key(window, x, y, SIZE, Shape::Diamond, hex(ink), hex(edge));
-                    paint_key(
-                        window,
-                        x,
-                        y,
-                        SIZE - 3.4,
-                        Shape::Diamond,
-                        hex(edge),
-                        hex(edge),
-                    );
-                    if shape == Fill::Half {
-                        let r = SIZE * 0.5;
-                        polygon(window, &[(x - r, y), (x + r, y), (x, y + r)], hex(ink));
-                    }
-                },
+                        if shape == Fill::Full {
+                            return;
+                        }
+                        paint_key(
+                            window,
+                            x,
+                            y,
+                            SIZE - 3.6,
+                            Shape::Diamond,
+                            hex(edge),
+                            hex(edge),
+                        );
+                        if shape == Fill::Half {
+                            let r = SIZE * 0.5;
+                            polygon(window, &[(x - r, y), (x + r, y), (x, y + r)], hex(ink));
+                        }
+                    },
+                )
+                .size_full(),
             )
-            .absolute()
-            .left(px(4.))
-            .top_0()
-            .bottom_0()
-            .w(px(11.)),
-        )
+            .into_any_element(),
+    )
 }
 
 /// `a` moved toward `b` by `amount`, as an opaque color.
@@ -2106,6 +2398,11 @@ impl Studio {
             cx.notify();
             return;
         }
+        if self.anim.dock.curves && !dock_rows(&self.scene, &self.anim.dock).is_empty() {
+            self.curve_mouse_down(event);
+            cx.notify();
+            return;
+        }
         let rows = dock_rows(&self.scene, &self.anim.dock);
         let hit = self
             .dock_row_at(y)
@@ -2161,6 +2458,118 @@ impl Studio {
         cx.notify();
     }
 
+    /// The curve view as painted: its object, the channels it draws (the
+    /// active one last) and its frame and value mappings.
+    fn curve_layout(&self) -> Option<(u64, Vec<String>, Map, ValueMap)> {
+        let dock = &self.anim.dock;
+        let (object, active) = active_channel(&self.scene, dock, self.selected)?;
+        let paths = shown_paths(&self.scene, object, &active);
+        let (map, bounds) = self.track_map();
+        let range = dock.range_lock.unwrap_or_else(|| {
+            let curves: Vec<&FCurve> = paths
+                .iter()
+                .filter_map(|path| self.scene.animation.curve(object, path))
+                .collect();
+            value_range(&curves, map.lo, map.hi)
+        });
+        Some((object, paths, map, ValueMap::new(bounds, range)))
+    }
+
+    /// Press in the curve view: grab the nearest handle of the active curve
+    /// or key of a drawn curve, else start a marquee.
+    fn curve_mouse_down(&mut self, event: &MouseDownEvent) {
+        let marquee = DockDrag::Marquee {
+            start: event.position,
+            current: event.position,
+            additive: event.modifiers.shift,
+        };
+        let Some((object, paths, map, values)) = self.curve_layout() else {
+            self.anim.dock.drag = Some(marquee);
+            return;
+        };
+        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+        let distance = |frame: f32, value: f32| (map.x(frame) - x).hypot(values.y(value) - y);
+        let animation = &self.scene.animation;
+        let Some(active) = paths.last().cloned() else {
+            self.anim.dock.drag = Some(marquee);
+            return;
+        };
+        // The nearest handle of the active curve, and the nearest key of any
+        // drawn curve (the active one wins ties).
+        let handle = animation.curve(object, &active).and_then(|curve| {
+            live_handles(curve)
+                .into_iter()
+                .map(|(index, right)| {
+                    let key = &curve.keys[index];
+                    let h = if right { key.right } else { key.left };
+                    (index, right, key.frame, distance(h.frame, h.value))
+                })
+                .filter(|hit| hit.3 <= HANDLE_HIT)
+                .min_by(|a, b| a.3.total_cmp(&b.3))
+        });
+        let key = paths
+            .iter()
+            .rev()
+            .filter_map(|path| {
+                let curve = animation.curve(object, path)?;
+                curve
+                    .keys
+                    .iter()
+                    .map(|key| (path.clone(), key.frame, distance(key.frame, key.value)))
+                    .filter(|hit| hit.2 <= KEY_HIT)
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let range = Some((values.lo, values.hi));
+        let before = Box::new(self.scene.clone());
+        let dock = &mut self.anim.dock;
+        match (handle, key) {
+            (Some((index, right, frame, d)), key) if key.as_ref().is_none_or(|k| d < k.2) => {
+                dock.selection = [KeyRef::new(object, &active, frame)].into_iter().collect();
+                dock.range_lock = range;
+                dock.drag = Some(DockDrag::Handle {
+                    object,
+                    path: active,
+                    key: index,
+                    right,
+                    before,
+                });
+                self.status = "Drag the handle to shape the curve · the pair stays aligned".into();
+            }
+            (_, Some((path, frame, _))) => {
+                let hit = KeyRef::new(object, &path, frame);
+                if event.modifiers.shift {
+                    if !dock.selection.remove(&hit) {
+                        dock.selection.insert(hit);
+                    }
+                } else if !dock.selection.contains(&hit) {
+                    dock.selection = [hit].into_iter().collect();
+                }
+                dock.channel = Some((object, path.clone()));
+                let keys: BTreeSet<KeyRef> = dock
+                    .selection
+                    .iter()
+                    .filter(|key| key.object == object && paths.contains(&key.path))
+                    .cloned()
+                    .collect();
+                dock.range_lock = range;
+                dock.drag = Some(DockDrag::CurveKeys {
+                    origin: event.position,
+                    keys,
+                    frames: 0,
+                    value: 0.,
+                    before,
+                });
+                self.status = format!(
+                    "{} at frame {} · drag to move in time and value",
+                    channel_label(&path),
+                    short_number(frame)
+                );
+            }
+            _ => dock.drag = Some(marquee),
+        }
+    }
+
     fn execute_scrub(&mut self, frame: f32, cx: &mut Context<Self>) {
         self.stop_playback();
         self.go_to_frame(frame.round(), cx);
@@ -2171,19 +2580,58 @@ impl Studio {
             return;
         }
         let (map, track) = self.track_map();
-        let curves_width = self.anim.dock.curves_width();
+        let values = self
+            .anim
+            .dock
+            .range_lock
+            .map(|range| ValueMap::new(track, range));
         let Some(drag) = self.anim.dock.drag.as_mut() else {
             return;
         };
         let x = f32::from(event.position.x);
+        let y = f32::from(event.position.y);
         match drag {
-            DockDrag::Split { origin, width } => {
-                // The track gives up what the curve view takes, down to its
-                // least width.
-                let room = f32::from(track.size.width) + curves_width - TRACK_MIN;
-                let wanted = (*width - (x - *origin)).clamp(GRAPH_MIN, room.max(GRAPH_MIN));
-                self.anim.dock.curves_width = Some(wanted.round());
-                cx.notify();
+            DockDrag::Handle {
+                object,
+                path,
+                key,
+                right,
+                before,
+            } => {
+                let Some(values) = values else {
+                    return;
+                };
+                let mut animation = before.animation.clone();
+                if let Some(curve) = animation
+                    .action_mut(*object)
+                    .and_then(|action| action.curve_mut(path))
+                {
+                    drag_handle(curve, *key, *right, map.frame(x), values.value(y));
+                }
+                self.scene.animation = animation;
+                self.reevaluate(cx);
+            }
+            DockDrag::CurveKeys {
+                origin,
+                keys,
+                frames,
+                value,
+                before,
+            } => {
+                let Some(values) = values else {
+                    return;
+                };
+                let moved = ((x - f32::from(origin.x)) / map.per_frame()).round() as i32;
+                let lift = values.value(y) - values.value(f32::from(origin.y));
+                if moved == *frames && (lift - *value).abs() < 1.0e-6 {
+                    return;
+                }
+                *frames = moved;
+                *value = lift;
+                let mut animation = before.animation.clone();
+                move_keys(&mut animation, keys, moved as f32, lift);
+                self.scene.animation = animation;
+                self.reevaluate(cx);
             }
             DockDrag::Scrub => {
                 let frame = map.frame(x).round();
@@ -2215,7 +2663,7 @@ impl Studio {
                 }
                 *delta = moved;
                 let mut animation = before.animation.clone();
-                move_keys(&mut animation, &self.anim.dock.selection, moved as f32);
+                move_keys(&mut animation, &self.anim.dock.selection, moved as f32, 0.);
                 self.scene.animation = animation;
                 self.reevaluate(cx);
             }
@@ -2227,8 +2675,74 @@ impl Studio {
         let Some(drag) = self.anim.dock.drag.take() else {
             return;
         };
+        self.anim.dock.range_lock = None;
         match drag {
-            DockDrag::Scrub | DockDrag::Split { .. } => {}
+            DockDrag::Scrub => {}
+            DockDrag::Handle {
+                object,
+                path,
+                key,
+                before,
+                ..
+            } => {
+                if before.animation != self.scene.animation {
+                    self.history.checkpoint(&before);
+                    self.dirty = true;
+                    let kind = self
+                        .scene
+                        .animation
+                        .curve(object, &path)
+                        .and_then(|curve| curve.keys.get(key))
+                        .map_or(HandleType::Aligned, |key| key.right.kind);
+                    self.status = format!(
+                        "Shaped {} · handles {}",
+                        channel_label(&path),
+                        kind.label().to_lowercase()
+                    );
+                }
+            }
+            DockDrag::CurveKeys {
+                keys,
+                frames,
+                value,
+                before,
+                ..
+            } => {
+                if before.animation != self.scene.animation {
+                    self.history.checkpoint(&before);
+                    self.dirty = true;
+                    let shift = i64::from(frames) * 1000;
+                    self.anim.dock.selection = std::mem::take(&mut self.anim.dock.selection)
+                        .into_iter()
+                        .map(|key| {
+                            if keys.contains(&key) {
+                                KeyRef {
+                                    frame: key.frame + shift,
+                                    ..key
+                                }
+                            } else {
+                                key
+                            }
+                        })
+                        .collect();
+                    let mut moves = Vec::new();
+                    if frames != 0 {
+                        moves.push(format!(
+                            "{frames} frame{}",
+                            if frames.abs() == 1 { "" } else { "s" }
+                        ));
+                    }
+                    if value.abs() > 1.0e-6 {
+                        moves.push(format!("{} in value", short_number(value)));
+                    }
+                    self.status = format!(
+                        "Moved {} key{} by {}",
+                        keys.len(),
+                        if keys.len() == 1 { "" } else { "s" },
+                        moves.join(" and ")
+                    );
+                }
+            }
             DockDrag::Range { before, .. } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
@@ -2281,7 +2795,24 @@ impl Studio {
                 if !additive {
                     self.anim.dock.selection.clear();
                 }
-                if x1 - x0 > 2. || y1 - y0 > 2. {
+                if (x1 - x0 > 2. || y1 - y0 > 2.)
+                    && self.anim.dock.curves
+                    && let Some((object, paths, map, values)) = self.curve_layout()
+                {
+                    let mut picked = Vec::new();
+                    for path in &paths {
+                        let Some(curve) = self.scene.animation.curve(object, path) else {
+                            continue;
+                        };
+                        for key in &curve.keys {
+                            let (x, y) = (map.x(key.frame), values.y(key.value));
+                            if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                                picked.push(KeyRef::new(object, path, key.frame));
+                            }
+                        }
+                    }
+                    self.anim.dock.selection.extend(picked);
+                } else if x1 - x0 > 2. || y1 - y0 > 2. {
                     let rows = dock_rows(&self.scene, &self.anim.dock);
                     let top = f32::from(self.anim.dock.track.get().top()) + RULER_H;
                     let mut picked = Vec::new();
@@ -2471,9 +3002,9 @@ impl Studio {
     }
 }
 
-/// Move the `selection`'s keys by `delta` frames. A moved key replaces an
-/// unselected key it lands on.
-fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32) {
+/// Move the `selection`'s keys by `delta` frames and `value`. A moved key
+/// replaces an unselected key it lands on.
+fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32, value: f32) {
     for action in &mut animation.actions {
         for curve in &mut action.curves {
             let (moved, rest): (Vec<Keyframe>, Vec<Keyframe>) =
@@ -2489,6 +3020,9 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
                     key.frame += delta;
                     key.left.frame += delta;
                     key.right.frame += delta;
+                    key.value += value;
+                    key.left.value += value;
+                    key.right.value += value;
                     key
                 })
                 .collect();
@@ -2508,10 +3042,11 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
 mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
-        KeyRef, RowKind, TimelineDockState, dock_rows, frame_id, move_keys, row_curves,
-        row_keys_at, row_marks, tick_step,
+        KeyRef, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
+        live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
+        value_range, value_step,
     };
-    use meshmallow_core::animation::{self, KeyOptions};
+    use meshmallow_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use meshmallow_core::{Primitive, Scene};
     use std::collections::BTreeSet;
 
@@ -2587,7 +3122,7 @@ mod tests {
         let selection: BTreeSet<KeyRef> = [KeyRef::new(id, "transform.translation.x", 1.)]
             .into_iter()
             .collect();
-        move_keys(&mut scene.animation, &selection, 23.);
+        move_keys(&mut scene.animation, &selection, 23., 0.);
         let curve = scene
             .animation
             .curve(id, "transform.translation.x")
@@ -2595,6 +3130,144 @@ mod tests {
         let frames: Vec<f32> = curve.keys.iter().map(|k| k.frame).collect();
         assert_eq!(frames, [24., 48.]);
         assert_eq!(curve.keys[0].value, 0.);
+    }
+
+    /// Location Y of the capture: up to a peak at 24 and back.
+    fn hump() -> animation::FCurve {
+        let mut curve = animation::FCurve::new("transform.translation.y");
+        for (frame, value) in [(1., 0.59), (24., 1.85), (48., 0.59)] {
+            curve.insert(frame, value, None);
+        }
+        curve
+    }
+
+    #[test]
+    fn dragging_an_auto_handle_aligns_the_pair() {
+        let mut curve = hump();
+        let peak = curve.keys[1];
+        // Auto clamped at the peak: flat both ways.
+        assert_eq!(peak.right.kind, HandleType::AutoClamped);
+        assert!((peak.right.value - peak.value).abs() < 1e-5);
+        let left_length = (peak.left.frame - peak.frame).hypot(peak.left.value - peak.value);
+        let before = curve.evaluate(28.);
+        assert!(drag_handle(&mut curve, 1, true, 31., 2.15));
+        let key = curve.keys[1];
+        assert_eq!(key.left.kind, HandleType::Aligned);
+        assert_eq!(key.right.kind, HandleType::Aligned);
+        // The dragged handle is where the pointer put it.
+        assert!((key.right.frame - 31.).abs() < 1e-4);
+        assert!((key.right.value - 2.15).abs() < 1e-4);
+        // Its partner turned to stay in line through the key, opposite and
+        // as long as it was.
+        let out = (key.right.frame - key.frame, key.right.value - key.value);
+        let back = (key.left.frame - key.frame, key.left.value - key.value);
+        assert!((out.0 * back.1 - out.1 * back.0).abs() < 1e-3);
+        assert!(out.0 * back.0 < 0.);
+        assert!((back.0.hypot(back.1) - left_length).abs() < 1e-3);
+        // The curve now rises past the key before it falls.
+        assert!(curve.evaluate(28.) > before);
+        assert!(curve.evaluate(26.) > key.value);
+        // Other keys keep their automatic handles.
+        assert_eq!(curve.keys[0].right.kind, HandleType::AutoClamped);
+    }
+
+    #[test]
+    fn handles_stay_on_their_side_and_free_ones_move_alone() {
+        let mut curve = hump();
+        drag_handle(&mut curve, 1, true, 10., 1.85);
+        assert!(curve.keys[1].right.frame >= curve.keys[1].frame);
+        let mut curve = hump();
+        curve.keys[1].set_handles(HandleType::Free);
+        curve.recalc_handles();
+        let left = curve.keys[1].left;
+        drag_handle(&mut curve, 1, false, 20., 1.2);
+        let key = curve.keys[1];
+        assert_eq!(key.left.kind, HandleType::Free);
+        assert!((key.left.frame - 20.).abs() < 1e-4 && (key.left.value - 1.2).abs() < 1e-4);
+        assert_ne!(key.left, left);
+        assert!((key.right.value - 1.85).abs() < 1e-4);
+        // A vector handle becomes free when moved; the other side keeps its type.
+        let mut curve = hump();
+        curve.keys[1].set_handles(HandleType::Vector);
+        curve.recalc_handles();
+        drag_handle(&mut curve, 1, true, 30., 2.);
+        assert_eq!(curve.keys[1].right.kind, HandleType::Free);
+        assert_eq!(curve.keys[1].left.kind, HandleType::Vector);
+        assert!(!drag_handle(&mut curve, 7, true, 30., 2.));
+    }
+
+    #[test]
+    fn only_handles_of_bezier_segments_show() {
+        let mut curve = hump();
+        assert_eq!(
+            live_handles(&curve),
+            [(0, true), (1, false), (1, true), (2, false)]
+        );
+        curve.keys[1].interpolation = Interpolation::Linear;
+        assert_eq!(live_handles(&curve), [(0, true), (1, false)]);
+    }
+
+    #[test]
+    fn the_curve_view_spans_values_and_handles() {
+        let mut curve = hump();
+        let (lo, hi) = value_range(&[&curve], 0., 50.);
+        assert!(lo < 0.59 && hi > 1.85);
+        drag_handle(&mut curve, 1, true, 31., 3.5);
+        let (_, hi) = value_range(&[&curve], 0., 50.);
+        assert!(hi > 3.5, "the dragged handle stays in view");
+        // A flat curve still gets a band around its value.
+        let flat = animation::FCurve::new("visible");
+        let (lo, hi) = value_range(&[&flat], 0., 10.);
+        assert!(lo < -0.4 && hi > 0.4);
+        assert_eq!(value_step(50., 26.), 1.);
+        assert_eq!(value_step(20., 26.), 2.);
+        assert_eq!(value_step(400., 26.), 0.1);
+        assert_eq!(grid_number(-2., 1.), "\u{2212}2");
+        assert_eq!(grid_number(0.5, 0.5), "0.5");
+        assert_eq!(grid_number(0.3, 0.1), "0.3");
+        assert_eq!(grid_number(0.25, 0.05), "0.25");
+    }
+
+    #[test]
+    fn curves_show_the_active_channel_with_its_siblings() {
+        let (mut scene, id) = keyed();
+        animation::insert_key(
+            &mut scene,
+            id,
+            "transform.translation.y",
+            1.,
+            0.,
+            KeyOptions::default(),
+        )
+        .unwrap();
+        let paths = shown_paths(&scene, id, "transform.translation.y");
+        assert_eq!(
+            paths,
+            ["transform.translation.x", "transform.translation.y"],
+            "siblings first, the active channel last"
+        );
+        assert_eq!(shown_paths(&scene, id, "visible"), ["visible"]);
+    }
+
+    #[test]
+    fn moving_curve_keys_lifts_values_and_handles() {
+        let (mut scene, id) = keyed();
+        let selection: BTreeSet<KeyRef> = [KeyRef::new(id, "transform.translation.x", 24.)]
+            .into_iter()
+            .collect();
+        let before = scene
+            .animation
+            .curve(id, "transform.translation.x")
+            .unwrap()
+            .keys[1];
+        move_keys(&mut scene.animation, &selection, 2., 0.5);
+        let key = scene
+            .animation
+            .curve(id, "transform.translation.x")
+            .unwrap()
+            .keys[1];
+        assert_eq!(key.frame, 26.);
+        assert!((key.value - (before.value + 0.5)).abs() < 1e-5);
     }
 
     #[test]

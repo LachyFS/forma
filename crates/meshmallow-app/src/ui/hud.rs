@@ -937,7 +937,7 @@ pub(super) fn viewport_area(
                         .when(stacked, |d| d.flex_col())
                         .children(filter)
                         .children(s.edit_chips(t, chips_compact, cx))
-                        .children(s.sculpt_chips(t, chips_compact, cx)),
+                        .children(s.sculpt_chips(t, width, cx)),
                 ),
         )
         .child(

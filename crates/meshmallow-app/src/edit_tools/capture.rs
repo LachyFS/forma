@@ -172,7 +172,15 @@ fn u6(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
             })
             .map(meshmallow_core::MeshElement::Face)
             .collect();
+        // The pointer rests on the right face in the canvas, so its outline
+        // shows where it sits on the cube.
+        let right = (0..mesh.faces.len()).find(|face| {
+            mesh.faces[*face]
+                .iter()
+                .all(|v| mesh.positions[*v as usize].x > 0.4)
+        });
         s.set_components(faces);
+        s.model.uv.hover = right;
     }
     s.model.uv.open = true;
     s.model.uv.checker = true;

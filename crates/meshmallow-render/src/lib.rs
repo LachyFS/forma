@@ -85,6 +85,47 @@ impl RenderMode {
     }
 }
 
+/// The studio material Sculpt mode shades Solid with. Each is lit in view
+/// space, so a form reads the same from every side; they differ in colour,
+/// contrast and gloss for different kinds of detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u32)]
+pub enum Matcap {
+    /// Mid grey clay with a soft highlight: the all-round default.
+    #[default]
+    Clay = 0,
+    /// Warm red wax, the classic look for reading broad forms.
+    Wax = 1,
+    /// Polished metal reflecting a bright sky over a dark floor: the
+    /// horizon line traces every change of curvature.
+    Metal = 2,
+    /// Dark slate with a strong rim, for silhouettes.
+    Slate = 3,
+}
+
+impl Matcap {
+    pub const ALL: [Self; 4] = [Self::Clay, Self::Wax, Self::Metal, Self::Slate];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clay => "Clay",
+            Self::Wax => "Red wax",
+            Self::Metal => "Metal",
+            Self::Slate => "Slate",
+        }
+    }
+
+    /// Base colour (display sRGB) of a swatch showing the material.
+    pub fn swatch(self) -> u32 {
+        match self {
+            Self::Clay => 0x9a9ca3,
+            Self::Wax => 0xa8574a,
+            Self::Metal => 0xb4b9c2,
+            Self::Slate => 0x4a5260,
+        }
+    }
+}
+
 /// How the wgpu renderer finds ray hits. Every choice renders the same
 /// image up to floating-point rounding; they differ in speed and in where
 /// they run. `MESHMALLOW_TRAVERSAL` overrides the default (`Auto`).
@@ -252,6 +293,8 @@ pub struct RenderSettings {
     pub sculpt_matcap: bool,
     /// Sculpt mode: darken surfaces by their sculpt mask.
     pub show_mask: bool,
+    /// Which studio material `sculpt_matcap` shades with.
+    pub matcap: Matcap,
 }
 
 impl Default for RenderSettings {
@@ -281,6 +324,7 @@ impl Default for RenderSettings {
             shader_frame: 0,
             sculpt_matcap: false,
             show_mask: false,
+            matcap: Matcap::Clay,
         }
     }
 }

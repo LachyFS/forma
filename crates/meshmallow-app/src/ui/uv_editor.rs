@@ -3,10 +3,13 @@
 //! islands on an 8 x 8 checker in the unit square, labels the square's 0 and
 //! 1 bounds, tints each island, draws UV edges and vertices with the
 //! selection in the accent, marks seams in the danger colour and keeps
-//! selection in sync with the 3D view. A tool rail picks select, move,
-//! rotate or scale and holds the island actions; the select-mode control is
-//! the 3D view's own. ⌥-drag rotates and ⌘-drag scales whatever the tool.
-//! Wheel pans, ⌘ or pinch zooms.
+//! selection in sync with the 3D view; the face under the pointer outlines
+//! in the 3D view too. The header holds only UV work: unwrap and pack, the
+//! canvas tools (select, move, rotate, scale), island actions, seams, and the
+//! layout's statistics. The select-mode control is the 3D view's own, shared
+//! by both. ⌥-drag rotates and ⌘-drag scales whatever the tool. Wheel pans,
+//! ⌘ or pinch zooms, and the tile fits the pane on opening, on resizing and
+//! from the Fit button.
 use super::assets::Icon;
 use super::components::*;
 use super::tokens::*;
@@ -17,8 +20,8 @@ use crate::theme::Colors;
 use glam::Vec2;
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Div, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, TextAlign, TextRun,
-    Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Stateful, TextAlign,
+    TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use meshmallow_core::{Mesh, Scene};
 use std::cell::Cell;
@@ -28,13 +31,14 @@ use std::rc::Rc;
 /// The default share of the split given to the UV canvas.
 pub(crate) const DEFAULT_SPLIT: f32 = 0.42;
 const TOOLBAR_H: f32 = 36.;
-const FOOTER_H: f32 = 28.;
-/// Room the canvas keeps clear around the unit square: the floating rail
-/// and V labels on the left, the select-mode bar on top, U labels below.
-const ROOM_LEFT: f32 = 72.;
-const ROOM_TOP: f32 = 56.;
-const ROOM_RIGHT: f32 = 24.;
-const ROOM_BOTTOM: f32 = 28.;
+const TOOLS_H: f32 = 34.;
+const STATS_H: f32 = 26.;
+/// Room the canvas keeps clear around the unit square: V labels on the
+/// left, U labels below, a margin elsewhere.
+const ROOM_LEFT: f32 = 30.;
+const ROOM_TOP: f32 = 14.;
+const ROOM_RIGHT: f32 = 14.;
+const ROOM_BOTTOM: f32 = 24.;
 /// Above this many UV corners only selected vertices get dots.
 const DOT_LIMIT: usize = 4000;
 /// Island tints: blue, amber, cyan, lime, pink, orange. None is the accent
@@ -90,6 +94,8 @@ pub(crate) struct UvState {
     pub drag: Option<UvDrag>,
     /// Divider drag: pointer x and split at the press.
     pub divider: Option<(f32, f32)>,
+    /// The face under the pointer in the canvas, outlined in the 3D view.
+    pub hover: Option<usize>,
 }
 
 impl Default for UvState {
@@ -107,8 +113,69 @@ impl Default for UvState {
             total: Default::default(),
             drag: None,
             divider: None,
+            hover: None,
         }
     }
+}
+
+impl UvState {
+    /// Fit the tile (and any islands outside it, `extent`) to the pane.
+    pub(crate) fn fit(&mut self, extent: Option<(Vec2, Vec2)>) {
+        let (zoom, pan) = fit_view(self.bounds.get(), extent);
+        self.zoom = zoom;
+        self.pan = pan;
+    }
+}
+
+/// Zoom and pan that fit the unit square, grown to cover `extent` (the UV
+/// bounds of every island), into the canvas `bounds`.
+pub(crate) fn fit_view(bounds: Bounds<Pixels>, extent: Option<(Vec2, Vec2)>) -> (f32, Vec2) {
+    let (min, max) = match extent {
+        Some((min, max)) if min.is_finite() && max.is_finite() => {
+            (min.min(Vec2::ZERO), max.max(Vec2::ONE))
+        }
+        _ => (Vec2::ZERO, Vec2::ONE),
+    };
+    let size = (max - min).max(Vec2::splat(1.0e-3));
+    // The square's side at zoom 1 (see `frame`).
+    let (_, base) = frame(bounds, 1., Vec2::ZERO);
+    let w = f32::from(bounds.size.width) - ROOM_LEFT - ROOM_RIGHT;
+    let h = f32::from(bounds.size.height) - ROOM_TOP - ROOM_BOTTOM;
+    let zoom = (w / (size.x * base))
+        .min(h / (size.y * base))
+        .clamp(0.2, 20.);
+    // `frame` centres the square on the canvas; pan the extent's centre
+    // there instead (screen y runs down, v up).
+    let side = base * zoom;
+    let center = (min + max) * 0.5;
+    (
+        zoom,
+        Vec2::new(side * (0.5 - center.x), side * (center.y - 0.5)),
+    )
+}
+
+/// What picking `faces` in the UV canvas selects on the mesh: the canvas
+/// has no select mode of its own and follows the viewport's, so faces stay
+/// faces, while vertex and edge modes take the faces' corners and edges.
+pub(crate) fn uv_pick(
+    mesh: &Mesh,
+    faces: &BTreeSet<usize>,
+    mode: EditMode,
+) -> BTreeSet<meshmallow_core::MeshElement> {
+    if mode == EditMode::Face {
+        return faces
+            .iter()
+            .filter(|f| **f < mesh.faces.len())
+            .map(|f| meshmallow_core::MeshElement::Face(*f))
+            .collect();
+    }
+    let vertices: BTreeSet<u32> = faces
+        .iter()
+        .filter_map(|f| mesh.faces.get(*f))
+        .flatten()
+        .copied()
+        .collect();
+    elements_from_vertices(mesh, &vertices, mode)
 }
 
 /// The unit square's placement in the canvas: bottom-left corner and
@@ -280,6 +347,18 @@ impl Studio {
         self.model.uv.open && self.mesh_editing()
     }
 
+    /// The 3D view's face selection: wash opacity and outline width. Over
+    /// the UV checker both grow, so selected faces never sink into it.
+    pub(crate) fn face_selection_style(&self) -> (f32, f32) {
+        if self.settings.uv_checker
+            && self.settings.mode == meshmallow_render::RenderMode::MaterialPreview
+        {
+            (0.5, 2.5)
+        } else {
+            (0.26, 1.5)
+        }
+    }
+
     /// Whether the 3D view should paint the UV checker on the edited mesh.
     /// Nothing sets `checker_on_mesh` until the viewport can draw it.
     #[allow(dead_code)]
@@ -301,6 +380,22 @@ impl Studio {
             }
             selected
         }
+    }
+
+    /// The UV bounds of the faces the canvas shows, for Fit.
+    fn uv_extent(&self) -> Option<(Vec2, Vec2)> {
+        let mesh = self.selected_cage()?.mesh;
+        let map = mesh.active_uv_map()?;
+        let shown = self.uv_shown_faces();
+        let mut points = map
+            .uvs
+            .iter()
+            .enumerate()
+            .filter(|(face, _)| shown.is_empty() || shown.contains(face))
+            .flat_map(|(_, uvs)| uvs.iter().copied())
+            .peekable();
+        points.peek()?;
+        Some(points.fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(p), hi.max(p))))
     }
 
     fn uv_face_at(&self, pointer: Vec2) -> Option<usize> {
@@ -402,21 +497,7 @@ impl Studio {
         let Some(mesh) = self.selected_cage().map(|c| c.mesh.clone()) else {
             return;
         };
-        let elements = if self.edit_mode == EditMode::Face {
-            faces
-                .iter()
-                .map(|f| meshmallow_core::MeshElement::Face(*f))
-                .collect()
-        } else {
-            let vertices: BTreeSet<u32> = faces
-                .iter()
-                .filter_map(|f| mesh.faces.get(*f))
-                .flatten()
-                .copied()
-                .collect();
-            elements_from_vertices(&mesh, &vertices, self.edit_mode)
-        };
-        self.set_components(elements);
+        self.set_components(uv_pick(&mesh, faces, self.edit_mode));
         self.status = self.component_summary();
     }
 
@@ -585,8 +666,6 @@ pub(crate) fn uv_editor(
         .flex_shrink_0()
         .px(px(SP_2))
         .gap(px(SP_1_5))
-        .border_b_1()
-        .border_color(rgb(t.hairline))
         .child(
             div()
                 .pl(px(SP_1))
@@ -616,13 +695,28 @@ pub(crate) fn uv_editor(
             .tooltip(command_tip(t, Command::Model(ModelCommand::PackIslands))),
         )
         .child(spacer())
+        .child(
+            icon_button(t, "uv-fit", Icon::FrameAll, false, H_SM)
+                .tooltip(tip_detail(
+                    t,
+                    "Fit",
+                    "Fit the tile and every island to the pane",
+                    None,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    let extent = s.uv_extent();
+                    s.model.uv.fit(extent);
+                    cx.notify();
+                })),
+        )
         .child(switch(
             "uv-checker",
             Icon::Checker,
             uv.checker,
             ModelCommand::ToggleUvChecker,
             "Checker",
-            "An 8 x 8 grid behind the islands shows stretching",
+            "An 8 x 8 grid behind the islands and on the mesh shows stretching",
             cx,
         ))
         .child(switch(
@@ -644,119 +738,211 @@ pub(crate) fn uv_editor(
             H_SM,
             cx,
         ));
-    // The rail: the canvas tools, then one-shot island actions.
+    // The canvas tools, then one-shot island actions and seams: UV work
+    // only. Selection mode is the 3D view's control, shared by both.
     let tool = uv.tool;
-    let rail = hud(t)
-        .flex_col()
-        .items_stretch()
-        .children(
-            [
-                (
-                    UvTool::Select,
-                    Icon::Select,
-                    "Select",
-                    "Click a face, ⇧-click adds; drag the selection to move it",
-                ),
-                (
-                    UvTool::Move,
-                    Icon::Move,
-                    "Move",
-                    "Drag anywhere to move the selection",
-                ),
-                (
-                    UvTool::Rotate,
-                    Icon::Rotate,
-                    "Rotate",
-                    "Drag anywhere to turn the selection about its center",
-                ),
-                (
-                    UvTool::Scale,
-                    Icon::Scale,
-                    "Scale",
-                    "Drag anywhere to scale the selection about its center",
-                ),
-            ]
-            .into_iter()
-            .map(|(kind, glyph, label, detail)| {
-                icon_button(
-                    t,
-                    SharedString::from(format!("uv-tool-{label}")),
+    let tools = segmented(t).children(
+        [
+            (
+                UvTool::Select,
+                Icon::Select,
+                "Select",
+                "Click a face, ⇧-click adds; drag the selection to move it",
+            ),
+            (
+                UvTool::Move,
+                Icon::Move,
+                "Move",
+                "Drag anywhere to move the selection",
+            ),
+            (
+                UvTool::Rotate,
+                Icon::Rotate,
+                "Rotate",
+                "Drag anywhere to turn the selection about its center",
+            ),
+            (
+                UvTool::Scale,
+                Icon::Scale,
+                "Scale",
+                "Drag anywhere to scale the selection about its center",
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, glyph, label, detail)| {
+            let on = tool == kind;
+            segment(t, SharedString::from(format!("uv-tool-{label}")), on, 22.)
+                .px(px(SP_1_5))
+                .child(super::assets::icon(
                     glyph,
-                    tool == kind,
-                    H_LG,
-                )
+                    ICON_SM,
+                    if on { t.accent_text } else { t.text_muted },
+                ))
+                .when(on, |d| d.child(label))
                 .tooltip(tip_detail(t, label, detail, None))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     s.model.uv.tool = kind;
                     cx.notify();
                 }))
-            }),
+        }),
+    );
+    let action =
+        |id: &'static str, glyph: Icon, command: ModelCommand, cx: &mut Context<Studio>| {
+            command_icon(t, id, glyph, Command::Model(command), false, H_SM, cx)
+        };
+    let labelled = |id: &'static str,
+                    glyph: Icon,
+                    label: &'static str,
+                    command: ModelCommand,
+                    cx: &mut Context<Studio>| {
+        on_command(
+            button(t, id, label, Some(glyph), Tone::Ghost)
+                .h(px(H_SM))
+                .tooltip(command_tip(t, Command::Model(command))),
+            Command::Model(command),
+            cx,
         )
-        .child(
-            div()
-                .mx(px(SP_1_5))
-                .my(px(3.))
-                .h(px(1.))
-                .bg(rgba(t.hud_border)),
-        )
-        .children(
-            [
-                ("uv-rotate-90", Icon::RotateQuarter, ModelCommand::RotateUvs),
-                ("uv-mirror", Icon::FlipDirection, ModelCommand::MirrorUvs),
-                (
-                    "uv-average-scale",
-                    Icon::AverageScale,
-                    ModelCommand::AverageIslandScale,
-                ),
-            ]
-            .into_iter()
-            .map(|(id, glyph, command)| {
-                command_icon(t, id, glyph, Command::Model(command), false, H_LG, cx)
-            }),
-        );
-    let overlay = div()
-        .absolute()
-        .top(px(super::hud::HUD_INSET))
-        .left(px(super::hud::HUD_INSET))
-        .flex()
-        .items_start()
-        .gap(px(SP_2))
-        .child(rail)
-        .child(super::hud::component_filter(t, s, width >= 340., false, cx));
+    };
+    let tool_row = row()
+        .h(px(TOOLS_H))
+        .flex_shrink_0()
+        .px(px(SP_2))
+        .gap(px(SP_1_5))
+        .border_t_1()
+        .border_color(rgb(t.hairline))
+        .child(tools)
+        .child(vrule(t, 16.))
+        .child(action(
+            "uv-rotate-90",
+            Icon::RotateQuarter,
+            ModelCommand::RotateUvs,
+            cx,
+        ))
+        .child(action(
+            "uv-mirror",
+            Icon::FlipDirection,
+            ModelCommand::MirrorUvs,
+            cx,
+        ))
+        .child(action(
+            "uv-average-scale",
+            Icon::AverageScale,
+            ModelCommand::AverageIslandScale,
+            cx,
+        ))
+        .child(vrule(t, 16.))
+        .child(labelled(
+            "uv-seam-mark",
+            Icon::DrawTrim,
+            "Mark seam",
+            ModelCommand::Seam(true),
+            cx,
+        ))
+        .when(width >= 470., |d| {
+            d.child(labelled(
+                "uv-seam-clear",
+                Icon::Close,
+                "Clear",
+                ModelCommand::Seam(false),
+                cx,
+            ))
+        });
     let bounds_cell = uv.bounds.clone();
-    let (zoom, pan, checker) = (uv.zoom, uv.pan, uv.checker);
+    let (zoom, pan, checker, hover) = (uv.zoom, uv.pan, uv.checker, uv.hover);
     let painted = picture.clone();
     let canvas_el = canvas(
         move |bounds, _, _| bounds_cell.set(bounds),
         move |bounds, _, window, cx| {
-            paint_canvas(t, &painted, bounds, zoom, pan, checker, tool, window, cx);
+            let view = CanvasView {
+                zoom,
+                pan,
+                checker,
+                tool,
+                hover,
+            };
+            paint_canvas(t, &painted, bounds, view, window, cx);
         },
     )
     .size_full();
-    let stat = |label: &'static str, value: String| {
+    let stat = |label: &'static str, value: String, detail: &'static str| {
         row()
+            .id(label)
             .flex_shrink_0()
             .gap(px(SP_1))
-            .child(div().text_color(rgb(t.text_faint)).child(label))
-            .child(div().text_color(rgb(t.text)).tabular().child(value))
+            .child(div().text_color(rgb(t.text_muted)).child(label))
+            .child(
+                div()
+                    .font_weight(WEIGHT_MEDIUM)
+                    .text_color(rgb(t.text))
+                    .tabular()
+                    .child(value),
+            )
+            .tooltip(tip(t, detail, None))
     };
-    let stats: Vec<Div> = if picture.has_uvs {
+    let stats: Vec<Stateful<Div>> = if picture.has_uvs {
         vec![
-            stat("Islands", picture.islands.to_string()),
+            stat(
+                "Islands",
+                picture.islands.to_string(),
+                "Separate pieces of the layout",
+            ),
             stat(
                 "Coverage",
                 format!("{}%", (picture.coverage * 100.).round() as i64),
+                "Share of the tile the islands fill",
             ),
-            stat("Stretch", format!("{:.2}", picture.stretch)),
+            stat(
+                "Stretch",
+                format!("{:.2}", picture.stretch),
+                "How unevenly faces are scaled in UV space; 0 is even",
+            ),
             stat(
                 "Density",
                 format!("{} px/m", picture.density.round() as i64),
+                "Texture pixels per metre on a 1024 pixel map",
             ),
         ]
     } else {
-        vec![stat("UV map", "none".to_owned())]
+        vec![stat("UV map", "none".to_owned(), "This mesh has no UV map")]
     };
+    // The key to the canvas colours, so red edges read as seams and never
+    // as errors.
+    let swatch = |color: u32, label: &'static str, line: bool| {
+        row()
+            .flex_shrink_0()
+            .gap(px(SP_1_5))
+            .text_color(rgb(t.text_muted))
+            .child(if line {
+                div().w(px(14.)).h(px(2.5)).rounded_full().bg(rgb(color))
+            } else {
+                div()
+                    .size(px(10.))
+                    .rounded(px(2.))
+                    .bg(tint(color, 0.45))
+                    .border_1()
+                    .border_color(rgb(color))
+            })
+            .child(label)
+    };
+    let stats_row = row()
+        .h(px(STATS_H))
+        .flex_shrink_0()
+        .px(px(SP_3))
+        .gap(px(SP_4))
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(rgb(t.hairline))
+        .bg(rgb(t.raised))
+        .text_size(px(TEXT_SM + 0.5))
+        .children(stats)
+        .child(spacer())
+        .when(!picture.seams.is_empty() && width >= 440., |d| {
+            d.child(swatch(t.danger, "Seam edges", true))
+        })
+        .when(width >= 540., |d| {
+            d.child(swatch(t.accent, "Selected", false))
+        });
     let empty = (!picture.has_uvs).then(|| {
         div()
             .absolute()
@@ -796,6 +982,8 @@ pub(crate) fn uv_editor(
         .flex_shrink_0()
         .bg(rgb(t.surface))
         .child(toolbar)
+        .child(tool_row)
+        .child(stats_row)
         .child(
             div()
                 .id("uv-canvas")
@@ -806,7 +994,6 @@ pub(crate) fn uv_editor(
                 .bg(rgb(t.sunken))
                 .cursor(CursorStyle::Arrow)
                 .child(canvas_el)
-                .child(overlay)
                 .children(empty)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -816,35 +1003,23 @@ pub(crate) fn uv_editor(
                         s.uv_mouse_down(event, cx);
                     }),
                 )
+                .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+                    let pointer = crate::viewport::mouse_point(event.position);
+                    let hover = s.uv_face_at(pointer);
+                    if s.model.uv.hover != hover {
+                        s.model.uv.hover = hover;
+                        cx.notify();
+                    }
+                }))
+                .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
+                    if !*hovered && s.model.uv.hover.take().is_some() {
+                        cx.notify();
+                    }
+                }))
                 .on_scroll(cx.listener(|s, event: &ScrollEvent, _, cx| {
                     cx.stop_propagation();
                     s.uv_scroll(event, cx);
                 })),
-        )
-        .child(
-            row()
-                .h(px(FOOTER_H))
-                .flex_shrink_0()
-                .px(px(SP_3))
-                .gap(px(SP_4))
-                .overflow_hidden()
-                .border_t_1()
-                .border_color(rgb(t.hairline))
-                .text_size(px(TEXT_SM))
-                .children(stats)
-                .child(spacer())
-                .when(!picture.seams.is_empty(), |d| {
-                    // The key for the red edges, so they read as seams and
-                    // never as errors.
-                    d.child(
-                        row()
-                            .flex_shrink_0()
-                            .gap(px(SP_1_5))
-                            .text_color(rgb(t.text_muted))
-                            .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(rgb(t.danger)))
-                            .child("Seam"),
-                    )
-                }),
         )
         .child(
             // The divider: a border line with a wider grip.
@@ -923,19 +1098,33 @@ fn paint_label(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_canvas(
-    t: Colors,
-    picture: &UvPicture,
-    bounds: Bounds<Pixels>,
+/// How the canvas is viewed and what it marks.
+#[derive(Clone, Copy)]
+struct CanvasView {
     zoom: f32,
     pan: Vec2,
     checker: bool,
     tool: UvTool,
+    /// The face under the pointer.
+    hover: Option<usize>,
+}
+
+fn paint_canvas(
+    t: Colors,
+    picture: &UvPicture,
+    bounds: Bounds<Pixels>,
+    view: CanvasView,
     window: &mut Window,
     cx: &mut App,
 ) {
     use crate::sketch::overlay::{dot, fill_polygons, ring, stroke_runs};
+    let CanvasView {
+        zoom,
+        pan,
+        checker,
+        tool,
+        hover,
+    } = view;
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         let (origin, scale) = frame(bounds, zoom, pan);
         let square = Bounds::new(
@@ -1043,7 +1232,8 @@ fn paint_canvas(
             .filter(|(_, _, selected, _)| *selected)
             .map(|(_, _, _, uvs)| polygon(uvs))
             .collect();
-        fill_polygons(window, &selected, ink(t.accent, 0.32));
+        // The same accent wash as the faces selected in the 3D view.
+        fill_polygons(window, &selected, ink(t.accent, 0.42));
         let outline = |uvs: &[Vec2]| {
             let mut run = polygon(uvs);
             if let Some(first) = run.first().copied() {
@@ -1069,6 +1259,18 @@ fn paint_canvas(
             .map(|[a, b]| vec![to_screen(*a, origin, scale), to_screen(*b, origin, scale)])
             .collect();
         stroke_runs(window, &seams, 2., ink(t.danger, 1.));
+        // The face under the pointer, outlined as it is in the 3D view.
+        if let Some((_, _, _, uvs)) = picture.faces.iter().find(|f| Some(f.0) == hover) {
+            let outline = outline(uvs);
+            fill_polygons(window, std::slice::from_ref(&outline), ink(t.text, 0.12));
+            stroke_runs(
+                window,
+                std::slice::from_ref(&outline),
+                3.5,
+                ink(0x000000, 0.45),
+            );
+            stroke_runs(window, &[outline], 1.75, ink(t.text, 0.95));
+        }
         // Vertices: small dots, the selected ones in the accent on a dark rim
         // and painted last.
         let dense = picture.points.len() > DOT_LIMIT;
@@ -1193,5 +1395,59 @@ mod tests {
             Vec2::new(0.5, 0.5),
             &[Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
         ));
+    }
+
+    #[test]
+    fn fit_view_frames_the_tile_and_islands_outside_it() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(500.), px(760.)));
+        // Only the tile: the resting view, whatever the pane's shape.
+        let (zoom, pan) = fit_view(bounds, None);
+        assert!((zoom - 1.).abs() < 1e-4);
+        assert!(pan.length() < 1e-3);
+        let (zoom, pan) = fit_view(bounds, Some((Vec2::splat(0.1), Vec2::splat(0.9))));
+        assert!((zoom - 1.).abs() < 1e-4 && pan.length() < 1e-3);
+        // An island hanging off the left: zoom out and keep every corner
+        // inside the canvas room.
+        let extent = (Vec2::new(-0.5, 0.), Vec2::new(1., 1.2));
+        let (zoom, pan) = fit_view(bounds, Some(extent));
+        assert!(zoom < 1.);
+        let (origin, scale) = frame(bounds, zoom, pan);
+        for corner in [extent.0, extent.1, Vec2::ZERO, Vec2::ONE] {
+            let p = to_screen(corner, origin, scale);
+            let (x, y) = (f32::from(p.x), f32::from(p.y));
+            assert!(
+                (ROOM_LEFT - 0.5..=500. - ROOM_RIGHT + 0.5).contains(&x),
+                "{x}"
+            );
+            assert!(
+                (ROOM_TOP - 0.5..=760. - ROOM_BOTTOM + 0.5).contains(&y),
+                "{y}"
+            );
+        }
+        // Width bound: the extent spans the room's width exactly.
+        let left = f32::from(to_screen(extent.0, origin, scale).x);
+        let right = f32::from(to_screen(extent.1, origin, scale).x);
+        assert!((right - left - (500. - ROOM_LEFT - ROOM_RIGHT)).abs() < 0.5);
+    }
+
+    #[test]
+    fn uv_picks_follow_the_viewport_select_mode() {
+        use meshmallow_core::{MeshElement, Primitive};
+        let mesh = Mesh::primitive(Primitive::Cube);
+        let picked: BTreeSet<usize> = [0].into_iter().collect();
+        let corners = mesh.faces[0].len();
+        let faces = uv_pick(&mesh, &picked, EditMode::Face);
+        assert_eq!(faces, [MeshElement::Face(0)].into_iter().collect());
+        let vertices = uv_pick(&mesh, &picked, EditMode::Vertex);
+        assert_eq!(vertices.len(), corners);
+        assert!(vertices.iter().all(|e| matches!(e, MeshElement::Vertex(v)
+            if mesh.faces[0].contains(v))));
+        let edges = uv_pick(&mesh, &picked, EditMode::Edge);
+        assert_eq!(edges.len(), corners);
+        assert!(edges.iter().all(|e| matches!(e, MeshElement::Edge(_))));
+        // Out-of-range picks select nothing rather than a stale face.
+        let stale: BTreeSet<usize> = [99].into_iter().collect();
+        assert!(uv_pick(&mesh, &stale, EditMode::Face).is_empty());
+        assert!(uv_pick(&mesh, &stale, EditMode::Vertex).is_empty());
     }
 }

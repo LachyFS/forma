@@ -2,7 +2,7 @@
 use glam::Vec3;
 use meshmallow_core::sculpt::{Brush, BrushSettings, Dab, SculptMesh};
 use meshmallow_core::{Primitive, Scene};
-use meshmallow_render::{LiveMesh, RenderMode, RenderSettings, Renderer};
+use meshmallow_render::{LiveMesh, Matcap, RenderMode, RenderSettings, Renderer};
 
 fn settings() -> RenderSettings {
     RenderSettings {
@@ -115,7 +115,8 @@ fn live_patches_draw_what_a_rebuild_draws() {
     let (mean, share) = compare(&settled, &reference);
     assert!(mean < 1.5 && share < 0.02, "settled ({mean}, {share})");
 
-    // Masked vertices darken when the mask is shown.
+    // Masked vertices darken when the mask is shown (hatched, so every
+    // masked pixel is at least a quarter darker, most far more).
     let masked = vec![1.0; sculpt.vertex_count()];
     let all: Vec<u32> = (0..sculpt.vertex_count() as u32).collect();
     live.update(&all, sculpt.positions(), sculpt.normals(), &masked);
@@ -128,7 +129,7 @@ fn live_patches_draw_what_a_rebuild_draws() {
     let darker = dark
         .chunks(4)
         .zip(patched.chunks(4))
-        .filter(|(d, p)| sum(d) * 2 < sum(p))
+        .filter(|(d, p)| sum(d) * 4 < sum(p) * 3)
         .count();
     assert!(
         darker * 30 > dark.len() / 4,
@@ -157,6 +158,37 @@ fn sculpt_matcap_changes_only_solid_shading() {
     assert!(mean > 0.5, "the matcap shades differently ({mean})");
     // The background is untouched.
     assert_eq!(&plain[..16], &matcap[..16]);
+}
+
+#[test]
+fn each_matcap_shades_its_own_way() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut scene = Scene::empty();
+    scene.add(Primitive::Sphere);
+    let frames: Vec<Vec<u8>> = Matcap::ALL
+        .into_iter()
+        .map(|matcap| {
+            let settings = RenderSettings {
+                sculpt_matcap: true,
+                matcap,
+                ..settings()
+            };
+            render(&mut renderer, &scene, &settings, 1)
+        })
+        .collect();
+    for (i, a) in frames.iter().enumerate() {
+        for (j, b) in frames.iter().enumerate().skip(i + 1) {
+            let (mean, _) = compare(a, b);
+            assert!(
+                mean > 0.5,
+                "{:?} and {:?} look alike ({mean})",
+                Matcap::ALL[i],
+                Matcap::ALL[j]
+            );
+        }
+        // Only the surface changes; the background stays.
+        assert_eq!(&a[..16], &frames[0][..16]);
+    }
 }
 
 /// Timings on a million-triangle sphere. Run with

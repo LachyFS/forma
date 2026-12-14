@@ -38,8 +38,10 @@ use meshmallow_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, MaskEdit, SculptMesh, faces_for_voxel_size,
     voxel_size_for_faces,
 };
-use meshmallow_core::{Mat4, Mesh, Restored, Scene, VoxelRemeshOptions};
-use meshmallow_render::{Backend, LiveMesh, RenderMode};
+use meshmallow_core::{Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
+use meshmallow_render::{Backend, LiveMesh, Matcap, RenderMode};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(crate) use input::{Adjust, Hover, Stroke};
@@ -63,6 +65,10 @@ pub enum SculptCommand {
     SetFalloff(BrushFalloff),
     /// Open or close the falloff list under the top bar.
     FalloffMenu,
+    /// Shade the sculpt with another studio material.
+    SetMatcap(Matcap),
+    /// Open or close the matcap list under the top bar.
+    MatcapMenu,
     ToggleFrontFaces,
     Mask(MaskEdit),
     /// Voxel remesh at the voxel size in the inspector.
@@ -142,6 +148,11 @@ pub(crate) struct SculptState {
     /// A voxel size the user typed; `None` follows the suggestion.
     pub voxel_size: Option<f32>,
     pub falloff_menu: bool,
+    pub matcap_menu: bool,
+    /// The studio material the sculpt is shaded with.
+    pub matcap: Matcap,
+    /// The rail lists brushes with their names, not just glyphs.
+    pub rail_labels: bool,
 }
 
 impl Default for SculptState {
@@ -158,6 +169,9 @@ impl Default for SculptState {
             front_faces_only: true,
             voxel_size: None,
             falloff_menu: false,
+            matcap_menu: false,
+            matcap: Matcap::Clay,
+            rail_labels: false,
         }
     }
 }
@@ -182,7 +196,17 @@ impl SculptState {
     pub(crate) fn brush_mut(&mut self) -> &mut BrushSettings {
         &mut self.brushes[brush_index(self.brush)]
     }
+
+    /// Close the top bar's popovers.
+    pub(crate) fn close_menus(&mut self) {
+        self.falloff_menu = false;
+        self.matcap_menu = false;
+    }
 }
+
+/// Segments where a mirror plane cuts the mesh, with the normals of the
+/// triangles they cross (object space).
+type Slice = Rc<Vec<[Vec3; 3]>>;
 
 /// One object being sculpted.
 pub(crate) struct Session {
@@ -205,9 +229,33 @@ pub(crate) struct Session {
     pub job: u64,
     /// Scratch list of changed vertices.
     changed: Vec<u32>,
+    /// Bumped whenever the working copy changes, for caches over it.
+    revision: u64,
+    /// Mirror plane slices by revision and axis (`overlay::mirror_slice`).
+    mirror_cache: RefCell<Vec<(u64, usize, Slice)>>,
 }
 
 impl Session {
+    /// Where the mirror plane across `axis` cuts the mesh, in object space,
+    /// cached until the mesh next changes.
+    pub(crate) fn mirror_slice(&self, axis: usize) -> Slice {
+        let mut cache = self.mirror_cache.borrow_mut();
+        if let Some((_, _, slice)) = cache
+            .iter()
+            .find(|(revision, a, _)| *revision == self.revision && *a == axis)
+        {
+            return slice.clone();
+        }
+        cache.retain(|(revision, ..)| *revision == self.revision);
+        let slice = Rc::new(overlay::mirror_slice(
+            self.mesh.positions(),
+            self.mesh.triangles(),
+            axis,
+        ));
+        cache.push((self.revision, axis, slice.clone()));
+        slice
+    }
+
     pub(crate) fn is_coarse(&self) -> bool {
         self.mesh.is_coarse()
     }
@@ -311,6 +359,7 @@ impl Studio {
         }
         self.settings.mode = RenderMode::Solid;
         self.settings.sculpt_matcap = true;
+        self.settings.matcap = self.sculpt.matcap;
         self.settings.show_mask = true;
         self.status = self.sculpt_welcome();
         // A new snapshot draws the object without modifiers; attaching the
@@ -362,6 +411,8 @@ impl Studio {
             busy: None,
             job,
             changed: Vec::new(),
+            revision: 0,
+            mirror_cache: RefCell::default(),
         });
         Ok(())
     }
@@ -395,7 +446,7 @@ impl Studio {
         let Some(session) = self.sculpt.session.take() else {
             return;
         };
-        self.sculpt.falloff_menu = false;
+        self.sculpt.close_menus();
         self.settings.sculpt_matcap = false;
         self.settings.show_mask = false;
         if self.settings.mode == RenderMode::Solid {
@@ -408,8 +459,10 @@ impl Studio {
 
     pub(crate) fn execute_sculpt(&mut self, command: SculptCommand, cx: &mut Context<Self>) {
         use SculptCommand as S;
-        if !matches!(command, S::FalloffMenu) {
-            self.sculpt.falloff_menu = false;
+        match command {
+            S::FalloffMenu => self.sculpt.matcap_menu = false,
+            S::MatcapMenu => self.sculpt.falloff_menu = false,
+            _ => self.sculpt.close_menus(),
         }
         match command {
             S::Toggle => {
@@ -430,6 +483,8 @@ impl Studio {
             }
             S::Brush(brush) => {
                 self.sculpt.brush = brush;
+                // The inspector shows what the brush does; the status bar
+                // only confirms the switch.
                 self.status = format!("{} brush", brush.label());
             }
             S::SetSubtract(subtract) => {
@@ -452,6 +507,14 @@ impl Studio {
                 self.status = format!("{} falloff", falloff.label());
             }
             S::FalloffMenu => self.sculpt.falloff_menu = !self.sculpt.falloff_menu,
+            S::MatcapMenu => self.sculpt.matcap_menu = !self.sculpt.matcap_menu,
+            S::SetMatcap(matcap) => {
+                self.sculpt.matcap = matcap;
+                self.settings.matcap = matcap;
+                self.status = format!("{} matcap", matcap.label());
+                // Shading changed: draw a new frame.
+                self.invalidate(false, cx);
+            }
             S::ToggleFrontFaces => {
                 self.sculpt.front_faces_only = !self.sculpt.front_faces_only;
                 self.status = if self.sculpt.front_faces_only {
@@ -496,7 +559,7 @@ impl Studio {
         if !self.is_sculpting() {
             return false;
         }
-        self.sculpt.falloff_menu = false;
+        self.sculpt.close_menus();
         match command {
             Command::Undo | Command::Redo => {
                 self.sculpt_undo(command == Command::Redo, cx);
@@ -613,8 +676,8 @@ impl Studio {
             return true;
         }
         if key == "escape" {
-            if self.sculpt.falloff_menu {
-                self.sculpt.falloff_menu = false;
+            if self.sculpt.falloff_menu || self.sculpt.matcap_menu {
+                self.sculpt.close_menus();
                 cx.notify();
                 return true;
             }
@@ -710,6 +773,7 @@ impl Studio {
         if session.changed.is_empty() {
             return;
         }
+        session.revision += 1;
         if let Some(live) = &session.live {
             live.update(
                 &session.changed,
@@ -767,6 +831,7 @@ impl Studio {
                     // drawn triangles are the same, so the view keeps going.
                     if let Some(mesh) = self.scene.object_mesh(object) {
                         session.mesh = SculptMesh::new(mesh);
+                        session.revision += 1;
                     }
                 }
                 Err(error) => {

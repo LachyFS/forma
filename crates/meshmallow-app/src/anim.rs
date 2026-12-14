@@ -519,6 +519,26 @@ impl Studio {
         true
     }
 
+    /// Remove the key on the playhead's frame from a field's channels (the
+    /// whole vector for axis fields): the inspector's key toggle.
+    pub(crate) fn unkey_field(&mut self, field: Field, cx: &mut Context<Self>) -> bool {
+        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+            return false;
+        };
+        let before = self.scene.clone();
+        let frame = self.scene.animation.frame;
+        let removed = animation::delete_keys(&mut self.scene, id, &[group.to_owned()], Some(frame));
+        if removed == 0 {
+            return false;
+        }
+        self.history.checkpoint(&before);
+        self.dirty = true;
+        self.anim.dock.forget_missing_keys(&self.scene);
+        self.status = format!("Deleted the {} key on frame {frame}", channel_label(group));
+        self.reevaluate(cx);
+        true
+    }
+
     /// `I` in the viewport: key location, rotation and scale of the selection.
     fn key_selection(&mut self, cx: &mut Context<Self>) {
         let ids = self.selected_ids();
@@ -811,6 +831,10 @@ fn capture_keyed_cube(s: &mut Studio) -> Option<u64> {
         }
     }
     s.anim.dock.reveal(&s.scene, id);
+    s.anim
+        .dock
+        .groups
+        .insert((id, "transform.rotation".to_owned()));
     s.anim.dock.select_frame(&s.scene, id, 24.0);
     s.anim.shown = Some(true);
     Some(id)
@@ -832,11 +856,53 @@ fn leave_capture(s: &mut Studio, _: &mut Window, cx: &mut Context<Studio>) {
 pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
     vec![
         crate::capture::Scenario {
-            // Recording at frame 30.
+            // Recording at frame 30, where rotation has a key and location
+            // only moves, so the inspector shows both states.
             name: "shot-u5-timeline",
             enter: |s, _, cx| {
-                capture_keyed_cube(s);
+                if let Some(id) = capture_keyed_cube(s) {
+                    for axis in ["x", "y", "z"] {
+                        let path = format!("transform.rotation.{axis}");
+                        let Some(value) = s
+                            .scene
+                            .animation
+                            .curve(id, &path)
+                            .map(|curve| curve.evaluate(30.0))
+                        else {
+                            continue;
+                        };
+                        let _ = animation::insert_key(
+                            &mut s.scene,
+                            id,
+                            &path,
+                            30.0,
+                            value,
+                            KeyOptions::default(),
+                        );
+                    }
+                }
                 s.anim.autokey = true;
+                s.go_to_frame(30.0, cx);
+            },
+            leave: leave_capture,
+        },
+        crate::capture::Scenario {
+            // The curve view on Location Y, its key at frame 24 selected
+            // with the outgoing handle pulled up (the pair turns aligned).
+            name: "shot-u5-curves",
+            enter: |s, _, cx| {
+                if let Some(id) = capture_keyed_cube(s) {
+                    let path = "transform.translation.y";
+                    if let Some(curve) = s
+                        .scene
+                        .animation
+                        .action_mut(id)
+                        .and_then(|action| action.curve_mut(path))
+                    {
+                        crate::ui::timeline_dock::drag_handle(curve, 1, true, 31.0, 2.15);
+                    }
+                    s.anim.dock.show_curve(id, path, 24.0);
+                }
                 s.go_to_frame(30.0, cx);
             },
             leave: leave_capture,
