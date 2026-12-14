@@ -705,7 +705,7 @@ impl Writer<'_> {
         }
         if !sampled.is_empty() {
             self.notes.push(format!(
-                "Animation of {} sampled at every frame (glTF has no Euler or eased curves)",
+                "Animation of {} sampled at every frame (glTF has no eased curves, Euler rotation or parent offsets)",
                 sampled.join(", ")
             ));
         }
