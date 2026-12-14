@@ -72,12 +72,13 @@ tracer in `pathtrace.wgsl`:
   Kulla-Conty multiple-scattering compensation; rough transmission is
   normalized by its single-scattering albedo (Turquin 2019).
 - Diffuse roughness uses the energy-preserving Oren-Nayar model (EON). Fuzz is
-  a Charlie sheen lobe normalized by its albedo; it is a stand-in for the
-  LTC sheen in the OpenPBR reference, not that model.
+  the LTC microfiber sheen of Zeltner, Burley and Chiang 2022, the OpenPBR
+  reference model and Cycles' default sheen, layered by its albedo.
 - The coat absorbs along the refracted path, darkens the base by internal
   reflection (`coat_darkening`) and roughens the base as OpenPBR prescribes.
-- Thin film uses Belcour and Barla 2017 (the Khronos iridescence
-  formulation) on the dielectric and metal Fresnel.
+- Thin film uses Belcour and Barla 2017 on the dielectric and metal Fresnel,
+  with polarized phases and three interference orders as in Cycles; a film
+  of zero thickness leaves the Fresnel unchanged.
 - Dispersion: when a path first meets a dispersive surface it picks one
   wavelength between 380 and 720 nm and carries it from then on, with the IOR
   from a Cauchy fit through `specular_ior` at 587.6 nm and an Abbe number of
@@ -87,14 +88,19 @@ tracer in `pathtrace.wgsl`:
 - Subsurface is a random walk inside the mesh, like Cycles' random walk, with
   per-channel scattering distances `subsurface_radius *
   subsurface_radius_scale` turned into medium coefficients as in Chiang,
-  Kutz and Burley 2016. The walk leaves through a diffuse exit. It needs a
+  Kutz and Burley 2016. Paths enter through a GGX refraction at the specular
+  roughness, as in Cycles, and leave through a diffuse exit. It needs a
   closed mesh.
 - A transmissive material with `transmission_depth` above zero fills its
   interior with a homogeneous medium: `transmission_color` is the color after
   that depth, and `transmission_scatter` adds scattering with a
-  Henyey-Greenstein phase function. Media do not nest.
+  Henyey-Greenstein phase function. Inside a medium lights are sampled at
+  equi-angular and free-flight distances combined by MIS, and shadow rays
+  carry the medium's transmittance. Media do not nest.
 - `geometry_thin_walled` treats the surface as a thin slab: transmission
   continues without refraction and subsurface becomes diffuse transmission.
+  A smooth transmissive thin wall (a soap bubble) is crossed straight through
+  by paths and shadow rays, so it casts a tinted shadow.
 
 Energy conservation is measured with white furnace tests
 (`crates/meshmallow-render/tests/furnace.rs`): a white sphere in a uniform

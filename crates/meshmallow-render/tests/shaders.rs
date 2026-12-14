@@ -15,7 +15,20 @@ const BINARY: &str = include_str!("../src/traverse_binary.wgsl");
 /// The fast viewport denoiser, which the built-in render module appends.
 const DENOISER: &str = include_str!("../src/gpu_denoise.wgsl");
 
+/// Translate `source` with every path tracer feature on, and with every
+/// feature off as the portable renderer compiles it for simple scenes.
 fn validate_and_translate(source: &str, expected_entries: &[&str]) {
+    let mut lean = source.to_string();
+    for name in ["MM_MEDIA", "MM_THIN_WALLS", "MM_SUBSURFACE", "MM_THIN_FILM"] {
+        let line = format!("const {name}: bool = true;");
+        assert!(lean.contains(&line), "{name}");
+        lean = lean.replace(&line, &format!("const {name}: bool = false;"));
+    }
+    translate(source, expected_entries);
+    translate(&lean, expected_entries);
+}
+
+fn translate(source: &str, expected_entries: &[&str]) {
     // Hardware traversal needs ray queries: Metal 2.4 and Shader Model 6.5.
     let ray_query = source.contains("enable wgpu_ray_query;");
     let module = naga::front::wgsl::parse_str(source)

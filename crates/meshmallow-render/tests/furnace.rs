@@ -139,6 +139,22 @@ fn cases() -> Vec<(&'static str, Material)> {
             },
         ),
         (
+            "thin-walled glass, roughness 0 (transparent)",
+            Material {
+                geometry_thin_walled: true,
+                ..glass(0.0)
+            },
+        ),
+        (
+            "thin-walled glass with thin film",
+            Material {
+                geometry_thin_walled: true,
+                thin_film_weight: 1.0,
+                thin_film_thickness: 0.38,
+                ..glass(0.0)
+            },
+        ),
+        (
             "thin-walled glass, roughness 0.2",
             Material {
                 geometry_thin_walled: true,
@@ -146,9 +162,13 @@ fn cases() -> Vec<(&'static str, Material)> {
             },
         ),
         (
+            // Scattering events count toward the 32-bounce limit, as in
+            // Cycles; in a denser interior enough light stays trapped by
+            // total internal reflection to run out of bounces (2 percent at
+            // depth 0.5).
             "glass with scattering interior",
             Material {
-                transmission_depth: 0.5,
+                transmission_depth: 1.0,
                 transmission_scatter: Vec3::ONE,
                 ..glass(0.0)
             },

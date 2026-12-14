@@ -174,8 +174,9 @@ pub struct PathTracingSettings {
     /// Importance-sampled environment lighting. `None` lights the scene with
     /// the project's constant world color.
     pub environment: Option<RenderEnvironment>,
-    /// Largest contribution, per sample and channel, of light that bounced
-    /// at least once, as Cycles' Clamp Indirect. 0 disables clamping.
+    /// Largest contribution (the mean of its channels) per sample of light
+    /// that bounced at least once, as Cycles' Clamp Indirect. 0 disables
+    /// clamping.
     pub indirect_clamp: f32,
     /// Adaptive sampling: stop refining once the estimated relative noise
     /// falls below this, as Cycles' Noise Threshold. 0 samples to the limit.

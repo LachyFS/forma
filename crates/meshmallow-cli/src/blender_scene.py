@@ -439,9 +439,10 @@ def configure_render(scene, args):
     cycles.volume_bounces = bounces
     # Meshmallow passes up to 32 transparent surfaces outside the count.
     cycles.transparent_max_bounces = 32
-    # Meshmallow clamps indirect samples only (by their largest channel;
-    # Cycles by the sum), with no glossy blur, caustics on and a one-pixel
-    # box filter. Every light is sampled, however dim.
+    # Meshmallow clamps indirect samples only (the mean of their channels,
+    # as Blender's Cycles does by comparing the sum with three times the
+    # setting), with no glossy blur, caustics on and a one-pixel box filter.
+    # Every light is sampled, however dim.
     cycles.sample_clamp_direct = 0.0
     cycles.sample_clamp_indirect = spec["indirect_clamp"]
     cycles.blur_glossy = 0.0

@@ -31,7 +31,8 @@ use crate::{
     live::{LiveMesh, Patch, Tracking, screen_region},
     live_gpu::Patcher,
     material::{
-        MaterialResources, custom_cache_key, custom_sources, validate_language, wgsl_kernels,
+        MaterialResources, ShaderFeatures, custom_cache_key, custom_sources,
+        specialized_wgsl_source, validate_language,
     },
     portable_preview::PreviewResources,
     render_data::{Uniforms, geometry_hash},
@@ -125,13 +126,16 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
-    /// The device's traversal (`Auto` resolved) and its kernels.
+    /// The device's traversal (`Auto` resolved) and its kernels, which leave
+    /// out the path tracer features a scene may add (`ShaderFeatures`).
     kernels: Kernels,
     /// Binary BVH kernels, which see live mesh patches, built the first
     /// time a live mesh is attached on a device that traces otherwise.
     live_kernels: Option<Kernels>,
+    /// The scene's module when it has custom surfaces or uses features the
+    /// kernels leave out, and its key.
     custom_pipelines: Option<CustomPipelines>,
-    compiled_codes: Vec<(ShaderLanguage, String)>,
+    compiled_key: (Vec<(ShaderLanguage, String)>, ShaderFeatures),
     shader_error: Option<String>,
     /// `MAX_BATCH` uniform slots, one per sample of a batch.
     uniforms: wgpu::Buffer,
@@ -282,7 +286,7 @@ impl Renderer {
             kernels,
             live_kernels: None,
             custom_pipelines: None,
-            compiled_codes: Vec::new(),
+            compiled_key: Default::default(),
             shader_error: None,
             uniform_slot,
             uniforms,
@@ -335,9 +339,9 @@ impl Renderer {
         self.geometry_hash = None;
         self.checked_revision = None;
         if self.active_traversal() != traversal {
-            // Custom surface code compiles against the traversal it traces.
+            // The scene's module compiles against the traversal it traces.
             self.custom_pipelines = None;
-            self.compiled_codes.clear();
+            self.compiled_key = Default::default();
         }
     }
 
@@ -390,18 +394,37 @@ impl Renderer {
         Some(tracking.patch(&self.live_vertices, &state))
     }
 
-    fn compile_custom(&self, scene: &Scene) -> Result<wgpu::ShaderModule> {
-        validate_language(scene, ShaderLanguage::Wgsl)?;
-        checked_gpu(&self.device, "Compile custom WGSL surfaces", || {
+    /// The scene's module, with its custom surfaces `codes` and the path
+    /// tracer `features`, for the traversal frames trace now.
+    fn scene_module(
+        &self,
+        label: &str,
+        codes: &[&str],
+        features: ShaderFeatures,
+    ) -> Result<wgpu::ShaderModule> {
+        checked_gpu(&self.device, label, || {
             Ok(self
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Custom surface code"),
+                    label: Some(label),
                     source: wgpu::ShaderSource::Wgsl(
-                        wgsl_kernels(&custom_sources(scene), self.active_traversal()).into(),
+                        specialized_wgsl_source(codes, self.active_traversal(), features).into(),
                     ),
                 }))
         })
+    }
+
+    fn compile_custom(
+        &self,
+        scene: &Scene,
+        features: ShaderFeatures,
+    ) -> Result<wgpu::ShaderModule> {
+        validate_language(scene, ShaderLanguage::Wgsl)?;
+        self.scene_module(
+            "Compile custom WGSL surfaces",
+            &custom_sources(scene),
+            features,
+        )
     }
 
     /// The custom module's pipeline for Rendered (`preview` false) or
@@ -435,7 +458,7 @@ impl Renderer {
     }
 
     pub fn validate_custom_shaders(&self, scene: &Scene) -> Result<()> {
-        let module = self.compile_custom(scene)?;
+        let module = self.compile_custom(scene, ShaderFeatures::of(scene))?;
         for preview in [false, true] {
             self.custom_pipeline(&module, preview)?;
         }
@@ -559,24 +582,30 @@ impl Renderer {
         self.prepare_kernels()?;
         if self.checked_revision != Some(revision) {
             scene.validate().context("Cannot render invalid scene")?;
-            let codes = custom_cache_key(scene);
-            if codes != self.compiled_codes {
-                match self.compile_custom(scene) {
-                    Ok(module) => {
-                        self.custom_pipelines = Some(CustomPipelines {
-                            module,
-                            render: None,
-                            preview: None,
-                        });
-                        self.shader_error = None;
-                    }
-                    Err(error) => {
-                        self.custom_pipelines = None;
-                        self.shader_error =
-                            Some(format!("Custom shader: {error:#} · Using PBR fallback"));
+            let key = (custom_cache_key(scene), ShaderFeatures::of(scene));
+            if key != self.compiled_key {
+                // Pipelines compile on first use (`render_batch_async`).
+                let pipelines = |module| CustomPipelines {
+                    module,
+                    render: None,
+                    preview: None,
+                };
+                self.custom_pipelines = None;
+                self.shader_error = None;
+                if !key.0.is_empty() {
+                    match self.compile_custom(scene, key.1) {
+                        Ok(module) => self.custom_pipelines = Some(pipelines(module)),
+                        Err(error) => {
+                            self.shader_error =
+                                Some(format!("Custom shader: {error:#} · Using PBR fallback"));
+                        }
                     }
                 }
-                self.compiled_codes = codes;
+                if self.custom_pipelines.is_none() && key.1 != ShaderFeatures::default() {
+                    let module = self.scene_module("Specialize the path tracer", &[], key.1)?;
+                    self.custom_pipelines = Some(pipelines(module));
+                }
+                self.compiled_key = key;
             }
             let hash = geometry_hash(scene);
             if self.geometry_hash != Some(hash) {
@@ -1250,11 +1279,17 @@ impl Kernels {
         preview_resources: &PreviewResources,
     ) -> Result<Self> {
         checked_gpu(device, "Initialize Meshmallow shaders", || {
-            // The built-in module also carries the fast viewport denoiser.
+            // The built-in module also carries the fast viewport denoiser. It
+            // leaves out every optional path tracer feature (`ShaderFeatures`).
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Meshmallow viewport and path tracer"),
                 source: wgpu::ShaderSource::Wgsl(
-                    format!("{}\n{}", wgsl_kernels(&[], traversal), gpu_denoise::SOURCE).into(),
+                    format!(
+                        "{}\n{}",
+                        specialized_wgsl_source(&[], traversal, ShaderFeatures::default()),
+                        gpu_denoise::SOURCE
+                    )
+                    .into(),
                 ),
             });
             let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

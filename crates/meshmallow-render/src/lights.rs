@@ -13,8 +13,8 @@
 //!
 //! Layout, in 32-bit words (floats stored as their bits):
 //! 0 analytic light count, 1 selection entries, 2 environment entry or
-//! `u32::MAX`, 3 flags (1 environment map, 2 non-opaque materials),
-//! 4 and 5 environment map size, 6 triangle power to probability scale,
+//! `u32::MAX`, 3 flags (1 environment map, 2 materials shadow rays can
+//! cross), 4 and 5 environment map size, 6 triangle power to probability scale,
 //! 7 environment selection probability, 8 and 9 environment rotation cosine
 //! and sine, 10 environment strength, 11 indirect clamp, 12 to 15 offsets of
 //! the selection CDF, emissive triangle indices, environment row CDF and
@@ -369,10 +369,12 @@ pub(crate) fn light_table(
     for (light, weight) in lights.iter_mut().zip(&weights) {
         light.words[19] = *weight;
     }
-    let transparent = scene
-        .materials
-        .iter()
-        .any(|data| data.material.geometry_opacity < 1.0);
+    // Shadow rays look for surfaces they can cross: cut-out opacity, and
+    // thin walls that transmit (shadow_pass in pathtrace.wgsl).
+    let transparent = scene.materials.iter().any(|data| {
+        let m = &data.material;
+        m.geometry_opacity < 1.0 || (m.geometry_thin_walled && m.resolved_transmission().0 > 0.0)
+    });
 
     let mut table = vec![0_u32; HEADER];
     let f = |v: f32| v.to_bits();

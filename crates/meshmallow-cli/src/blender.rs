@@ -876,7 +876,7 @@ pub fn principled(material: &Material) -> Principled {
         }
     }
 
-    // Fuzz is Principled sheen (Cycles: microfiber; Meshmallow: Charlie).
+    // Fuzz is Principled sheen; both use the Zeltner 2022 microfiber model.
     let fuzz = f(m.fuzz_weight);
     if fuzz > 0.0 {
         set(&mut out, "Sheen Weight", json!(fuzz));

@@ -516,3 +516,202 @@ fn preview_scene_lights_match_closed_form_irradiance() {
         .unwrap();
     assert!(mean_linear(&renderer).max_element() < 1e-4);
 }
+
+#[test]
+fn point_and_spot_lights_in_fog_match_single_scattering() {
+    use meshmallow_core::{Light, LightKind};
+    use meshmallow_render::{Backend, PathTracingSettings};
+    use std::f32::consts::PI;
+
+    // A camera ray along -z through the 2 m fog cube centred on the origin
+    // passes 0.5 m below a light inside it. With two bounces (in through the
+    // cube, then one scattering) its radiance is the single-scattering
+    // integral of sigma_s / (4 pi) * I / d^2 * exp(-sigma_t (t + d)) over
+    // the 2 m inside, divided by IOR^2 as the radiance leaves through the
+    // cube's surface (Cycles leaves that factor out of its BTDF, which only
+    // shows with lights inside). Scattering differs per channel and the fog
+    // absorbs, which exercises spectral free flights, equi-angular sampling,
+    // its MIS with phase sampling and the medium's transmittance on shadow
+    // rays. A spot pointing down lights only the middle of the ray, where
+    // equi-angular sampling is restricted to its cone.
+    const POWER: f32 = 100.0;
+    const IOR: f32 = 1.01;
+    let scatter = Vec3::new(0.6, 0.3, 0.1);
+    let sigma_a = -0.8_f32.ln();
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let settings = RenderSettings {
+        width: 8,
+        height: 8,
+        mode: RenderMode::Rendered,
+        max_samples: 256,
+        max_bounces: 2,
+        show_grid: false,
+        path_tracing: PathTracingSettings {
+            environment: None,
+            indirect_clamp: 0.0,
+            noise_threshold: 0.0,
+        },
+        ..Default::default()
+    };
+    // Spot: 90 degrees wide with a 0.2 blend, as lights.rs attenuates it.
+    let spot_angle = 0.5 * PI;
+    let spot_blend = 0.2;
+    let cos_half = (0.5 * spot_angle).cos();
+    let spot_scale = 1.0 / ((1.0 - cos_half) * spot_blend);
+    let expected_for = |spot: bool| {
+        let mut sum = Vec3::ZERO;
+        let steps = 2000;
+        for i in 0..steps {
+            let t = 2.0 * (i as f32 + 0.5) / steps as f32;
+            let d2 = (1.0 - t) * (1.0 - t) + 0.25;
+            let sigma_t = scatter + Vec3::splat(sigma_a);
+            let tr = (-sigma_t * (t + d2.sqrt())).exp();
+            let mut falloff = 1.0;
+            if spot {
+                let x = ((0.5 / d2.sqrt() - cos_half) * spot_scale).clamp(0.0, 1.0);
+                falloff = x * x * (3.0 - 2.0 * x);
+            }
+            sum += scatter / (4.0 * PI) * POWER * falloff / (4.0 * PI * d2)
+                * tr
+                * (2.0 / steps as f32);
+        }
+        sum / (IOR * IOR)
+    };
+    for (revision, (name, kind, radius)) in [
+        ("point, radius 0", LightKind::Point, 0.0),
+        ("point, radius 0.02", LightKind::Point, 0.02),
+        ("spot, radius 0", LightKind::Spot, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected = expected_for(kind == LightKind::Spot);
+        let mut scene = Scene::empty();
+        scene.world.strength = 0.0;
+        let id = scene.add(Primitive::Cube);
+        let material = scene.object_material_mut(id).unwrap();
+        material.transmission_weight = 1.0;
+        material.specular_roughness = 0.0;
+        material.specular_ior = IOR;
+        material.transmission_color = Vec3::splat(0.8);
+        material.transmission_depth = 1.0;
+        material.transmission_scatter = scatter;
+        let light = scene
+            .add_light(
+                "Light",
+                Light {
+                    kind,
+                    energy: POWER,
+                    radius,
+                    spot_angle,
+                    spot_blend,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.object_mut(light).unwrap().transform.translation = Vec3::new(0.0, 0.5, 0.0);
+        scene.camera.target = Vec3::ZERO;
+        scene.camera.distance = 4.0;
+        scene.camera.pitch = 0.0;
+        scene.camera.yaw = 0.0;
+        scene.camera.fov_y = 0.01;
+        for _ in 0..settings.max_samples {
+            renderer
+                .render(&scene, &settings, revision as u64 + 1)
+                .unwrap();
+        }
+        let mean = mean_linear(&renderer);
+        let error = (mean / expected - Vec3::ONE).abs().max_element();
+        println!(
+            "{name:24} {mean:.4} expected {expected:.4} error {:.2}%",
+            100.0 * error
+        );
+        assert!(error < 0.02, "{name}: {mean} expected {expected}");
+    }
+}
+
+#[test]
+fn a_sphere_light_seen_through_fog_has_no_dark_centre_under_the_clamp() {
+    use meshmallow_core::{Light, LightKind};
+    use meshmallow_render::{Backend, PathTracingSettings};
+
+    // The camera looks through fog at the middle 8 cm of a 0.3 m spot light
+    // pointing down, from the side as S04 sees its lamp, so the cone hides
+    // the light's surface and only the fog shows it. The fog inside the
+    // sphere lights every pixel alike (the chord is 0.4% shorter at the
+    // corners), so the middle must not be darker. Equi-angular distances
+    // gathered at the light's centre once put nearly every sample there for
+    // the middle pixels, and the indirect clamp then cut their
+    // in-scattering by 29% here (7% on S04's lamp).
+    let mut renderer = Renderer::with_backend(Backend::Wgpu).unwrap();
+    let size = 16;
+    let settings = RenderSettings {
+        width: size,
+        height: size,
+        mode: RenderMode::Rendered,
+        max_samples: 1024,
+        max_bounces: 2,
+        show_grid: false,
+        path_tracing: PathTracingSettings {
+            environment: None,
+            indirect_clamp: 10.0,
+            noise_threshold: 0.0,
+        },
+        ..Default::default()
+    };
+    let mut scene = Scene::empty();
+    scene.world.strength = 0.0;
+    let id = scene.add(Primitive::Cube);
+    let material = scene.object_material_mut(id).unwrap();
+    material.transmission_weight = 1.0;
+    material.specular_roughness = 0.0;
+    material.specular_ior = 1.01;
+    material.transmission_color = Vec3::splat(0.95);
+    material.transmission_depth = 1.0;
+    material.transmission_scatter = Vec3::splat(0.25);
+    scene
+        .add_light(
+            "Lamp",
+            Light {
+                kind: LightKind::Spot,
+                energy: 4000.0,
+                radius: 0.3,
+                spot_angle: 0.698,
+                spot_blend: 0.2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    scene.camera.target = Vec3::ZERO;
+    scene.camera.distance = 4.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.yaw = 0.0;
+    scene.camera.fov_y = 0.02;
+    for _ in 0..settings.max_samples {
+        renderer.render(&scene, &settings, 1).unwrap();
+    }
+    let pixels = renderer.read_linear_pixels().unwrap();
+    assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+    let grey =
+        |x: u32, y: u32| Vec3::from_slice(&pixels[(y * size + x) as usize]).element_sum() / 3.0;
+    let half = size / 2;
+    let middle = (half - 1..=half)
+        .flat_map(|y| (half - 1..=half).map(move |x| (x, y)))
+        .map(|(x, y)| grey(x, y))
+        .sum::<f32>()
+        / 4.0;
+    let border = (0..size)
+        .flat_map(|y| (0..size).map(move |x| (x, y)))
+        .filter(|&(x, y)| x == 0 || y == 0 || x == size - 1 || y == size - 1)
+        .map(|(x, y)| grey(x, y))
+        .collect::<Vec<_>>();
+    let border = border.iter().sum::<f32>() / border.len() as f32;
+    println!(
+        "middle {middle:.4} border {border:.4} ratio {:.4}",
+        middle / border
+    );
+    assert!(
+        (0.97..1.05).contains(&(middle / border)),
+        "middle {middle} against border {border}"
+    );
+}

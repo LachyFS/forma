@@ -166,7 +166,11 @@ fn surface_at(ray: Ray, hit: Hit) -> Surface {
     if dot(geometric, ray.direction) > 0.0 { geometric = -geometric; normal = -normal; }
     if dot(normal, -ray.direction) < 1e-4 { normal = geometric; }
     var s = default_surface();
-    s.position = ray.origin + ray.direction * hit.distance;
+    // From the barycentrics, not origin + t * direction: its error then scales
+    // with the vertices, not with the ray length, so offset_origin's
+    // integer-ulp offset (Wächter and Binder 2019) clears the surface even on
+    // long thin triangles seen from afar.
+    s.position = tri.v0.xyz * weights.x + tri.v1.xyz * weights.y + tri.v2.xyz * weights.z;
     s.normal = normal; s.geometric_normal = geometric;
     s.color = clamp(tri.base_color.xyz, vec3(0.0), vec3(1.0));
     s.emission = max(tri.emission.xyz, vec3(0.0));
