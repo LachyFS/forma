@@ -685,22 +685,53 @@ fn smooth_selection(coverage: f32, pixel: vec2<f32>) -> f32 {
     }
     return coverage * share;
 }
-// Sculpt matcap: studio clay lit in view space, so a form reads the same
-// from every side. A broad wrapped key from the upper left, a low cool fill,
-// a rim that separates the silhouette and a soft highlight, on a neutral
-// grey that keeps small creases visible.
+// Sculpt matcap: a studio material lit in view space, so a form reads the
+// same from every side. A broad wrapped key from the upper left, a low cool
+// fill, a rim that separates the silhouette and a soft highlight. Bits 8-9
+// pick the material: 0 mid grey clay that keeps small creases visible, 1 red
+// wax, 2 metal, 3 slate.
+fn matcap_style() -> u32 { return (u32(u.cam_up.w + 0.5) >> 8u) & 3u; }
 fn matcap_shading(s: Surface, ray: Ray) -> vec3<f32> {
     let n = vec3(dot(s.normal, u.cam_right.xyz), dot(s.normal, u.cam_up.xyz), dot(s.normal, -ray.direction));
     let key = normalize(vec3(-0.5, 0.7, 0.55));
-    let wrap = max(0.0, (dot(n, key) + 0.3) / 1.3);
-    let fill = max(0.0, dot(n, normalize(vec3(0.75, -0.25, 0.45)))) * 0.14;
-    let facing = clamp(n.z, 0.0, 1.0);
-    let rim = pow(1.0 - facing, 3.0) * 0.22 * smoothstep(-0.4, 0.5, n.y);
-    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 24.0) * 0.12;
+    let style = matcap_style();
     // Mid grey clay: the brightest highlight stays well short of white, so
     // shallow strokes still read on the lit side.
-    let base = select(vec3(0.46, 0.465, 0.48), vec3(0.5, 0.505, 0.52), light_viewport());
-    return base * (0.2 + 0.86 * wrap * wrap + fill) + vec3(rim + specular);
+    var base = select(vec3(0.46, 0.465, 0.48), vec3(0.5, 0.505, 0.52), light_viewport());
+    var ambient = 0.2; var wrap_amount = 0.3; var rim_amount = 0.22;
+    var rim_color = vec3(1.0); var spec_amount = 0.12; var spec_power = 24.0;
+    if style == 1u {
+        base = vec3(0.52, 0.15, 0.11); ambient = 0.16; wrap_amount = 0.55; rim_amount = 0.2;
+        rim_color = vec3(1.0, 0.72, 0.62); spec_amount = 0.2; spec_power = 36.0;
+    } else if style == 2u {
+        // Metal: the view reflected into a bright sky over a dark floor,
+        // with a sharp horizon that follows every change of curvature.
+        let r = 2.0 * n.z * n - vec3(0.0, 0.0, 1.0);
+        let sky = mix(vec3(0.36, 0.38, 0.42), vec3(0.92, 0.93, 0.96), smoothstep(0.15, 0.85, r.y));
+        let env = mix(vec3(0.035, 0.037, 0.042), sky, smoothstep(-0.06, 0.12, r.y));
+        let glint = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), 80.0) * 0.7;
+        return env * (0.6 + 0.4 * clamp(n.z, 0.0, 1.0)) + vec3(glint);
+    } else if style == 3u {
+        base = vec3(0.13, 0.15, 0.19); ambient = 0.24; rim_amount = 0.55;
+        rim_color = vec3(0.62, 0.76, 1.0); spec_amount = 0.14; spec_power = 30.0;
+    }
+    let wrap = max(0.0, (dot(n, key) + wrap_amount) / (1.0 + wrap_amount));
+    let fill = max(0.0, dot(n, normalize(vec3(0.75, -0.25, 0.45)))) * 0.14;
+    let facing = clamp(n.z, 0.0, 1.0);
+    let rim = pow(1.0 - facing, 3.0) * rim_amount * smoothstep(-0.4, 0.5, n.y);
+    let specular = pow(max(0.0, dot(n, normalize(key + vec3(0.0, 0.0, 1.0)))), spec_power) * spec_amount;
+    return base * (ambient + 0.86 * wrap * wrap + fill) + rim * rim_color + vec3(specular);
+}
+// The sculpt mask as an overlay, never as shading: protected surface turns
+// dark and cool with fine diagonal hatching in screen space, and its edge
+// sharpens where the mask passes one half, so a soft brush edge does not
+// read as a shadow.
+fn mask_overlay(color: vec3<f32>, mask: f32, pixel: vec2<f32>) -> vec3<f32> {
+    if mask <= 0.002 { return color; }
+    let amount = smoothstep(0.2, 0.6, mask) * 0.85 + mask * 0.15;
+    let stripe = step(0.5, fract((pixel.x - pixel.y) / 6.0));
+    let covered = color * mix(0.3, 0.46, stripe) * vec3(0.9, 0.95, 1.08);
+    return mix(color, covered, amount);
 }
 fn solid_shading(s: Surface, ray: Ray) -> vec3<f32> {
     if sculpt_matcap() { return matcap_shading(s, ray); }
@@ -786,7 +817,7 @@ fn solid_sample(p: vec2<f32>, ray: Ray, hit: Hit, ao: f32) -> vec3<f32> {
     var color = viewport_background(ray);
     if hit.triangle != NO_HIT {
         color = solid_shading(surface_at(ray, hit), ray) * ao;
-        if show_mask() { color *= 1.0 - 0.7 * mask_at(hit); }
+        if show_mask() { color = mask_overlay(color, mask_at(hit), p); }
     }
     return add_grid(color, ray, hit, p);
 }
