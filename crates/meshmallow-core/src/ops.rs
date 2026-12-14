@@ -2860,7 +2860,7 @@ mod tests {
         // It survives saving; files from before the flag load as rendered.
         let restored = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
         assert!(!restored.object(helper).unwrap().render_visible);
-        let mut old: serde_json::Value = serde_json::to_value(&Scene::empty()).unwrap();
+        let mut old: serde_json::Value = serde_json::to_value(Scene::empty()).unwrap();
         old["objects"] = serde_json::to_value(&scene.objects).unwrap();
         for object in old["objects"].as_array_mut().unwrap() {
             object.as_object_mut().unwrap().remove("render_visible");
