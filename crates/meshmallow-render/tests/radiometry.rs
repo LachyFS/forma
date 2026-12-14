@@ -518,7 +518,7 @@ fn preview_scene_lights_match_closed_form_irradiance() {
 }
 
 #[test]
-fn point_light_in_fog_matches_single_scattering() {
+fn point_and_spot_lights_in_fog_match_single_scattering() {
     use meshmallow_core::{Light, LightKind};
     use meshmallow_render::{Backend, PathTracingSettings};
     use std::f32::consts::PI;
@@ -532,7 +532,8 @@ fn point_light_in_fog_matches_single_scattering() {
     // shows with lights inside). Scattering differs per channel and the fog
     // absorbs, which exercises spectral free flights, equi-angular sampling,
     // its MIS with phase sampling and the medium's transmittance on shadow
-    // rays.
+    // rays. A spot pointing down lights only the middle of the ray, where
+    // equi-angular sampling is restricted to its cone.
     const POWER: f32 = 100.0;
     const IOR: f32 = 1.01;
     let scatter = Vec3::new(0.6, 0.3, 0.1);
@@ -552,23 +553,39 @@ fn point_light_in_fog_matches_single_scattering() {
         },
         ..Default::default()
     };
-    let mut expected = Vec3::ZERO;
-    let steps = 2000;
-    for i in 0..steps {
-        let t = 2.0 * (i as f32 + 0.5) / steps as f32;
-        let d2 = (1.0 - t) * (1.0 - t) + 0.25;
-        let sigma_t = scatter + Vec3::splat(sigma_a);
-        let tr = (-sigma_t * (t + d2.sqrt())).exp();
-        expected += scatter / (4.0 * PI) * POWER / (4.0 * PI * d2) * tr * (2.0 / steps as f32);
-    }
-    expected /= IOR * IOR;
+    // Spot: 90 degrees wide with a 0.2 blend, as lights.rs attenuates it.
+    let spot_angle = 0.5 * PI;
+    let spot_blend = 0.2;
+    let cos_half = (0.5 * spot_angle).cos();
+    let spot_scale = 1.0 / ((1.0 - cos_half) * spot_blend);
+    let expected_for = |spot: bool| {
+        let mut sum = Vec3::ZERO;
+        let steps = 2000;
+        for i in 0..steps {
+            let t = 2.0 * (i as f32 + 0.5) / steps as f32;
+            let d2 = (1.0 - t) * (1.0 - t) + 0.25;
+            let sigma_t = scatter + Vec3::splat(sigma_a);
+            let tr = (-sigma_t * (t + d2.sqrt())).exp();
+            let mut falloff = 1.0;
+            if spot {
+                let x = ((0.5 / d2.sqrt() - cos_half) * spot_scale).clamp(0.0, 1.0);
+                falloff = x * x * (3.0 - 2.0 * x);
+            }
+            sum += scatter / (4.0 * PI) * POWER * falloff / (4.0 * PI * d2)
+                * tr
+                * (2.0 / steps as f32);
+        }
+        sum / (IOR * IOR)
+    };
     for (revision, (name, kind, radius)) in [
         ("point, radius 0", LightKind::Point, 0.0),
         ("point, radius 0.02", LightKind::Point, 0.02),
+        ("spot, radius 0", LightKind::Spot, 0.0),
     ]
     .into_iter()
     .enumerate()
     {
+        let expected = expected_for(kind == LightKind::Spot);
         let mut scene = Scene::empty();
         scene.world.strength = 0.0;
         let id = scene.add(Primitive::Cube);
@@ -586,6 +603,8 @@ fn point_light_in_fog_matches_single_scattering() {
                     kind,
                     energy: POWER,
                     radius,
+                    spot_angle,
+                    spot_blend,
                     ..Default::default()
                 },
             )

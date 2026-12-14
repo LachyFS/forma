@@ -1079,21 +1079,55 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     let denom = max(1.0 + g * g - 2.0 * g * cos_theta, 1e-6);
     return 0.25 * INV_PI_F * (1.0 - g * g) / (denom * sqrt(denom));
 }
-// Kulla and Fajardo 2012: distances on [0, span] with density proportional
+// Kulla and Fajardo 2012: distances on [lo, hi] with density proportional
 // to 1 / (h^2 + (t - delta)^2), the inverse square falloff of a light at
 // distance h from the ray.
-struct Equiangular { delta: f32, h: f32, theta_a: f32, theta_b: f32 }
-fn equiangular(ray: Ray, span: f32, center: vec3<f32>) -> Equiangular {
+struct Equiangular { delta: f32, h: f32, theta_a: f32, theta_b: f32, lo: f32, hi: f32 }
+fn equiangular(ray: Ray, lo: f32, hi: f32, center: vec3<f32>) -> Equiangular {
     let delta = dot(center - ray.origin, ray.direction);
     let h = max(length(center - ray.origin - ray.direction * delta), 1e-4);
-    return Equiangular(delta, h, atan2(-delta, h), atan2(span - delta, h));
+    return Equiangular(delta, h, atan2(lo - delta, h), atan2(hi - delta, h), lo, hi);
 }
 fn equiangular_sample(e: Equiangular, u: f32) -> f32 {
-    return e.delta + e.h * tan(mix(e.theta_a, e.theta_b, u));
+    return clamp(e.delta + e.h * tan(mix(e.theta_a, e.theta_b, u)), e.lo, e.hi);
 }
 fn equiangular_pdf(e: Equiangular, t: f32) -> f32 {
+    if t < e.lo || t > e.hi { return 0.0; }
     let x = t - e.delta;
     return e.h / (max(e.theta_b - e.theta_a, 1e-12) * (e.h * e.h + x * x));
+}
+// The part of [0, span] along the ray inside the cone that holds all of a
+// spot light's emission: the spot's half angle with the apex moved back so
+// the cone also holds the light's sphere, as Cycles'
+// spot_light_valid_ray_segment. x >= y when the ray misses it.
+fn spot_segment(ray: Ray, light: AnalyticLight, span: f32) -> vec2<f32> {
+    let cos2 = light.cos_angle * light.cos_angle;
+    if cos2 < 1e-4 { return vec2(0.0, span); }
+    let apex = light.position - light.direction * (light.radius / sqrt(1.0 - cos2));
+    let p = ray.origin - apex;
+    let ad = dot(light.direction, ray.direction); let ap = dot(light.direction, p);
+    let a = ad * ad - cos2;
+    let b = 2.0 * (ad * ap - cos2 * dot(ray.direction, p));
+    let c = ap * ap - cos2 * dot(p, p);
+    var t0 = 0.0; var t1 = 0.0; var valid = false;
+    if a == 0.0 {
+        if b != 0.0 { t0 = -c / b; t1 = t0; valid = true; }
+    } else {
+        let disc = b * b - 4.0 * a * c;
+        if disc > -1e-5 {
+            let q = -0.5 * (b + select(-1.0, 1.0, b >= 0.0) * sqrt(max(disc, 0.0)));
+            if q != 0.0 {
+                let r1 = q / a; let r2 = c / q;
+                t0 = min(r1, r2); t1 = max(r1, r2);
+            }
+            valid = true;
+        }
+    }
+    // Keep the roots on the forward nappe.
+    let front0 = ap + t0 * ad > 0.0; let front1 = ap + t1 * ad > 0.0;
+    if !valid || !(front0 || front1) { return vec2(1.0, 0.0); }
+    if !front1 { t1 = t0; t0 = 0.0; } else if !front0 { t0 = t1; t1 = span; }
+    return vec2(max(t0, 0.0), min(t1, span));
 }
 // Free flights truncated to [0, span] over the channel mixture probs; a
 // channel whose optical depth is negligible samples uniformly.
@@ -1313,10 +1347,19 @@ fn medium_direct(ray: Ray, span: f32, md: Medium, medium: u32, probs: vec3<f32>,
     let entry = pick_light(choice);
     let sigma_t = md.sigma_a + md.sigma_s;
     var local = false;
-    var e = Equiangular(0.0, 1.0, 0.0, 0.0);
+    var e = Equiangular(0.0, 1.0, 0.0, 0.0, 0.0, span);
     if entry < lt_u32(LT_ANALYTIC) {
         let light = analytic_light(entry);
-        if light.kind != LIGHT_SUN { local = true; e = equiangular(ray, span, light.position); }
+        if light.kind != LIGHT_SUN {
+            // Equi-angular distances only where the light can shine: a spot
+            // lights the part of the ray inside its cone, and none if the ray
+            // misses it.
+            var range = vec2(0.0, span);
+            if light.kind == LIGHT_SPOT { range = spot_segment(ray, light, span); }
+            if !(range.y > range.x) { return vec3(0.0); }
+            local = true;
+            e = equiangular(ray, range.x, range.y, light.position);
+        }
     }
     var t: f32;
     if local && u_technique < 0.5 { t = equiangular_sample(e, u_distance.y); }
