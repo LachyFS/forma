@@ -208,12 +208,13 @@ fn code_split(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
 /// its defaults), selected, with its modifier at index 0.
 fn scatter_scene(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> u64 {
     let sphere = sphere_scene(s, w, cx);
+    s.set_inspector_tab(crate::ui::InspectorTab::Object, cx);
     if let Some(material) = s.scene.object_material_mut(sphere) {
         material.base_color = Vec3::new(0.32, 0.5, 0.36);
         material.specular_roughness = 0.55;
     }
     let mut nodes = GeometryNodesModifier::from_preset(GeometryPreset::ScatterOnSurface);
-    let _ = nodes.graph.set_group_input(0, Value::Float(60.));
+    let _ = nodes.graph.set_group_input(0, Value::Float(24.));
     let _ = nodes.graph.set_group_input(2, Value::Float(0.075));
     let mut modifier = Modifier::new(ModifierKind::Nodes(nodes));
     modifier.name = "Scatter".into();
@@ -225,7 +226,9 @@ fn scatter_scene(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> u6
 /// The scatter graph in the node tab beside its result in the viewport.
 fn geometry_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     resize(w, 1600., 1000.);
-    scatter_scene(s, w, cx);
+    let sphere = scatter_scene(s, w, cx);
+    s.model.modifiers.folded = false;
+    s.model.modifiers.expanded.insert((sphere, 0));
     s.panels.dock.sized = false;
     s.execute(Command::Dock(DockCommand::Show("nodes")), w, cx);
     s.open_geometry_nodes(0, w, cx);
@@ -234,7 +237,6 @@ fn geometry_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         .geometry_graph()
         .and_then(|graph| graph.find_node("Instance").ok());
     s.material_editor.nodes.selected = instance.into_iter().collect();
-    s.arrange_graph(false, cx);
     s.material_editor.nodes.needs_frame = true;
     s.status.clear();
     s.dirty = false;

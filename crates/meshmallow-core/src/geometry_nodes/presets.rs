@@ -23,40 +23,44 @@ pub fn scatter_on_surface() -> GeometryGraph {
 
 fn build_scatter() -> anyhow::Result<GeometryGraph> {
     let mut g = GeometryGraph::default();
-    let input = g.add_named_node(GeoNodeKind::GroupInput, None, Some([-620.0, 0.0]))?;
+    let input = g.add_named_node(GeoNodeKind::GroupInput, None, Some([-860.0, 0.0]))?;
     let distribute = g.add_named_node(
         GeoNodeKind::DistributePointsOnFaces {
             method: DistributeMethod::Random,
         },
         Some("Distribute"),
-        Some([-380.0, -40.0]),
+        Some([-620.0, -40.0]),
     )?;
     let pebble = g.add_named_node(
         GeoNodeKind::IcoSphere,
         Some("Pebble"),
-        Some([-380.0, 250.0]),
+        Some([-620.0, -170.0]),
     )?;
     let rotation = g.add_named_node(
         GeoNodeKind::RandomValue {
             data_type: RandomType::Vector,
         },
         Some("Random rotation"),
-        Some([-380.0, 420.0]),
+        Some([-620.0, 200.0]),
     )?;
     let scale = g.add_named_node(
         GeoNodeKind::RandomValue {
             data_type: RandomType::Float,
         },
         Some("Random scale"),
-        Some([-380.0, 680.0]),
+        Some([-360.0, 250.0]),
     )?;
     let instance = g.add_named_node(
         GeoNodeKind::InstanceOnPoints,
         Some("Instance"),
         Some([-100.0, 0.0]),
     )?;
-    let join = g.add_named_node(GeoNodeKind::JoinGeometry, Some("Join"), Some([180.0, 0.0]))?;
-    let output = g.add_named_node(GeoNodeKind::GroupOutput, None, Some([400.0, 0.0]))?;
+    let join = g.add_named_node(
+        GeoNodeKind::JoinGeometry,
+        Some("Join"),
+        Some([180.0, 200.0]),
+    )?;
+    let output = g.add_named_node(GeoNodeKind::GroupOutput, None, Some([400.0, 200.0]))?;
 
     g.set_input(pebble, "subdivisions", Value::Float(2.0))?;
     g.set_input(rotation, "max_vector", Value::Vec3([360.0; 3]))?;

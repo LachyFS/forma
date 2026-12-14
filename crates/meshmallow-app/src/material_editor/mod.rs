@@ -207,6 +207,17 @@ impl Studio {
             view.typing = None;
             view.materials = None;
             self.material_editor.color = None;
+            // The page that goes with the graph: the material's fields, or
+            // the modifier stack with the graph's exposed inputs.
+            if self.panels.dock.shows("nodes") {
+                self.set_inspector_tab(
+                    match domain {
+                        Domain::Shader => crate::ui::InspectorTab::Material,
+                        Domain::Geometry => crate::ui::InspectorTab::Object,
+                    },
+                    cx,
+                );
+            }
         }
         window.focus(&self.material_editor.nodes.focus, cx);
         cx.notify();

@@ -3186,20 +3186,18 @@ fn node_element<K: EditorKind>(
                                         SharedString::from(node.name.clone())
                                     }),
                             )
-                            // A renamed node still says what it is.
-                            .when(
-                                !node.name.is_empty() && node.name != node.kind.label(),
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .min_w(px(0.))
-                                            .overflow_hidden()
-                                            .text_size(text(TEXT_SM))
-                                            .text_color(rgb(t.text_faint))
-                                            .child(node.kind.label()),
-                                    )
-                                },
-                            ),
+                            // A renamed node still says what it is, unless
+                            // its name already starts the same way.
+                            .when(renamed(&node.name, node.kind.label()), |d| {
+                                d.child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .text_size(text(TEXT_SM))
+                                        .text_color(rgb(t.text_faint))
+                                        .child(node.kind.label()),
+                                )
+                            }),
                     )
                     .when(warn, |d| {
                         d.child(icon(Icon::Warning, (12. * z).max(4.), t.warning))
@@ -3280,6 +3278,13 @@ fn node_element<K: EditorKind>(
         }
     }
     element
+}
+
+/// Whether a node's name hides its type: "Pebble" on an Ico sphere, but not
+/// "Distribute" on Distribute points on faces.
+fn renamed(name: &str, label: &str) -> bool {
+    let first = |text: &str| text.split_whitespace().next().unwrap_or("").to_lowercase();
+    !name.is_empty() && first(name) != first(label)
 }
 
 /// A slider-style number field: fill for its share of the range, label at
@@ -4218,6 +4223,14 @@ mod tests {
                 .iter()
                 .any(|k| matches!(k, GeoNodeKind::GroupOutput))
         );
+    }
+
+    #[test]
+    fn renamed_nodes_show_their_type() {
+        assert!(super::renamed("Pebble", "Ico sphere"));
+        assert!(!super::renamed("Distribute", "Distribute points on faces"));
+        assert!(!super::renamed("Random scale", "Random value"));
+        assert!(!super::renamed("", "Math"));
     }
 
     #[test]

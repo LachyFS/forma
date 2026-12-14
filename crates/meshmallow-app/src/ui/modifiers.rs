@@ -2493,25 +2493,27 @@ fn modifier_body(
         ));
     }
     let _ = object;
+    if kind.is_nodes() {
+        body = body.child(
+            row().pt(px(SP_1)).child(
+                on_command(
+                    button(t, "mod-edit-graph", "Edit graph", None, Tone::Secondary).flex_1(),
+                    Command::Model(ModelCommand::EditNodeGraph(i)),
+                    cx,
+                )
+                .tooltip(tip_detail(
+                    t,
+                    "Edit graph",
+                    "Open the node graph in the Nodes tab",
+                    None,
+                )),
+            ),
+        );
+    }
     body.child(
         row()
             .pt(px(SP_1))
             .gap(px(SP_1))
-            .when(kind.is_nodes(), |d| {
-                d.child(
-                    on_command(
-                        button(t, "mod-edit-graph", "Edit graph", None, Tone::Secondary),
-                        Command::Model(ModelCommand::EditNodeGraph(i)),
-                        cx,
-                    )
-                    .tooltip(tip_detail(
-                        t,
-                        "Edit graph",
-                        "Open the node graph in the Nodes tab",
-                        None,
-                    )),
-                )
-            })
             .child(spacer())
             .child(command_button(
                 t,
