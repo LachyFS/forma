@@ -7,7 +7,7 @@
 //! snake_case names [`node_kinds`] lists. Every edit re-evaluates the
 //! object and reports the result, or the failing node, in the outcome's
 //! notes.
-use super::{Outcome, Values, resolve};
+use super::{Outcome, Values, resolve, resolve_material};
 use crate::geometry_nodes::{
     GeoNode, GeoNodeKind, GeometryGraph, GeometryNodesModifier, GeometryPreset, display_name,
 };
@@ -38,8 +38,9 @@ pub struct AddGeometryNodesOp {
 /// Add a node to a Geometry Nodes modifier's graph. `kind` is a node type
 /// id from `node_kinds` (`uv_sphere`, `distribute_points_on_faces`,
 /// `instance_on_points`, `math`...). `settings` choose options such as
-/// `{"operation": "multiply"}` or, for `object_info`, `{"object": "Rock"}`;
-/// `values` set unlinked inputs (`{"radius": 0.2}`, vectors as
+/// `{"operation": "multiply"}` or, for `object_info`, `{"object": "Rock"}`
+/// (for `set_material`, `{"material": "Red"}`: the object gains a slot for
+/// the material if it has none); `values` set unlinked inputs (`{"radius": 0.2}`, vectors as
 /// `[x, y, z]`). Setting keys are also accepted in `values`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -336,6 +337,14 @@ fn setting_infos(kind: &GeoNodeKind) -> Vec<SettingInfo> {
             default: Value::Null,
         });
     }
+    if matches!(kind, GeoNodeKind::SetMaterial { .. }) {
+        infos.push(SettingInfo {
+            key: "material".into(),
+            label: "Material (a material's name or #id; the object gains a slot for it)".into(),
+            choices: Vec::new(),
+            default: Value::Null,
+        });
+    }
     infos
 }
 
@@ -444,6 +453,11 @@ fn node_info(scene: &Scene, graph: &GeometryGraph, node: &GeoNode) -> NodeInfo {
     {
         settings.insert("object".into(), json!(object.name));
     }
+    if let Some(Value::Number(id)) = settings.get("material")
+        && let Some(material) = id.as_u64().and_then(|id| scene.material(id))
+    {
+        settings.insert("material".into(), json!(material.name));
+    }
     let links_into = |input: &str| -> Vec<String> {
         graph
             .links
@@ -550,10 +564,20 @@ fn edit_graph(
         bail!("`{}` is not a Geometry Nodes modifier", entry.name);
     };
     let changed = edit(scene, &mut nodes.graph)?;
+    // Set Material nodes assign slots, so the materials they name need one.
+    let mut notes = Vec::new();
+    for material in nodes.referenced_materials() {
+        if !scene.material_slots(object).contains(&material) {
+            let slot = scene.push_material_slot(object, material)?;
+            let name = scene.material(material).map_or("", |m| m.name.as_str());
+            notes.push(format!("Added slot {slot} for material {name}"));
+        }
+    }
     scene.set_modifier(object, index, entry)?;
     let mut outcome = Outcome::object(op, scene, object);
     outcome.changed = changed;
-    outcome.notes = evaluation_notes(scene, object, index);
+    outcome.notes = notes;
+    outcome.notes.extend(evaluation_notes(scene, object, index));
     Ok(outcome)
 }
 
@@ -640,6 +664,9 @@ fn apply_settings(scene: &Scene, kind: &GeoNodeKind, settings: &Values) -> Resul
             ("object", Value::Null) => Value::Null,
             ("object", Value::String(name)) => json!(resolve(scene, name)?),
             ("object", _) => bail!("`object` takes an object name"),
+            ("material", Value::Null) => Value::Null,
+            ("material", Value::String(name)) => json!(resolve_material(scene, name)?),
+            ("material", _) => bail!("`material` takes a material name"),
             (_, Value::String(text)) => {
                 let normalized = text.trim().to_lowercase().replace(['-', ' '], "_");
                 Value::String(normalized)

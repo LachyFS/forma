@@ -1,5 +1,6 @@
 //! Mesh attributes: named per-face-corner UV maps, named per-vertex weight
-//! layers and per-edge flags (UV seams and sharp edges).
+//! layers, per-edge flags (UV seams and sharp edges) and per-face material
+//! slot indices.
 //!
 //! Attributes live in [`Mesh::attributes`] and follow the mesh's topology:
 //! UV map `m` stores `uvs[face][corner]` for `faces[face][corner]`, and a
@@ -24,6 +25,9 @@ pub const MAX_WEIGHT_LAYERS: usize = 64;
 pub const MAX_ATTRIBUTE_NAME: usize = 64;
 /// Largest finite UV coordinate magnitude accepted by validation.
 pub const MAX_UV_COORDINATE: f32 = 1.0e6;
+/// Most material slots one object may have, so the largest face material
+/// index is `MAX_MATERIAL_SLOTS - 1`.
+pub const MAX_MATERIAL_SLOTS: usize = 256;
 
 /// All optional per-element data of a [`Mesh`]. Empty by default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,6 +50,13 @@ pub struct MeshAttributes {
     /// shading and auto-smooth stop at them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sharp_edges: BTreeSet<[u32; 2]>,
+    /// Material slot of each face (Blender's `material_index`), either empty
+    /// (every face uses slot 0) or one entry per face. The index addresses
+    /// the material slots of the object that draws the mesh; an index past
+    /// its last slot draws with the last slot. Files written before slots
+    /// existed load with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_indices: Vec<u32>,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -81,6 +92,7 @@ impl MeshAttributes {
             && self.weights.is_empty()
             && self.seams.is_empty()
             && self.sharp_edges.is_empty()
+            && self.material_indices.is_empty()
             && self.active_uv_map == 0
     }
 
@@ -182,7 +194,116 @@ impl Mesh {
                 "Mesh has an invalid {label} flag"
             );
         }
+        let indices = &attributes.material_indices;
+        ensure!(
+            indices.is_empty() || indices.len() == self.faces.len(),
+            "Mesh has {} face material indices; the mesh has {} faces",
+            indices.len(),
+            self.faces.len()
+        );
+        ensure!(
+            indices
+                .iter()
+                .all(|&slot| (slot as usize) < MAX_MATERIAL_SLOTS),
+            "A face material index exceeds the {MAX_MATERIAL_SLOTS} slot limit"
+        );
         Ok(())
+    }
+
+    /// Whether any face carries a material index (even if all are zero).
+    pub fn has_material_indices(&self) -> bool {
+        !self.attributes.material_indices.is_empty()
+    }
+
+    /// The material slot of `face` (0 for meshes without indices).
+    #[inline]
+    pub fn face_material(&self, face: usize) -> u32 {
+        self.attributes
+            .material_indices
+            .get(face)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The largest face material index plus one: how many slots the faces
+    /// address (1 for meshes without indices).
+    pub fn material_slot_count(&self) -> usize {
+        self.attributes
+            .material_indices
+            .iter()
+            .max()
+            .map_or(1, |&max| max as usize + 1)
+    }
+
+    /// Faces assigned to material slot `slot`, ascending.
+    pub fn faces_with_material(&self, slot: u32) -> Vec<usize> {
+        (0..self.faces.len())
+            .filter(|&face| self.face_material(face) == slot)
+            .collect()
+    }
+
+    /// Assign `faces` to material slot `slot` (Blender's Assign). Missing
+    /// faces and out-of-range slots are rejected without changing the mesh.
+    /// Returns how many faces changed slot.
+    pub fn assign_material(
+        &mut self,
+        faces: impl IntoIterator<Item = usize>,
+        slot: u32,
+    ) -> Result<usize> {
+        ensure!(
+            (slot as usize) < MAX_MATERIAL_SLOTS,
+            "Material slot {slot} exceeds the {MAX_MATERIAL_SLOTS} slot limit"
+        );
+        let faces: Vec<usize> = faces.into_iter().collect();
+        ensure!(
+            faces.iter().all(|&face| face < self.faces.len()),
+            "Selection contains a face that is not part of the mesh"
+        );
+        if slot == 0 && self.attributes.material_indices.is_empty() {
+            return Ok(0);
+        }
+        if self.attributes.material_indices.is_empty() {
+            self.attributes.material_indices = vec![0; self.faces.len()];
+        }
+        let mut changed = 0;
+        for face in faces {
+            let index = &mut self.attributes.material_indices[face];
+            if *index != slot {
+                *index = slot;
+                changed += 1;
+            }
+        }
+        self.compact_material_indices();
+        Ok(changed)
+    }
+
+    /// Rewrite every face material index through `remap` (old slot to new
+    /// slot), as removing or reordering an object's slots needs. Faces
+    /// without an index are in slot 0 and move too.
+    pub fn remap_material_indices(&mut self, remap: impl Fn(u32) -> u32) {
+        if self.attributes.material_indices.is_empty() {
+            if remap(0) == 0 {
+                return;
+            }
+            self.attributes.material_indices = vec![0; self.faces.len()];
+        }
+        for index in &mut self.attributes.material_indices {
+            *index = remap(*index).min(MAX_MATERIAL_SLOTS as u32 - 1);
+        }
+        self.compact_material_indices();
+    }
+
+    /// Drop the index list when every face uses slot 0, so meshes that never
+    /// had slots stay byte-identical when saved.
+    pub fn compact_material_indices(&mut self) {
+        if self
+            .attributes
+            .material_indices
+            .iter()
+            .all(|&slot| slot == 0)
+        {
+            self.attributes.material_indices = Vec::new();
+        }
     }
 
     /// The UV map named `name`.
@@ -391,8 +512,9 @@ impl Mesh {
     /// Append `other` (vertices, faces and attributes) to this mesh, mapping
     /// its positions through `transform`. UV maps and weight layers are
     /// matched by name; a layer missing on one side is filled with zero UVs or
-    /// zero weights so both meshes keep their data. Face groups are kept only
-    /// when both meshes have them. Reflecting transforms reverse the appended
+    /// zero weights so both meshes keep their data. Face material indices are
+    /// kept as they are (remap `other`'s first to merge material slots). Face
+    /// groups are kept only when both meshes have them. Reflecting transforms reverse the appended
     /// faces so they stay outward. This is the geometry half of Join.
     pub fn append(&mut self, other: &Mesh, transform: glam::Mat4) -> Result<()> {
         ensure!(
@@ -483,6 +605,11 @@ impl Mesh {
             layers.push(WeightLayer { name, weights });
         }
         self.attributes.weights = layers;
+        if self.has_material_indices() || other.has_material_indices() {
+            let indices = &mut self.attributes.material_indices;
+            indices.resize(own_faces, 0);
+            indices.extend((0..other.faces.len()).map(|face| other.face_material(face)));
+        }
         for (target, source) in [
             (&mut self.attributes.seams, &other.attributes.seams),
             (
@@ -516,6 +643,13 @@ impl Mesh {
                 kept
             });
         }
+        let mut index = 0;
+        self.attributes.material_indices.retain(|_| {
+            let kept = keep[index];
+            index += 1;
+            kept
+        });
+        self.compact_material_indices();
     }
 }
 

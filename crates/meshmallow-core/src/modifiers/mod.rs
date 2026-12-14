@@ -158,6 +158,11 @@ pub trait ObjectResolver {
     fn relative_transform(&self, object: u64) -> Result<Mat4>;
     /// `object`'s evaluated mesh in its own local space.
     fn evaluated_mesh(&self, object: u64) -> Result<&Mesh>;
+    /// The material slots (material ids, in slot order) of the object being
+    /// modified.
+    fn material_slots(&self) -> &[u64] {
+        &[]
+    }
 }
 
 /// Evaluation settings shared by every modifier of a stack.
@@ -203,6 +208,19 @@ impl<'a> ModifierContext<'a> {
             .objects
             .context("This modifier references another object and needs a scene")?;
         objects.evaluated_mesh(object)
+    }
+
+    /// The slot of the object being modified that holds `material`.
+    pub fn material_slot(&self, material: u64) -> Result<u32> {
+        let objects = self
+            .objects
+            .context("Setting a material needs the object's material slots and a scene")?;
+        let slot = objects
+            .material_slots()
+            .iter()
+            .position(|&id| id == material)
+            .context("The material is not in this object's material slots. Add a slot for it")?;
+        Ok(slot as u32)
     }
 }
 
@@ -362,6 +380,14 @@ impl ModifierKind {
         }
     }
 
+    /// Point material references at `to` instead of `from` (after an
+    /// object's slot got a copy of its material).
+    pub(crate) fn replace_material(&mut self, from: u64, to: u64) {
+        if let Self::Nodes(modifier) = self {
+            modifier.replace_material(from, to);
+        }
+    }
+
     fn apply(&self, mesh: &Mesh, context: &ModifierContext) -> Result<Mesh> {
         match self {
             Self::Mirror(modifier) => modifier.apply(mesh, context),
@@ -514,6 +540,10 @@ pub fn mesh_fingerprint(mesh: &Mesh) -> u64 {
         for edge in flags {
             hasher.write_u64(u64::from(edge[0]) | (u64::from(edge[1]) << 32));
         }
+    }
+    hasher.write_usize(attributes.material_indices.len());
+    for &slot in &attributes.material_indices {
+        hasher.write_u32(slot);
     }
     hasher.finish()
 }

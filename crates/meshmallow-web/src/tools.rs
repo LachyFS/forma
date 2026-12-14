@@ -11,7 +11,9 @@
 //!   input is the op's JSON without its `op` tag, exactly as in
 //!   `mallow exec`, and the input schema is generated from the op's type.
 //!   Geometry node ops (`add_geometry_nodes`, `add_node`, `link_nodes`...)
-//!   follow the same rule.
+//!   and material slot ops (`add_material_slot`, `assign_material_slot`...)
+//!   follow the same rule; `assign_material_slot` without faces uses the
+//!   Edit mode face selection and `select_material_slot` selects faces.
 //! - **Reads**: `get_scene_info`, `get_object`, `list_materials`,
 //!   `get_selection`, `get_node_graph`, `list_node_kinds` and
 //!   `render_viewport_png` (answered by the browser layer, because it waits
@@ -26,10 +28,11 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use meshmallow_core::ops::{
-    self, AddGeometryNodesOp, AddNodeOp, AddOp, DeleteKeyframeOp, DuplicateOp, ExposeInputOp,
-    InsertKeyframeOp, LinkNodesOp, MaterialOp, Op, Outcome, ParentOp, RemoveNodeOp, RemoveOp,
-    RenameOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp, SetModifierInputOp, SetNodeOp,
-    SetOp, UnlinkNodesOp, ViewOp,
+    self, AddGeometryNodesOp, AddMaterialSlotOp, AddNodeOp, AddOp, AssignMaterialSlotOp,
+    DeleteKeyframeOp, DuplicateOp, ExposeInputOp, InsertKeyframeOp, LinkNodesOp, MaterialOp,
+    MoveMaterialSlotOp, Op, Outcome, ParentOp, RemoveMaterialSlotOp, RemoveNodeOp, RemoveOp,
+    RenameOp, SelectMaterialSlotOp, SetFrameOp, SetFrameRangeOp, SetInterpolationOp,
+    SetModifierInputOp, SetNodeOp, SetOp, SetSlotMaterialOp, UnlinkNodesOp, ViewOp,
 };
 use meshmallow_core::{GltfExportOptions, Scene};
 use serde::de::DeserializeOwned;
@@ -172,9 +175,27 @@ fn outcome_schema() -> Value {
             "id": { "type": "integer", "description": "The object created or edited." },
             "name": { "type": "string" },
             "changed": { "type": "array", "items": { "type": "string" } },
-            "notes": { "type": "array", "items": { "type": "string" } }
+            "notes": { "type": "array", "items": { "type": "string" } },
+            "slot": { "type": "integer", "description": "The material slot a slot op used." },
+            "faces": { "type": "array", "items": { "type": "integer" },
+                "description": "Faces a slot op assigned or selected." }
         },
         "required": ["op"]
+    })
+}
+
+fn slot_selection_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ok": { "type": "boolean" },
+            "object": { "type": "string" },
+            "slot": { "type": "integer" },
+            "faces": { "type": "array", "items": { "type": "integer" } },
+            "notes": { "type": "array", "items": { "type": "string" } },
+            "selection": selection_schema(),
+        },
+        "required": ["ok", "faces"]
     })
 }
 
@@ -291,11 +312,11 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "material",
         title: "Edit a material",
-        description: "Edit an object's first material: apply a preset (gold, copper, steel, \
-            glass, plastic and more; see list_materials), then `values` with keys relative to \
-            the material such as roughness, metallic, base_color, emission or the OpenPBR \
-            fields. A shared material changes for every user unless single_user is true. \
-            One undo step.",
+        description: "Edit an object's material (slot 0, or `slot`): apply a preset (gold, \
+            copper, steel, glass, plastic and more; see list_materials), then `values` with keys \
+            relative to the material such as roughness, metallic, base_color, emission or the \
+            OpenPBR fields. A shared material changes for every user unless single_user is \
+            true. One undo step.",
         effect: Effect::Edit,
         untrusted_output: false,
         input_schema: schema_of::<MaterialOp>,
@@ -393,8 +414,9 @@ pub const TOOLS: &[Tool] = &[
             `modifier` names it). `kind` is a type id from list_node_kinds: uv_sphere, \
             ico_sphere, mesh_cube, grid, transform_geometry, join_geometry, set_position, \
             distribute_points_on_faces, instance_on_points, realize_instances, math, \
-            random_value, noise_texture, object_info and more. `settings` pick options \
-            ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}); `values` set unlinked inputs \
+            random_value, noise_texture, object_info, set_material and more. `settings` pick \
+            options ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}, {\"material\": \"Red\"}, \
+            which adds a slot for Red when the object has none); `values` set unlinked inputs \
             by socket name ({\"radius\": 0.2}, vectors as [x, y, z]). Rotations are XYZ degrees \
             and +Y is up. The node gets a unique name to address it by. One undo step.",
         effect: Effect::Edit,
@@ -469,6 +491,74 @@ pub const TOOLS: &[Tool] = &[
         untrusted_output: false,
         input_schema: schema_of::<SetModifierInputOp>,
         output_schema: op_output,
+    },
+    // Material slot ops, shared with `mallow slot` and `mallow exec`.
+    Tool {
+        name: "add_material_slot",
+        title: "Add a material slot",
+        description: "Add a material slot after the object's last one. `material` reuses an \
+            existing material by name; otherwise a new material is made from `preset` (see \
+            list_materials) or the default, named `name`. Faces keep their slots; assign some \
+            with assign_material_slot. Objects sharing the mesh get the slot too. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AddMaterialSlotOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "remove_material_slot",
+        title: "Remove a material slot",
+        description: "Remove slot `slot` (numbered from 0). Its faces fall back to the slot \
+            above and later slots move up one, as in Blender. An object keeps at least one \
+            slot; the material stays in the scene. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<RemoveMaterialSlotOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "move_material_slot",
+        title: "Move a material slot",
+        description: "Move slot `slot` to position `to`. Faces keep their materials. One undo \
+            step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<MoveMaterialSlotOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "set_slot_material",
+        title: "Set a slot's material",
+        description: "Put an existing material (`material`, by name) or a new one from \
+            `preset` in slot `slot` of this object. Edit the material's fields with the \
+            material tool and its `slot`. One undo step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SetSlotMaterialOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "assign_material_slot",
+        title: "Assign faces to a slot",
+        description: "Assign faces of a mesh object to slot `slot`: `faces` (indices), `all`, \
+            or with neither the faces selected in Edit mode (see select_material_slot and \
+            get_selection). The viewport shows each face with its slot's material. One undo \
+            step.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<AssignMaterialSlotOp>,
+        output_schema: op_output,
+    },
+    Tool {
+        name: "select_material_slot",
+        title: "Select a slot's faces",
+        description: "Select the faces that use slot `slot`: the object enters face Edit mode \
+            with exactly those faces selected, and the result lists them. The scene does not \
+            change.",
+        effect: Effect::Edit,
+        untrusted_output: false,
+        input_schema: schema_of::<SelectMaterialSlotOp>,
+        output_schema: slot_selection_output,
     },
     // Reads.
     Tool {
@@ -1060,6 +1150,15 @@ pub trait ToolHost {
     fn selection(&mut self) -> Result<Selection, String>;
     fn select(&mut self, ids: &[u64], active: Option<u64>) -> Result<Selection, String>;
     fn set_mode(&mut self, mode: Mode) -> Result<Selection, String>;
+    /// Faces of `object` selected in Edit mode (empty when it is not the
+    /// object being edited).
+    fn selected_faces(&mut self, _object: u64) -> Result<Vec<usize>, String> {
+        Err("This host has no Edit mode selection".into())
+    }
+    /// Make `object` active, enter face Edit mode and select exactly `faces`.
+    fn select_faces(&mut self, _object: u64, _faces: &[usize]) -> Result<Selection, String> {
+        Err("This host cannot select faces".into())
+    }
     /// Whether anything changed.
     fn undo(&mut self) -> Result<bool, String>;
     fn redo(&mut self) -> Result<bool, String>;
@@ -1147,6 +1246,12 @@ pub fn call(host: &mut dyn ToolHost, name: &str, input: &Value) -> Answer {
         "set_node" => op(host, Op::SetNode(parse(name, input)?)),
         "expose_input" => op(host, Op::ExposeInput(parse(name, input)?)),
         "set_modifier_input" => op(host, Op::SetModifierInput(parse(name, input)?)),
+        "add_material_slot" => op(host, Op::AddMaterialSlot(parse(name, input)?)),
+        "remove_material_slot" => op(host, Op::RemoveMaterialSlot(parse(name, input)?)),
+        "move_material_slot" => op(host, Op::MoveMaterialSlot(parse(name, input)?)),
+        "set_slot_material" => op(host, Op::SetSlotMaterial(parse(name, input)?)),
+        "assign_material_slot" => assign_material_slot(host, input),
+        "select_material_slot" => select_material_slot(host, input),
         "get_node_graph" => get_node_graph(host, input),
         "list_node_kinds" => list_node_kinds(input),
         "get_scene_info" => scene_info(host, input),
@@ -1196,6 +1301,45 @@ fn op(host: &mut dyn ToolHost, op: Op) -> Answer {
     Ok(json!({
         "ok": true,
         "outcome": outcome,
+        "selection": selection_json(host)?,
+    }))
+}
+
+/// `assign_material_slot`: without `faces` or `all`, the Edit mode face
+/// selection of the target.
+fn assign_material_slot(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    let mut assign: AssignMaterialSlotOp = parse("assign_material_slot", input)?;
+    if assign.faces.is_empty() && !assign.all {
+        let id = with_scene(host, |scene| {
+            ops::resolve(scene, &assign.target).map_err(|error| ToolError(format!("{error:#}")))
+        })??;
+        assign.faces = host.selected_faces(id)?;
+        if assign.faces.is_empty() {
+            return Err(ToolError(format!(
+                "No faces of `{}` are selected · give `faces`, `all`, or select faces in \
+                 Edit mode first (select_material_slot or set_mode)",
+                assign.target
+            )));
+        }
+    }
+    op(host, Op::AssignMaterialSlot(assign))
+}
+
+/// `select_material_slot`: list the slot's faces, then select them.
+fn select_material_slot(host: &mut dyn ToolHost, input: &Value) -> Answer {
+    let wanted: SelectMaterialSlotOp = parse("select_material_slot", input)?;
+    let mut outcomes = host.dry_run(&[Op::SelectMaterialSlot(wanted)])?;
+    let outcome = outcomes.pop().unwrap_or_default();
+    let id = outcome
+        .id
+        .ok_or_else(|| ToolError("The slot's object was not found".into()))?;
+    host.select_faces(id, &outcome.faces)?;
+    Ok(json!({
+        "ok": true,
+        "object": outcome.name,
+        "slot": outcome.slot,
+        "faces": outcome.faces,
+        "notes": outcome.notes,
         "selection": selection_json(host)?,
     }))
 }
@@ -1863,6 +2007,8 @@ mod tests {
         selection: Selection,
         shading: Option<Shading>,
         name: String,
+        /// Edit mode faces: (object, faces).
+        faces: Option<(u64, Vec<usize>)>,
     }
 
     impl SceneHost {
@@ -1876,6 +2022,7 @@ mod tests {
                 },
                 shading: None,
                 name: "Studio study".into(),
+                faces: None,
             }
         }
     }
@@ -1903,6 +2050,20 @@ mod tests {
             ops::apply_batch(&mut staged, ops).map_err(|e| e.to_string())
         }
         fn selection(&mut self) -> Result<Selection, String> {
+            Ok(self.selection.clone())
+        }
+        fn selected_faces(&mut self, object: u64) -> Result<Vec<usize>, String> {
+            Ok(match &self.faces {
+                Some((id, faces)) if *id == object => faces.clone(),
+                _ => Vec::new(),
+            })
+        }
+        fn select_faces(&mut self, object: u64, faces: &[usize]) -> Result<Selection, String> {
+            self.selection.objects = vec![object];
+            self.selection.active = Some(object);
+            self.selection.mode = "face";
+            self.selection.components = faces.len();
+            self.faces = Some((object, faces.to_vec()));
             Ok(self.selection.clone())
         }
         fn select(&mut self, ids: &[u64], active: Option<u64>) -> Result<Selection, String> {
@@ -2439,6 +2600,78 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn material_slot_tools_assign_the_edit_selection_and_select_by_slot() {
+        let mut host = SceneHost::new(Scene::empty());
+        call(&mut host, "add", &json!({ "kind": "cube", "name": "Box" })).unwrap();
+        let added = call(
+            &mut host,
+            "add_material_slot",
+            &json!({ "target": "Box", "preset": "gold", "name": "Trim" }),
+        )
+        .unwrap();
+        assert_eq!(added["outcome"]["slot"], 1);
+        // Without faces and without a selection, assigning explains itself.
+        let error = call(
+            &mut host,
+            "assign_material_slot",
+            &json!({ "target": "Box", "slot": 1 }),
+        )
+        .unwrap_err();
+        assert!(
+            error.0.contains("No faces of `Box` are selected"),
+            "{error}"
+        );
+        call(
+            &mut host,
+            "assign_material_slot",
+            &json!({ "target": "Box", "slot": 1, "faces": [1, 3] }),
+        )
+        .unwrap();
+        // Select slot 0's faces, then assign that selection to slot 1.
+        let selected = call(
+            &mut host,
+            "select_material_slot",
+            &json!({ "target": "Box", "slot": 0 }),
+        )
+        .unwrap();
+        assert_eq!(selected["faces"], json!([0, 2, 4, 5]));
+        assert_eq!(selected["selection"]["mode"], "face");
+        assert_eq!(selected["selection"]["components"], 4);
+        assert!(
+            selected.get("outcome").is_none(),
+            "selecting is not an edit"
+        );
+        let assigned = call(
+            &mut host,
+            "assign_material_slot",
+            &json!({ "target": "Box", "slot": 1 }),
+        )
+        .unwrap();
+        assert_eq!(assigned["outcome"]["faces"], json!([0, 2, 4, 5]));
+        let info = call(&mut host, "get_object", &json!({ "target": "Box" })).unwrap();
+        assert!(info.to_string().contains("\"slot_faces\":[0,6]"), "{info}");
+        call(
+            &mut host,
+            "move_material_slot",
+            &json!({ "target": "Box", "slot": 1, "to": 0 }),
+        )
+        .unwrap();
+        call(
+            &mut host,
+            "set_slot_material",
+            &json!({ "target": "Box", "slot": 1, "material": "Trim" }),
+        )
+        .unwrap();
+        call(
+            &mut host,
+            "remove_material_slot",
+            &json!({ "target": "Box", "slot": 1 }),
+        )
+        .unwrap();
+        assert!(call(&mut host, "undo", &Value::Null).is_ok());
     }
 
     #[test]

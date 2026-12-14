@@ -51,7 +51,13 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 | `duplicate` | `target` | `name`, `linked` (bool), `at` |
 | `rename` | `target`, `name` | |
 | `parent` | `target` | `parent` (omit or null to clear), `keep_transform` (default true) |
-| `material` | `target` | `preset`, `values`, `single_user` (bool) |
+| `material` | `target` | `slot` (default 0), `preset`, `values`, `single_user` (bool) |
+| `add_material_slot` | `target` | `material` (existing name), `preset`, `name` |
+| `remove_material_slot` | `target`, `slot` | |
+| `move_material_slot` | `target`, `slot`, `to` | |
+| `set_slot_material` | `target`, `slot` | `material` (existing name), `preset`, `name` |
+| `assign_material_slot` | `target`, `slot` | `faces` (indices), `all` (bool) |
+| `select_material_slot` | `target`, `slot` | |
 | `view` | | `from`, `to`, `yaw`, `pitch`, `fov`, `orthographic`, `frame` (bool), `objects`, `aspect` |
 | `import` | `path` | `name`, `unit` (`mm`, `cm`, `m`, `in`) |
 | `export` | `path` | `selected` (names), `unit` |
@@ -93,6 +99,12 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
 - `set_frame` moves the playhead and evaluates every animated value there.
   An unkeyed edit to an animated value holds only until the frame changes.
 
+- Material slot ops: slots count from 0; each face uses one. Remove moves
+  the slot's faces to the slot above, move keeps every face's material, and
+  add, remove and move apply to every object sharing the mesh.
+  `select_material_slot` returns the slot's faces in the step's `faces`
+  (in the Studio it also selects them). See `materials.md`.
+
 - Geometry node ops edit an object's Geometry Nodes modifier (the last one
   unless `modifier` names it). Nodes are addressed by name or `"#id"`,
   sockets by the snake_case names `mallow nodes kinds` lists. Each op's
@@ -100,7 +112,8 @@ Vectors are `[x, y, z]`. Angles are degrees unless the field says radians.
   `geometry-nodes.md` for the node types and a worked example.
 
 `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
-`view`, the keyframe ops and the geometry node ops are the scene ops
+`view`, the material slot ops, the keyframe ops and the geometry node ops
+are the scene ops
 shared with the WebMCP tools. `import`,
 `export` and `render` touch files and exist only in the CLI.
 

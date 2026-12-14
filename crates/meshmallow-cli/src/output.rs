@@ -66,6 +66,12 @@ impl Output {
             "set_interpolation" => "Changed interpolation of",
             "set_frame" => "Moved the playhead",
             "set_frame_range" => "Set the playback range",
+            "add_material_slot" => "Added a material slot to",
+            "remove_material_slot" => "Removed a material slot from",
+            "move_material_slot" => "Moved a material slot of",
+            "set_slot_material" => "Set a slot material of",
+            "assign_material_slot" => "Assigned faces of",
+            "select_material_slot" => "Faces in a slot of",
             other => other,
         };
         let changed =

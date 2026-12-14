@@ -1068,8 +1068,10 @@ fn material_page(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
             "Select a mesh or a part to edit its material. Lights set their colour on the Object page.",
         ));
     };
-    let material = object.material;
+    // The page edits the active material slot; the slot list picks it.
+    let material = s.active_material().unwrap_or(object.material);
     col()
+        .children(super::material_slots::section(t, s, cx))
         .children(super::material_tab::page(t, s, cx))
         .child(section(
             t,

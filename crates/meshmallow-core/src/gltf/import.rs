@@ -33,6 +33,13 @@ const SUPPORTED: &[&str] = &[
 /// Most UV maps a mesh carries (Meshmallow's limit).
 const MAX_UV_MAPS: usize = 8;
 
+/// The glTF material of each material slot, in slot order (`None` for
+/// primitives without a material).
+type SlotMaterials = Vec<Option<usize>>;
+
+/// One primitive's local positions, UV sets and triangles.
+type PrimitiveData = (Vec<Vec3>, Vec<Vec<Vec2>>, Vec<[u32; 3]>);
+
 pub(super) fn import(
     scene: &mut Scene,
     file_name: &str,
@@ -290,8 +297,9 @@ struct Importer<'a> {
     once: BTreeSet<&'static str>,
     /// glTF material index (None for primitives without one) to material id.
     materials: HashMap<Option<usize>, u64>,
-    /// glTF mesh index to its material groups: material and mesh data id.
-    meshes: HashMap<usize, Vec<(Option<usize>, u64)>>,
+    /// glTF mesh index to its mesh data id and the glTF material of each
+    /// material slot, in slot order (`None` when nothing usable remained).
+    meshes: HashMap<usize, Option<(u64, SlotMaterials)>>,
     /// glTF node to the object it became and whether that is a light.
     node_objects: HashMap<usize, (u64, bool)>,
     visited: HashSet<usize>,
@@ -320,7 +328,8 @@ impl Trs {
 
 /// The object a node becomes before it is added to the scene.
 enum Payload {
-    Mesh(u64, u64),
+    /// Mesh data and the material of each slot.
+    Mesh(u64, Vec<u64>),
     Camera(CameraData),
     Light(Light),
     Empty,
@@ -397,14 +406,10 @@ impl Importer<'_> {
             });
         }
         let mut payloads = Vec::new();
-        let mut extra_groups = Vec::new();
-        if let Some(mesh) = node.mesh {
-            let groups = self.mesh_groups(mesh);
-            match groups.len() {
-                0 => {}
-                1 => payloads.push(Payload::Mesh(groups[0].0, groups[0].1)),
-                _ => extra_groups = groups,
-            }
+        if let Some(mesh) = node.mesh
+            && let Some((mesh, slots)) = self.mesh_slots(mesh)
+        {
+            payloads.push(Payload::Mesh(mesh, slots));
         }
         if let Some(camera) = node.camera {
             match self.camera(camera) {
@@ -428,28 +433,12 @@ impl Importer<'_> {
             }
         }
         let mut payloads = payloads.into_iter();
-        // A multi-material mesh becomes an empty with one child per material.
-        let primary = if extra_groups.is_empty() {
-            payloads.next().unwrap_or(Payload::Empty)
-        } else {
-            Payload::Empty
-        };
+        let primary = payloads.next().unwrap_or(Payload::Empty);
         let is_light = matches!(primary, Payload::Light(_));
         let id = self.add(&name, primary)?;
         let local = self.local_transform(node, &name);
         self.place(id, local, is_light, parent, &name);
         self.node_objects.insert(index, (id, is_light));
-        for (mesh, material) in extra_groups {
-            let material_name = self
-                .scene
-                .material(material)
-                .map_or_else(|| "Material".to_owned(), |data| data.name.clone());
-            let child = self.add(
-                &format!("{name} · {material_name}"),
-                Payload::Mesh(mesh, material),
-            )?;
-            self.place(child, Trs::IDENTITY, false, Some((id, is_light)), &name);
-        }
         // A camera or light on a mesh node becomes a child at the node.
         for payload in payloads {
             let light = matches!(payload, Payload::Light(_));
@@ -483,9 +472,9 @@ impl Importer<'_> {
 
     fn add(&mut self, name: &str, payload: Payload) -> Result<u64> {
         let id = match payload {
-            Payload::Mesh(mesh, material) => {
+            Payload::Mesh(mesh, materials) => {
                 self.report.meshes += 1;
-                self.scene.instantiate_mesh(name, mesh, vec![material])?
+                self.scene.instantiate_mesh(name, mesh, materials)?
             }
             Payload::Camera(camera) => {
                 self.report.cameras += 1;
@@ -770,65 +759,73 @@ impl Importer<'_> {
         codes.len() <= 32
     }
 
-    /// The (mesh data id, material id) of each material group of glTF mesh
-    /// `index`. Primitives that share a material share one mesh.
-    fn mesh_groups(&mut self, index: usize) -> Vec<(u64, u64)> {
-        if let Some(groups) = self.meshes.get(&index) {
-            let groups = groups.clone();
-            return groups
+    /// The mesh data id of glTF mesh `index` and the material of each of
+    /// its slots. Every primitive's faces go into one mesh, tagged with the
+    /// slot of the primitive's material; primitives that share a material
+    /// share a slot. Slots follow the order materials first appear in.
+    fn mesh_slots(&mut self, index: usize) -> Option<(u64, Vec<u64>)> {
+        let built = match self.meshes.get(&index) {
+            Some(built) => built.clone(),
+            None => {
+                let built = self.build_mesh_data(index);
+                self.meshes.insert(index, built.clone());
+                built
+            }
+        };
+        let (mesh, slots) = built?;
+        Some((
+            mesh,
+            slots
                 .into_iter()
-                .map(|(material, mesh)| (mesh, self.material(material)))
-                .collect();
-        }
+                .map(|material| self.material(material))
+                .collect(),
+        ))
+    }
+
+    fn build_mesh_data(&mut self, index: usize) -> Option<(u64, SlotMaterials)> {
         let root = self.root;
         let Some(def) = root.meshes.get(index) else {
             self.notes.push(format!(
                 "Mesh {index} does not exist; its node imports as an empty"
             ));
-            self.meshes.insert(index, Vec::new());
-            return Vec::new();
+            return None;
         };
         let label = clean_name(def.name.as_deref().unwrap_or(""), &format!("Mesh {index}"));
-        let mut order: Vec<Option<usize>> = Vec::new();
-        for primitive in &def.primitives {
-            if !order.contains(&primitive.material) {
-                order.push(primitive.material);
+        let primitives: Vec<&PrimitiveDef> = def.primitives.iter().collect();
+        match self.build_mesh(&label, &primitives) {
+            Ok(Some((mesh, slots))) => match self.scene.create_mesh_data(&label, mesh) {
+                Ok(id) => Some((id, slots)),
+                Err(error) => {
+                    self.notes
+                        .push(format!("Mesh `{label}` skipped: {error:#}"));
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                self.notes
+                    .push(format!("Mesh `{label}` skipped: {error:#}"));
+                None
             }
         }
-        let mut groups = Vec::new();
-        for material in order {
-            let primitives: Vec<&PrimitiveDef> = def
-                .primitives
-                .iter()
-                .filter(|p| p.material == material)
-                .collect();
-            match self.build_mesh(&label, &primitives) {
-                Ok(Some(mesh)) => match self.scene.create_mesh_data(&label, mesh) {
-                    Ok(id) => groups.push((material, id)),
-                    Err(error) => self
-                        .notes
-                        .push(format!("Mesh `{label}` skipped: {error:#}")),
-                },
-                Ok(None) => {}
-                Err(error) => self
-                    .notes
-                    .push(format!("Mesh `{label}` skipped: {error:#}")),
-            }
-        }
-        self.meshes.insert(index, groups.clone());
-        groups
-            .into_iter()
-            .map(|(material, mesh)| (mesh, self.material(material)))
-            .collect()
     }
 
-    /// Weld the triangles of `primitives` into one editable mesh. Returns
-    /// `None` when nothing usable remains (points, lines, compressed data).
-    fn build_mesh(&mut self, label: &str, primitives: &[&PrimitiveDef]) -> Result<Option<Mesh>> {
+    /// Weld the triangles of `primitives` into one editable mesh whose faces
+    /// carry the material slot of their primitive. Returns the mesh and the
+    /// glTF material of each slot, or `None` when nothing usable remains
+    /// (points, lines, compressed data). A primitive that cannot be read is
+    /// skipped with a note; the others still import.
+    fn build_mesh(
+        &mut self,
+        label: &str,
+        primitives: &[&PrimitiveDef],
+    ) -> Result<Option<(Mesh, SlotMaterials)>> {
         let mut positions: Vec<Vec3> = Vec::new();
         let mut weld: HashMap<[u32; 3], u32> = HashMap::new();
         let mut faces: Vec<Vec<u32>> = Vec::new();
         let mut uv_maps: Vec<Vec<Vec<Vec2>>> = Vec::new();
+        let mut material_indices: Vec<u32> = Vec::new();
+        let mut slots: SlotMaterials = Vec::new();
         let mut degenerate = 0_usize;
         for primitive in primitives {
             if primitive
@@ -852,53 +849,35 @@ impl Importer<'_> {
                     "Morph targets are not supported; meshes import in their base shape".into()
                 });
             }
-            let position = primitive
-                .attributes
-                .get("POSITION")
-                .context("a primitive has no POSITION attribute")?;
-            let (count, values) = self.accessors.read(*position, &["VEC3"])?;
-            let local: Vec<Vec3> = values
-                .chunks(3)
-                .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
-                .collect();
-            let mut sets = Vec::new();
-            for set in 0..MAX_UV_MAPS {
-                let Some(&accessor) = primitive.attributes.get(&format!("TEXCOORD_{set}")) else {
-                    break;
-                };
-                let (uv_count, uvs) = self.accessors.read(accessor, &["VEC2"])?;
-                ensure!(uv_count == count, "TEXCOORD_{set} does not match POSITION");
-                // glTF's V runs down the image; Meshmallow's (Blender's) runs up.
-                sets.push(
-                    uvs.chunks(2)
-                        .map(|uv| Vec2::new(uv[0] as f32, 1.0 - uv[1] as f32))
-                        .collect::<Vec<_>>(),
-                );
-            }
-            let indices = match primitive.indices {
-                Some(accessor) => self.accessors.indices(accessor)?,
-                None => (0..count as u32).collect(),
+            let (local, sets, triangles) = match self.read_primitive(primitive, mode) {
+                Ok(read) => read,
+                Err(error) => {
+                    if primitives.len() == 1 {
+                        return Err(error);
+                    }
+                    self.notes.push(format!(
+                        "Mesh `{label}`: a primitive was skipped: {error:#}"
+                    ));
+                    continue;
+                }
             };
-            ensure!(
-                indices.iter().all(|&i| (i as usize) < count),
-                "an index is out of range"
-            );
-            let triangles: Vec<[u32; 3]> = match mode {
-                4 => indices.as_chunks::<3>().0.to_vec(),
-                5 => (2..indices.len())
-                    .map(|i| {
-                        if i % 2 == 0 {
-                            [indices[i - 2], indices[i - 1], indices[i]]
-                        } else {
-                            [indices[i - 1], indices[i - 2], indices[i]]
-                        }
-                    })
-                    .collect(),
-                6 => (2..indices.len())
-                    .map(|i| [indices[0], indices[i - 1], indices[i]])
-                    .collect(),
-                _ => bail!("primitive mode {mode} is not a glTF mode"),
+            let slot = match slots.iter().position(|&m| m == primitive.material) {
+                Some(slot) => slot,
+                None if slots.len() < crate::MAX_MATERIAL_SLOTS => {
+                    slots.push(primitive.material);
+                    slots.len() - 1
+                }
+                None => {
+                    self.note_once("slots", || {
+                        format!(
+                            "A mesh uses more than {} materials; the extra primitives use the last slot",
+                            crate::MAX_MATERIAL_SLOTS
+                        )
+                    });
+                    slots.len() - 1
+                }
             };
+            let faces_before = faces.len();
             while uv_maps.len() < sets.len() {
                 uv_maps.push(
                     faces
@@ -925,6 +904,7 @@ impl Importer<'_> {
                     continue;
                 }
                 faces.push(welded.to_vec());
+                material_indices.push(slot as u32);
                 for (set, map) in uv_maps.iter_mut().enumerate() {
                     map.push(match sets.get(set) {
                         Some(uvs) => triangle.iter().map(|&i| uvs[i as usize]).collect(),
@@ -936,6 +916,12 @@ impl Importer<'_> {
                 positions.len() <= 2_000_000 && faces.len() <= 2_000_000,
                 "it exceeds Meshmallow's two million vertex or face limit"
             );
+            if faces.len() == faces_before && slot + 1 == slots.len() {
+                // Nothing of this primitive survived: drop a slot it opened.
+                if !material_indices.contains(&(slot as u32)) {
+                    slots.pop();
+                }
+            }
         }
         if degenerate > 0 {
             self.notes.push(format!(
@@ -961,10 +947,64 @@ impl Importer<'_> {
                     uvs,
                 })
                 .collect(),
+            material_indices,
             ..MeshAttributes::default()
         };
+        mesh.compact_material_indices();
         mesh.validate()?;
-        Ok(Some(mesh))
+        Ok(Some((mesh, slots)))
+    }
+
+    /// The local positions, UV sets and triangles of one surface primitive.
+    fn read_primitive(&mut self, primitive: &PrimitiveDef, mode: u32) -> Result<PrimitiveData> {
+        let position = primitive
+            .attributes
+            .get("POSITION")
+            .context("a primitive has no POSITION attribute")?;
+        let (count, values) = self.accessors.read(*position, &["VEC3"])?;
+        let local: Vec<Vec3> = values
+            .chunks(3)
+            .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
+            .collect();
+        let mut sets = Vec::new();
+        for set in 0..MAX_UV_MAPS {
+            let Some(&accessor) = primitive.attributes.get(&format!("TEXCOORD_{set}")) else {
+                break;
+            };
+            let (uv_count, uvs) = self.accessors.read(accessor, &["VEC2"])?;
+            ensure!(uv_count == count, "TEXCOORD_{set} does not match POSITION");
+            // glTF's V runs down the image; Meshmallow's (Blender's) runs up.
+            sets.push(
+                uvs.chunks(2)
+                    .map(|uv| Vec2::new(uv[0] as f32, 1.0 - uv[1] as f32))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let indices = match primitive.indices {
+            Some(accessor) => self.accessors.indices(accessor)?,
+            None => (0..count as u32).collect(),
+        };
+        ensure!(
+            indices.iter().all(|&i| (i as usize) < count),
+            "an index is out of range"
+        );
+        let triangles: Vec<[u32; 3]> = match mode {
+            4 => indices.as_chunks::<3>().0.to_vec(),
+            5 => (2..indices.len())
+                .map(|i| {
+                    if i % 2 == 0 {
+                        [indices[i - 2], indices[i - 1], indices[i]]
+                    } else {
+                        [indices[i - 1], indices[i - 2], indices[i]]
+                    }
+                })
+                .collect(),
+            6 => (2..indices.len())
+                .map(|i| [indices[0], indices[i - 1], indices[i]])
+                .collect(),
+            _ => bail!("primitive mode {mode} is not a glTF mode"),
+        };
+        Ok((local, sets, triangles))
     }
 
     fn animations(&mut self) {

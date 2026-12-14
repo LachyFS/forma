@@ -625,6 +625,15 @@ fn merge_attributes(meshes: &[(&Mesh, Mat4)]) -> MeshAttributes {
             weights,
         });
     }
+    if meshes.iter().any(|(mesh, _)| mesh.has_material_indices()) {
+        attributes.material_indices = meshes
+            .iter()
+            .flat_map(|(mesh, _)| (0..mesh.faces.len()).map(|face| mesh.face_material(face)))
+            .collect();
+        if attributes.material_indices.iter().all(|&slot| slot == 0) {
+            attributes.material_indices = Vec::new();
+        }
+    }
     let mut offset = 0u32;
     for (mesh, _) in meshes {
         for (target, source) in [

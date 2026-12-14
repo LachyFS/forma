@@ -346,6 +346,22 @@ impl Mesh {
             }
             output = builder.finish_unchecked();
         }
+        if source.has_material_indices() {
+            // Every output vertex is the inset copy of one source corner;
+            // each face takes the material of its first vertex's face.
+            let owner: Vec<usize> = source
+                .faces
+                .iter()
+                .enumerate()
+                .flat_map(|(face, vertices)| std::iter::repeat_n(face, vertices.len()))
+                .collect();
+            output.attributes.material_indices = output
+                .faces
+                .iter()
+                .map(|face| source.face_material(owner[face[0] as usize]))
+                .collect();
+            output.compact_material_indices();
+        }
         output.validate()?;
         *self = output;
         Ok(())

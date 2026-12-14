@@ -16,6 +16,7 @@ mod hud;
 mod inspector;
 pub(crate) mod light_inspector;
 mod material_preview;
+pub(crate) mod material_slots;
 pub(crate) mod material_tab;
 pub(crate) mod modes;
 pub(crate) mod modifiers;

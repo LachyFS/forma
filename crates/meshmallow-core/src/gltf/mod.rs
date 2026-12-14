@@ -17,7 +17,7 @@
 //!
 //! | glTF | Meshmallow |
 //! | --- | --- |
-//! | node with a mesh | mesh object; a mesh with several materials becomes an empty with one child object per material, since faces carry no material index |
+//! | node with a mesh | one mesh object; each distinct primitive material becomes a material slot and the primitive's faces use it. Export writes one primitive per material slot the faces use |
 //! | node without mesh, camera or light | empty |
 //! | `pbrMetallicRoughness` and `KHR_materials_*` | OpenPBR material (see `materials.rs`) |
 //! | base color, metallic-roughness, normal and emissive textures | image texture nodes in the material's shader graph |

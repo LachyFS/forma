@@ -193,6 +193,16 @@ pub(super) fn build(
             .collect();
     }
 
+    // Face material indices stay index based (Blender's default): a face
+    // keeps its operand's slot number.
+    if meshes.iter().any(|mesh| mesh.has_material_indices()) {
+        result.attributes.material_indices = faces
+            .iter()
+            .map(|face| meshes[usize::from(face.mesh)].face_material(face.face as usize))
+            .collect();
+        result.compact_material_indices();
+    }
+
     // UV maps, merged by name: the first operand's maps, then new names.
     let mut names: Vec<&str> = Vec::new();
     for mesh in meshes {

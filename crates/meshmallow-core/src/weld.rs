@@ -153,6 +153,13 @@ impl Mesh {
                 face
             })
             .collect();
+        if self.has_material_indices() {
+            edited.attributes.material_indices = kept_origins
+                .iter()
+                .map(|&origin| self.face_material(origin))
+                .collect();
+            edited.compact_material_indices();
+        }
         for (map, data) in edited.attributes.uv_maps.iter_mut().zip(uvs) {
             map.uvs = data
                 .into_iter()

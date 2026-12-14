@@ -187,10 +187,10 @@ pub(crate) struct Tracking {
     slots: Vec<u32>,
     corners: Vec<[u32; 3]>,
     /// Lanes a patch keeps: each tracked triangle's UV coordinates (the `w`
-    /// of its corners and normals, empty without a UV map) and the object's
-    /// base color.
+    /// of its corners and normals, empty without a UV map) and base color
+    /// (its face's material slot, so one object can hold several colors).
     uv_lanes: Vec<[f32; 6]>,
-    base_color: [f32; 3],
+    base_colors: Vec<[f32; 3]>,
     /// Vertex to tracked triangle lists.
     offsets: Vec<u32>,
     items: Vec<u32>,
@@ -266,9 +266,9 @@ impl Tracking {
         } else {
             Vec::new()
         };
-        let base_color = tracked_triangles().next().map_or([0.0; 3], |t| {
-            [t.base_color[0], t.base_color[1], t.base_color[2]]
-        });
+        let base_colors = tracked_triangles()
+            .map(|t| [t.base_color[0], t.base_color[1], t.base_color[2]])
+            .collect();
         Self {
             session,
             object: tracked.object,
@@ -278,7 +278,7 @@ impl Tracking {
             vertex_count: count,
             triangle_marks: vec![0; tracked.slots.len()],
             uv_lanes,
-            base_color,
+            base_colors,
             slots: tracked.slots,
             corners: tracked.corners,
             offsets,
@@ -315,7 +315,7 @@ impl Tracking {
             normals[0].extend(uv[3]).to_array(),
             normals[1].extend(uv[4]).to_array(),
             normals[2].extend(uv[5]).to_array(),
-            Vec3::from(self.base_color)
+            Vec3::from(self.base_colors.get(index).copied().unwrap_or_default())
                 .extend(pack_mask(mask))
                 .to_array(),
         ]
@@ -672,6 +672,55 @@ mod tests {
         );
         for triangle in &geometry.triangles {
             assert_eq!(triangle.base_color[3], pack_mask([0.5; 3]));
+        }
+    }
+
+    #[test]
+    fn patches_keep_each_faces_slot_color() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let red = scene
+            .create_material_data(
+                "Red",
+                meshmallow_core::Material {
+                    base_color: Vec3::new(0.9, 0.1, 0.1),
+                    ..meshmallow_core::Material::default()
+                },
+            )
+            .unwrap();
+        scene.push_material_slot(id, red).unwrap();
+        scene.assign_faces_to_slot(id, [0], 1).unwrap();
+        let (mut geometry, tracked) = Geometry::from_scene_tracking(&scene, Some(id));
+        let original = geometry.triangles.clone();
+        let colors: std::collections::BTreeSet<[u32; 3]> = original
+            .iter()
+            .map(|t| [0, 1, 2].map(|k| t.base_color[k].to_bits()))
+            .collect();
+        assert_eq!(colors.len(), 2, "two slots, two colors");
+        let live = live_for(&scene, id);
+        let mut tracking = Tracking::new(&geometry, tracked.unwrap(), live.session());
+        let mut moved = scene.object_mesh(id).unwrap().positions.clone();
+        for p in &mut moved {
+            *p *= 1.1;
+        }
+        let normals: Vec<Vec3> = moved.iter().map(|p| p.normalize()).collect();
+        let all: Vec<u32> = (0..moved.len() as u32).collect();
+        live.update(&all, &moved, &normals, &vec![0.0; moved.len()]);
+        let state = live.lock();
+        let mut vertices = Vec::new();
+        assert!(state.changes_since(tracking.epoch, &mut vertices));
+        let patch = tracking.patch(&vertices, &state);
+        assert_eq!(patch.triangle_slots.len(), geometry.triangles.len());
+        for (index, &slot) in patch.triangle_slots.iter().enumerate() {
+            let data = &patch.triangle_data[index * PATCHED..(index + 1) * PATCHED];
+            write_triangle(
+                &mut geometry.triangles[slot as usize],
+                data.try_into().unwrap(),
+            );
+        }
+        for (patched, before) in geometry.triangles.iter().zip(&original) {
+            assert_eq!(patched.base_color[..3], before.base_color[..3]);
+            assert_ne!(patched.v0, before.v0);
         }
     }
 

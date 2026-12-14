@@ -2794,38 +2794,34 @@ impl Studio {
                 if let Some(id) = self.selected {
                     match field {
                         Field::Color(axis) => {
-                            self.scene.object_material_mut(id).unwrap().base_color[axis] =
+                            self.active_material_mut().unwrap().base_color[axis] =
                                 srgb_to_linear(value.clamp(0., 1.))
                         }
                         Field::Roughness => {
-                            self.scene
-                                .object_material_mut(id)
-                                .unwrap()
-                                .specular_roughness = value.clamp(0.02, 1.)
+                            self.active_material_mut().unwrap().specular_roughness =
+                                value.clamp(0.02, 1.)
                         }
                         Field::Ior => {
-                            self.scene.object_material_mut(id).unwrap().specular_ior =
+                            self.active_material_mut().unwrap().specular_ior =
                                 value.clamp(1.01, 3.0)
                         }
                         Field::NormalStrength => {
-                            self.scene.object_material_mut(id).unwrap().normal_strength =
+                            self.active_material_mut().unwrap().normal_strength =
                                 value.clamp(0.0, 4.0)
                         }
                         Field::TextureScale(axis) => {
-                            self.scene.object_material_mut(id).unwrap().texture_scale[axis] =
+                            self.active_material_mut().unwrap().texture_scale[axis] =
                                 value.clamp(0.001, 1000.0)
                         }
                         Field::TextureOffset(axis) => {
-                            self.scene.object_material_mut(id).unwrap().texture_offset[axis] =
+                            self.active_material_mut().unwrap().texture_offset[axis] =
                                 value.clamp(-1000.0, 1000.0)
                         }
                         Field::Metallic => {
-                            self.scene.object_material_mut(id).unwrap().base_metalness =
-                                value.clamp(0., 1.)
+                            self.active_material_mut().unwrap().base_metalness = value.clamp(0., 1.)
                         }
                         Field::Emission => self
-                            .scene
-                            .object_material_mut(id)
+                            .active_material_mut()
                             .unwrap()
                             .set_emission(Vec3::splat(value.clamp(0., 1000.))),
                         Field::Translation(axis) => {
@@ -3823,12 +3819,7 @@ impl Studio {
     }
 
     fn selected_material_id(&self) -> Option<u64> {
-        self.scene
-            .object(self.selected?)?
-            .data
-            .material_ids()
-            .first()
-            .copied()
+        self.active_material_id()
     }
     fn edit_material(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Material)) {
         let Some(id) = self.selected_material_id() else {

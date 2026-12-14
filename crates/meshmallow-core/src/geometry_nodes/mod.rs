@@ -161,6 +161,33 @@ impl GeometryNodesModifier {
         }
     }
 
+    /// Materials Set Material nodes assign.
+    pub fn referenced_materials(&self) -> Vec<u64> {
+        let mut materials: Vec<u64> = self
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|n| match n.kind {
+                GeoNodeKind::SetMaterial { material } => material,
+                _ => None,
+            })
+            .collect();
+        materials.sort_unstable();
+        materials.dedup();
+        materials
+    }
+
+    /// Point Set Material nodes at `to` instead of `from`.
+    pub fn replace_material(&mut self, from: u64, to: u64) {
+        for node in &mut self.graph.nodes {
+            if let GeoNodeKind::SetMaterial { material } = &mut node.kind
+                && *material == Some(from)
+            {
+                *material = Some(to);
+            }
+        }
+    }
+
     pub fn apply(&self, mesh: &Mesh, context: &ModifierContext) -> Result<Mesh> {
         evaluate(&self.graph, mesh, context)
     }

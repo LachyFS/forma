@@ -251,6 +251,17 @@ impl ToolHost for StudioHost<'_> {
             .map_err(message)
     }
 
+    fn selected_faces(&mut self, object: u64) -> Result<Vec<usize>, String> {
+        self.studio.selected_faces(self.cx, object).map_err(message)
+    }
+
+    fn select_faces(&mut self, object: u64, faces: &[usize]) -> Result<Selection, String> {
+        self.studio
+            .select_faces(self.cx, object, faces)
+            .map(selection)
+            .map_err(message)
+    }
+
     fn undo(&mut self) -> Result<bool, String> {
         self.studio.undo(self.cx).map_err(message)
     }

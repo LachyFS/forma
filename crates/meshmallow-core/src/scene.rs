@@ -175,7 +175,7 @@ impl ObjectData {
         }
     }
 
-    fn material_ids_mut(&mut self) -> Option<&mut Vec<u64>> {
+    pub(crate) fn material_ids_mut(&mut self) -> Option<&mut Vec<u64>> {
         match self {
             Self::Mesh { materials, .. } | Self::Part { materials, .. } => Some(materials),
             _ => None,
@@ -1219,6 +1219,16 @@ impl Scene {
         if let Some(materials) = object.data.material_ids_mut() {
             materials[slot] = new_id;
         }
+        // Set Material nodes follow the slot unless another slot still
+        // holds the shared material.
+        let shared = object.data.material_ids().contains(&material_id);
+        if let ObjectData::Mesh { modifiers, .. } = &mut object.data
+            && !shared
+        {
+            for modifier in modifiers.iter_mut() {
+                modifier.kind.replace_material(material_id, new_id);
+            }
+        }
         Ok(new_id)
     }
 
@@ -1485,16 +1495,26 @@ impl Scene {
                 .iter()
                 .filter_map(|id| self.material(*id).cloned())
                 .collect();
+            let mut copies = Vec::new();
             if let Some(materials) = object.data.material_ids_mut() {
                 materials.clear();
                 for source in source_materials {
                     let material_id = self.allocate_id();
+                    copies.push((source.id, material_id));
                     self.materials.push(MaterialData {
                         id: material_id,
                         name: self.unique_material_name(&source.name),
                         material: source.material,
                     });
                     materials.push(material_id);
+                }
+            }
+            // Set Material nodes follow their slots to the copies.
+            if let ObjectData::Mesh { modifiers, .. } = &mut object.data {
+                for (from, to) in copies {
+                    for modifier in modifiers.iter_mut() {
+                        modifier.kind.replace_material(from, to);
+                    }
                 }
             }
         }
@@ -1697,20 +1717,22 @@ impl Scene {
         Ok(scene)
     }
 
+    /// Import an OBJ file as one editable object. `usemtl` groups become
+    /// material slots, with values from the `mtllib` files beside it.
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_obj(&mut self, path: &Path) -> Result<u64> {
         self.check_import_capacity()?;
-        let mesh = crate::obj::read(path)?;
-        self.insert_imported_mesh(path, mesh)
+        crate::obj::import_path(self, path)
     }
 
     /// Import OBJ text held in memory (a browser `File`, a download) as one
     /// editable object. `file_name` names the object the way a path would:
-    /// `"bracket.obj"` becomes "bracket".
+    /// `"bracket.obj"` becomes "bracket". `usemtl` groups become material
+    /// slots with default values (no `.mtl` is available here).
     pub fn import_obj_bytes(&mut self, file_name: &str, bytes: &[u8]) -> Result<u64> {
         self.check_import_capacity()?;
-        let mesh = crate::obj::parse(bytes)?;
-        self.insert_imported_mesh(Path::new(file_name), mesh)
+        let file = crate::obj::parse(bytes)?;
+        crate::obj::import(self, Path::new(file_name), file, &mut |_| None)
     }
 
     /// Import ASCII or binary STL, converting its unitless coordinates to
@@ -1758,7 +1780,7 @@ impl Scene {
 
     /// All checks precede allocation of the three data-block IDs. Both file
     /// importers therefore leave names, IDs, and scene contents intact on error.
-    fn insert_imported_mesh(&mut self, path: &Path, mesh: Mesh) -> Result<u64> {
+    pub(crate) fn insert_imported_mesh(&mut self, path: &Path, mesh: Mesh) -> Result<u64> {
         let vertices: usize = self
             .meshes
             .iter()

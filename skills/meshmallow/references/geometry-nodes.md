@@ -70,7 +70,7 @@ Read the sockets from `kinds`; do not guess them.
 | Input | `group_input`, `value`, `integer`, `vector`, `boolean`, `position`, `normal`, `index`, `id`, `object_info` (another object's transform and evaluated mesh; setting `object`) |
 | Output | `group_output` |
 | Mesh primitives | `mesh_cube`, `uv_sphere`, `ico_sphere`, `cylinder`, `cone`, `grid`, `mesh_line` |
-| Geometry | `transform_geometry`, `join_geometry`, `set_position`, `delete_geometry`, `merge_by_distance` |
+| Geometry | `transform_geometry`, `join_geometry`, `set_position`, `delete_geometry`, `set_material` (selected faces take the slot holding setting `material`), `merge_by_distance` |
 | Mesh | `subdivision_surface`, `extrude_mesh` |
 | Point | `distribute_points_on_faces` (method `random` or `poisson`) |
 | Instances | `instance_on_points`, `realize_instances` |
@@ -78,7 +78,8 @@ Read the sockets from `kinds`; do not guess them.
 | Vector | `vector_math`, `combine_xyz`, `separate_xyz` |
 | Texture | `noise_texture` |
 
-Settings (menus such as `operation`, `data_type`, `method`, `object`) and
+Settings (menus such as `operation`, `data_type`, `method`, `object`,
+`material`) and
 input values are both written as `key=value` on the command line, or as
 `settings` and `values` objects in ops (setting keys are also accepted in
 `values`). Vectors are `[x,y,z]`; one number fills a vector.
@@ -227,6 +228,9 @@ Then look at `rocks.png`. Variations:
 - Even spacing: `set Scatter method=poisson distance_min=0.3 density_max=40`.
 - Another object as the instance: add `object_info object=Pebble` and link
   its `geometry` to `Place:instance`.
+- Gold rocks: add `set_material material=Gold` (any material name), link
+  `Rock:mesh` to it and its `geometry` to `Place:instance`. The ground keeps
+  its own material in slot 0.
 
 ## Reading results and errors
 
@@ -274,8 +278,12 @@ watch the `Result` notes.
 - **Density is per square metre** of the input surface. A 4 m by 4 m plane
   at density 10 gives about 160 points; check `show` before rendering
   something heavy.
-- **One material per object.** Instances render with the object's
-  material. Use a separate object if the scattered pieces need their own.
+- **Materials of scattered pieces.** Instances use the slots of the
+  object that owns the modifier. Put a Set material node between the
+  instance mesh and Instance on points (`add set_material material=Gold
+  --name Paint`, link `Pebble:mesh` to `Paint:geometry` and
+  `Paint:geometry` to `Instance:instance`); naming a material the object
+  has no slot for adds the slot, reported in the notes.
 - **Object info cannot read its own object**, and reference cycles between
   objects are rejected.
 - **Do not hand-edit the graph JSON** in the `.mallow` file. Use the

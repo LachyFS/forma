@@ -9,6 +9,7 @@ use crate::ui::assets::Icon;
 use crate::ui::color_picker::{ColorPickerUi, ColorProp};
 use crate::ui::commands::CommandInfo;
 use crate::ui::light_inspector::{LightCommand, LightProp, LightUi};
+use crate::ui::material_slots::{SlotCommand, SlotUi};
 use crate::ui::material_tab::{MaterialCommand, MaterialProp, MaterialUi};
 use crate::ui::render_tab::{RenderCommand, RenderProp, RenderUi};
 use gpui::{Context, Window};
@@ -116,6 +117,7 @@ impl Prop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PropCommand {
     Material(MaterialCommand),
+    Slot(SlotCommand),
     Light(LightCommand),
     Render(RenderCommand),
 }
@@ -124,6 +126,7 @@ macro_rules! each_command {
     ($value:expr, $c:ident => $body:expr) => {
         match $value {
             PropCommand::Material($c) => $body,
+            PropCommand::Slot($c) => $body,
             PropCommand::Light($c) => $body,
             PropCommand::Render($c) => $body,
         }
@@ -155,6 +158,7 @@ impl PropCommand {
 #[derive(Default)]
 pub(crate) struct PropsUi {
     pub material: MaterialUi,
+    pub slots: SlotUi,
     pub light: LightUi,
     pub render: RenderUi,
     pub color: ColorPickerUi,

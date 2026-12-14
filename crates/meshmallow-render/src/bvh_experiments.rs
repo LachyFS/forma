@@ -138,6 +138,82 @@ fn mesh_preparation_preserves_linked_materials_transforms_and_rebuilds() {
 }
 
 #[test]
+fn triangles_take_their_faces_slot_material_per_linked_object() {
+    let mut scene = Scene::default();
+    scene.objects.clear();
+    let id = scene.add(Primitive::Cube);
+    let color = |rgb: Vec3| Material {
+        base_color: rgb,
+        specular_roughness: 0.3,
+        ..Material::default()
+    };
+    let blue = scene
+        .create_material_data("Blue", color(Vec3::new(0.05, 0.1, 0.9)))
+        .unwrap();
+    let red = scene
+        .create_material_data("Red", color(Vec3::new(0.9, 0.05, 0.05)))
+        .unwrap();
+    let green = scene
+        .create_material_data(
+            "Green",
+            Material {
+                emission_luminance: 2.0,
+                ..color(Vec3::new(0.1, 0.8, 0.1))
+            },
+        )
+        .unwrap();
+    scene.assign_material(id, 0, blue).unwrap();
+    scene.push_material_slot(id, red).unwrap();
+    let mesh = scene.object(id).unwrap().mesh_id().unwrap();
+    let top = {
+        let mesh = scene.object_mesh(id).unwrap();
+        (0..mesh.faces.len())
+            .find(|&f| mesh.face_normal(f).y > 0.99)
+            .unwrap()
+    };
+    scene.assign_faces_to_slot(id, [top], 1).unwrap();
+    // A linked copy whose slot 1 is green (and emissive): same mesh data,
+    // its own slot materials.
+    let linked = scene
+        .instantiate_mesh("Linked", mesh, vec![blue, green])
+        .unwrap();
+    scene.object_mut(linked).unwrap().transform.translation = Vec3::new(3.0, 0.0, 0.0);
+    assert_geometry_matches(&scene);
+
+    let index = |id: u64| scene.materials.iter().position(|m| m.id == id).unwrap() as f32;
+    let triangles = Geometry::collect(&scene);
+    assert_eq!(triangles.len(), 24);
+    let is_top = |t: &Triangle| [t.v0, t.v1, t.v2].iter().all(|v| v[1] > 0.99);
+    for t in &triangles {
+        let second = t.v0[0] > 1.5;
+        let (material, rgb) = match (is_top(t), second) {
+            (true, false) => (index(red), Vec3::new(0.9, 0.05, 0.05)),
+            (true, true) => (index(green), Vec3::new(0.1, 0.8, 0.1)),
+            (false, _) => (index(blue), Vec3::new(0.05, 0.1, 0.9)),
+        };
+        assert_eq!(t.generated0[3], material);
+        assert!((Vec3::from_slice(&t.base_color) - rgb).abs().max_element() < 1.0e-6);
+        assert_eq!(t.params[1], 0.3);
+    }
+    // Only the linked object's top (green, emissive) is a light.
+    let geometry = Geometry::from_scene(&scene);
+    assert_eq!(geometry.lights.len(), 2);
+    assert!(geometry.lights.iter().all(|&i| {
+        let t = &geometry.triangles[i as usize];
+        is_top(t) && t.v0[0] > 1.5
+    }));
+    // Removing slot 1 from either linked object moves the top to slot 0.
+    let blue_index = index(blue);
+    scene.remove_material_slot(linked, 1).unwrap();
+    assert_eq!(scene.material_slots(id), &[blue]);
+    assert!(
+        Geometry::collect(&scene)
+            .iter()
+            .all(|t| t.generated0[3] == blue_index)
+    );
+}
+
+#[test]
 fn mesh_preparation_preserves_creases_concavity_and_degenerate_faces() {
     let mut scene = Scene::default();
     scene.objects.clear();
@@ -260,11 +336,16 @@ fn reference_geometry(scene: &Scene) -> Geometry {
             .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         let span = (max - min).max(Vec3::splat(1e-6));
         let generated: Vec<_> = mesh.positions.iter().map(|p| (*p - min) / span).collect();
-        let material_index = scene
-            .materials
-            .iter()
-            .position(|m| Some(&m.id) == object.data.material_ids().first())
-            .unwrap_or(0);
+        // Each face draws with its slot's material, clamped to the last slot.
+        let slot_material = |polygon: usize| {
+            let slots = object.data.material_ids();
+            let slot = (mesh.face_material(polygon) as usize).min(slots.len().saturating_sub(1));
+            let index = slots
+                .get(slot)
+                .and_then(|id| scene.materials.iter().position(|m| m.id == *id))
+                .unwrap_or(0);
+            (index, &scene.materials[index].material)
+        };
         let indices = mesh.triangles();
         let polygons = mesh
             .triangles_with_faces()
@@ -334,6 +415,7 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                     feature_bits |= 8 << corner;
                 }
             }
+            let (material_index, material) = slot_material(polygon);
             let mut triangle = Triangle {
                 generated0: generated[face[0] as usize]
                     .extend(material_index as f32)
@@ -348,18 +430,17 @@ fn reference_geometry(scene: &Scene) -> Geometry {
                 n0: vec4(normals[0]),
                 n1: vec4(normals[1]),
                 n2: vec4(normals[2]),
-                base_color: vec4(instance.material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
-                emission: instance
-                    .material
+                base_color: vec4(material.base_color.clamp(Vec3::ZERO, Vec3::ONE)),
+                emission: material
                     .emission()
                     .max(Vec3::ZERO)
                     .extend(f32::from(
-                        instance.material.shader == meshmallow_core::ShaderKind::Custom,
+                        material.shader == meshmallow_core::ShaderKind::Custom,
                     ))
                     .to_array(),
                 params: [
-                    instance.material.resolved_metalness().clamp(0.0, 1.0),
-                    instance.material.specular_roughness.clamp(0.02, 1.0),
+                    material.resolved_metalness().clamp(0.0, 1.0),
+                    material.specular_roughness.clamp(0.02, 1.0),
                     (object_index + 1) as f32,
                     edge_bits as f32,
                 ],

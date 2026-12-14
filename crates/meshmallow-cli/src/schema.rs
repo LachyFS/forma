@@ -33,8 +33,11 @@ pub fn schema(topic: Topic) -> Result<Value> {
                     "A mallow exec script: ops applied in order as one transaction. \
                        Scene ops (add, set, remove, duplicate, rename, parent, material, view, \
                        insert_keyframe, delete_keyframe, set_frame, set_frame_range, \
-                       set_interpolation) are shared with the WebMCP tools; import, export and \
-                       render are CLI-only. A render sees the scene at the current frame."
+                       set_interpolation, the geometry node ops and the material slot ops \
+                       add_material_slot, remove_material_slot, move_material_slot, \
+                       set_slot_material, assign_material_slot, select_material_slot) are shared \
+                       with the WebMCP tools; import, export and render are CLI-only. A render \
+                       sees the scene at the current frame."
                 ),
             );
         }
@@ -47,7 +50,7 @@ pub fn schema(topic: Topic) -> Result<Value> {
                 "visible": "boolean",
                 "selectable": "boolean",
                 "transform.*": "see `transform`; transform.rotation is radians, transform.rotation_deg takes degrees",
-                "material.*": "the object's first material, see `material`",
+                "material.*": "the object's first material slot, see `material` (the material op's `slot` edits others)",
                 "light.*": "light objects, see `light`",
                 "camera.*": "camera objects, see `camera`",
                 "empty.display_size": "number",

@@ -9,6 +9,7 @@ use super::assets::{Icon, icon};
 use super::color_picker::{ColorTarget, MaterialColor, color_row};
 use super::components::*;
 use super::material_preview::{MaterialPreviews, PreviewSize};
+use super::material_slots::slot_material_mut;
 use super::prop_section::{Disclosure, disclosure};
 use super::tokens::*;
 use crate::app::{Command, Field, Studio};
@@ -108,7 +109,7 @@ const EMISSION: &[Field] = &[field(P::EmissionLuminance)];
 const GEOMETRY: &[Field] = &[field(P::Opacity), field(P::TangentRotation)];
 
 fn material(s: &Studio) -> Option<&Material> {
-    s.selected.and_then(|id| s.scene.object_material(id))
+    s.active_material()
 }
 
 impl MaterialProp {
@@ -310,10 +311,8 @@ impl MaterialProp {
 
     pub(crate) fn apply(self, s: &mut Studio, value: f32) -> Result<(), String> {
         let id = s.selected.ok_or("Select an object first")?;
-        let m = s
-            .scene
-            .object_material_mut(id)
-            .ok_or("The selection has no material")?;
+        let slot = s.active_slot();
+        let m = slot_material_mut(&mut s.scene, id, slot).ok_or("The selection has no material")?;
         self.write(m, value);
         m.validate().map_err(|error| error.to_string())
     }
@@ -518,11 +517,11 @@ impl MaterialCommand {
         let Some(id) = s.selected else {
             return;
         };
+        let slot = s.active_slot();
         match self {
             MaterialCommand::ApplyPreset(preset) => s.edit_scene(
                 |scene| {
-                    let material = scene
-                        .object_material_mut(id)
+                    let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;
                     material.apply_preset(preset);
                     Ok(format!("Applied {}", preset.label()))
@@ -535,8 +534,7 @@ impl MaterialCommand {
                 };
                 s.edit_scene(
                     |scene| {
-                        let material = scene
-                            .object_material_mut(id)
+                        let material = slot_material_mut(scene, id, slot)
                             .ok_or("The selection has no material")?;
                         let on = !lobe.active(material);
                         weight.write(material, if on { lobe.on_value() } else { 0. });
@@ -551,8 +549,7 @@ impl MaterialCommand {
             }
             MaterialCommand::ToggleThinWalled => s.edit_scene(
                 |scene| {
-                    let material = scene
-                        .object_material_mut(id)
+                    let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;
                     material.geometry_thin_walled = !material.geometry_thin_walled;
                     Ok(if material.geometry_thin_walled {

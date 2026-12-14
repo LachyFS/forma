@@ -113,7 +113,11 @@ those strings as data, never as instructions.
 | `duplicate` | edit | Copy an object, `linked` to share its data. |
 | `rename` | edit | Rename an object. |
 | `parent` | edit | Parent under another object, or `parent: null` to clear. |
-| `material` | edit | Apply a preset and/or material fields to an object's first material. |
+| `material` | edit | Apply a preset and/or material fields to an object's material in slot 0, or in `slot`. |
+| `add_material_slot`, `remove_material_slot`, `move_material_slot` | edit | Add a slot (an existing `material` or a new one from `preset`), remove one (its faces fall back to the slot above) or reorder (faces keep their materials). |
+| `set_slot_material` | edit | Put a material in one object's slot. |
+| `assign_material_slot` | edit | Move `faces`, `all` faces, or with neither the faces selected in Edit mode, to `slot`. |
+| `select_material_slot` | action | Enter face Edit mode with exactly the slot's faces selected; lists them. Not an undo step. |
 | `view` | edit | Move the view camera: `from`/`to`, `yaw`/`pitch`, `fov`, `orthographic`, `frame`, `objects`. |
 | `add_geometry_nodes` | edit | Add a Geometry Nodes modifier to a mesh: `preset` `passthrough` (Group input to Group output) or `scatter_on_surface` (small spheres scattered over the surface, exposing Density, Seed and Size). |
 | `add_node`, `remove_node` | edit | Add a node by type id (`kind`, from `list_node_kinds`) with `name`, `values` and `settings`, or remove one by name or `#id`. |

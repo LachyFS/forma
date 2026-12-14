@@ -149,6 +149,13 @@ pub enum GeoNodeKind {
         #[serde(default)]
         domain: DeleteDomain,
     },
+    /// Assigns the selected faces to the slot that holds `material` on the
+    /// object being modified.
+    SetMaterial {
+        /// The material (data-block id) the faces take.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<u64>,
+    },
     MergeByDistance {
         #[serde(default)]
         mode: MergeMode,
@@ -488,6 +495,7 @@ impl GraphKind for GeoNodeKind {
             Self::JoinGeometry => "join_geometry",
             Self::SetPosition => "set_position",
             Self::DeleteGeometry { .. } => "delete_geometry",
+            Self::SetMaterial { .. } => "set_material",
             Self::MergeByDistance { .. } => "merge_by_distance",
             Self::SubdivisionSurface => "subdivision_surface",
             Self::ExtrudeMesh => "extrude_mesh",
@@ -529,6 +537,7 @@ impl GraphKind for GeoNodeKind {
             Self::JoinGeometry => "Join geometry",
             Self::SetPosition => "Set position",
             Self::DeleteGeometry { .. } => "Delete geometry",
+            Self::SetMaterial { .. } => "Set material",
             Self::MergeByDistance { .. } => "Merge by distance",
             Self::SubdivisionSurface => "Subdivision surface",
             Self::ExtrudeMesh => "Extrude mesh",
@@ -569,6 +578,7 @@ impl GraphKind for GeoNodeKind {
             Self::JoinGeometry => "merge combine append",
             Self::SetPosition => "move offset displace deform",
             Self::DeleteGeometry { .. } => "remove erase mask",
+            Self::SetMaterial { .. } => "material slot assign faces colour color",
             Self::MergeByDistance { .. } => "weld remove doubles",
             Self::SubdivisionSurface => "smooth catmull clark subsurf",
             Self::ExtrudeMesh => "extrude push faces",
@@ -609,6 +619,7 @@ impl GraphKind for GeoNodeKind {
             | Self::JoinGeometry
             | Self::SetPosition
             | Self::DeleteGeometry { .. }
+            | Self::SetMaterial { .. }
             | Self::MergeByDistance { .. } => Category::Geometry,
             Self::SubdivisionSurface | Self::ExtrudeMesh => Category::Mesh,
             Self::DistributePointsOnFaces { .. } => Category::Point,
@@ -647,7 +658,7 @@ impl GraphKind for GeoNodeKind {
             Self::TransformGeometry => TRANSFORM_IN,
             Self::JoinGeometry | Self::RealizeInstances => GEOMETRY_IN,
             Self::SetPosition => SET_POSITION_IN,
-            Self::DeleteGeometry { .. } => SELECTION_IN,
+            Self::DeleteGeometry { .. } | Self::SetMaterial { .. } => SELECTION_IN,
             Self::MergeByDistance { .. } => MERGE_IN,
             Self::SubdivisionSurface => SUBDIVIDE_IN,
             Self::ExtrudeMesh => EXTRUDE_IN,
@@ -697,6 +708,7 @@ impl GraphKind for GeoNodeKind {
             | Self::JoinGeometry
             | Self::SetPosition
             | Self::DeleteGeometry { .. }
+            | Self::SetMaterial { .. }
             | Self::MergeByDistance { .. }
             | Self::RealizeInstances => GEOMETRY_OUT,
             Self::DistributePointsOnFaces { .. } => DISTRIBUTE_OUT,
@@ -922,6 +934,7 @@ impl GraphKind for GeoNodeKind {
             Self::DeleteGeometry {
                 domain: DeleteDomain::Point,
             },
+            Self::SetMaterial { material: None },
             Self::MergeByDistance {
                 mode: MergeMode::All,
             },

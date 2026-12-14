@@ -250,8 +250,11 @@ def build_meshes(scene, materials):
         mesh.update(calc_edges=True)
         mesh.shade_smooth()
         mesh.normals_split_custom_set(normals.reshape(-1, 3))
-        if spec["material"] is not None:
-            mesh.materials.append(materials[spec["material"]])
+        for index in spec["materials"]:
+            mesh.materials.append(materials[index] if index is not None else None)
+        if spec["slotted"]:
+            slots = np.frombuffer(raw, dtype="u1", count=t, offset=v * 12 + t * 30)
+            mesh.polygons.foreach_set("material_index", slots.astype(np.int32))
         obj = bpy.data.objects.new(spec["name"], mesh)
         scene.collection.objects.link(obj)
         triangles += t

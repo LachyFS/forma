@@ -1216,6 +1216,8 @@ impl Decimator {
         let mut faces: Vec<Vec<u32>> = Vec::new();
         let mut face_uvs: Vec<Vec<Vec<Vec2>>> = vec![Vec::new(); map_count];
         let mut merged = vec![false; self.triangles.len()];
+        // The source polygon of each output face, for material indices.
+        let mut face_source: Vec<u32> = Vec::new();
         if !self.triangulate {
             let mut keys: Vec<u64> = self.diagonals.iter().copied().collect();
             keys.sort_unstable();
@@ -1242,6 +1244,7 @@ impl Decimator {
                     merged[t1 as usize] = true;
                     merged[t2 as usize] = true;
                     faces.push(quad.iter().map(|&v| remap[v as usize]).collect());
+                    face_source.push(self.tri_face[t1 as usize]);
                     for (out, map) in face_uvs.iter_mut().zip(&self.uvs) {
                         out.push(corners.iter().map(|&(t, k)| map[t as usize][k]).collect());
                     }
@@ -1253,6 +1256,7 @@ impl Decimator {
                 continue;
             }
             faces.push(triangle.iter().map(|&v| remap[v as usize]).collect());
+            face_source.push(self.tri_face[t]);
             for (out, map) in face_uvs.iter_mut().zip(&self.uvs) {
                 out.push(map[t].to_vec());
             }
@@ -1273,6 +1277,13 @@ impl Decimator {
             })
             .collect();
         mesh.attributes.active_uv_map = source.attributes.active_uv_map;
+        if source.has_material_indices() {
+            mesh.attributes.material_indices = face_source
+                .iter()
+                .map(|&face| source.face_material(face as usize))
+                .collect();
+            mesh.compact_material_indices();
+        }
         let vertex_count = mesh.positions.len();
         mesh.attributes.weights = source
             .attributes
