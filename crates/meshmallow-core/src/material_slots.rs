@@ -244,12 +244,5 @@ pub(crate) fn apply_slot_table(mesh: &mut Mesh, table: &[u32]) {
     let Some(last) = table.len().checked_sub(1) else {
         return;
     };
-    let map = |index: u32| table[(index as usize).min(last)];
-    if mesh.attributes.material_indices.is_empty() {
-        if map(0) == 0 {
-            return;
-        }
-        mesh.attributes.material_indices = vec![0; mesh.faces.len()];
-    }
-    mesh.remap_material_indices(map);
+    mesh.remap_material_indices(|index| table[(index as usize).min(last)]);
 }

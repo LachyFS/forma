@@ -278,8 +278,15 @@ impl Mesh {
     }
 
     /// Rewrite every face material index through `remap` (old slot to new
-    /// slot), as removing or reordering an object's slots needs.
+    /// slot), as removing or reordering an object's slots needs. Faces
+    /// without an index are in slot 0 and move too.
     pub fn remap_material_indices(&mut self, remap: impl Fn(u32) -> u32) {
+        if self.attributes.material_indices.is_empty() {
+            if remap(0) == 0 {
+                return;
+            }
+            self.attributes.material_indices = vec![0; self.faces.len()];
+        }
         for index in &mut self.attributes.material_indices {
             *index = remap(*index).min(MAX_MATERIAL_SLOTS as u32 - 1);
         }

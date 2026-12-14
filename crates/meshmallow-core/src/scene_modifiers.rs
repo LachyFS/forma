@@ -64,6 +64,10 @@ impl ObjectResolver for SceneObjects<'_, '_> {
             .context("The referenced object does not exist or has no mesh")?;
         Ok(evaluated.mesh())
     }
+
+    fn material_slots(&self) -> &[u64] {
+        self.scene.material_slots(self.owner)
+    }
 }
 
 impl Scene {
@@ -449,6 +453,10 @@ impl Scene {
         hasher.write_u64(mesh_fingerprint(base));
         hasher.write_u64(modifiers_fingerprint(modifiers));
         hasher.write_u32(mode as u32);
+        // Set Material nodes resolve materials to this object's slots.
+        for &material in self.material_slots(object) {
+            hasher.write_u64(material);
+        }
         chain.push(object);
         for modifier in modifiers.iter().filter(|m| m.is_active(mode)) {
             for referenced in modifier.referenced_objects() {

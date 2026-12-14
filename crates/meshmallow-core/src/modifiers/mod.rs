@@ -158,6 +158,11 @@ pub trait ObjectResolver {
     fn relative_transform(&self, object: u64) -> Result<Mat4>;
     /// `object`'s evaluated mesh in its own local space.
     fn evaluated_mesh(&self, object: u64) -> Result<&Mesh>;
+    /// The material slots (material ids, in slot order) of the object being
+    /// modified.
+    fn material_slots(&self) -> &[u64] {
+        &[]
+    }
 }
 
 /// Evaluation settings shared by every modifier of a stack.
@@ -203,6 +208,19 @@ impl<'a> ModifierContext<'a> {
             .objects
             .context("This modifier references another object and needs a scene")?;
         objects.evaluated_mesh(object)
+    }
+
+    /// The slot of the object being modified that holds `material`.
+    pub fn material_slot(&self, material: u64) -> Result<u32> {
+        let objects = self
+            .objects
+            .context("Setting a material needs the object's material slots and a scene")?;
+        let slot = objects
+            .material_slots()
+            .iter()
+            .position(|&id| id == material)
+            .context("The material is not in this object's material slots. Add a slot for it")?;
+        Ok(slot as u32)
     }
 }
 
@@ -359,6 +377,14 @@ impl ModifierKind {
             }
             Self::Nodes(modifier) => modifier.forget_object(object),
             _ => {}
+        }
+    }
+
+    /// Point material references at `to` instead of `from` (after an
+    /// object's slot got a copy of its material).
+    pub(crate) fn replace_material(&mut self, from: u64, to: u64) {
+        if let Self::Nodes(modifier) = self {
+            modifier.replace_material(from, to);
         }
     }
 

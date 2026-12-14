@@ -1219,6 +1219,16 @@ impl Scene {
         if let Some(materials) = object.data.material_ids_mut() {
             materials[slot] = new_id;
         }
+        // Set Material nodes follow the slot unless another slot still
+        // holds the shared material.
+        let shared = object.data.material_ids().contains(&material_id);
+        if let ObjectData::Mesh { modifiers, .. } = &mut object.data
+            && !shared
+        {
+            for modifier in modifiers.iter_mut() {
+                modifier.kind.replace_material(material_id, new_id);
+            }
+        }
         Ok(new_id)
     }
 
@@ -1485,16 +1495,26 @@ impl Scene {
                 .iter()
                 .filter_map(|id| self.material(*id).cloned())
                 .collect();
+            let mut copies = Vec::new();
             if let Some(materials) = object.data.material_ids_mut() {
                 materials.clear();
                 for source in source_materials {
                     let material_id = self.allocate_id();
+                    copies.push((source.id, material_id));
                     self.materials.push(MaterialData {
                         id: material_id,
                         name: self.unique_material_name(&source.name),
                         material: source.material,
                     });
                     materials.push(material_id);
+                }
+            }
+            // Set Material nodes follow their slots to the copies.
+            if let ObjectData::Mesh { modifiers, .. } = &mut object.data {
+                for (from, to) in copies {
+                    for modifier in modifiers.iter_mut() {
+                        modifier.kind.replace_material(from, to);
+                    }
                 }
             }
         }

@@ -215,6 +215,13 @@ fn move_slot_reorders_and_faces_keep_their_material() {
     assert_eq!(scene.material_slots(object), &[red, blue, green]);
     assert_eq!(material_of(&scene, 2), green);
     assert!(scene.move_material_slot(object, 0, 3).is_err());
+
+    // Faces without an index are in slot 0 and move with it.
+    let faces = scene.object_mesh(object).unwrap().faces.len();
+    scene.assign_faces_to_slot(object, 0..faces, 0).unwrap();
+    assert!(!scene.object_mesh(object).unwrap().has_material_indices());
+    scene.move_material_slot(object, 0, 1).unwrap();
+    assert!((0..faces).all(|face| material_of(&scene, face) == red));
 }
 
 #[test]
@@ -740,4 +747,115 @@ fn every_slot_op_has_a_name_in_the_vocabulary() {
     ] {
         assert!(ops::OP_NAMES.contains(&name), "{name}");
     }
+}
+
+#[test]
+fn set_material_node_assigns_selected_faces_to_the_materials_slot() {
+    use serde_json::json;
+    let mut scene = Scene::empty();
+    run(
+        &mut scene,
+        json!({"op": "add", "kind": "cube", "name": "Box"}),
+    );
+    let box_id = ops::resolve(&scene, "Box").unwrap();
+    let red = scene
+        .create_material_data("Red", Material::default())
+        .unwrap();
+    run(
+        &mut scene,
+        json!({"op": "add_geometry_nodes", "target": "Box"}),
+    );
+    let added = run(
+        &mut scene,
+        json!({"op": "add_node", "target": "Box", "kind": "set_material", "settings": {"material": "Red"}}),
+    );
+    assert!(
+        added
+            .notes
+            .iter()
+            .any(|n| n == "Added slot 1 for material Red"),
+        "{:?}",
+        added.notes
+    );
+    assert_eq!(scene.material_slots(box_id)[1], red);
+    // Faces facing up (normal y above 0.5) take Red.
+    for (kind, name) in [
+        ("normal", "Normal"),
+        ("separate_xyz", "Separate"),
+        ("compare", "Up"),
+    ] {
+        run(
+            &mut scene,
+            json!({"op": "add_node", "target": "Box", "kind": kind, "name": name}),
+        );
+    }
+    for (from, output, to, input) in [
+        ("Group input", "geometry", "Set material", "geometry"),
+        ("Set material", "geometry", "Group output", "geometry"),
+        ("Normal", "normal", "Separate", "vector"),
+        ("Separate", "y", "Up", "a"),
+        ("Up", "result", "Set material", "selection"),
+    ] {
+        run(
+            &mut scene,
+            json!({"op": "link_nodes", "target": "Box", "from": from, "output": output, "to": to, "input": input}),
+        );
+    }
+    run(
+        &mut scene,
+        json!({"op": "set_node", "target": "Box", "node": "Up", "values": {"b": 0.5}}),
+    );
+    assert!(scene.modifier_issues(box_id, EvalMode::Viewport).is_empty());
+    let evaluated = scene.evaluated_mesh(box_id, EvalMode::Viewport).unwrap();
+    assert_eq!(slot_counts(evaluated), [5, 1, 0]);
+    assert_eq!(evaluated.face_material(top_faces(evaluated)[0]), 1);
+    assert!(
+        !scene.object_mesh(box_id).unwrap().has_material_indices(),
+        "the base mesh is untouched"
+    );
+
+    // Slot order changes re-evaluate: Red now lives in slot 0.
+    run(
+        &mut scene,
+        json!({"op": "move_material_slot", "target": "Box", "slot": 1, "to": 0}),
+    );
+    let evaluated = scene.evaluated_mesh(box_id, EvalMode::Viewport).unwrap();
+    assert_eq!(evaluated.face_material(top_faces(evaluated)[0]), 0);
+    assert_eq!(slot_counts(evaluated), [1, 5, 0]);
+
+    // A full duplicate copies its materials and the node follows the copy.
+    let copy = scene.duplicate(box_id).unwrap();
+    let copy_red = scene.material_slots(copy)[0];
+    assert_ne!(copy_red, red);
+    assert!(scene.modifier_issues(copy, EvalMode::Viewport).is_empty());
+    let evaluated = scene.evaluated_mesh(copy, EvalMode::Viewport).unwrap();
+    assert_eq!(slot_counts(evaluated), [1, 5, 0]);
+
+    // The node reads the material back by name; clearing it is an error.
+    let graph = ops::node_graph(&scene, "Box", None).unwrap();
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| n.name == "Set material")
+        .unwrap();
+    assert_eq!(node.settings.get("material"), Some(&json!("Red")));
+    run(
+        &mut scene,
+        json!({"op": "set_node", "target": "Box", "node": "Set material", "settings": {"material": null}}),
+    );
+    let issues = scene.modifier_issues(box_id, EvalMode::Viewport);
+    assert!(
+        issues[0].message.contains("Choose a material"),
+        "{issues:?}"
+    );
+    assert!(fails(
+        &mut scene,
+        json!({"op": "set_node", "target": "Box", "node": "Set material", "settings": {"material": "Nope"}}),
+    )
+    .contains("Nope"));
+    assert!(
+        ops::node_kinds()
+            .iter()
+            .any(|k| k.id == "set_material" && k.settings.iter().any(|s| s.key == "material"))
+    );
 }

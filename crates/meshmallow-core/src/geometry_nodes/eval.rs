@@ -443,6 +443,9 @@ impl Evaluator<'_, '_> {
             GeoNodeKind::DeleteGeometry { domain } => {
                 vec![geometry(self.delete(node, *domain)?)]
             }
+            GeoNodeKind::SetMaterial { material } => {
+                vec![geometry(self.set_material(node, *material)?)]
+            }
             GeoNodeKind::MergeByDistance { mode } => vec![geometry(self.merge(node, *mode)?)],
             GeoNodeKind::SubdivisionSurface => {
                 let set = self.geometry(node, "mesh")?;
@@ -580,6 +583,38 @@ impl Evaluator<'_, '_> {
                 }
             }
         }
+        Ok(set)
+    }
+
+    /// Move the selected faces of the mesh to the slot holding `material`.
+    /// Points and instances have no faces and pass through.
+    fn set_material(
+        &mut self,
+        node: &GeoNode,
+        material: Option<u64>,
+    ) -> Result<GeometrySet, NodeError> {
+        let mut set = self.geometry(node, "geometry")?;
+        let selection = self.field(node, "selection")?;
+        let material = material.ok_or_else(|| fail(node, "Choose a material"))?;
+        let slot = self
+            .context
+            .material_slot(material)
+            .map_err(|e| fail(node, format!("{e:#}")))?;
+        let Some(mesh) = set.mesh() else {
+            return Ok(set);
+        };
+        if mesh.faces.is_empty() || selection.constant_scalar().is_some_and(|v| v <= 0.0) {
+            return Ok(set);
+        }
+        let select = FieldContext::new(Domain::MeshFaces(mesh)).booleans(&selection);
+        let faces = select
+            .iter()
+            .enumerate()
+            .filter_map(|(face, &chosen)| chosen.then_some(face));
+        let mut mesh = mesh.clone();
+        mesh.assign_material(faces, slot)
+            .map_err(|e| fail(node, format!("{e:#}")))?;
+        set.set_mesh(mesh);
         Ok(set)
     }
 
