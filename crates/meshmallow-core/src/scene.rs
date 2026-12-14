@@ -1697,20 +1697,22 @@ impl Scene {
         Ok(scene)
     }
 
+    /// Import an OBJ file as one editable object. `usemtl` groups become
+    /// material slots, with values from the `mtllib` files beside it.
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_obj(&mut self, path: &Path) -> Result<u64> {
         self.check_import_capacity()?;
-        let mesh = crate::obj::read(path)?;
-        self.insert_imported_mesh(path, mesh)
+        crate::obj::import_path(self, path)
     }
 
     /// Import OBJ text held in memory (a browser `File`, a download) as one
     /// editable object. `file_name` names the object the way a path would:
-    /// `"bracket.obj"` becomes "bracket".
+    /// `"bracket.obj"` becomes "bracket". `usemtl` groups become material
+    /// slots with default values (no `.mtl` is available here).
     pub fn import_obj_bytes(&mut self, file_name: &str, bytes: &[u8]) -> Result<u64> {
         self.check_import_capacity()?;
-        let mesh = crate::obj::parse(bytes)?;
-        self.insert_imported_mesh(Path::new(file_name), mesh)
+        let file = crate::obj::parse(bytes)?;
+        crate::obj::import(self, Path::new(file_name), file, &mut |_| None)
     }
 
     /// Import ASCII or binary STL, converting its unitless coordinates to
@@ -1758,7 +1760,7 @@ impl Scene {
 
     /// All checks precede allocation of the three data-block IDs. Both file
     /// importers therefore leave names, IDs, and scene contents intact on error.
-    fn insert_imported_mesh(&mut self, path: &Path, mesh: Mesh) -> Result<u64> {
+    pub(crate) fn insert_imported_mesh(&mut self, path: &Path, mesh: Mesh) -> Result<u64> {
         let vertices: usize = self
             .meshes
             .iter()
