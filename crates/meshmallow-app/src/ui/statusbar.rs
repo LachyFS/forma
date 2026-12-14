@@ -2,10 +2,10 @@
 //! then selection, render progress and update state on the right. Developer
 //! telemetry (frame and regeneration times, the GPU) folds into one quiet
 //! performance readout whose tooltip has the breakdown.
+use super::STATUSBAR_HEIGHT;
 use super::assets::{Icon, icon};
 use super::components::*;
 use super::tokens::*;
-use super::{InspectorTab, STATUSBAR_HEIGHT};
 use crate::app::{Command, EditMode, Studio};
 use crate::platform_shortcut;
 use crate::theme::Colors;
@@ -135,19 +135,16 @@ impl Studio {
         };
         match count {
             0 => format!("No {one} selected"),
-            1 => format!("1 {one} selected"),
-            _ => format!("{count} {many} selected"),
+            _ => format!("{} selected", super::format::plural(count, one, many)),
         }
     }
 }
 
 /// What is selected. Object facts (face counts, features) belong to the
-/// inspector, so a single mesh or part adds nothing here.
+/// inspector, so a single mesh or part adds nothing here, and a running
+/// mesh tool's values live in its floating bar, so they are not repeated.
 fn selection_summary(s: &Studio) -> Option<String> {
     if let Some(summary) = s.cad_tool_summary() {
-        return Some(summary);
-    }
-    if let Some(summary) = s.model_tool_summary() {
         return Some(summary);
     }
     if s.edit_mode.is_component() {
@@ -163,7 +160,7 @@ fn selection_summary(s: &Studio) -> Option<String> {
             let sketch = s.scene.object_sketch(s.selected?)?;
             Some(format!("{} curves", sketch.entities.len()))
         }
-        count => Some(format!("{count} objects selected")),
+        count => Some(format!("{} objects selected", super::format::count(count))),
     }
 }
 
@@ -325,12 +322,11 @@ pub(super) fn statusbar(
     let selection = summary
         .as_ref()
         .map_or(0., |summary| text(summary.len()) + 25.);
-    // Render progress shows here only while the Render tab, which has its
-    // own bar, is not open.
-    let progress = s.settings.mode == RenderMode::Rendered && s.panels.tab != InspectorTab::Render;
+    // Render progress has one home, the bar along the viewport's bottom
+    // edge, so the status bar does not repeat it.
     let performance = 64.;
-    let progress_width = if progress { 96. } else { 0. };
-    let mut budget = width - message - selection - performance - progress_width - 150.;
+    let dock = super::dock::statusbar_toggles_width(s);
+    let mut budget = width - message - selection - performance - dock - 150.;
     let hints: Vec<_> = editor_hints(s, window, cx)
         .unwrap_or_else(|| input_hints(s))
         .into_iter()
@@ -356,7 +352,7 @@ pub(super) fn statusbar(
     row()
         .h(px(STATUSBAR_HEIGHT))
         .flex_shrink_0()
-        .pl(px(SP_3))
+        .pl(px(SP_2))
         .pr(px(SP_1))
         .gap(px(SP_3))
         .bg(rgb(t.surface))
@@ -364,6 +360,11 @@ pub(super) fn statusbar(
         .border_color(rgb(t.hairline))
         .text_size(px(TEXT_SM))
         .text_color(rgb(t.text_muted))
+        // The closed dock's editors, so opening one never costs the
+        // viewport a row of its own.
+        .when_some(super::dock::statusbar_toggles(t, s, cx), |d, toggles| {
+            d.child(toggles).child(vrule(t, 12.))
+        })
         // Hints shrink first; each pair is kept whole.
         .child(
             row()
@@ -400,38 +401,6 @@ pub(super) fn statusbar(
         .child(vrule(t, 12.))
         .when_some(summary, |d, summary| {
             d.child(segment_text(t, summary)).child(vrule(t, 12.))
-        })
-        .when(progress, |d| {
-            d.child(
-                row()
-                    .id("render-progress")
-                    .gap(px(SP_1_5))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .w(px(36.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(t.field))
-                            .child(
-                                div().h_full().rounded_full().bg(rgb(t.accent)).w(relative(
-                                    (s.samples as f32 / s.settings.max_samples.max(1) as f32)
-                                        .clamp(0., 1.),
-                                )),
-                            ),
-                    )
-                    .child(segment_text(
-                        t,
-                        format!("{}/{}", s.samples, s.settings.max_samples),
-                    ))
-                    .tooltip(tip_detail(
-                        t,
-                        "Render progress",
-                        "Samples so far of the target · Render tab for settings",
-                        None,
-                    )),
-            )
-            .child(vrule(t, 12.))
         })
         // Developer telemetry, kept quiet: the frame time in faint text,
         // everything else on hover.

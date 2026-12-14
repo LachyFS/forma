@@ -430,7 +430,7 @@ impl Studio {
             }
             S::Brush(brush) => {
                 self.sculpt.brush = brush;
-                self.status = format!("{} · {}", brush.label(), brush.description());
+                self.status = format!("{} brush", brush.label());
             }
             S::SetSubtract(subtract) => {
                 let brush = self.sculpt.brush;

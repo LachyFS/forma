@@ -121,8 +121,16 @@ impl Studio {
                 overlay.knife = tool.points.clone();
                 overlay.knife_next = tool.next_point;
             }
+            // The floating tool bar already shows loop cut's Cuts and Slide;
+            // the pointer keeps only guidance and warnings, so the number is
+            // never drawn over the edge being picked.
             overlay.pill = self
                 .pill_text()
+                .filter(|(text, warn)| {
+                    *warn
+                        || tool.kind != ToolKind::LoopCut
+                        || !(text.starts_with(char::is_numeric) || text.starts_with("Slide"))
+                })
                 .map(|(text, warn)| (tool.pointer, text, warn));
         } else if let Some(drag) = self.model.modifiers.width_drag.as_ref() {
             any = true;
@@ -353,7 +361,8 @@ pub(crate) fn paint_over(
         stroke_runs(window, &sharp, 2., ink(t.axis[2], 0.9));
         // Loop cut: the ring it crosses, tinted; the hovered edge that picks
         // it; then the new loops, solid where they are in view and faint
-        // behind the surface; amber stubs where a loop stops.
+        // behind the surface; red stubs where a loop stops. Previews draw
+        // in the preview amber, never the selection's accent.
         let ring: Vec<Vec<Point<Pixels>>> = overlay
             .ring
             .iter()
@@ -371,7 +380,7 @@ pub(crate) fn paint_over(
             .flat_map(|run| projector.polyline(run))
             .collect();
         for run in &hidden {
-            stroke_dashed(window, run, 1.25, ink(t.accent, 0.55), [4., 4.]);
+            stroke_dashed(window, run, 1.25, ink(t.preview, 0.55), [4., 4.]);
         }
         let loops: Vec<Vec<Point<Pixels>>> = overlay
             .loops
@@ -379,19 +388,19 @@ pub(crate) fn paint_over(
             .flat_map(|run| projector.polyline(run))
             .collect();
         stroke_runs(window, &loops, 4.5, ink(0x000000, 0.5));
-        stroke_runs(window, &loops, 2.5, ink(t.accent, 1.));
+        stroke_runs(window, &loops, 2.5, ink(t.preview, 1.));
         for [a, b] in &overlay.stops {
             for run in projector.polyline(&[*a, *b]) {
-                stroke_dashed(window, &run, 2., ink(t.warning, 1.), [4., 3.]);
+                stroke_dashed(window, &run, 2., ink(t.danger, 1.), [4., 3.]);
             }
         }
         // Knife: placed segments solid, the next one dashed.
         if !overlay.knife.is_empty() {
             let runs = projector.polyline(&overlay.knife);
-            stroke_runs(window, &runs, 1.5, ink(t.accent, 1.));
+            stroke_runs(window, &runs, 1.5, ink(t.preview, 1.));
             if let (Some(last), Some(next)) = (overlay.knife.last(), overlay.knife_next) {
                 for run in projector.polyline(&[*last, next]) {
-                    stroke_dashed(window, &run, 1.5, ink(t.accent, 0.9), [5., 4.]);
+                    stroke_dashed(window, &run, 1.5, ink(t.preview, 0.9), [5., 4.]);
                 }
             }
             for p in overlay.knife.iter().filter_map(|p| projector.point(*p)) {
@@ -401,7 +410,7 @@ pub(crate) fn paint_over(
                         ink(t.surface, 1.),
                     )
                     .border_widths(px(1.5))
-                    .border_color(gpui::Hsla::from(ink(t.accent, 1.))),
+                    .border_color(gpui::Hsla::from(ink(t.preview, 1.))),
                 );
             }
         }
@@ -415,7 +424,7 @@ pub(crate) fn paint_over(
                     vec![next - point(px(0.), px(arm)), next + point(px(0.), px(arm))],
                 ],
                 1.5,
-                ink(t.accent, 1.),
+                ink(t.preview, 1.),
             );
         }
         if let Some((center, radius, text)) = &overlay.radius
@@ -449,7 +458,7 @@ pub(crate) fn paint_over(
             let along =
                 ((*pointer - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0., 1.);
             let at = crate::sketch::overlay::to_point(a.lerp(b, along));
-            handle(window, at, 7., ink(t.accent, 1.), 1.5);
+            handle(window, at, 7., ink(t.preview, 1.), 1.5);
         }
         // 16 px below and right of the pointer, on the raised surface.
         let width = 12. + text.chars().count() as f32 * 6.2;

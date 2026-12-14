@@ -61,9 +61,7 @@ fn hud_detail(t: Colors, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+use crate::ui::format::plural;
 
 /// The operation panel's title: what is running and what it acts on.
 fn panel_header(t: Colors, glyph: Icon, name: &'static str, subject: String) -> Div {
@@ -199,7 +197,7 @@ fn done_cancel(t: Colors, compact: bool, cx: &mut Context<Studio>) -> Div {
         on_command(
             button_base(t, "cad-tool-done", Tone::Primary, H_MD)
                 .w(px(H_MD))
-                .child(icon(Icon::Check, ICON_MD, t.on_accent))
+                .child(icon(Icon::Check, ICON_MD, t.on_primary))
                 .tooltip(command_tip(t, Command::CadTool(ToolCommand::Done))),
             Command::CadTool(ToolCommand::Done),
             cx,

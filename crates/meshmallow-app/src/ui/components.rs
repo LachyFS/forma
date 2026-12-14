@@ -345,10 +345,10 @@ pub(crate) fn button_base(
             Some(t.border),
         ),
         Tone::Primary => (
-            hex(t.accent),
-            t.on_accent,
-            hex(t.accent_hover),
-            hex(t.accent_hover),
+            hex(t.primary),
+            t.on_primary,
+            hex(t.primary_hover),
+            hex(t.primary_hover),
             None,
         ),
         Tone::Selected => (
@@ -399,7 +399,7 @@ pub(crate) fn button(
     let ink = match resolved(tone) {
         Tone::Ghost => t.text_muted,
         Tone::Secondary => t.text_muted,
-        Tone::Primary => t.on_accent,
+        Tone::Primary => t.on_primary,
         Tone::Selected | Tone::Outline => t.accent_text,
     };
     button_base(t, id, tone, H_SM)

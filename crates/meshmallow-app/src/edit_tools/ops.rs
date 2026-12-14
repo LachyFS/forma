@@ -11,9 +11,7 @@ use meshmallow_core::{
 };
 use std::collections::BTreeSet;
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
+use crate::ui::format::plural;
 
 /// The elements of `domain` the selection covers: chosen ones directly, and
 /// those whose vertices are all selected.

@@ -2342,7 +2342,10 @@ fn geometry_toolbar(t: Colors, s: &Studio, bar: Div, cx: &mut Context<Studio>) -
     let (ink, text): (u32, SharedString) = if issue.is_some() {
         (t.danger, "Error".into())
     } else {
-        (t.success, format!("{faces} faces").into())
+        (
+            t.success,
+            crate::ui::format::plural(faces, "face", "faces").into(),
+        )
     };
     let detail: SharedString = issue
         .unwrap_or_else(|| {

@@ -360,9 +360,7 @@ fn part_selection_facts(s: &Studio, id: u64) -> Option<PartSelection> {
     Some(facts)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
+use super::format::plural;
 
 fn measure(value: f32) -> String {
     compact_number(crate::transform::format_precision_value(value), 4)

@@ -1963,7 +1963,7 @@ fn insertion_line(t: Colors) -> Div {
         .mx(px(SP_1))
         .h(px(2.))
         .rounded_full()
-        .bg(rgb(t.accent))
+        .bg(rgb(t.preview))
 }
 
 fn rollback_marker(t: Colors, name: &str) -> Div {
@@ -2305,18 +2305,7 @@ fn stack_result(t: Colors, s: &Studio, object: u64) -> Div {
         )))
 }
 
-/// 12345 as "12,345".
-fn group_digits(value: usize) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+use crate::ui::format::count as group_digits;
 
 #[allow(clippy::too_many_arguments)]
 fn modifier_body(

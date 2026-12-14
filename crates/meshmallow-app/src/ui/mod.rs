@@ -12,6 +12,7 @@ pub(crate) mod commands;
 pub(crate) mod components;
 pub(crate) mod dock;
 mod feature_inspector;
+pub(crate) mod format;
 mod hud;
 mod inspector;
 pub(crate) mod light_inspector;
