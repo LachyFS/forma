@@ -132,7 +132,10 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
             .map(|node| node.id)
     });
     let surface = s.authoring_graph().and_then(|graph| graph.surface_node());
+    let target = s.node_target();
     let view = &mut s.material_editor.nodes;
+    // Claim the graph now so the first frame keeps this selection.
+    view.framed_for = target;
     // Coat open (its weight is 0.4); Base closed, its linked color shown on
     // the group row.
     view.toggled_groups.extend(
@@ -236,6 +239,7 @@ fn geometry_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     let instance = s
         .geometry_graph()
         .and_then(|graph| graph.find_node("Instance").ok());
+    s.material_editor.nodes.framed_for = s.node_target();
     s.material_editor.nodes.selected = instance.into_iter().collect();
     s.material_editor.nodes.needs_frame = true;
     s.status.clear();

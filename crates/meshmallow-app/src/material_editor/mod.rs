@@ -17,10 +17,12 @@ use meshmallow_core::{EvalMode, Material, ModifierKind, ShaderKind};
 use nodes::{Domain, GraphKey};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
+pub(crate) mod arrange;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod code;
 pub(crate) mod nodes;
+pub(crate) mod wires;
 
 /// Edits settle this long before generated code recompiles.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -551,6 +553,7 @@ fn layout_free(graph: &ShaderGraph) -> ShaderGraph {
     for node in &mut graph.nodes {
         node.position = [0.; 2];
     }
+    graph.reroutes.clear();
     graph
 }
 
