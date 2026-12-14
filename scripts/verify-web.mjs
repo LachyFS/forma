@@ -449,6 +449,25 @@ try {
     check("render_viewport_png returns a PNG", image.image?.startsWith("data:image/png;base64,") && image.width <= 768 && image.mode === "rendered",
       { width: image.width, height: image.height, samples: image.samples, settled: image.settled, bytes: image.bytes });
     await screenshot("agent-rendered");
+    // Geometry nodes: the scatter preset evaluates in the browser.
+    await agent("set_view", { shading: "material_preview" });
+    const scatter = await agent("add_geometry_nodes", { target: "Agent Sphere", preset: "scatter_on_surface" });
+    const graph = await agent("get_node_graph", { target: "Agent Sphere" });
+    const scatterFaces = graph.result?.faces;
+    check("geometry nodes scatter evaluates", scatter.ok && scatterFaces > 1000 && !graph.error,
+      { notes: scatter.outcome?.notes ?? scatter.notes, result: graph.result, error: graph.error });
+    await settle();
+    await screenshot("agent-geometry-nodes");
+    // glTF: export the scene and import it back, both in WebAssembly.
+    const exported = await agent("export_gltf", { format: "glb" });
+    const glb = exported.data ?? "";
+    const imported = glb ? await agent("import_gltf", { data: glb, name: "roundtrip.glb" }) : {};
+    check("glTF export and import round trip",
+      glb.startsWith("Z2xURg") && imported.ok && imported.objects?.length > 0,
+      { bytes: Math.floor(glb.length * 3 / 4), imported: imported.objects?.length, notes: imported.notes });
+    await agent("undo");
+    await agent("undo");
+    await settle();
     const log = await evaluate("(globalThis.meshmallowAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
     report.agentLog = log;
     check("every agent call is in the log", log.length >= 10 && log.some((call) => call.tool === "add" && call.mutated));
