@@ -414,8 +414,9 @@ pub const TOOLS: &[Tool] = &[
             `modifier` names it). `kind` is a type id from list_node_kinds: uv_sphere, \
             ico_sphere, mesh_cube, grid, transform_geometry, join_geometry, set_position, \
             distribute_points_on_faces, instance_on_points, realize_instances, math, \
-            random_value, noise_texture, object_info and more. `settings` pick options \
-            ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}); `values` set unlinked inputs \
+            random_value, noise_texture, object_info, set_material and more. `settings` pick \
+            options ({\"operation\": \"multiply\"}, {\"object\": \"Rock\"}, {\"material\": \"Red\"}, \
+            which adds a slot for Red when the object has none); `values` set unlinked inputs \
             by socket name ({\"radius\": 0.2}, vectors as [x, y, z]). Rotations are XYZ degrees \
             and +Y is up. The node gets a unique name to address it by. One undo step.",
         effect: Effect::Edit,

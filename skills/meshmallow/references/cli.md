@@ -106,11 +106,33 @@ Keeps the world placement by default; `--keep-local` keeps the local
 transform instead. Parenting an object under its own descendant is refused.
 
 ### material
-`mallow material <file> <target> [--preset NAME] [--single-user] [key=value...]`
+`mallow material <file> <target> [--slot N] [--preset NAME] [--single-user] [key=value...]`
 
-Applies a preset, then the values. Keys are material fields without the
-`material.` prefix. `--single-user` copies a shared material first so other
-objects keep theirs. `mallow presets` lists presets.
+Applies a preset, then the values, to the material in slot 0 (or slot
+`--slot N`). Keys are material fields without the `material.` prefix.
+`--single-user` copies a shared material first so other objects keep
+theirs. `mallow presets` lists presets.
+
+### slot
+Material slots: each face of a mesh uses one of its object's slots,
+counted from 0. All take `<file> <obj>` and `--json`.
+
+- `mallow slot list <file> <obj>`: each slot's material and face count.
+  JSON: `slots` (`slot`, `material`, `faces`).
+- `mallow slot add <file> <obj> [--material NAME|--preset P] [--name N]`
+  adds a slot after the last, with an existing material or a new one.
+- `mallow slot remove <file> <obj> <slot>`: its faces move to the slot above.
+- `mallow slot move <file> <obj> <slot> <to>`: faces keep their materials.
+- `mallow slot set <file> <obj> <slot> [MATERIAL] [--preset P] [--name N]`
+  puts another material in the slot, for this object only.
+- `mallow slot assign <file> <obj> <slot> --faces 0,3,4|--all`
+- `mallow slot select <file> <obj> <slot>` prints the slot's faces. JSON:
+  `outcome.faces`.
+
+Add, remove and move change every object that shares the mesh. Ops for
+`exec`: `add_material_slot`, `remove_material_slot`, `move_material_slot`,
+`set_slot_material`, `assign_material_slot`, `select_material_slot`
+(`scripting.md`).
 
 ### view
 `mallow view <file> [--from x,y,z] [--to x,y,z] [--yaw DEG] [--pitch DEG] [--fov DEG] [--ortho|--perspective] [--frame] [--objects A,B] [--aspect R]`
@@ -122,10 +144,12 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 ### import
 `mallow import <file> <path> [--name N] [--unit mm|cm|m|in]`
 
-`.obj` (geometry only; .mtl materials are ignored), `.stl` (binary or
+`.obj` (each `usemtl` group becomes a material slot; `.mtl` files beside
+it set colour, specular, roughness and opacity), `.stl` (binary or
 ASCII; `--unit` gives the file's unit, default mm), `.step`/`.stp`
 (becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
-node hierarchy, meshes, PBR materials and textures, cameras, lights and
+node hierarchy, meshes with one material slot per primitive material, PBR
+materials and textures, cameras, lights and
 transform animation; skipped features are listed as notes, and `--json`
 lists every new object in `objects`).
 
@@ -133,11 +157,13 @@ lists every new object in `objects`).
 `mallow export <file> <out> [--selected A,B] [--unit mm|cm|m|in]`
 
 The extension picks the format: `.obj` (world-space polygons, one `o` per
-object, no .mtl), `.stl` (binary, world space), `.step`/`.stp`, `.glb`
+object, `usemtl` per run of faces in one slot, no .mtl), `.stl` (binary,
+world space), `.step`/`.stp`, `.glb`
 (binary glTF 2.0) or `.gltf` (JSON with embedded data).
 Exports effectively visible objects, or only `--selected`. STEP contains
 parts and closed-manifold meshes; open meshes are skipped with a note.
-glTF keeps the hierarchy, materials, cameras, lights and keyframes; meshes
+glTF keeps the hierarchy, materials (one primitive per used slot), cameras,
+lights and keyframes; meshes
 are written with modifiers applied, and area lights become hemisphere spot
 lights with the original light kept in `extras`.
 
@@ -219,7 +245,8 @@ the failing node in its notes.
   `scatter` scatters small ico spheres and exposes Density, Seed and Size.
 - `mallow nodes add <file> <obj> <kind> [key=value...] [--name N] [--at x,y]`
   adds a node; `key=value` sets inputs (`radius=0.2`, `offset=[0,1,0]`)
-  and settings (`operation=multiply`, `object=Rock`).
+  and settings (`operation=multiply`, `object=Rock`, `material=Gold` on
+  `set_material`, which adds a slot for Gold when the object has none).
 - `mallow nodes link <file> <obj> FROM[:output] TO[:input]`; a missing
   socket picks the first that fits.
 - `mallow nodes unlink <file> <obj> TO:input [--from NODE]`

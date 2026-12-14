@@ -1,9 +1,11 @@
 # Materials
 
-A mesh or part object uses one material (its first slot). Edit it with
-`mallow material <file> <obj> [--preset NAME] key=value...` or
-`mallow set <file> <obj> material.key=value`. Several objects can share a
-material; `--single-user` gives one object its own copy first.
+A mesh or part object has one or more material slots, and each face uses
+one of them (see [Material slots](#material-slots)). Edit slot 0's material
+with `mallow material <file> <obj> [--preset NAME] key=value...` or
+`mallow set <file> <obj> material.key=value`, and another slot's with
+`mallow material <file> <obj> --slot N key=value...`. Several objects can
+share a material; `--single-user` gives one object its own copy first.
 
 The material is an OpenPBR Surface 1.1. `mallow schema material` prints
 every field with its type, default and enum values, from the code. `set`
@@ -131,6 +133,32 @@ panel at 10 or more is a useful light even though it reads as plain white. How m
 light a panel casts grows with its area: a 1 m² panel at 10 is a good key
 light for an object a few metres away. For a light of a known power, add a
 light object instead (`--light area` with `light.energy` in watts).
+
+## Material slots
+
+Slots count from 0. A new object has one slot and every face is in slot 0.
+
+```sh
+mallow slot add scene.mallow Box --preset gold --name Trim   # slot 1, a new material
+mallow slot assign scene.mallow Box 1 --faces 3              # face 3 uses slot 1
+mallow material scene.mallow Box --slot 1 specular_roughness=0.2
+mallow slot list scene.mallow Box                            # material and face count per slot
+```
+
+- `slot add --material NAME` reuses an existing material; `slot set <slot>
+  NAME` (or `--preset`) swaps the material in a slot for this object only.
+- `slot remove <slot>` moves its faces to the slot above; `slot move <slot>
+  <to>` reorders and every face keeps its material.
+- Face indices come from `mallow slot select`, `mallow info --json`
+  (`slot_faces` counts per slot) or a geometry node selection. A cube's
+  faces are 0 -Z, 1 +Z, 2 -Y (bottom), 3 +Y (top), 4 -X, 5 +X.
+- Slot add, remove and move apply to every object sharing the mesh (linked
+  duplicates); the material in a slot is per object.
+- Edit tools and modifiers keep each face's slot; Boolean keeps each
+  operand's slot numbers. In geometry nodes, `set_material
+  material=NAME` assigns its selected faces (see `geometry-nodes.md`).
+- glTF primitives, OBJ `usemtl` groups and the Blender bridge all carry
+  slots, both ways.
 
 ## Glass
 

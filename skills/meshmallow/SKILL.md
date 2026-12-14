@@ -88,7 +88,9 @@ Materials are OpenPBR Surface 1.1 (`base_*`, `specular_*`,
 `emission` are accepted as input aliases and saved under OpenPBR names.
 Presets: `mallow presets` (the 14 OpenPBR presets such as `gold`,
 `car-paint`, `jade`, `velvet`, `soap-bubble`, then simple ones such as
-`concrete` and `steel`). Values and real-world ranges:
+`concrete` and `steel`). Several materials on one object are material
+slots: `mallow slot add file Obj --preset gold`, then `mallow slot assign
+file Obj 1 --faces 3`. Values, real-world ranges and slots:
 [references/materials.md](references/materials.md).
 
 **Lights.** `add ... light --light point|spot|area|sun`, then aim with

@@ -26,7 +26,8 @@ op vocabulary and the Blender bridge.
 | `add <file> <kind> [--name --at --rotate --scale --size --look-at --parent --light --preset] [k=v...]` | Add `cube sphere cylinder torus plane cone part-box part-cylinder part-sphere light camera empty` |
 | `set <file> <target> k=v...` | Set dotted fields on an object or on `@scene` |
 | `remove`, `duplicate`, `rename`, `parent` | Hierarchy and object edits |
-| `material <file> <obj> [--preset] [--single-user] [k=v...]` | Presets and material fields |
+| `material <file> <obj> [--slot N] [--preset] [--single-user] [k=v...]` | Presets and material fields of slot 0 or slot N |
+| `slot list\|add\|remove\|move\|set\|assign\|select <file> <obj> ...` | Material slots and the faces that use them (see [Material slots](#material-slots)) |
 | `presets` | List material presets |
 | `view <file> [--from --to --yaw --pitch --fov --ortho --frame]` | Move the view camera |
 | `import <file> <obj\|stl\|step\|gltf\|glb>` | Add geometry, or a whole glTF scene, from a file |
@@ -46,7 +47,8 @@ Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
 
 The op vocabulary lives in `meshmallow-core` (`src/ops.rs`): serde types
 for `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
-`view` and the animation ops `insert_keyframe`, `delete_keyframe`,
+`view`, the material slot ops (see [Material slots](#material-slots)) and
+the animation ops `insert_keyframe`, `delete_keyframe`,
 `set_frame`, `set_frame_range` and `set_interpolation` (see
 [Animation](#animation)) and the geometry node ops (see
 [Geometry nodes](#geometry-nodes)), with `apply(scene, op)` and
@@ -114,6 +116,42 @@ Indirect.
 view camera: focal length and sensor width give the field of view (sensor
 fit to the image's larger side, as Blender's Auto fit), orthographic scale,
 clipping. The view camera has no roll, so roll is reported and ignored.
+
+## Material slots
+
+Each mesh or part object has an ordered list of material slots and each
+face uses one of them (see [Material slots](MATERIALS.md#material-slots)
+for the rules). `mallow slot` edits them, one op per command:
+
+| Subcommand | Op | Does |
+| --- | --- | --- |
+| `slot list <file> <obj>` | (read) | Each slot's material and how many faces use it |
+| `slot add <file> <obj> [--material NAME\|--preset P] [--name]` | `add_material_slot` | Add a slot after the last, with an existing material or a new one (default material without either) |
+| `slot remove <file> <obj> <slot>` | `remove_material_slot` | Remove a slot; its faces fall back to the slot above |
+| `slot move <file> <obj> <slot> <to>` | `move_material_slot` | Reorder; every face keeps its material |
+| `slot set <file> <obj> <slot> [MATERIAL] [--preset P] [--name]` | `set_slot_material` | Put an existing material, or a new one from a preset, in a slot |
+| `slot assign <file> <obj> <slot> --faces 0,3,4\|--all` | `assign_material_slot` | Move faces to a slot |
+| `slot select <file> <obj> <slot>` | `select_material_slot` | Print the faces that use a slot (the WebMCP tool selects them in Edit mode) |
+
+Slots count from 0. Adding, removing and moving a slot changes every object
+that shares the mesh; `slot set` and `material --slot N` change only the
+named object's slot, so linked duplicates can differ. `mallow info` lists
+each object's slot materials and, with more than one slot, the faces per
+slot (`slot_faces` in `--json`). The ops work in `mallow exec` batches with
+the same fields:
+
+```json
+[
+  {"op": "add_material_slot", "target": "Box", "preset": "gold", "name": "Trim"},
+  {"op": "assign_material_slot", "target": "Box", "slot": 1, "faces": [3]},
+  {"op": "material", "target": "Box", "slot": 1, "values": {"specular_roughness": 0.3}}
+]
+```
+
+`mallow render`, `mallow export` and `mallow blender` draw and write every
+slot: glTF writes one primitive per used slot, OBJ writes `usemtl` runs, and
+the Blender bridge gives each Blender object one material slot per
+Meshmallow slot and each triangle its slot's material index.
 
 ## Animation
 
@@ -193,7 +231,7 @@ the browser's `import_gltf` and `export_gltf` tools share it.
 | glTF | Meshmallow |
 | --- | --- |
 | Node hierarchy and TRS or matrix | Objects with parents and transforms |
-| Mesh positions, normals, `TEXCOORD_0`, indices | Mesh objects; a mesh with several materials becomes an empty with one child per material |
+| Mesh positions, normals, `TEXCOORD_0`, indices | One mesh object per node; each primitive material becomes a material slot and its faces use that slot. Export writes one primitive per slot the faces use |
 | `pbrMetallicRoughness`, emissive and `KHR_materials_emissive_strength`, `_transmission`, `_ior`, `_volume`, `_clearcoat`, `_sheen`, `_specular`, `_iridescence` | OpenPBR material fields; textures become image texture nodes |
 | Perspective and orthographic cameras | Cameras (vertical field of view, orthographic scale) |
 | `KHR_lights_punctual` | Point, spot and sun lights, at 683 lm/W as Blender converts them |
@@ -241,7 +279,10 @@ of 1000000; lower the density`). A graph that fails to evaluate is still
 saved, as a failing modifier is in the app: the object shows the mesh from
 before the modifier until the graph is fixed. An edit that cannot be made
 (an unknown node, a link between incompatible sockets, an Object info
-pointing at its own object) fails and saves nothing.
+pointing at its own object) fails and saves nothing. A Set material node
+takes `material=NAME` (or `#id`) and moves its selected faces to the slot
+holding that material; naming a material the object has no slot for adds
+one, reported in the notes (`Added slot 1 for material Red`).
 
 `mallow nodes kinds` and `show` print values in their socket's type
 (integers whole, booleans `true`/`false`); `--json` gives the same data as

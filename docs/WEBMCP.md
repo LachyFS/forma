@@ -307,7 +307,7 @@ The tools:
 | `duplicate` | | Copy an object (`DuplicateOp`). |
 | `rename` | | Rename an object (`RenameOp`). |
 | `parent` | | Parent or unparent an object (`ParentOp`). |
-| `material` | | Apply a preset and fields to an object's first material (`MaterialOp`). |
+| `material` | | Apply a preset and fields to an object's material in slot 0, or in `slot` (`MaterialOp`). |
 | `view` | | Move the view camera (`ViewOp`). |
 | `add_geometry_nodes` | | Add a Geometry Nodes modifier with a starter graph, `passthrough` or `scatter_on_surface` (`AddGeometryNodesOp`). |
 | `add_node` | | Add a node to the graph, with input `values` and `settings` (`AddNodeOp`). |
@@ -317,6 +317,12 @@ The tools:
 | `set_node` | | Change a node's inputs and settings, rename or move it (`SetNodeOp`). |
 | `expose_input` | | Make a node input a field on the modifier (`ExposeInputOp`). |
 | `set_modifier_input` | | Set exposed inputs by name (`SetModifierInputOp`). |
+| `add_material_slot` | | Add a slot with an existing material, or a new one from a preset (`AddMaterialSlotOp`). |
+| `remove_material_slot` | | Remove a slot; its faces fall back to the slot above (`RemoveMaterialSlotOp`). |
+| `move_material_slot` | | Reorder slots; faces keep their materials (`MoveMaterialSlotOp`). |
+| `set_slot_material` | | Put a material in one object's slot (`SetSlotMaterialOp`). |
+| `assign_material_slot` | | Move `faces`, `all` faces, or with neither the faces selected in Edit mode, to a slot (`AssignMaterialSlotOp`). |
+| `select_material_slot` | | Enter face Edit mode with exactly the slot's faces selected and list them (not an undo step). |
 | `get_node_graph` | read-only, untrusted | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated result or the error naming the failing node (`ops::node_graph`). |
 | `list_node_kinds` | read-only | Every geometry node type with its settings, sockets and defaults (`ops::node_kinds`). |
 | `get_scene_info` | read-only, untrusted | The scene as `mallow info --json` describes it, plus project, selection and viewport state. |
@@ -337,16 +343,21 @@ The tools:
 | `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
-The op tools (the eight scene ops above, the keyframe ops and the eight
-geometry node ops) take the op's JSON without its `op` tag, exactly as
-`mallow exec` does, and their input schemas are generated from the op
+The op tools (the eight scene ops above, the keyframe ops, the eight
+geometry node ops and the six material slot ops) take the op's JSON without
+its `op` tag, exactly as `mallow exec` does, and their input schemas are generated from the op
 types with `schemars`, with every `$ref` inlined so agents that do not
 resolve references still see every field. All inputs reject unknown
 fields. The geometry node tools are the same ops as `mallow nodes`: every
 edit re-evaluates the object and its outcome notes carry the result
 (`Result: 6724 vertices, 12801 faces`) or the error naming the failing
 node. When the Studio's node tab is open on that modifier, the graph
-updates as the agent edits it, and each edit is one undo step. The
+updates as the agent edits it, and each edit is one undo step. The material
+slot tools are the same ops as `mallow slot` (see
+[Material slots](MATERIALS.md#material-slots)); the Studio adds two hooks
+for them: `assign_material_slot` without `faces` or `all` assigns the faces
+selected in Edit mode, and `select_material_slot` selects the slot's faces
+instead of only listing them. The
 `meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`) explains how an
 agent connects, with examples and pitfalls.
 

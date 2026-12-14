@@ -646,8 +646,14 @@ benefit from operation-level history and copy-on-write data blocks.
 
 OBJ is a geometry interchange path, not a project format. Import handles polygon
 faces, positive/negative indices, common `v/vt/vn` syntax and line continuations;
-groups become one editable object. Supplied UVs, normals and MTL data are not
-retained. Export bakes object transforms and reverses winding for reflections.
+groups become one editable object. Each `usemtl` group becomes a material
+slot, in first-use order. When a file is imported from disk, `.mtl` libraries
+beside it (never outside its folder) set base color from `Kd`, specular weight
+and tint from `Ks`, roughness from `Ns` and opacity from `d` or `Tr`, as
+Blender's importer maps them; byte imports create one default material per
+name. Supplied UVs and normals are not retained. Export bakes object
+transforms, reverses winding for reflections and writes a `usemtl` line for
+each run of faces with the same slot material; it does not write a `.mtl`.
 
 STL is a unitless triangle exchange path. The app asks for millimetres,
 centimetres, metres or inches before import/export; core APIs take an explicit

@@ -31,6 +31,75 @@ Switching shader types or color presets retains image slots and saved custom
 code. Glass initializes its tint/roughness when selected. Color presets return
 the material to PBR. Editing a linked material changes all objects sharing it.
 
+## Material slots
+
+A mesh or part object has an ordered list of material slots (1 to 256), and
+each face of its mesh names one slot by index, as in Blender. A new object has
+one slot and every face uses slot 0. Projects saved before slots existed load
+unchanged: each object keeps its one material and every face is in slot 0. The
+face indices live in the mesh (`MeshAttributes::material_indices`, left out of
+the file while every face is in slot 0); the slot list lives on the object.
+
+In the inspector's **Material** page the slot list sits at the top. Each row
+shows the material's swatch, its name, how many faces use the slot and how many
+objects use the material. The buttons below it add a slot with a new material,
+remove the active slot and move it up or down. Everything else on the page, the
+color picker, the image textures and the dock's **Nodes** and **Code** tabs edit
+the active slot's material. In Edit mode on a mesh, **Assign** moves the
+selected faces to the active slot and **Select** adds the slot's faces to the
+selection.
+
+The rules follow Blender:
+
+- **Remove** moves the removed slot's faces to the slot above it (slot 0's
+  faces stay in slot 0). An object always keeps one slot.
+- **Move** renumbers the faces, so every face keeps its material.
+- **Linked duplicates.** The slot list's length and order belong to the mesh:
+  adding, removing or moving a slot changes every object that shares the mesh.
+  The material in a slot belongs to the object, so linked duplicates can show
+  different materials in the same slot.
+- **Join** merges slots by material: faces of a joined object move to the
+  target's slot that holds the same material, and materials the target lacks
+  become new slots. **Separate** keeps the slots.
+- A face whose index is past the last slot draws with the last slot.
+
+Edit tools keep each face's slot: faces made by extrude, inset, loop cut,
+knife, bevel, subdivide and triangulate take the slot of the face they came
+from, merge and delete keep the remaining faces' slots, and dissolving faces of
+one slot gives one face in that slot. Modifiers do the same: subdivision,
+mirror, array, solidify, bevel, weld, triangulate, wireframe, decimate,
+displace and smooth carry the indices through. Remesh builds a new surface
+with every face in slot 0. Boolean (the tool and the modifier) keeps each
+operand's slot numbers, like Blender's Index Based material mode: a cutter
+face in slot 1 lands in the target's slot 1.
+
+Geometry nodes carry the indices through every node. The **Set material** node
+(`set_material`) moves the selected faces of its geometry to the slot that
+holds its material on the object being modified; setting the material through
+`mallow nodes` or the WebMCP `add_node` and `set_node` tools adds a slot for it
+when the object has none. Object info and Join geometry keep the indices as
+numbers. The node editor does not yet have a material picker for Set material.
+
+Solid shading shows each face's slot base color, and Material Preview,
+Rendered and `mallow render` shade each face with its slot's material,
+including custom WGSL and node graph materials (they run only on their slot's
+faces). The sculpt live mesh keeps per-face colors while sculpting.
+
+glTF import makes one object per mesh with one slot per primitive material,
+and export writes one primitive per slot the faces use (see
+[CLI: glTF](CLI.md#gltf)). OBJ import turns each `usemtl` group into a slot;
+from a file, the `.mtl` libraries beside it set `Kd`, `Ks`, `Ns` and `d` as
+OpenPBR fields, as Blender's importer maps them. OBJ export writes a `usemtl`
+line per run of faces. STL and STEP carry no materials. The Blender bridge
+(`mallow blender`) gives each Blender object one material slot per Meshmallow
+slot and each triangle its slot's material index.
+
+Scripts use the slot ops `add_material_slot`, `remove_material_slot`,
+`move_material_slot`, `set_slot_material`, `assign_material_slot` and
+`select_material_slot`, and `material` with `slot` edits a slot's material.
+See `mallow slot` in [CLI.md](CLI.md#material-slots) and the tools in
+[WEBMCP.md](WEBMCP.md).
+
 ## OpenPBR parameters
 
 Field names follow the OpenPBR specification in snake_case. Colors are linear
@@ -166,8 +235,9 @@ The dock sits under the viewport: a 32 px tab strip and a panel you can drag
 taller or shorter (double-click its top edge to reset). ⌘J / Ctrl+J shows or
 hides the panel, ⌘⌥1 / Ctrl+Alt+1 opens **Nodes** and ⌘⌥2 / Ctrl+Alt+2
 opens **Code**. The split button at the right of the strip shows a second tab
-beside the active one. Both tabs edit the first material of the selected
-object; the command palette lists them as **Node editor** and **Shader code**.
+beside the active one. Both tabs edit the material in the selected object's
+active slot (see [Material slots](#material-slots)); the command palette lists
+them as **Node editor** and **Shader code**.
 
 ## Node graphs
 
