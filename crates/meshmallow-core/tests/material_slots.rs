@@ -559,6 +559,87 @@ fn weld_modifier_keeps_slots_of_surviving_faces() {
 }
 
 #[test]
+fn every_other_modifier_keeps_indices_aligned_with_faces() {
+    let base = modified(
+        two_slot_cube(),
+        ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 1,
+            ..SubdivisionModifier::default()
+        }),
+    );
+    // Modifiers that only move vertices keep every face's slot.
+    for kind in [
+        ModifierKind::Displace(DisplaceModifier::default()),
+        ModifierKind::Smooth(SmoothModifier::default()),
+        ModifierKind::LaplacianSmooth(LaplacianSmoothModifier::default()),
+    ] {
+        let result = modified(base.clone(), kind);
+        assert_eq!(
+            result.attributes.material_indices,
+            base.attributes.material_indices
+        );
+    }
+    let triangulated = modified(
+        base.clone(),
+        ModifierKind::Triangulate(TriangulateModifier::default()),
+    );
+    assert_eq!(triangulated.faces.len(), base.faces.len() * 2);
+    assert_top_region_is_slot_one(&triangulated);
+    // Modifiers that rebuild the surface keep both slots and valid indices.
+    for kind in [
+        ModifierKind::Wireframe(WireframeModifier::default()),
+        ModifierKind::Decimate(DecimateModifier {
+            ratio: 0.5,
+            ..DecimateModifier::default()
+        }),
+        ModifierKind::Remesh(RemeshModifier::default()),
+    ] {
+        let name = format!("{kind:?}");
+        let result = modified(base.clone(), kind);
+        result.validate().unwrap();
+        let counts = slot_counts(&result);
+        assert!(counts[0] > 0, "{name}: {counts:?}");
+        if !name.starts_with("Remesh") {
+            assert!(counts[1] > 0, "{name}: {counts:?}");
+        }
+    }
+}
+
+#[test]
+fn triangulate_and_dissolve_tools_keep_slots() {
+    let mut mesh = two_slot_cube();
+    let all: BTreeSet<usize> = (0..mesh.faces.len()).collect();
+    mesh.triangulate_faces(&all).unwrap();
+    assert_eq!(mesh.faces.len(), 12);
+    assert_top_region_is_slot_one(&mesh);
+
+    // A 4 x 4 grid whose left half (8 faces) is slot 1, dissolved to one face.
+    let mut mesh = modified(
+        Mesh::primitive(Primitive::Plane),
+        ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 2,
+            ..SubdivisionModifier::default()
+        }),
+    );
+    assert_eq!(mesh.faces.len(), 16);
+    let left: BTreeSet<usize> = (0..16).filter(|&f| centroid(&mesh, f).x < 0.0).collect();
+    assert_eq!(left.len(), 8);
+    mesh.assign_material(left.iter().copied(), 1).unwrap();
+    let selection = MeshSelection {
+        faces: left,
+        ..MeshSelection::default()
+    };
+    mesh.dissolve_faces(&selection, &DissolveFacesOptions::default())
+        .unwrap();
+    mesh.validate().unwrap();
+    assert_eq!(
+        slot_counts(&mesh),
+        [8, 1, 0],
+        "the left half is one slot 1 face"
+    );
+}
+
+#[test]
 fn boolean_modifier_uses_index_based_slots_of_the_operand() {
     let mut scene = Scene::empty();
     let red = scene
