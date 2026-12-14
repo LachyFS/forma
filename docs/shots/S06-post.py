@@ -5,9 +5,10 @@
 # * Checker: exact. Blender's Checker Texture on Object coordinates is the
 #   formula the WGSL body reproduces.
 # * Wood: exact. The rings are plain math, rebuilt node for node.
-# * Marble: approximate. The WGSL value noise hashes with sin(), which no
-#   node reproduces bit for bit; Blender's Noise Texture stands in for its
-#   turbulence with the same vein direction, frequency and colors.
+# * Marble: the same value noise, turbulence and veins, rebuilt node for
+#   node in world space. Its hash is fract(sin(x) * 43758.5453), so where
+#   the two GPUs' sin() differ in the last bits a cell's value differs; the
+#   veins' frequency, width and waviness are the same.
 #
 # Meshmallow applies OpenPBR coat darkening (base * (1 - k) / (1 - k base))
 # and meets the coat with the base's relative IOR; both are applied here
@@ -144,19 +145,42 @@ def wood():
               IOR=1.5 + (1.0 - 1.5) * coat)
 
 
+def value_noise(g, q):
+    """The WGSL body's trilinear value noise at q, in [0, 1]."""
+    cell = g.vec("FLOOR", q)
+    f = g.vec("FRACTION", q)
+    w = g.vec("MULTIPLY", g.vec("MULTIPLY", f, f),
+              g.vec("SUBTRACT", (3.0, 3.0, 3.0), g.scale(f, 2.0)))
+    high = g.xyz(w)
+    low = [g.math("SUBTRACT", 1.0, c) for c in high]
+    n = None
+    for corner in range(8):
+        o = (corner & 1, (corner >> 1) & 1, (corner >> 2) & 1)
+        d = g.vec("DOT_PRODUCT", g.vec("ADD", cell, [float(c) for c in o]), (127.1, 311.7, 74.7))
+        h = g.math("FRACT", g.math("MULTIPLY", g.math("SINE", d), 43758.5453))
+        k = [high[i] if o[i] else low[i] for i in range(3)]
+        term = g.math("MULTIPLY", g.math("MULTIPLY", g.math("MULTIPLY", h, k[0]), k[1]), k[2])
+        n = term if n is None else g.math("ADD", n, term)
+    return n
+
+
 def marble():
     g = Graph(material("Marble ball"))
-    p = g.scale(g.coords("Object"), 2.5)
-    # dot(p, (0.8, 0.5, 0.3)) in Meshmallow axes; Blender (x, y, z) is
-    # Meshmallow (x, -z, y).
-    along = g.vec("DOT_PRODUCT", p, (0.8, -0.3, 0.5))
-    noise = g.node("ShaderNodeTexNoise", noise_dimensions="3D")
-    g.links.new(p, noise.inputs["Vector"])
-    noise.inputs["Scale"].default_value = 1.0
-    noise.inputs["Detail"].default_value = 4.0
-    noise.inputs["Roughness"].default_value = 0.5
-    turbulence = g.math("MULTIPLY", g.math("ABSOLUTE", g.math(
-        "SUBTRACT", g.math("MULTIPLY", noise.outputs["Fac"], 2.0), 1.0)), 0.97)
+    # World position in Meshmallow axes: Blender (x, y, z) is Meshmallow
+    # (x, -z, y).
+    bx, by, bz = g.xyz(g.node("ShaderNodeNewGeometry").outputs["Position"])
+    p = g.scale(g.combine(bx, bz, g.math("MULTIPLY", by, -1.0)), 2.5)
+    turbulence = None
+    q = p
+    amplitude = 0.5
+    for _ in range(5):
+        n = value_noise(g, q)
+        term = g.math("MULTIPLY", g.math("ABSOLUTE", g.math(
+            "SUBTRACT", g.math("MULTIPLY", n, 2.0), 1.0)), amplitude)
+        turbulence = term if turbulence is None else g.math("ADD", turbulence, term)
+        amplitude *= 0.5
+        q = g.scale(q, 2.03)
+    along = g.vec("DOT_PRODUCT", p, (0.8, 0.5, 0.3))
     veins = g.math("ADD", 0.5, g.math("MULTIPLY", 0.5, g.math("SINE", g.math(
         "ADD", g.math("MULTIPLY", along, 3.0), g.math("MULTIPLY", turbulence, 7.0)))))
     v = g.math("POWER", veins, 0.4)
