@@ -1,0 +1,9 @@
+<!-- Meshmallow icon, drawn on the Lucide 24-unit grid. Part of Meshmallow (MIT OR Apache-2.0). -->
+<!-- Pinch brush: two sides drawn together onto a ridge. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 3v18"/>
+  <path d="M2.5 12H8"/>
+  <path d="m5.5 8.5 3.5 3.5-3.5 3.5"/>
+  <path d="M21.5 12H16"/>
+  <path d="m18.5 8.5-3.5 3.5 3.5 3.5"/>
+</svg>

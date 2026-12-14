@@ -1,0 +1,51 @@
+[package]
+name = "meshmallow-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Meshmallow in the browser: the real Studio on GPUI 0.3's web platform, with WebMCP tools."
+publish = false
+
+[lib]
+# `cdylib` is what wasm-bindgen consumes; `rlib` keeps the portable tool
+# table (src/tools.rs) testable natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# `schema` derives JSON Schemas for the op vocabulary, which become the op
+# tools' input schemas.
+meshmallow-core = { path = "../meshmallow-core", features = ["schema"] }
+# glTF files travel through the tools as base64.
+base64 = "0.22"
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+
+# Everything browser-bound is wasm-only, so native builds compile just the
+# tool table and its tests.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+# The Studio itself (`meshmallow::run_studio_with`).
+meshmallow = { path = "../meshmallow-app" }
+anyhow.workspace = true
+web-time = "1.1"
+gpui = { version = "0.3", default-features = false }
+# Without the default `multithreaded` feature: one thread and no
+# SharedArrayBuffer, so the page needs no COOP/COEP headers.
+gpui_platform = { version = "0.3", default-features = false }
+futures = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "CustomEvent",
+    "CustomEventInit",
+    "Document",
+    "DomException",
+    "EventTarget",
+    "Navigator",
+    "Performance",
+    "Window",
+    "console",
+] }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned official OIDN runtime next to Forma (Python 3.12+).
+"""Install the pinned official OIDN runtime next to Meshmallow (Python 3.12+).
 
 Development: python3 scripts/setup-denoiser.py
 Packaging:   python3 scripts/setup-denoiser.py --output-dir <executable-dir>/oidn
@@ -31,7 +31,7 @@ def install(output):
     machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
     release = RELEASES.get((platform.system(), machine))
     if release is None:
-        raise SystemExit("No official OIDN binary for this host. Build OIDN 2.4+ from source and set FORMA_OIDN_LIBRARY.")
+        raise SystemExit("No official OIDN binary for this host. Build OIDN 2.4+ from source and set MESHMALLOW_OIDN_LIBRARY.")
     suffix, digest = release
     archive_name = f"oidn-{VERSION}.{suffix}"
     cache = Path(__file__).resolve().parent.parent / "target" / "oidn-cache"
@@ -75,10 +75,10 @@ def install(output):
                     shutil.copy2(root / notice, runtime / notice)
             if (root / "doc").is_dir():
                 shutil.copytree(root / "doc", runtime / "doc")
-            (runtime / "FORMA-OIDN-VERSION").write_text(VERSION + "\n")
+            (runtime / "MESHMALLOW-OIDN-VERSION").write_text(VERSION + "\n")
             # Only replace a directory created by this installer.
             if output.exists():
-                if not (output / "FORMA-OIDN-VERSION").is_file():
+                if not (output / "MESHMALLOW-OIDN-VERSION").is_file():
                     raise SystemExit(f"Refusing to replace an unmanaged directory: {output}")
                 previous = Path(staged) / "previous"
                 output.rename(previous)

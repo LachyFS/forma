@@ -1,10 +1,12 @@
 [workspace]
 members = [
-    "crates/forma-core",
-    "crates/forma-cad",
-    "crates/forma-render",
-    "crates/forma-app",
-    "crates/forma-update",
+    "crates/meshmallow-core",
+    "crates/meshmallow-cad",
+    "crates/meshmallow-render",
+    "crates/meshmallow-app",
+    "crates/meshmallow-update",
+    "crates/meshmallow-cli",
+    "crates/meshmallow-web",
 ]
 # Vendored third-party crates are path patches, not workspace members.
 exclude = ["vendor"]
@@ -34,23 +36,58 @@ opt-level = 2
 # event, where an unoptimized build costs tens of milliseconds a frame and makes
 # interactive transforms lag. These two crates change less often than the UI,
 # which stays unoptimized so its rebuilds remain quick.
-[profile.dev.package.forma-core]
+[profile.dev.package.meshmallow-core]
 opt-level = 2
 
-[profile.dev.package.forma-render]
+[profile.dev.package.meshmallow-render]
 opt-level = 2
 
 # B-rep evaluation runs in a worker process on every feature edit.
-[profile.dev.package.forma-cad]
+[profile.dev.package.meshmallow-cad]
 opt-level = 2
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 
+# The browser build (scripts/build-web.sh): optimized for size, with
+# whole-program LTO and no unwinding (wasm32-unknown-unknown aborts on panic
+# anyway, so nothing changes at run time). Not `strip = true`: it drops the
+# target_features section wasm-bindgen reads, and wasm-opt strips names
+# anyway. The geometry code below stays at opt-level 3: at "z" the bracket
+# regenerates four times slower in the browser.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+
+[profile.web.package]
+cgmath.opt-level = 3
+glam.opt-level = 3
+matext4cgmath.opt-level = 3
+meshmallow-cad.opt-level = 3
+meshmallow-core.opt-level = 3
+meshmallow-render.opt-level = 3
+robust.opt-level = 3
+spade.opt-level = 3
+truck-base.opt-level = 3
+truck-geometry.opt-level = 3
+truck-geotrait.opt-level = 3
+truck-meshalgo.opt-level = 3
+truck-modeling.opt-level = 3
+truck-polymesh.opt-level = 3
+truck-shapeops.opt-level = 3
+truck-topology.opt-level = 3
+
 [patch.crates-io]
 # crates.io truck-meshalgo 0.4.0 with the `vtk` default feature removed (it
 # pulls vtkio, lz4_flex and quick-xml with open RustSec advisories, plus an
 # lzma C build) and a toolchain-fragile `deny(warnings)` dropped. See
-# vendor/truck-meshalgo/FORMA-PATCH.md.
+# vendor/truck-meshalgo/MESHMALLOW-PATCH.md.
 truck-meshalgo = { path = "vendor/truck-meshalgo" }
+# crates.io gpui_renderer_wgpu 0.3.0 with three additions for the browser
+# build: the window's WebGPU device shared with the viewport renderer, atlas
+# images backed by application textures (frames never leave the GPU), and
+# text rasterization options. See vendor/gpui_renderer_wgpu/MESHMALLOW-PATCH.md.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }

@@ -10,7 +10,7 @@ import tempfile
 
 
 def sign(directory, key, public_key):
-    with tempfile.TemporaryDirectory(prefix="forma-sign-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="meshmallow-sign-") as temporary:
         private = Path(temporary) / "key.pem"
         private.write_text(key, encoding="utf-8")
         private.chmod(0o600)
@@ -34,6 +34,6 @@ def sign(directory, key, public_key):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--public-key", type=Path, default=Path("crates/forma-update/update-public-key.txt"))
+    parser.add_argument("--public-key", type=Path, default=Path("crates/meshmallow-update/update-public-key.txt"))
     args = parser.parse_args()
-    sign(args.directory, os.environ["FORMA_UPDATE_SIGNING_KEY"], args.public_key.read_text())
+    sign(args.directory, os.environ["MESHMALLOW_UPDATE_SIGNING_KEY"], args.public_key.read_text())

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   macos-bundle:
     name: macOS bundle signing
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,9 +42,9 @@ jobs:
       - name: Exercise native path semantics without a full application build
         shell: pwsh
         run: |
-          rustc --edition=2024 --test crates/forma-app/src/theme.rs -o "$env:RUNNER_TEMP/forma-theme-tests.exe"
+          rustc --edition=2024 --test crates/meshmallow-app/src/theme.rs -o "$env:RUNNER_TEMP/meshmallow-theme-tests.exe"
           if ($LASTEXITCODE -ne 0) { throw "Theme test compilation failed" }
-          & "$env:RUNNER_TEMP/forma-theme-tests.exe"
+          & "$env:RUNNER_TEMP/meshmallow-theme-tests.exe"
           if ($LASTEXITCODE -ne 0) { throw "Theme tests failed" }
 
   formatting:

@@ -9,13 +9,13 @@ const asset = (name, extra = {}) => ({
 });
 const release = (extra = {}) => ({
   tag_name: "v0.2.0", html_url: `${base}/tag/v0.2.0`, published_at: "2026-09-12T00:00:00Z",
-  assets: [asset("Forma-macos-arm64.dmg")], ...extra,
+  assets: [asset("Meshmallow-macos-arm64.dmg")], ...extra,
 });
 
 test("offers Mac builds with explicit architectures, preferring universal", () => {
   const downloads = macDownloads([
-    asset("Forma-x86_64-apple-darwin.zip"), asset("Forma-macos-arm64.dmg"),
-    asset("Forma-universal.dmg"), asset("Forma.app.zip"),
+    asset("Meshmallow-x86_64-apple-darwin.zip"), asset("Meshmallow-macos-arm64.dmg"),
+    asset("Meshmallow-universal.dmg"), asset("Meshmallow.app.zip"),
   ]);
   assert.deepEqual(downloads.map((item) => item.architecture), ["Universal", "Apple silicon", "Intel", "macOS"]);
   assert.equal(downloads[0].label, "Universal · DMG · 10.0 MB");
@@ -23,9 +23,9 @@ test("offers Mac builds with explicit architectures, preferring universal", () =
 
 test("does not offer Linux, Windows, source archives, checksums, debug symbols, or incomplete uploads", () => {
   const downloads = macDownloads([
-    asset("Forma-linux-arm64.tar.gz"), asset("Forma-windows-x64.zip"), asset("Forma-macos-source.zip"),
-    asset("Forma-macos-arm64.dmg.sha256"), asset("Forma-macos-arm64.dsym.zip"),
-    asset("Forma-macos-arm64.dmg", { state: "new" }), asset("arbitrary.zip"), null,
+    asset("Meshmallow-linux-arm64.tar.gz"), asset("Meshmallow-windows-x64.zip"), asset("Meshmallow-macos-source.zip"),
+    asset("Meshmallow-macos-arm64.dmg.sha256"), asset("Meshmallow-macos-arm64.dsym.zip"),
+    asset("Meshmallow-macos-arm64.dmg", { state: "new" }), asset("arbitrary.zip"), null,
   ]);
   assert.deepEqual(downloads, []);
   assert.deepEqual(macDownloads(null), []);
@@ -33,22 +33,22 @@ test("does not offer Linux, Windows, source archives, checksums, debug symbols, 
 
 test("only links to HTTPS release assets belonging to this repository", () => {
   for (const url of [
-    "javascript:alert(1)", "https://github.com.evil.test/lachyfs/forma/releases/download/v1/Forma.dmg",
-    "https://github.com/another/project/releases/download/v1/Forma.dmg", "http://github.com/lachyfs/forma/releases/download/v1/Forma.dmg",
-    "https://user:password@github.com/lachyfs/forma/releases/download/v1/Forma.dmg", "/relative/path",
-  ]) assert.deepEqual(macDownloads([asset("Forma.dmg", { browser_download_url: url })]), []);
+    "javascript:alert(1)", "https://github.com.evil.test/lachyfs/meshmallow/releases/download/v1/Meshmallow.dmg",
+    "https://github.com/another/project/releases/download/v1/Meshmallow.dmg", "http://github.com/lachyfs/forma/releases/download/v1/Meshmallow.dmg",
+    "https://user:password@github.com/lachyfs/forma/releases/download/v1/Meshmallow.dmg", "/relative/path",
+  ]) assert.deepEqual(macDownloads([asset("Meshmallow.dmg", { browser_download_url: url })]), []);
 });
 
 test("accepts a simple Mac app bundle and sorts formats consistently", () => {
-  const downloads = macDownloads([asset("Forma.zip"), asset("Forma-universal.zip"), asset("Forma-universal.dmg"), asset("Forma-universal-2.dmg")]);
+  const downloads = macDownloads([asset("Meshmallow.zip"), asset("Meshmallow-universal.zip"), asset("Meshmallow-universal.dmg"), asset("Meshmallow-universal-2.dmg")]);
   assert.equal(downloads.length, 3);
   assert.equal(downloads[0].architecture, "Universal");
-  assert.equal(downloads.at(-1).name, "Forma.zip");
+  assert.equal(downloads.at(-1).name, "Meshmallow.zip");
 });
 
 test("accepts GitHub's canonical capitalization without changing asset names", () => {
-  const url = "https://github.com/LachyFS/forma/releases/download/v0.2.0/Forma-macos-arm64.dmg";
-  const downloads = macDownloads([asset("Forma-macos-arm64.dmg", { browser_download_url: url })]);
+  const url = "https://github.com/LachyFS/forma/releases/download/v0.2.0/Meshmallow-macos-arm64.dmg";
+  const downloads = macDownloads([asset("Meshmallow-macos-arm64.dmg", { browser_download_url: url })]);
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].url, url);
   assert.equal(describeRelease(release({ html_url: "https://github.com/LachyFS/forma/releases/tag/v0.2.0" })).version, "v0.2.0");

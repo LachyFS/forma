@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate an original illustrative V8 mesh study in Forma's native format.
+"""Generate an original illustrative V8 mesh study in Meshmallow's native format.
 
 Uses only Python's standard library. This is modelling artwork, not a dimensioned
-or mechanically validated engine. Open docs/scenes/v8-engine.forma in Forma.
+or mechanically validated engine. Open docs/scenes/v8-engine.mallow in Meshmallow.
 """
 import argparse
 import json
@@ -224,8 +224,8 @@ if args.exploded:
     objects.sort(key=lambda obj: not (obj['name'] == 'Cam cover / petrol enamel' and obj['transform']['translation'][0] > 0))
     scene['camera'].update(target=[0,1.45,0], distance=13.5, pitch=.38)
     scene['collections'][0]['name'] = 'V8 exploded study'
-filename = 'v8-engine-exploded.forma' if args.exploded else 'v8-engine.forma'
+filename = 'v8-engine-exploded.mallow' if args.exploded else 'v8-engine.mallow'
 path=Path(__file__).resolve().parents[1]/'docs/scenes'/filename
 path.parent.mkdir(parents=True,exist_ok=True)
-path.write_text(json.dumps({'format':'forma','version':3,'scene':scene},separators=(',',':'))+'\n')
+path.write_text(json.dumps({'format':'meshmallow','version':3,'scene':scene},separators=(',',':'))+'\n')
 print(f'{path}: {len(objects)} objects, {sum(len(m["mesh"]["positions"]) for m in meshes):,} vertices, {path.stat().st_size:,} bytes')

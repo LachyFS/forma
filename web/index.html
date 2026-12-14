@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>Meshmallow</title>
+<link rel="icon" href="data:,">
+<link rel="preload" href="./meshmallow_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<style>
+  :root {
+    --canvas: #131416; --surface: #1b1c1f; --border: #303237;
+    --text: #e8e9ec; --muted: #abadb4; --faint: #8b8e96;
+    --accent: #6ccfb2; --accent-soft: #213a33; --danger: #f08a7e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--canvas); }
+  body { color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  /* GPUI appends its own canvas to <body> and sizes it to 100% of it. */
+  body > canvas { position: fixed; inset: 0; }
+  .overlay {
+    position: fixed; inset: 0; z-index: 10; display: grid; place-items: center;
+    background: var(--canvas); transition: opacity 180ms ease-out;
+  }
+  .overlay.hidden { opacity: 0; pointer-events: none; }
+  .card { width: min(28rem, calc(100vw - 2rem)); display: grid; gap: 0.75rem; text-align: center; }
+  .mark {
+    width: 2.5rem; height: 2.5rem; margin: 0 auto; border-radius: 0.6rem;
+    display: grid; place-items: center; background: var(--accent); color: #0c201a;
+    font-weight: 650; font-size: 1.25rem;
+  }
+  .spinner {
+    width: 1.25rem; height: 1.25rem; margin: 0 auto; border-radius: 50%;
+    border: 2px solid var(--border); border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  .detail { color: var(--faint); font-size: 12px; }
+  #error { text-align: left; }
+  #error h1 { font-size: 16px; font-weight: 600; color: var(--danger); }
+  #error p { color: var(--muted); }
+  #error pre {
+    padding: 0.6rem 0.75rem; border: 1px solid var(--border); border-radius: 0.4rem;
+    background: var(--surface); color: var(--faint); font-size: 12px; white-space: pre-wrap;
+    max-height: 10rem; overflow: auto;
+  }
+  #error a { color: var(--accent); }
+  #notice {
+    position: fixed; right: 0.75rem; bottom: 2.4rem; z-index: 5; max-width: 22rem;
+    padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: 0.4rem;
+    background: var(--surface); color: var(--muted); font-size: 12px;
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="loading" class="overlay" role="status" aria-live="polite">
+  <div class="card">
+    <div class="mark">M</div>
+    <div>Loading Meshmallow</div>
+    <div class="spinner"></div>
+    <div class="detail" id="loading-detail">Downloading the WebAssembly module</div>
+  </div>
+</div>
+<div id="failure" class="overlay" hidden role="alert">
+  <div class="card" id="error">
+    <h1 id="error-title">Meshmallow could not start</h1>
+    <p id="error-message"></p>
+    <pre id="error-detail" hidden></pre>
+  </div>
+</div>
+<div id="notice" hidden></div>
+<script type="module">
+const params = new URLSearchParams(location.search);
+const loading = document.getElementById("loading");
+const detail = document.getElementById("loading-detail");
+let failed = false;
+// The module's `stopped`, once it is loaded: fails tool calls that wait for
+// a Studio that will not come.
+let stopped = null;
+// Settles when the module has registered its WebMCP tools, or failed to
+// start; agents are told to wait for it (`waitForToolsUntil`).
+let toolsSettled;
+const toolsRegistered = new Promise((resolve) => { toolsSettled = resolve; });
+addEventListener("meshmallow:webmcp", () => toolsSettled(), { once: true });
+
+function fail(title, message, error) {
+  if (failed) return;
+  failed = true;
+  toolsSettled();
+  try { stopped?.(); } catch {}
+  document.getElementById("error-title").textContent = title;
+  document.getElementById("error-message").innerHTML = message;
+  const pre = document.getElementById("error-detail");
+  if (error) {
+    pre.textContent = String(error && error.stack ? error.stack : error);
+    pre.hidden = false;
+  }
+  loading.classList.add("hidden");
+  document.getElementById("failure").hidden = false;
+  document.documentElement.dataset.meshmallow = "failed";
+}
+
+const browserHelp =
+  "Use a current Chrome, Edge, Safari or Firefox with hardware acceleration turned on.";
+
+// GPUI picks WebGPU and falls back to WebGL2. Say which one this browser
+// can offer before downloading anything; fail early if it has neither.
+const hasWebGpu = "gpu" in navigator;
+const hasWebGl2 = (() => {
+  try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; }
+})();
+if (!hasWebGpu && !hasWebGl2) {
+  fail("WebGPU is not available",
+       "This browser exposes neither WebGPU nor WebGL2, and Meshmallow needs one of them to draw. " + browserHelp);
+} else if (!hasWebGpu) {
+  const notice = document.getElementById("notice");
+  notice.textContent = "WebGPU is not available in this browser, so Meshmallow is drawing with WebGL2.";
+  notice.hidden = false;
+}
+
+// A panic or a trap in the module ends the app: show it instead of a frozen page.
+addEventListener("error", (event) => {
+  const error = event.error || event.message;
+  if (String(error).includes("RuntimeError") || String(error).includes("unreachable")) {
+    fail("Meshmallow stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", error);
+  }
+});
+addEventListener("unhandledrejection", (event) => {
+  if (event.reason instanceof WebAssembly.RuntimeError) {
+    fail("Meshmallow stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", event.reason);
+  }
+});
+
+// GPUI appends a <canvas> when graphics are up, or a <p> with the reason
+// when they are not.
+new MutationObserver((records, observer) => {
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node.nodeName === "P" && /Failed to initialize browser graphics/.test(node.textContent)) {
+        node.remove();
+        observer.disconnect();
+        fail("WebGPU is not available",
+             "Meshmallow could not start WebGPU or WebGL2 on this device. " + browserHelp,
+             node.textContent);
+      } else if (node.nodeName === "CANVAS") {
+        // Two frames: one to lay out, one to paint.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          loading.classList.add("hidden");
+          document.documentElement.dataset.meshmallow = "running";
+        }));
+      }
+    }
+  }
+}).observe(document.body, { childList: true });
+
+async function boot() {
+  // ?webmcp=shim installs a document.modelContext stand-in where the
+  // browser has none; ?webmcp=harness also calls every tool and logs it.
+  const webmcp = params.get("webmcp");
+  if (webmcp === "shim" || webmcp === "harness") {
+    await import("./webmcp-shim.js");
+  }
+  if (webmcp === "harness") {
+    await import("./webmcp-harness.js");
+  }
+  // The tools register as soon as the module runs; until then, agents that
+  // list tools learn that more are coming.
+  try { document.modelContext?.waitForToolsUntil?.(toolsRegistered); } catch {}
+  const module = await import("./meshmallow_web.js");
+  await module.default({ module_or_path: new URL("./meshmallow_web_bg.wasm", import.meta.url) });
+  stopped = module.stopped;
+  detail.textContent = "Starting the graphics device";
+  module.start();
+}
+
+if (!failed) {
+  boot().catch((error) => fail("Meshmallow could not start",
+    "The WebAssembly module failed to load. Check that the page is served over HTTP with " +
+    "<code>application/wasm</code> for <code>.wasm</code> files.", error));
+}
+</script>
+</body>
+</html>
