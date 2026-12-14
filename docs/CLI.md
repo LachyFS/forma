@@ -34,6 +34,7 @@ op vocabulary and the Blender bridge.
 | `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --view-transform --noise-threshold --backend --denoise]` | Render a PNG and report timing |
 | `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
 | `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |
+| `nodes modifier\|add\|link\|unlink\|set\|remove\|expose\|input\|show\|kinds ...` | Geometry nodes: add the modifier, edit its graph, set exposed inputs, inspect (see [Geometry nodes](#geometry-nodes)) |
 | `exec <file> <script.json\|-> [--dry-run]` | Apply a JSON batch as one transaction |
 | `blender <file> -o scene.py [--render-out --samples --width --height --camera --world --indirect-clamp --post]` | Write a Blender 5 script for a Cycles reference |
 | `schema [topic]` | JSON schemas of ops and settable fields |
@@ -47,7 +48,9 @@ The op vocabulary lives in `meshmallow-core` (`src/ops.rs`): serde types
 for `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
 `view` and the animation ops `insert_keyframe`, `delete_keyframe`,
 `set_frame`, `set_frame_range` and `set_interpolation` (see
-[Animation](#animation)), with `apply(scene, op)` and `apply_batch`. Both the CLI and the
+[Animation](#animation)) and the geometry node ops (see
+[Geometry nodes](#geometry-nodes)), with `apply(scene, op)` and
+`apply_batch`. Both the CLI and the
 planned WebMCP tools use it. `apply` works on a copy and swaps it in only if
 the op succeeded and `Scene::validate` passes, so a failed op never leaves a
 half-edited scene.
@@ -170,6 +173,45 @@ In `exec`, the animation ops are:
 
 `mallow info --json` reports an `animation` block (range, fps, frame, key
 frames and each animated object's channels) when the scene has keys.
+
+## Geometry nodes
+
+`ModifierKind::Nodes` holds a geometry node graph
+(`meshmallow_core::geometry_nodes`), saved in the `.mallow` file with the
+rest of the modifier stack. `mallow nodes` edits it one op per command;
+each subcommand is a thin wrapper over an op in `src/ops/nodes.rs`, so the
+same edits work in `mallow exec` batches and through the WebMCP tools:
+
+| Subcommand | Op | Does |
+| --- | --- | --- |
+| `nodes modifier <file> <obj> [--preset passthrough\|scatter] [--name]` | `add_geometry_nodes` | Add the modifier with a starter graph |
+| `nodes add <file> <obj> <kind> [k=v...] [--name] [--at x,y]` | `add_node` | Add a node; `k=v` sets inputs and settings |
+| `nodes link <file> <obj> FROM[:output] TO[:input]` | `link_nodes` | Link two sockets, picking the first fit when one is omitted |
+| `nodes unlink <file> <obj> TO:input [--from NODE]` | `unlink_nodes` | Remove links into an input |
+| `nodes set <file> <obj> <node> [k=v...] [--name] [--at x,y]` | `set_node` | Change inputs and settings, rename, move |
+| `nodes remove <file> <obj> <node>` | `remove_node` | Remove a node and its links |
+| `nodes expose <file> <obj> NODE:input [--name]` | `expose_input` | Make an input a field on the modifier |
+| `nodes input <file> <obj> Name=value...` | `set_modifier_input` | Set exposed inputs by name |
+| `nodes show <file> <obj>` | (read: `ops::node_graph`) | Exposed inputs, nodes, links, and the result or the failing node |
+| `nodes kinds [kind]` | (read: `ops::node_kinds`) | Node types with settings, sockets and defaults |
+
+The graph commands take `--modifier NAME` and otherwise use the object's
+last Geometry Nodes modifier. Nodes are addressed by their unique name or
+`#id`, sockets by snake_case name (`Scatter:points`). Every edit
+re-evaluates the object and reports the result (`Result: 6724 vertices,
+12801 faces`) or the evaluation error, which names the node
+(`Node 'Scatter': This would scatter about 3200000 points, over the limit
+of 1000000; lower the density`). A graph that fails to evaluate is still
+saved, as a failing modifier is in the app: the object shows the mesh from
+before the modifier until the graph is fixed. An edit that cannot be made
+(an unknown node, a link between incompatible sockets, an Object info
+pointing at its own object) fails and saves nothing.
+
+`mallow nodes kinds` and `show` print values in their socket's type
+(integers whole, booleans `true`/`false`); `--json` gives the same data as
+the WebMCP `list_node_kinds` and `get_node_graph` tools. The agent guide
+with every node type and a worked scatter example is
+`skills/meshmallow/references/geometry-nodes.md`.
 
 ## Blender bridge
 
