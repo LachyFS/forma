@@ -1,5 +1,67 @@
 # Implementation validation
 
+## Sculpt strokes with the wide BVH and ray queries (2026-12-14)
+
+Sculpt mode patches the GPU triangles and refits the binary BVH's nodes
+under each stroke. Rendered and Solid now trace hardware ray queries or the
+wide BVH, which those patches never reach, and wgpu 31 can only rebuild an
+acceleration structure (its update mode is not implemented). So while a live
+mesh is attached, the renderer traces the binary BVH on every device, with a
+second kernel set compiled on the first attach. The UV map took the vertex
+and normal `w` lanes the mask used, so the mask moved to `base_color.w`, one
+byte per corner, and patches now write seven `vec4`s per triangle, keeping
+UVs and base colour (`live::tests::patches_keep_uv_coordinates_and_base_color`).
+
+`tests/sculpt_live.rs`'s ignored benchmark, on an Apple M4 Pro, a sphere
+subdivided to 1,015,808 triangles, 1512 x 900 Solid with the sculpt matcap,
+60 frames of six Draw dabs each. Before is cook/meshmallow at `0577ea4`, after
+is the merge. Each run started after the GPU had been under 10% busy for two
+seconds, alternating the two binaries: seven runs before and six after (a
+seventh after-run, which another process's render overlapped, is left out).
+
+| | Before | After |
+| --- | --- | --- |
+| Sculpt frame (patch, redraw around the brush, read back), median of run medians | 5.07 ms | 5.08 ms |
+| Sculpt frame, run medians | 4.92 to 6.81 ms | 4.89 to 7.45 ms |
+| Six dabs and live update, median | 1.02 to 1.15 ms | 1.03 to 1.15 ms |
+| Attach (rebuild with tracking) | 746 to 779 ms | 784 to 819 ms |
+| Full Solid frame without a live mesh, median | 6.37 to 6.54 ms | 2.79 ms |
+
+A six-dab frame is therefore about 6 ms, well inside the 16 ms budget. Attach
+costs about 35 ms more, for compiling the binary kernels from Metal's shader
+cache; the first attach after a shader change compiles from source and took
+1.7 s once. Solid frames without a live mesh are 2.3 times faster because they
+use the hardware ray queries.
+
+Rendered was spot-checked on two shots with release builds of the CLI before
+(`aa89c1c`) and after the merge, 1280 x 720, 128 samples, as in the table
+above. Clean runs only:
+
+| Shot | Before wall / kernel | After wall / kernel | Table above, wall min / kernel |
+| --- | --- | --- | --- |
+| S03 | 24.07 / 23.56 | 24.28 / 23.75 | 24.3 / 23.6 |
+| S05 | 21.92 / 21.76 | 22.20 / 22.04 | 22.0 / 21.8 |
+
+Milliseconds per sample. The after-merge kernel is 0.8% (S03) and 1.3% (S05)
+slower than before in the same session, at the edge of run-to-run noise, and
+the PNGs are bit for bit the same as before the merge on both shots.
+
+The shot harness now pins one view transform for both renderers
+(`view_transform` in `docs/shots/shots.json`, `aces`), because the shot scenes
+save a mix of AgX and ACES and Blender's AgX is an OCIO lookup table, close to
+ours but not identical. With ACES, Cycles writes linear light and the bridge
+applies Meshmallow's exact curve, so the two images share one tone curve.
+
+Commands: `cargo fmt --all -- --check`, `cargo clippy --locked --workspace
+--all-targets -- -D warnings`, `cargo clippy --target wasm32-unknown-unknown
+-p meshmallow-web -- -D warnings`, `cargo test -p meshmallow-core -p
+meshmallow -p meshmallow-cli -p meshmallow-web` (915 passed, 2 ignored) and
+`cargo test -p meshmallow-render -- --test-threads=1` (100 passed, including
+`sculpt_live` and the live patch unit tests). UI captures with
+`--features offscreen-capture`: `shot-u7-sculpt`, `sculpt-brush`,
+`rendered-mode`, `rendered-fast-denoise`, `material-preview`, `shot-u6-uv`
+and `solid-mode`.
+
 ## wgpu path tracing speed, UV textures and fast GPU denoising (2026-12-14)
 
 Measured on an Apple M4 Pro (24 GB) with release builds of `mallow` on wgpu's
