@@ -364,6 +364,7 @@ impl Studio {
                 .unwrap_or(true)
         });
         let scene_snapshot = Arc::new(scene.clone());
+        let render_sections = crate::ui::render_tab::RenderUi::remembered(theme_path.as_deref());
         let update_path = theme_path
             .as_ref()
             .and_then(|path| path.parent())
@@ -501,7 +502,7 @@ impl Studio {
             shader_target: None,
             shader_request_id: 0,
             texture_request_id: 0,
-            panels: crate::ui::PanelState::default(),
+            panels: crate::ui::PanelState::with_render_sections(render_sections),
             shading_pie: None,
             active_field: None,
             stl_dialog: None,
@@ -2049,18 +2050,31 @@ impl Studio {
         }
         let epoch = self.project_epoch;
         let generation = self.generation;
+        let output = &self.scene.render.output;
         let extension = match kind {
             Command::ExportObj => "obj",
             Command::ExportGltf => "glb",
+            Command::ExportImage if cfg!(not(target_family = "wasm")) => output.format.extension(),
             Command::ExportImage => "png",
             _ => "mallow",
         };
-        let name = format!("{}.{}", self.project_name, extension);
-        let directory = self
-            .path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
+        // Images start from the Render tab's output: its file name, and its
+        // folder when that folder exists.
+        let name = match kind {
+            Command::ExportImage => format!("{}.{}", output.file_name.trim(), extension),
+            _ => format!("{}.{}", self.project_name, extension),
+        };
+        let output_folder = (kind == Command::ExportImage)
+            .then(|| output.path(self.path.as_deref()))
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .filter(|folder| folder.is_absolute() && folder.is_dir());
+        let directory = output_folder
+            .or_else(|| {
+                self.path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.to_path_buf())
+            })
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
         let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
@@ -2294,26 +2308,60 @@ impl Studio {
         cx.notify();
     }
 
+    /// Save the viewport as an image, in its current mode and size. The
+    /// path's extension and the Render tab's output pick the format.
     pub(crate) fn export_image_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.export_image(path, false, cx);
+    }
+
+    /// Render image: Rendered at the output size and the full sample count,
+    /// whatever the viewport shows, saved in the output format. The folder
+    /// is created when missing.
+    pub(crate) fn render_image_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Err(error) = std::fs::create_dir_all(folder)
+        {
+            self.status = format!("Could not create {}: {error}", folder.display());
+            cx.notify();
+            return;
+        }
+        self.export_image(path, true, cx);
+    }
+
+    fn export_image(&mut self, path: PathBuf, final_render: bool, cx: &mut Context<Self>) {
         if self.exporting {
             self.status = "An image export is already running".into();
             cx.notify();
             return;
         }
-        self.exporting = true;
-        self.status = if self.settings.mode.progressive() {
-            format!(
-                "Rendering image · {} samples · You can keep editing",
-                self.settings.max_samples
-            )
-        } else {
-            format!("Exporting {} image…", self.settings.mode.label())
-        };
         if self.needs_snapshot {
             self.scene_snapshot = Arc::new(self.scene.clone());
             self.needs_snapshot = false;
         }
-        self.worker.export(self.request(), path);
+        let mut request = self.request();
+        let render = &self.scene.render;
+        if final_render {
+            let settings = &mut request.settings;
+            settings.mode = RenderMode::Rendered;
+            settings.width = render.output_width;
+            settings.height = render.output_height;
+            settings.max_samples = render.max_samples;
+        }
+        let settings = &request.settings;
+        self.status = if settings.mode.progressive() {
+            format!(
+                "Rendering image · {} × {} px · up to {} · You can keep editing",
+                settings.width,
+                settings.height,
+                crate::ui::format::plural(settings.max_samples as usize, "sample", "samples")
+            )
+        } else {
+            format!("Exporting {} image…", settings.mode.label())
+        };
+        let (format, quality) = crate::ui::render_tab::image_encoding(&render.output, &path);
+        self.exporting = true;
+        self.worker.export(request, path, format, quality);
         cx.notify();
     }
 
@@ -3451,7 +3499,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         ),
         ("Import Wavefront OBJ…", "", Command::ImportObj),
         ("Import STL…", "", Command::ImportStl),
-        ("Export image (PNG)…", "", Command::ExportImage),
+        ("Export image…", "", Command::ExportImage),
         ("Export Wavefront OBJ…", "", Command::ExportObj),
         ("Export STL…", "", Command::ExportStl),
         ("Import glTF (.gltf, .glb)…", "", Command::ImportGltf),

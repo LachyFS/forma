@@ -345,22 +345,6 @@ pub(crate) fn strip(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<S
     )
 }
 
-/// The Sampling header's summary: "129 / 1024 · 0:28 left".
-pub(crate) fn sampling_detail(s: &Studio) -> Option<String> {
-    let progress = s.render_progress()?;
-    Some(match (&progress.left, progress.done, progress.hold) {
-        (_, true, _) => format!("{} samples · {}", progress.samples, progress.elapsed),
-        (_, false, Hold::Paused) => format!("{} / {} · paused", progress.samples, progress.target),
-        (_, false, Hold::Stopped) => {
-            format!("{} / {} · stopped", progress.samples, progress.target)
-        }
-        (Some(left), false, Hold::Running) => {
-            format!("{} / {} · {left} left", progress.samples, progress.target)
-        }
-        (None, false, Hold::Running) => format!("{} / {}", progress.samples, progress.target),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Hold, RenderProgress, clock};

@@ -197,7 +197,8 @@ impl ImageFormat {
 #[serde(default)]
 pub struct RenderOutput {
     /// Folder for images. Empty means the folder of the scene file (the
-    /// working folder for a scene not saved yet).
+    /// working folder for a scene not saved yet); a relative folder, such
+    /// as `renders`, sits beside the scene file.
     pub folder: String,
     /// File name without extension. The format adds `.png` or `.jpg`.
     pub file_name: String,
@@ -218,7 +219,8 @@ impl Default for RenderOutput {
 }
 
 impl RenderOutput {
-    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+    /// Check the quality, file name and folder are usable.
+    pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             (1..=100).contains(&self.jpeg_quality),
             "JPEG quality must be 1 to 100"
@@ -237,17 +239,14 @@ impl RenderOutput {
     }
 
     /// The image path for a scene saved at `scene_path` (None while
-    /// unsaved): the folder, or the scene's own folder when it is empty,
-    /// then the file name and the format's extension.
+    /// unsaved): the folder, resolved against the scene's own folder when
+    /// relative or empty, then the file name and the format's extension.
     pub fn path(&self, scene_path: Option<&std::path::Path>) -> std::path::PathBuf {
-        let folder = if self.folder.trim().is_empty() {
-            scene_path
-                .and_then(std::path::Path::parent)
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_default()
-        } else {
-            std::path::PathBuf::from(self.folder.trim())
-        };
+        let base = scene_path
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let folder = base.join(self.folder.trim());
         let name = self.file_name.trim();
         let name = if name.is_empty() { "render" } else { name };
         folder.join(format!("{name}.{}", self.format.extension()))
@@ -391,6 +390,11 @@ mod tests {
             std::path::PathBuf::from("/work/scenes/render.png")
         );
         assert_eq!(output.path(None), std::path::PathBuf::from("render.png"));
+        output.folder = "renders".into();
+        assert_eq!(
+            output.path(Some(scene)),
+            std::path::PathBuf::from("/work/scenes/renders/render.png")
+        );
         output.folder = "/out".into();
         output.file_name = "final".into();
         output.format = ImageFormat::Jpeg;

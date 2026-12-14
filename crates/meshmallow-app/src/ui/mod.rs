@@ -212,6 +212,16 @@ pub(crate) struct PanelState {
     pub(crate) dock_material_seen: bool,
 }
 
+impl PanelState {
+    /// The default layout, with the Render page's folded sections as an
+    /// earlier session left them.
+    pub(crate) fn with_render_sections(render: render_tab::RenderUi) -> Self {
+        let mut panels = Self::default();
+        panels.props.render = render;
+        panels
+    }
+}
+
 impl Default for PanelState {
     fn default() -> Self {
         let mut open = [false; SECTION_COUNT];

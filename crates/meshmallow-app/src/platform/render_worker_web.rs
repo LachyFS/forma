@@ -160,8 +160,15 @@ impl RenderWorker {
     }
 
     /// Render an image with a separate renderer and save it as a PNG, through
-    /// the browser's save picker or a download.
-    pub fn export(&self, mut request: Request, path: PathBuf) {
+    /// the browser's save picker or a download. The browser build writes
+    /// 8-bit PNG whatever the scene's output format says.
+    pub fn export(
+        &self,
+        mut request: Request,
+        path: PathBuf,
+        _format: meshmallow_core::ImageFormat,
+        _jpeg_quality: u8,
+    ) {
         request.settings.selected = None;
         request.settings.edit_wireframe = false;
         request.settings.edit_vertices = false;

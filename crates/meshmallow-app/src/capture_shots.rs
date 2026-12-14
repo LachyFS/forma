@@ -1,5 +1,7 @@
 //! Review shots paired with Blender references (docs/design/SHOTS-UI.md):
-//! `shot-u1-default` (B01) and `shot-u4-render` (B04).
+//! `shot-u1-default` (B01) and `shot-u4-render` (B04), and
+//! `shot-outliner-render-hidden`: the spheres in Rendered with the glass
+//! sphere hidden from renders, its camera toggle showing in the outliner.
 use crate::app::{Command, Studio};
 use crate::capture::{Scenario, select_named};
 use crate::ui::InspectorTab;
@@ -183,6 +185,16 @@ fn u4(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
     s.invalidate(true, cx);
 }
 
+fn render_hidden(s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>) {
+    u4(s, w, cx);
+    if let Some(glass) = s.scene.objects.iter_mut().find(|o| o.name == "Glass") {
+        glass.render_visible = false;
+    }
+    select_named(s, "Glass");
+    s.panels.tab = InspectorTab::Object;
+    s.invalidate(true, cx);
+}
+
 pub(crate) fn scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
@@ -193,6 +205,11 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "shot-u4-render",
             enter: u4,
+            leave: restore,
+        },
+        Scenario {
+            name: "shot-outliner-render-hidden",
+            enter: render_hidden,
             leave: restore,
         },
     ]
