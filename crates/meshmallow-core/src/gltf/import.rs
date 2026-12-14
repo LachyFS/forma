@@ -33,6 +33,13 @@ const SUPPORTED: &[&str] = &[
 /// Most UV maps a mesh carries (Meshmallow's limit).
 const MAX_UV_MAPS: usize = 8;
 
+/// The glTF material of each material slot, in slot order (`None` for
+/// primitives without a material).
+type SlotMaterials = Vec<Option<usize>>;
+
+/// One primitive's local positions, UV sets and triangles.
+type PrimitiveData = (Vec<Vec3>, Vec<Vec<Vec2>>, Vec<[u32; 3]>);
+
 pub(super) fn import(
     scene: &mut Scene,
     file_name: &str,
@@ -292,7 +299,7 @@ struct Importer<'a> {
     materials: HashMap<Option<usize>, u64>,
     /// glTF mesh index to its mesh data id and the glTF material of each
     /// material slot, in slot order (`None` when nothing usable remained).
-    meshes: HashMap<usize, Option<(u64, Vec<Option<usize>>)>>,
+    meshes: HashMap<usize, Option<(u64, SlotMaterials)>>,
     /// glTF node to the object it became and whether that is a light.
     node_objects: HashMap<usize, (u64, bool)>,
     visited: HashSet<usize>,
@@ -775,7 +782,7 @@ impl Importer<'_> {
         ))
     }
 
-    fn build_mesh_data(&mut self, index: usize) -> Option<(u64, Vec<Option<usize>>)> {
+    fn build_mesh_data(&mut self, index: usize) -> Option<(u64, SlotMaterials)> {
         let root = self.root;
         let Some(def) = root.meshes.get(index) else {
             self.notes.push(format!(
@@ -812,13 +819,13 @@ impl Importer<'_> {
         &mut self,
         label: &str,
         primitives: &[&PrimitiveDef],
-    ) -> Result<Option<(Mesh, Vec<Option<usize>>)>> {
+    ) -> Result<Option<(Mesh, SlotMaterials)>> {
         let mut positions: Vec<Vec3> = Vec::new();
         let mut weld: HashMap<[u32; 3], u32> = HashMap::new();
         let mut faces: Vec<Vec<u32>> = Vec::new();
         let mut uv_maps: Vec<Vec<Vec<Vec2>>> = Vec::new();
         let mut material_indices: Vec<u32> = Vec::new();
-        let mut slots: Vec<Option<usize>> = Vec::new();
+        let mut slots: SlotMaterials = Vec::new();
         let mut degenerate = 0_usize;
         for primitive in primitives {
             if primitive
@@ -949,12 +956,7 @@ impl Importer<'_> {
     }
 
     /// The local positions, UV sets and triangles of one surface primitive.
-    #[allow(clippy::type_complexity)]
-    fn read_primitive(
-        &mut self,
-        primitive: &PrimitiveDef,
-        mode: u32,
-    ) -> Result<(Vec<Vec3>, Vec<Vec<Vec2>>, Vec<[u32; 3]>)> {
+    fn read_primitive(&mut self, primitive: &PrimitiveDef, mode: u32) -> Result<PrimitiveData> {
         let position = primitive
             .attributes
             .get("POSITION")
