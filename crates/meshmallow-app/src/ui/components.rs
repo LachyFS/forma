@@ -1105,7 +1105,8 @@ pub(crate) fn vector_row(
             )
             .flex_1()
             .flex_basis(px(0.))
-        }));
+        }))
+        .children(super::timeline_dock::key_toggle(t, s, field_of(0), cx));
     if stacked {
         col()
             .gap(px(SP_1))
@@ -1156,6 +1157,7 @@ pub(crate) fn numeric_row(
                 .flex_1()
                 .min_w(px(0.)),
         )
+        .children(super::timeline_dock::key_toggle(t, s, f, cx))
 }
 
 /// A read-only fact (a count, a derived value): label and plain value with
