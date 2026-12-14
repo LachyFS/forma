@@ -1387,9 +1387,10 @@ fn medium_direct(ray: Ray, span: f32, md: Medium, medium: u32, probs: vec3<f32>,
     return exp(-sigma_t * t) * md.sigma_s * phase * ls.radiance * visible * (weight / (ls.pdf * pdf_t));
 }
 // Cycles' Clamp Indirect on contributions that took at least one bounce:
-// the sum of the channels is limited, so hue is kept.
+// the mean of the channels is limited, so hue is kept. (Blender hands
+// Cycles three times the setting, which its kernel compares to the sum.)
 fn clamp_indirect(v: vec3<f32>, bounces: u32) -> vec3<f32> {
-    let limit = lt_f32(LT_CLAMP);
+    let limit = 3.0 * lt_f32(LT_CLAMP);
     if bounces == 0u || limit <= 0.0 { return v; }
     let sum = abs(v.x) + abs(v.y) + abs(v.z);
     if sum > limit { return v * (limit / sum); }

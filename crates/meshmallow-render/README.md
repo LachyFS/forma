@@ -98,8 +98,9 @@ largest component, at least 0.05. The finite bounce limit (at most 32)
 includes the final emission/escape evaluation, so direct-light estimates keep
 their complementary MIS sample. `PathTracingSettings::indirect_clamp`
 (default 10, as Cycles' Clamp Indirect) scales down any contribution that has
-taken at least one bounce so the sum of its channels is at most the limit,
-as Cycles does; 0 disables it. Direct light is never clamped.
+taken at least one bounce so the mean of its channels is at most the limit,
+as Cycles does (Blender hands its kernel three times the setting to compare
+with the sum); 0 disables it. Direct light is never clamped.
 
 ### Lights
 
