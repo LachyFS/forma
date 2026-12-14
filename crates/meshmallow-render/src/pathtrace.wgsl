@@ -1263,11 +1263,16 @@ fn wavelength_rgb(l: f32) -> vec3<f32> {
 // Everything else blocks it, refracting glass included, as in Cycles.
 fn shadow_pass(ray: Ray, hit: Hit) -> vec3<f32> {
     let m = materials[u32(triangles[hit.triangle].generated0.w)];
-    let thin = (m.info.w & 1u) != 0u && m.transmission.w > 0.0;
-    if !MM_THIN_WALLS || !thin { return vec3(max(1.0 - m.emission.w, 0.0)); }
+    if !shadow_crosses(m) { return vec3(max(1.0 - m.emission.w, 0.0)); }
     let s = evaluate_surface(ray, hit);
     let c = make_closure(s, -ray.direction, 0.0);
     return vec3(1.0 - s.opacity) + s.opacity * thin_pass(c);
+}
+// Whether a shadow ray can cross a surface of material m: a transparent
+// thin wall, or one cut out by opacity.
+fn shadow_crosses(m: GpuMaterial) -> bool {
+    let thin = (m.info.w & 1u) != 0u && m.transmission.w > 0.0;
+    return (MM_THIN_WALLS && thin) || m.emission.w < 1.0;
 }
 // Transmittance toward a light `distance` away, starting in `medium`.
 // Shadow rays cross only surfaces that leave the medium unchanged.
@@ -1278,8 +1283,14 @@ fn shadow_transmittance(origin: vec3<f32>, direction: vec3<f32>, distance: f32, 
         transmittance = exp(-(md.sigma_a + md.sigma_s) * distance);
         if max_component(transmittance) <= 0.0 { return vec3(0.0); }
     }
-    if (lt_u32(LT_FLAGS) & FLAG_TRANSPARENT) == 0u {
-        return select(vec3(0.0), transmittance, trace(Ray(origin, direction), distance, true).triangle == NO_HIT);
+    // A cheap any-hit test first: no hit leaves the light visible, and a
+    // surface no shadow ray crosses blocks it whatever else is on the way.
+    // Only a crossable first hit needs the surfaces stepped through in order.
+    let first = trace(Ray(origin, direction), distance, true);
+    if first.triangle == NO_HIT { return transmittance; }
+    if (lt_u32(LT_FLAGS) & FLAG_TRANSPARENT) == 0u
+        || !shadow_crosses(materials[u32(triangles[first.triangle].generated0.w)]) {
+        return vec3(0.0);
     }
     var o = origin; var remaining = distance;
     for (var i = 0u; i < 16u; i += 1u) {
