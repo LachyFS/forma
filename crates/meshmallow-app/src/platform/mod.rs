@@ -42,4 +42,6 @@ pub(crate) fn init(cx: &gpui::App) {
             Ordering::Relaxed,
         );
     }
+    #[cfg(target_family = "wasm")]
+    web::tune_text();
 }

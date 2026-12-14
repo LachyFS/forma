@@ -900,7 +900,14 @@ impl Studio {
                 // Switching back to raw between denoising updates causes flicker.
                 if self.denoised_generation != Some(self.generation) {
                     self.frame = Some(frame);
-                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image) {
+                    // Frames presented in place keep one image per film; it
+                    // stays in GPUI's atlas until the film changes.
+                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image)
+                        && !self
+                            .frame_image
+                            .as_ref()
+                            .is_some_and(|image| Arc::ptr_eq(image, &previous))
+                    {
                         cx.drop_image(previous, None);
                     }
                 }

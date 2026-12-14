@@ -1168,6 +1168,7 @@ impl Render for CodeEditor {
             } else if cfg!(target_os = "windows") {
                 "Consolas"
             } else {
+                // Linux, and the browser, which bundles it (`ui::assets`).
                 "DejaVu Sans Mono"
             })
             .text_size(px(FONT))

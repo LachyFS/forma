@@ -6,7 +6,7 @@ description: Drive the Meshmallow Studio running in a Chrome tab through its Web
 # Meshmallow in the browser (WebMCP)
 
 The web build of Meshmallow is the real Studio compiled to WebAssembly. When
-it starts it registers 24 tools with the page's WebMCP API
+it starts it registers 29 tools with the page's WebMCP API
 (`document.modelContext`). An agent calls them to edit the open scene, read
 it, and capture the viewport. Every edit goes through the Studio itself:
 it is one undo step, it redraws the viewport, and the user sees it happen.
@@ -53,9 +53,12 @@ write files.
    `http://127.0.0.1:8080/?webmcp=shim` instead: the page installs a small
    stand-in for `document.modelContext` with the same calls.
 
-3. Wait for the tools. The page sets `window.meshmallowWebMcp` and fires a
-   `meshmallow:webmcp` event once they are registered, about 3 seconds after
-   load. `window.meshmallowWebMcp.tools` lists the names.
+3. Wait for the tools. They register as soon as the WebAssembly module
+   has loaded, before the Studio is up; the page then sets
+   `window.meshmallowWebMcp` (`.tools` lists the names) and fires a
+   `meshmallow:webmcp` event. You can call a tool right away: calls made
+   before the Studio is ready wait for it (window open, autosave restored)
+   and then run.
 
 4. Call them, in whichever of these ways your harness supports:
 
@@ -68,10 +71,9 @@ write files.
      `name`, `frameId`, `description`, `inputSchema` and `annotations`),
      call `WebMCP.invokeTool { frameId, toolName, input }` (newer Chrome
      builds also give a `toolId` to pass instead), then wait for
-     `WebMCP.toolResponded` with the same `invocationId`. On success
-     `status` is `Completed` and `output` holds the result. On failure
-     `status` is `Error`; Chrome 158 leaves `errorText` empty and puts the
-     tool's message in `exception.description` (first line).
+     `WebMCP.toolResponded` with the same `invocationId`. `status` is
+     `Completed` and `output` holds the result, also when the tool failed
+     (see below). `WebMCP.cancelInvocation` cancels a call.
    - **From page JavaScript** (`Runtime.evaluate` with `awaitPromise`):
 
      ```js
@@ -80,15 +82,19 @@ write files.
      JSON.parse(await document.modelContext.executeTool(add, { kind: "sphere" }));
      ```
 
-     With Chrome's own WebMCP a failing call rejects here with only
-     `OperationError: Tool execution failed.`; the message is in the
-     console (`WebMCP tool execution failed: ...`). Use the DevTools domain
-     or the direct call below when you need the reason.
+     Pass `{ signal }` as a third argument to be able to cancel it.
 
    - **Directly**, without WebMCP: `await window.meshmallow.callTool("add",
-     { kind: "sphere" })` resolves to the result object, or rejects with the
-     tool's own error message. It runs the same code as the WebMCP tools and
-     is recorded in the agent log the same way.
+     { kind: "sphere" }, { signal })` resolves to the result object, or
+     rejects with the tool's own error message. It runs the same code as the
+     WebMCP tools and is recorded in the agent log the same way.
+
+   A tool that fails does not reject through WebMCP (Chrome would hide its
+   message). It returns `{ "ok": false, "error": "..." }`; read `error`,
+   which says what was wrong (for a batch, starting with `op N (kind):`).
+   Aborting the signal rejects the call with an `AbortError` and stops it:
+   a call that has not started never runs, and `render_viewport_png` stops
+   waiting for samples.
 
 ## Tools
 
@@ -188,8 +194,12 @@ args, ok, result, mutated}` (args and result are short summaries). In Rust,
   transforming objects; try again when they finish" while the user drags a
   gizmo. Wait and retry. Your edits show in the status bar as
   `Agent · add, set, ...`.
-- **Cancelling does not stop a call.** The page ignores the agent's abort
-  signal; bound long captures with `timeout_ms` instead.
+- **Check `ok`.** A failed call still resolves; an edit that returns
+  `"ok": false` changed nothing. Read `error` and fix the input rather than
+  retrying it unchanged.
+- **Cancel instead of waiting.** Abort the call's signal to stop a long
+  `render_viewport_png`; an edit that already ran is not undone by
+  cancelling (use `undo`).
 - **`load_scene_json` and `new_scene` replace everything.** They are one
   undo step, but confirm with the user before using them on real work.
 - **One material per object through `material`.** It edits the first

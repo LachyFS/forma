@@ -1,7 +1,10 @@
-//! Shared compute renderer for Vulkan, Metal and Direct3D 12.
+//! Shared compute renderer for Vulkan, Metal, Direct3D 12 and WebGPU.
 //!
 //! Published frames own immutable RGBA pixels. GPUI can upload them on any of
 //! its platforms; the scene-linear accumulation stays on the rendering device.
+//! A renderer on a device it shares with its compositor (the browser build)
+//! instead presents in place: frames stay in the film texture, which the
+//! compositor samples, and nothing is read back.
 use std::{
     collections::hash_map::DefaultHasher,
     future::Future,
@@ -35,10 +38,45 @@ use crate::{
 pub(crate) struct Frame {
     pub width: u32,
     pub height: u32,
+    /// Empty when the frame is presented in place (`texture`).
     pub rgba: Arc<[u8]>,
+    pub texture: Option<FrameTexture>,
     pub samples: u32,
     pub elapsed_ms: f64,
+    /// The sample's compute pass on the GPU, where the device can time it.
+    pub gpu_ms: Option<f64>,
     pub shader_error: Option<String>,
+}
+
+/// The film texture of a frame presented in place, with what reading it
+/// back needs. Later frames of the same renderer draw into it too.
+#[derive(Clone)]
+pub(crate) struct FrameTexture {
+    pub texture: wgpu::Texture,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl FrameTexture {
+    /// Tightly packed RGBA8 pixels of the texture as it is now.
+    pub async fn read_rgba(&self) -> Result<Vec<u8>> {
+        let (width, height) = (self.texture.width(), self.texture.height());
+        let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Meshmallow presented frame readback"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        copy_film(&mut encoder, &self.texture, &readback, stride);
+        self.queue.submit([encoder.finish()]);
+        let padded = read_buffer_async(&self.device, &readback).await?;
+        Ok(unpad_rows(&padded, stride, width))
+    }
 }
 
 struct Film {
@@ -49,8 +87,17 @@ struct Film {
     accumulation: wgpu::Buffer,
     guides: wgpu::Buffer,
     has_guides: bool,
+    /// Frame readback; a stub when frames are presented in place.
     readback: wgpu::Buffer,
     stride: u32,
+}
+
+/// Timestamps around each sample's compute pass, read back as the frame's
+/// completion signal when frames are presented in place.
+struct PassTimer {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
 }
 
 struct GpuGeometry {
@@ -99,6 +146,9 @@ pub(crate) struct Renderer {
     /// The film holds a frame redrawn only around a live patch, whose
     /// contact shading further out may be stale.
     partial_dirty: bool,
+    /// Keep frames in the film texture for a compositor on this device.
+    present_in_place: bool,
+    timer: Option<PassTimer>,
 }
 
 /// World distance around patched triangles redrawn with them. Contact
@@ -144,6 +194,20 @@ impl Renderer {
                     adapter_info.backend, adapter_info.name
                 )
             })?;
+        Self::with_device(device, queue, adapter_info, false)
+    }
+
+    /// Render on a device created elsewhere. With `present_in_place`, frames
+    /// stay in the film texture (`Frame::texture`) for a compositor on the
+    /// same device to sample, and are never read back; the device then needs
+    /// WebGPU's default binding limits. Those passes are timed when the
+    /// device has `TIMESTAMP_QUERY`.
+    pub(crate) fn with_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter_info: wgpu::AdapterInfo,
+        present_in_place: bool,
+    ) -> Result<Self> {
         let (render_pipeline, preview_pipeline, bindings, uniforms, preview_resources, module) =
             checked_gpu(&device, "Initialize Meshmallow shaders", || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -201,6 +265,7 @@ impl Renderer {
             checked_gpu(&device, "Bake OpenPBR albedo tables", || {
                 Ok(bake_bsdf_tables(&device, &queue, &module))
             })?;
+        let timer = present_in_place.then(|| PassTimer::new(&device)).flatten();
         Ok(Self {
             device,
             queue,
@@ -230,6 +295,8 @@ impl Renderer {
             live_vertices: Vec::new(),
             partial_base: None,
             partial_dirty: false,
+            present_in_place,
+            timer,
         })
     }
 
@@ -494,6 +561,7 @@ impl Renderer {
                     width,
                     height,
                     settings.mode.progressive(),
+                    self.present_in_place,
                 ))
             })?);
             self.accumulation_key = None;
@@ -717,7 +785,7 @@ impl Renderer {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Meshmallow viewport sample"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.timer.as_ref().map(PassTimer::writes),
                 });
                 pass.set_pipeline(if environment_key.is_some() {
                     self.custom_pipelines
@@ -740,30 +808,35 @@ impl Renderer {
                 }
                 pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
             }
-            encoder.copy_texture_to_buffer(
-                film.rgba.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &film.readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(film.stride),
-                        rows_per_image: Some(height),
-                    },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
+            if !self.present_in_place {
+                copy_film(&mut encoder, &film.rgba, &film.readback, film.stride);
+            }
+            if let Some(timer) = &self.timer {
+                timer.resolve(&mut encoder);
+            }
             self.queue.submit([encoder.finish()]);
             Ok(())
         })?;
-        let padded = read_buffer_async(&self.device, &film.readback).await?;
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-        for row in padded.chunks_exact(film.stride as usize) {
-            pixels.extend_from_slice(&row[..width as usize * 4]);
-        }
+        // Presented in place, the frame is done when the GPU is: the pass
+        // timer's readback or the queue says so. Otherwise its pixels are.
+        let gpu_ms = match &self.timer {
+            Some(timer) => Some(timer.read(&self.device, &self.queue).await?),
+            None => None,
+        };
+        let (pixels, texture) = if self.present_in_place {
+            if gpu_ms.is_none() {
+                submitted_work_done(&self.queue).await;
+            }
+            let texture = FrameTexture {
+                texture: film.rgba.clone(),
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+            };
+            (Vec::new(), Some(texture))
+        } else {
+            let padded = read_buffer_async(&self.device, &film.readback).await?;
+            (unpad_rows(&padded, film.stride, width), None)
+        };
         if !refresh {
             self.samples += 1;
         }
@@ -772,8 +845,10 @@ impl Renderer {
             width,
             height,
             rgba: pixels.into(),
+            texture,
             samples: self.samples,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            gpu_ms,
             shader_error: self.shader_error.clone(),
         };
         self.frame = Some(frame.clone());
@@ -784,6 +859,7 @@ impl Renderer {
         let frame = self
             .frame
             .as_ref()
+            .filter(|frame| frame.texture.is_none())
             .context("Render an image before exporting")?;
         image::save_buffer_with_format(
             path,
@@ -860,7 +936,13 @@ impl Renderer {
 }
 
 impl Film {
-    fn new(device: &wgpu::Device, width: u32, height: u32, has_guides: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        has_guides: bool,
+        present_in_place: bool,
+    ) -> Self {
         let rgba = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Meshmallow RGBA film"),
             size: wgpu::Extent3d {
@@ -872,7 +954,13 @@ impl Film {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: if present_in_place {
+                wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+            } else {
+                wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC
+            },
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -900,7 +988,11 @@ impl Film {
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Meshmallow RGBA frame readback"),
-            size: u64::from(stride) * u64::from(height),
+            size: if present_in_place {
+                4
+            } else {
+                u64::from(stride) * u64::from(height)
+            },
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -916,6 +1008,104 @@ impl Film {
             stride,
         }
     }
+}
+
+/// Copy the whole film into a `MAP_READ` buffer with `stride` bytes per row.
+fn copy_film(
+    encoder: &mut wgpu::CommandEncoder,
+    film: &wgpu::Texture,
+    readback: &wgpu::Buffer,
+    stride: u32,
+) {
+    encoder.copy_texture_to_buffer(
+        film.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(film.height()),
+            },
+        },
+        film.size(),
+    );
+}
+
+/// Drop the row padding of a texture readback.
+fn unpad_rows(padded: &[u8], stride: u32, width: u32) -> Vec<u8> {
+    let row = width as usize * 4;
+    let mut pixels = Vec::with_capacity(padded.len() / stride as usize * row);
+    for padded_row in padded.chunks(stride as usize) {
+        pixels.extend_from_slice(&padded_row[..row]);
+    }
+    pixels
+}
+
+impl PassTimer {
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return None;
+        }
+        let buffer = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Some(Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("Meshmallow sample pass timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolve: buffer(
+                "Meshmallow sample pass timestamps",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            read: buffer(
+                "Meshmallow sample pass timestamp readback",
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            ),
+        })
+    }
+
+    fn writes(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(0),
+            end_of_pass_write_index: Some(1),
+        }
+    }
+
+    fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 16);
+    }
+
+    /// Milliseconds between the pass's timestamps, once the GPU is done.
+    async fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<f64> {
+        let bytes = read_buffer_async(device, &self.read).await?;
+        let [start, end]: [u64; 2] = bytemuck::pod_read_unaligned(&bytes[..16]);
+        Ok(end.saturating_sub(start) as f64 * f64::from(queue.get_timestamp_period()) / 1e6)
+    }
+}
+
+/// Resolve once the GPU has finished everything submitted so far.
+async fn submitted_work_done(queue: &wgpu::Queue) {
+    let state = Arc::new(Mutex::new(MapState::default()));
+    let callback_state = state.clone();
+    queue.on_submitted_work_done(move || {
+        let mut state = callback_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.result = Some(Ok(()));
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    });
+    let _ = MapFuture(state).await;
 }
 
 fn upload<T: Pod>(device: &wgpu::Device, values: &[T], label: &str) -> Result<wgpu::Buffer> {
