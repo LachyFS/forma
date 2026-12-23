@@ -71,6 +71,12 @@ fn new_add_set_info_and_export_obj() {
     assert_eq!(material["material"]["specular_roughness"], 0.2);
     assert!(material["material"].get("roughness").is_none());
     assert_eq!(info["lights"].as_array().unwrap().len(), 1);
+    // The text listing reads the same fields.
+    let listing = String::from_utf8(solid(&["info", &scene]).stdout).unwrap();
+    assert!(
+        listing.contains("color [1, 0.5, 0] metallic 0 roughness 0.2"),
+        "{listing}"
+    );
 
     let obj = path(dir.path(), "out.obj");
     json(&["export", &scene, &obj]);

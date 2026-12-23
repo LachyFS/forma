@@ -220,13 +220,14 @@ impl Output {
                 material.name,
                 m["shader"].as_str().unwrap_or("pbr"),
                 short(&m["base_color"]),
-                short(&m["metallic"]),
-                short(&m["roughness"]),
-                if m["emission"]
-                    .as_array()
-                    .is_some_and(|e| e.iter().any(|v| v.as_f64().unwrap_or(0.0) > 0.0))
-                {
-                    format!(" emission {}", short(&m["emission"]))
+                short(&m["base_metalness"]),
+                short(&m["specular_roughness"]),
+                if m["emission_luminance"].as_f64().unwrap_or(0.0) > 0.0 {
+                    format!(
+                        " emission {} {}",
+                        short(&m["emission_luminance"]),
+                        short(&m["emission_color"])
+                    )
                 } else {
                     String::new()
                 },
