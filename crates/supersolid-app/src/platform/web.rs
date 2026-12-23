@@ -245,7 +245,7 @@ fn accept_for(prompt: &str) -> &'static str {
     } else if prompt.contains("texture") {
         ".png,.jpg,.jpeg"
     } else if prompt.contains("project") {
-        ".supersolid,.json"
+        ".supersolid,.forma,.mallow,.json"
     } else {
         ""
     }

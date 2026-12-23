@@ -1896,11 +1896,12 @@ impl Studio {
             "obj" => self.open_from(path, true, cx),
             "stl" => self.open_stl_from(path, self.stl_unit, cx),
             "step" | "stp" => self.import_step_from(path, cx),
-            "supersolid" | "forma" if self.dirty => {
+            // The other two are the app's earlier names; see `Scene::from_bytes`.
+            "supersolid" | "forma" | "mallow" if self.dirty => {
                 self.status = "Save or discard your changes, then drop the project again".into();
                 cx.notify();
             }
-            "supersolid" | "forma" => self.open_from(path, false, cx),
+            "supersolid" | "forma" | "mallow" => self.open_from(path, false, cx),
             _ => {
                 self.status =
                     "Drop a .supersolid project or a .gltf, .glb, .obj, .stl or .step file".into();

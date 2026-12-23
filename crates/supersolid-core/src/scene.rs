@@ -1745,6 +1745,17 @@ impl Scene {
             ),
         };
         let mut scene: Self = scene;
+        if document.format == "meshmallow" {
+            for data in &mut scene.materials {
+                let material = &mut data.material;
+                material.custom_code =
+                    crate::shader_code::migrate_meshmallow_code(&material.custom_code);
+                // As on any load, graph-owned code follows the generator.
+                if material.code_from_graph() {
+                    let _ = material.sync_graph();
+                }
+            }
+        }
         // Stamps are derived data. Recompute them so a hand-edited or
         // foreign file can never pass off a stale tessellation as current.
         for part in &mut scene.parts {

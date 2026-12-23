@@ -2,6 +2,7 @@ use std::sync::Arc;
 use supersolid_core::{
     History, MAX_SHADER_BYTES, Material, MaterialPreset, Primitive, Scene, ShaderKind,
     ShaderLanguage, TextureImage, TextureMapping, TextureSlot, Vec2, Vec3,
+    shader_graph::ShaderGraph,
 };
 
 fn image() -> Arc<TextureImage> {
@@ -170,6 +171,38 @@ fn load_json(value: &serde_json::Value) -> Scene {
     let file = directory.path().join("legacy.supersolid");
     std::fs::write(&file, serde_json::to_vec(value).unwrap()).unwrap();
     Scene::load(&file).unwrap()
+}
+
+#[test]
+fn projects_from_before_the_renames_open_with_working_shaders() {
+    let mut scene = Scene::empty();
+    let typed = scene.add(Primitive::Sphere);
+    let graphed = scene.add(Primitive::Cube);
+    let m = scene.object_material_mut(typed).unwrap();
+    m.shader = ShaderKind::Custom;
+    m.custom_language = ShaderLanguage::Wgsl;
+    m.custom_code =
+        "let n = ss_noise(input.generated, 4.0, 3.0, 0.5, 0.0);\nsurface.color = vec3(n);".into();
+    let m = scene.object_material_mut(graphed).unwrap();
+    m.graph = Some(ShaderGraph::new_default());
+    m.sync_graph().unwrap();
+    assert!(m.code_from_graph());
+
+    let current = String::from_utf8(scene.to_bytes().unwrap()).unwrap();
+    assert!(current.contains("\"supersolid\"") && current.contains("ss_noise("));
+    // Forma had no shader library; Meshmallow's functions were `mm_`.
+    let forma = current.replace("\"supersolid\"", "\"forma\"");
+    let meshmallow = current
+        .replace("\"supersolid\"", "\"meshmallow\"")
+        .replace("the Supersolid node graph", "the Meshmallow node graph")
+        .replace("ss_noise(", "mm_noise(");
+    assert!(meshmallow.contains("Meshmallow node graph"));
+    for old in [forma, meshmallow] {
+        let opened = Scene::from_bytes(old.as_bytes()).unwrap();
+        assert_eq!(opened, scene);
+        // Saving writes the current format.
+        assert_eq!(opened.to_bytes().unwrap(), current.as_bytes());
+    }
 }
 
 #[test]
