@@ -1,4 +1,4 @@
-name: Deploy Meshmallow website
+name: Deploy Supersolid website
 
 on:
   push:

@@ -1,13 +1,13 @@
-# Meshmallow UX audit
+# Supersolid UX audit
 
-Date: 2026-12-12. Scope: Meshmallow as it stands today, compared with Blender 5.0.1. The aim is
-for Meshmallow to match Blender wherever artists depend on it and to beat it on clarity. This
+Date: 2026-12-12. Scope: Supersolid as it stands today, compared with Blender 5.0.1. The aim is
+for Supersolid to match Blender wherever artists depend on it and to beat it on clarity. This
 document has four parts:
 
 - **A. Feature gaps.** What is missing, with priorities.
 - **B. Critique.** Concrete changes to the UI that exists today.
 - **C. Specs.** Wireframe-level specs for the surfaces still to come.
-- **D. Rules.** The design rules that keep Meshmallow better than Blender as it grows.
+- **D. Rules.** The design rules that keep Supersolid better than Blender as it grows.
 
 [SHOTS-UI.md](SHOTS-UI.md) defines the fixed screenshots that measure progress every round.
 
@@ -29,7 +29,7 @@ asked for at 1512 x 960, but the display clamped it to 1512 x 856 logical. The P
 | `cook/refs/ui/B07-sculpt.png` | Sculpting workspace, level 6 ico sphere |
 | `cook/refs/ui/B08-scripting.png` | Scripting workspace, Python in the Text Editor, console, Info log |
 
-**Meshmallow captures.** These are 107 scenarios from `./target/debug/meshmallow --ui-capture
+**Supersolid captures.** These are 107 scenarios from `./target/debug/supersolid --ui-capture
 cook/refs/ui/current`, saved in `cook/refs/ui/current/`. Windows came out at 1512 x 884 logical
 (3024 x 1768 PNG). The ones read most closely for this audit:
 
@@ -42,9 +42,9 @@ cook/refs/ui/current`, saved in `cook/refs/ui/current/`. Windows came out at 151
 - `stl-export.png`, `updates.png`
 
 **Code read.**
-- `crates/meshmallow-app/src/ui/`: tokens, inspector, hud, slots, outliner, timeline, overlays
-- `crates/meshmallow-app/src/capture.rs`
-- `crates/meshmallow-core/src/scene.rs`, `material.rs`
+- `crates/supersolid-app/src/ui/`: tokens, inspector, hud, slots, outliner, timeline, overlays
+- `crates/supersolid-app/src/capture.rs`
+- `crates/supersolid-core/src/scene.rs`, `material.rs`
 - `README.md`, `docs/MATERIALS.md`
 
 **Capture caveat.** Nine overlay states came out with an empty scrim or no card at all:
@@ -84,14 +84,14 @@ comes from code, not pixels. See B9.
 
 Priorities:
 
-- **P0** is needed before Meshmallow can claim to be a Blender-class suite. Build it in the
+- **P0** is needed before Supersolid can claim to be a Blender-class suite. Build it in the
   next rounds.
 - **P1** is expected parity that working artists will miss within a week.
 - **P2** is depth, or a niche.
 
 "Today" describes the code and README as of this audit.
 
-| Blender area | Blender capability | Meshmallow today | Priority | Where Meshmallow can be better |
+| Blender area | Blender capability | Supersolid today | Priority | Where Supersolid can be better |
 | --- | --- | --- | --- | --- |
 | Modelling | Primitives: cube, UV and ico sphere, cylinder, cone, torus, plane, circle, grid, monkey | Cube, sphere, cylinder, torus, plane, plus CAD part primitives | P1 | Drag on a surface to place and size a primitive, as Draw mode does. Show a live HUD for segments and radius. Type dimensions in metres while placing. |
 | Modelling | Component select: vertex, edge, face, loop and ring (Alt click), shortest path, similar, grow and shrink | Vertex, edge and face modes. Select all, linked (L), invert, box (B) | P0 | Preview the loop on hover before the click. Double-click selects a loop, so no modifier key is needed. Grow and shrink with ⌘+ and ⌘−. |
@@ -137,10 +137,10 @@ Priorities:
 | Scene management | Multiple scenes, view layers | One scene | P2 | Later. |
 | Import / export | glTF, FBX, USD, OBJ, STL, PLY, Alembic, SVG | OBJ, STL import and export. STEP import and export for parts. PNG render | P0 / P1 / P2 | P0: glTF/GLB, which the web build needs. P1: USD, EXR output. P2: FBX, PLY, Alembic. Every format is listed, dimmed with a reason when it does not apply (already done for Export). |
 | Scripting / automation | Python API, Text Editor, console, Info log, add-ons | No scripting. Capture and render-smoke harnesses only | P0 | Commands are the API. The palette, CLI, agent skills and WebMCP all call one registry. The Agent log replaces the Info log. |
-| Scripting / automation | Command-line rendering and batch work | `render-smoke` test binary only | P0 | A `meshmallow` CLI (render, export, run a command list). Every UI action offers "Copy as CLI". |
+| Scripting / automation | Command-line rendering and batch work | `render-smoke` test binary only | P0 | A `supersolid` CLI (render, export, run a command list). Every UI action offers "Copy as CLI". |
 | Preferences / input | Keymap editor, industry-compatible keymap | Fixed shortcuts, a help overlay (H or ?) and a palette | P2 | A Blender keymap preset (P1) eases switching. A full editor is P2. |
 | Collaboration / web | No browser build. No live collaboration | Native only. The wgpu backend is the path to WebGPU | P0 | The same UI runs in the browser. WebMCP exposes the command registry to page agents, with permission scopes. |
-| Collaboration / web | Shared files | `.mallow` files | P1 / P2 | P1: share a read-only link to a scene from the browser build. P2: multi-user editing. |
+| Collaboration / web | Shared files | `.supersolid` files | P1 / P2 | P1: share a read-only link to a scene from the browser build. P2: multi-user editing. |
 
 ## B. Critique of the current captures
 
@@ -349,7 +349,7 @@ Blender has none of these at this quality.
    set motion to zero in capture mode.
 2. **The viewport lags the theme** (B4.5).
 3. **Stale status bar messages.** "Object name · Enter apply · Esc cancel" stays in
-   `render-tab.png` and `inspector-scrolled.png`. "Color theme · Meshmallow Dark" persists
+   `render-tab.png` and `inspector-scrolled.png`. "Color theme · Supersolid Dark" persists
    across scenarios.
    - Transient messages should expire after 4 s, or when focus leaves the field.
    - Capture scenarios should reset them.
@@ -1304,7 +1304,7 @@ v Run 14:02 · Claude via WebMCP · 6 calls · 4 changes                        
    14:02:33  [WebMCP]  material.set        Jade: coat weight 0 -> 0.4              ok  [Jade]        (undo)
    14:02:35  [WebMCP]  render.preview      Rendered 128 spp preview                 ok
    14:02:40  [WebMCP]  object.delete       Asked to delete "Torus"   needs approval  [Allow] [Deny]
-> Run 13:40 · meshmallow CLI · 2 calls · 2 changes
+> Run 13:40 · supersolid CLI · 2 calls · 2 changes
 ```
 
 **Entry row** (28 px collapsed)
@@ -1342,7 +1342,7 @@ v Run 14:02 · Claude via WebMCP · 6 calls · 4 changes                        
 
 **WebMCP permission card** (browser build)
 - A non-blocking 420 px card, top center of the viewport. Nothing modal covers the scene.
-- Title: "An agent on this page wants to use Meshmallow".
+- Title: "An agent on this page wants to use Supersolid".
 - Scopes: Read scene (always), Edit objects, Render, Export files. Each is a checkbox with a
   one-line explanation.
 - Buttons: [Allow for this session] (accent), [Always allow on this site], [Deny].
@@ -1352,7 +1352,7 @@ v Run 14:02 · Claude via WebMCP · 6 calls · 4 changes                        
 **Copy as CLI**
 - Every palette command and every Undo history entry offers it (⌥↩ on the highlighted
   palette row).
-- Example: `meshmallow run scene.add_object --kind sphere --name "Lamp shade"`.
+- Example: `supersolid run scene.add_object --kind sphere --name "Lamp shade"`.
 - The CLI name and verbs are a proposal. The registry decides them.
 
 **Skills**
@@ -1361,7 +1361,7 @@ v Run 14:02 · Claude via WebMCP · 6 calls · 4 changes                        
 - "Run" opens a form generated from the skill's arguments.
 
 **Empty state**
-- "No agent activity yet. Connect an agent with `meshmallow mcp`, or allow WebMCP in the
+- "No agent activity yet. Connect an agent with `supersolid mcp`, or allow WebMCP in the
   browser build."
 - Plus [Copy connect command].
 

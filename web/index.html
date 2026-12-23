@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
 <meta name="color-scheme" content="dark">
-<title>Meshmallow</title>
+<title>Supersolid</title>
 <link rel="icon" href="data:,">
-<link rel="preload" href="./meshmallow_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="preload" href="./supersolid_web_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 <style>
   :root {
     --canvas: #131416; --surface: #1b1c1f; --border: #303237;
@@ -57,14 +57,14 @@
 <div id="loading" class="overlay" role="status" aria-live="polite">
   <div class="card">
     <div class="mark">M</div>
-    <div>Loading Meshmallow</div>
+    <div>Loading Supersolid</div>
     <div class="spinner"></div>
     <div class="detail" id="loading-detail">Downloading the WebAssembly module</div>
   </div>
 </div>
 <div id="failure" class="overlay" hidden role="alert">
   <div class="card" id="error">
-    <h1 id="error-title">Meshmallow could not start</h1>
+    <h1 id="error-title">Supersolid could not start</h1>
     <p id="error-message"></p>
     <pre id="error-detail" hidden></pre>
   </div>
@@ -82,7 +82,7 @@ let stopped = null;
 // start; agents are told to wait for it (`waitForToolsUntil`).
 let toolsSettled;
 const toolsRegistered = new Promise((resolve) => { toolsSettled = resolve; });
-addEventListener("meshmallow:webmcp", () => toolsSettled(), { once: true });
+addEventListener("supersolid:webmcp", () => toolsSettled(), { once: true });
 
 function fail(title, message, error) {
   if (failed) return;
@@ -98,7 +98,7 @@ function fail(title, message, error) {
   }
   loading.classList.add("hidden");
   document.getElementById("failure").hidden = false;
-  document.documentElement.dataset.meshmallow = "failed";
+  document.documentElement.dataset.supersolid = "failed";
 }
 
 const browserHelp =
@@ -112,10 +112,10 @@ const hasWebGl2 = (() => {
 })();
 if (!hasWebGpu && !hasWebGl2) {
   fail("WebGPU is not available",
-       "This browser exposes neither WebGPU nor WebGL2, and Meshmallow needs one of them to draw. " + browserHelp);
+       "This browser exposes neither WebGPU nor WebGL2, and Supersolid needs one of them to draw. " + browserHelp);
 } else if (!hasWebGpu) {
   const notice = document.getElementById("notice");
-  notice.textContent = "WebGPU is not available in this browser, so Meshmallow is drawing with WebGL2.";
+  notice.textContent = "WebGPU is not available in this browser, so Supersolid is drawing with WebGL2.";
   notice.hidden = false;
 }
 
@@ -123,12 +123,12 @@ if (!hasWebGpu && !hasWebGl2) {
 addEventListener("error", (event) => {
   const error = event.error || event.message;
   if (String(error).includes("RuntimeError") || String(error).includes("unreachable")) {
-    fail("Meshmallow stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", error);
+    fail("Supersolid stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", error);
   }
 });
 addEventListener("unhandledrejection", (event) => {
   if (event.reason instanceof WebAssembly.RuntimeError) {
-    fail("Meshmallow stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", event.reason);
+    fail("Supersolid stopped", "The WebAssembly module hit a fatal error. Reload the page to start again.", event.reason);
   }
 });
 
@@ -141,13 +141,13 @@ new MutationObserver((records, observer) => {
         node.remove();
         observer.disconnect();
         fail("WebGPU is not available",
-             "Meshmallow could not start WebGPU or WebGL2 on this device. " + browserHelp,
+             "Supersolid could not start WebGPU or WebGL2 on this device. " + browserHelp,
              node.textContent);
       } else if (node.nodeName === "CANVAS") {
         // Two frames: one to lay out, one to paint.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           loading.classList.add("hidden");
-          document.documentElement.dataset.meshmallow = "running";
+          document.documentElement.dataset.supersolid = "running";
         }));
       }
     }
@@ -167,15 +167,15 @@ async function boot() {
   // The tools register as soon as the module runs; until then, agents that
   // list tools learn that more are coming.
   try { document.modelContext?.waitForToolsUntil?.(toolsRegistered); } catch {}
-  const module = await import("./meshmallow_web.js");
-  await module.default({ module_or_path: new URL("./meshmallow_web_bg.wasm", import.meta.url) });
+  const module = await import("./supersolid_web.js");
+  await module.default({ module_or_path: new URL("./supersolid_web_bg.wasm", import.meta.url) });
   stopped = module.stopped;
   detail.textContent = "Starting the graphics device";
   module.start();
 }
 
 if (!failed) {
-  boot().catch((error) => fail("Meshmallow could not start",
+  boot().catch((error) => fail("Supersolid could not start",
     "The WebAssembly module failed to load. Check that the page is served over HTTP with " +
     "<code>application/wasm</code> for <code>.wasm</code> files.", error));
 }

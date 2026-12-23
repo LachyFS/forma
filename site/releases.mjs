@@ -36,7 +36,7 @@ export function macDownloads(assets) {
     if (/(?:linux|windows|win32|win64|mingw|msvc|gnu|android|source|symbols|debug|dsym)/i.test(name)) return [];
     const nativePackage = extension === "dmg" || extension === "pkg";
     const namedMac = /(?:macos|mac[-_.]|osx|darwin|\.app(?:\.|-))/i.test(name)
-      || /^meshmallow\.zip$/i.test(name);
+      || /^(?:supersolid|forma)\.zip$/i.test(name);
     if (!nativePackage && !namedMac) return [];
     const silicon = /(?:aarch64|arm64|apple[-_. ]?silicon)/i.test(name);
     const intel = /(?:x86_64|x86-64|amd64|x64|intel)/i.test(name);

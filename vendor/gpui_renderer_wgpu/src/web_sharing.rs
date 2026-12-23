@@ -1,7 +1,7 @@
-//! Meshmallow patch: share the browser's WebGPU device with the application.
+//! Supersolid patch: share the browser's WebGPU device with the application.
 //!
 //! A WebGPU texture belongs to the device that created it, so an application
-//! that renders its own content (Meshmallow's viewport) would otherwise have
+//! that renders its own content (Supersolid's viewport) would otherwise have
 //! to read every frame back to the CPU and hand it to GPUI as image bytes,
 //! which GPUI then uploads again. Instead the application renders on GPUI's
 //! own device ([`shared_device`]) and registers the texture it renders into

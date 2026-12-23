@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build the render-shot scenes docs/shots/S01..S06.mallow with `mallow exec`.
+# Build the render-shot scenes docs/shots/S01..S06.supersolid with `solid exec`.
 #
 #   scripts/shots/build-shots.sh [--only S01,S03]
 #
 # Every scene is procedural (scripts/shots/geometry.py), except S03, which
-# starts from docs/scenes/v8-engine.mallow. Each has a camera object named
-# "Shot camera". MALLOW picks the binary (default: target/release/mallow,
-# then target/debug/mallow, then `mallow` on PATH).
+# starts from docs/scenes/v8-engine.supersolid. Each has a camera object named
+# "Shot camera". SOLID picks the binary (default: target/release/solid,
+# then target/debug/solid, then `solid` on PATH).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -20,14 +20,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -z "${MALLOW:-}" ]; then
-  for candidate in "$ROOT/target/release/mallow" "$ROOT/target/debug/mallow"; do
-    if [ -x "$candidate" ]; then MALLOW="$candidate"; break; fi
+if [ -z "${SOLID:-}" ]; then
+  for candidate in "$ROOT/target/release/solid" "$ROOT/target/debug/solid"; do
+    if [ -x "$candidate" ]; then SOLID="$candidate"; break; fi
   done
-  MALLOW="${MALLOW:-mallow}"
+  SOLID="${SOLID:-solid}"
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/mallow-shots.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/solid-shots.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 python3 "$ROOT/scripts/shots/batches.py" "$WORK" "$ROOT"
 mkdir -p "$OUT"
@@ -36,12 +36,12 @@ for shot in S01 S02 S03 S04 S05 S06; do
   if [ -n "$ONLY" ] && [[ ",$ONLY," != *",$shot,"* ]]; then
     continue
   fi
-  scene="$OUT/$shot.mallow"
+  scene="$OUT/$shot.supersolid"
   if [ "$shot" = S03 ]; then
-    cp "$ROOT/docs/scenes/v8-engine.mallow" "$scene"
+    cp "$ROOT/docs/scenes/v8-engine.supersolid" "$scene"
   else
-    "$MALLOW" new "$scene" --force >/dev/null
+    "$SOLID" new "$scene" --force >/dev/null
   fi
-  "$MALLOW" exec "$scene" "$WORK/$shot.json" >/dev/null
+  "$SOLID" exec "$scene" "$WORK/$shot.json" >/dev/null
   echo "built $scene"
 done

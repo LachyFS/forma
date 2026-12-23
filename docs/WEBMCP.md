@@ -8,10 +8,10 @@ the user's session and state, so an agent acts through the page's own logic
 instead of scraping pixels. It is not MCP over the network; the name only
 borrows the tool model.
 
-Meshmallow in the browser (`crates/meshmallow-web`) registers its tools with
+Supersolid in the browser (`crates/supersolid-web`) registers its tools with
 WebMCP where the browser has it and does nothing where it does not. This
 document records the API as of 12 December 2026, how it got there, how to
-test it, and how Meshmallow implements it.
+test it, and how Supersolid implements it.
 
 ## Status
 
@@ -21,7 +21,7 @@ test it, and how Meshmallow implements it.
 | Chrome | Dev trial since M146 behind a flag. Origin trial "WebMCP" from M149, extended to M162; an extension to M166 was requested on 11 December 2026 and is not confirmed. Stable is 160. ChromeStatus says Chrome plans to ship WebMCP based on the new (version 2) API before M166. |
 | Edge | Its own origin trial from Edge 150. |
 | Firefox, Safari | No implementation found. |
-| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Meshmallow's 29 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
+| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Supersolid's 29 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
 
 Sources: the spec and its repository (`index.bs`, `README.md`,
 `implementation-status.md`, `generalized-tool-calling.md`), Chromium's
@@ -180,7 +180,7 @@ Chrome also implements a declarative form API (`DeclarativeWebMCP`), though
 the spec dropped it: `toolname`, `tooldescription` and `toolautosubmit` on a
 `<form>`, `toolparamdescription` on its fields, `SubmitEvent.agentInvoked`
 and `respondWith(promise)` (after `preventDefault()`), and the CSS
-`:tool-form-active` and `:tool-submit-active` pseudo-classes. Meshmallow draws
+`:tool-form-active` and `:tool-submit-active` pseudo-classes. Supersolid draws
 its UI into a canvas and has no forms, so it does not use it.
 
 ## Testing
@@ -224,13 +224,13 @@ Polyfills, for browsers without the API:
   resources and the `{ content, isError }` result convention.
 - `webmcp-types` has TypeScript declarations.
 
-## Meshmallow's implementation
+## Supersolid's implementation
 
 | File | Role |
 | --- | --- |
-| `crates/meshmallow-web/src/tools.rs` | The tool table and dispatcher: names, descriptions, JSON Schemas, annotations, and `call(host, name, input)`. No browser code; tested natively against a plain scene. |
-| `crates/meshmallow-web/src/host.rs` | Implements the table's `ToolHost` over the live Studio (`meshmallow::StudioHandle`), answers `render_viewport_png`, and records each call in the Studio's agent log. |
-| `crates/meshmallow-web/src/webmcp.rs` | The bridge: finds the API, registers each tool with a wasm-bindgen closure as `execute`, exposes `window.meshmallow.callTool`, and forwards agent-log entries to the page. |
+| `crates/supersolid-web/src/tools.rs` | The tool table and dispatcher: names, descriptions, JSON Schemas, annotations, and `call(host, name, input)`. No browser code; tested natively against a plain scene. |
+| `crates/supersolid-web/src/host.rs` | Implements the table's `ToolHost` over the live Studio (`supersolid::StudioHandle`), answers `render_viewport_png`, and records each call in the Studio's agent log. |
+| `crates/supersolid-web/src/webmcp.rs` | The bridge: finds the API, registers each tool with a wasm-bindgen closure as `execute`, exposes `window.supersolid.callTool`, and forwards agent-log entries to the page. |
 | `web/webmcp-shim.js` | A dependency-free `document.modelContext` for browsers without one, following the draft above. Loaded only with `?webmcp=shim` or `?webmcp=harness`, and installs nothing where the API is native. |
 | `web/webmcp-harness.js` | Calls the tools the way an agent would and shows the results (`?webmcp=harness`). |
 | `scripts/verify-web.mjs` | Runs an agent session in Chrome through `document.modelContext` (the shim, or Chrome's own with `--native-webmcp`, which also lists and calls tools through the DevTools `WebMCP` domain). |
@@ -246,7 +246,7 @@ The bridge, step by step:
    and the autosave has been restored, so an agent never edits a scene the
    restore then replaces. If the page gives up on starting (no graphics, a
    trap), `index.html` calls the module's `stopped()` and waiting calls fail
-   with "Meshmallow stopped before it was ready".
+   with "Supersolid stopped before it was ready".
 2. For each tool it builds the descriptor (`name`, `title`, `description`,
    `inputSchema`, `outputSchema`, and `annotations` with `readOnlyHint`,
    `consequentialHint` and `untrustedContentHint`) and adds an `execute`
@@ -264,7 +264,7 @@ The bridge, step by step:
    `execute`'s options rejects at once with the signal's reason (an
    `AbortError`) and drops the call: a call still waiting for the Studio
    never runs, and `render_viewport_png` stops waiting for samples.
-4. Edits run through the Studio's own path: `meshmallow_core::ops` applies
+4. Edits run through the Studio's own path: `supersolid_core::ops` applies
    them as one transaction, the Studio records one undo step, marks the
    document dirty, invalidates CAD and redraws. A failing op leaves the
    scene untouched.
@@ -275,11 +275,11 @@ The bridge, step by step:
 6. Every call is recorded with `StudioHandle::record_agent_call` (tool, a
    one-line summary of the input and of the result or error, and whether it
    changed the scene). Rust code can `subscribe_agent_calls` for a channel
-   of them. The page gets each one as a `meshmallow:agent-call` event on
-   `window`, and the last 200 in `window.meshmallowAgentLog`. The Studio has
+   of them. The page gets each one as a `supersolid:agent-call` event on
+   `window`, and the last 200 in `window.supersolidAgentLog`. The Studio has
    no UI for this feed yet.
-7. `window.meshmallowWebMcp` and a `meshmallow:webmcp` event tell the page
-   what was registered and on which surface. `window.meshmallow` offers
+7. `window.supersolidWebMcp` and a `supersolid:webmcp` event tell the page
+   what was registered and on which surface. `window.supersolid` offers
    `tools` (the descriptors) and `callTool(name, input, { signal })`, which
    runs the same code without WebMCP, for scripts and tests. It rejects
    with the tool's message when the tool fails.
@@ -301,7 +301,7 @@ The tools:
 
 | Tool | Annotations | Does |
 | --- | --- | --- |
-| `add` | | Add a primitive, CAD part, light, camera or empty (`AddOp` of `meshmallow_core::ops`). |
+| `add` | | Add a primitive, CAD part, light, camera or empty (`AddOp` of `supersolid_core::ops`). |
 | `set` | | Write dotted fields on an object or `@scene` (`SetOp`). |
 | `remove` | | Delete an object (`RemoveOp`). |
 | `duplicate` | | Copy an object (`DuplicateOp`). |
@@ -325,7 +325,7 @@ The tools:
 | `select_material_slot` | | Enter face Edit mode with exactly the slot's faces selected and list them (not an undo step). |
 | `get_node_graph` | read-only, untrusted | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated result or the error naming the failing node (`ops::node_graph`). |
 | `list_node_kinds` | read-only | Every geometry node type with its settings, sockets and defaults (`ops::node_kinds`). |
-| `get_scene_info` | read-only, untrusted | The scene as `mallow info --json` describes it, plus project, selection and viewport state. |
+| `get_scene_info` | read-only, untrusted | The scene as `solid info --json` describes it, plus project, selection and viewport state. |
 | `get_object` | read-only, untrusted | One object in full. |
 | `list_materials` | read-only, untrusted | Scene materials and the preset names. |
 | `get_selection` | read-only, untrusted | Selected objects and the edit mode. |
@@ -337,28 +337,28 @@ The tools:
 | `set_view` | | Fixed view, projection and shading mode (not an undo step). |
 | `run_batch` | | Several ops as one transaction and one undo step, with `dry_run`. |
 | `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
-| `load_scene_json` | consequential | Replace the scene with a `.mallow` document (validated, undoable). |
-| `save_scene_json` | read-only, untrusted | The scene as a `.mallow` document. |
+| `load_scene_json` | consequential | Replace the scene with a `.supersolid` document (validated, undoable). |
+| `save_scene_json` | read-only, untrusted | The scene as a `.supersolid` document. |
 | `import_gltf` | untrusted | Add a glTF 2.0 file, given as base64 `data` (`.glb`, or `.gltf` with data URIs) or as a `.gltf` document in `gltf`; selects and frames the new objects, lists skipped features in `notes` (one undo step). |
 | `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
 The op tools (the eight scene ops above, the keyframe ops, the eight
 geometry node ops and the six material slot ops) take the op's JSON without
-its `op` tag, exactly as `mallow exec` does, and their input schemas are generated from the op
+its `op` tag, exactly as `solid exec` does, and their input schemas are generated from the op
 types with `schemars`, with every `$ref` inlined so agents that do not
 resolve references still see every field. All inputs reject unknown
-fields. The geometry node tools are the same ops as `mallow nodes`: every
+fields. The geometry node tools are the same ops as `solid nodes`: every
 edit re-evaluates the object and its outcome notes carry the result
 (`Result: 6724 vertices, 12801 faces`) or the error naming the failing
 node. When the Studio's node tab is open on that modifier, the graph
 updates as the agent edits it, and each edit is one undo step. The material
-slot tools are the same ops as `mallow slot` (see
+slot tools are the same ops as `solid slot` (see
 [Material slots](MATERIALS.md#material-slots)); the Studio adds two hooks
 for them: `assign_material_slot` without `faces` or `all` assigns the faces
 selected in Edit mode, and `select_material_slot` selects the slot's faces
 instead of only listing them. The
-`meshmallow-web` skill (`skills/meshmallow-web/SKILL.md`) explains how an
+`supersolid-web` skill (`skills/supersolid-web/SKILL.md`) explains how an
 agent connects, with examples and pitfalls.
 
 Trying it:
@@ -379,7 +379,7 @@ node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP and the Dev
   (it arrives in 160), so there agents that list tools during the module
   download see none yet.
 - **Files.** No tool opens, saves, imports or exports files; those stay
-  with the user (the Studio's File commands) and the `mallow` CLI.
+  with the user (the Studio's File commands) and the `solid` CLI.
 - **An agent panel.** The agent-call feed exists in Rust and in the page,
   but the Studio does not show it.
 - **Version 2.** When Chrome ships the `toolManager` API, add it as a third

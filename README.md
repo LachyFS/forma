@@ -1,20 +1,24 @@
-# Meshmallow
+# Supersolid
 
-Meshmallow is a 3D creation suite written in Rust. Polygon meshes, sculpts and
+Supersolid is a 3D creation suite written in Rust. Polygon meshes, sculpts and
 parametric CAD parts share one scene. Materials are node graphs or WGSL code,
 modifiers and geometry nodes stay live, keyframes animate any number, and a GPU
 path tracer renders the result with volumes, subsurface scattering and an AI
 denoiser. The same app runs natively on macOS, Windows and Linux and in the
-browser on WebGPU. The headless `mallow` CLI, agent skills and WebMCP tools let
+browser on WebGPU. The headless `solid` CLI, agent skills and WebMCP tools let
 scripts and AI agents do what a person can do in the app.
 
 The interface is [GPUI](https://crates.io/crates/gpui) 0.3, the B-rep kernel is
 [truck](https://github.com/ricosjp/truck), and the renderer is WGSL on
 [wgpu](https://wgpu.rs) (Metal, DirectX 12, Vulkan or WebGPU).
 
-![Meshmallow: polygon meshes and a parametric bracket in one scene](docs/images/workspace.png)
+Supersolid was called Forma until 0.2.3. It opens `.forma` projects, keeps the
+theme and update preferences Forma saved, and installed copies of Forma update
+to it in place.
 
-Meshmallow opens on a small studio. The torus, the copper sphere and the
+![Supersolid: polygon meshes and a parametric bracket in one scene](docs/images/workspace.png)
+
+Supersolid opens on a small studio. The torus, the copper sphere and the
 rounded cube are polygon meshes. The machined bracket beside them is a CAD
 part with a real history: an L profile sketched and extruded, a gusset,
 mounting holes cut from sketches on two faces, and chamfered corners. The
@@ -37,7 +41,7 @@ opens the same scene.
 | Animation | Keyframes on any number, Blender's F-curve model (Bezier handles and Penner easings), a dope sheet with a curve view, and auto keying. | [Animation](#animation) |
 | Exchange | glTF 2.0 scenes with materials, cameras, lights and animation. STEP, OBJ, STL and PNG. | [Meshes and parts together](#meshes-and-parts-together) |
 | Browser | The same Studio in Chrome on WebGPU, CAD kernel included, with WebMCP tools for agents in the browser. | [In the browser](#in-the-browser) |
-| Automation | `mallow` edits, renders and exports `.mallow` files from scripts, runs batches of ops as one transaction, ships with agent skills, and writes a Blender script for reference renders. | [Headless CLI and agents](#headless-cli-and-agents) |
+| Automation | `solid` edits, renders and exports `.supersolid` files from scripts, runs batches of ops as one transaction, ships with agent skills, and writes a Blender script for reference renders. | [Headless CLI and agents](#headless-cli-and-agents) |
 
 How it measures against Blender, and what it does not do yet, is under
 [compared with Blender](#compared-with-blender).
@@ -73,7 +77,7 @@ part, each step still lands on the timeline as a feature. See
 
 - **One scene.** Parts and meshes share the outliner, transforms, parenting,
   collections, materials, the four render modes, picking, measurements, undo
-  and `.mallow` files.
+  and `.supersolid` files.
 - **Convert either way.** **Convert to part** turns a closed, manifold mesh into
   a B-rep solid (flat polygons become faces; coplanar neighbours merge).
   **Convert to mesh** bakes a part into editable polygons (undo restores the
@@ -101,7 +105,7 @@ packages with the AI denoiser and SHA-256 checksums. Packaged releases check for
 authenticated updates in the background; choose **Updates → Restart to update**
 when ready. Existing portable builds need one manual installation of a release
 with the updater. See [automatic updates](docs/UPDATES.md) and
-[releasing Meshmallow](docs/RELEASING.md).
+[releasing Supersolid](docs/RELEASING.md).
 
 
 The standalone [download site](site/README.md) lives in `site/`. It can be served
@@ -122,7 +126,7 @@ selects the compiler and lint tools used in CI. Then run:
 
 ```sh
 python3 scripts/setup-denoiser.py  # Python 3.12+; installs the verified AI denoiser
-cargo run --locked -p meshmallow
+cargo run --locked -p supersolid
 ```
 
 | Platform | Default viewport renderer | Build requirements |
@@ -147,14 +151,14 @@ On Windows GPUI's build also uses the Windows SDK shader compiler (`fxc`).
 Backend selection is optional and does not change project files or tools:
 
 ```sh
-cargo run --locked -p meshmallow -- --renderer wgpu        # platform-native wgpu API
-cargo run --locked -p meshmallow -- --renderer native-metal # macOS legacy renderer
-cargo run --locked -p meshmallow -- --renderer metal       # macOS through wgpu
-cargo run --locked -p meshmallow -- --renderer dx12        # Windows
-cargo run --locked -p meshmallow -- --renderer vulkan      # Linux or Windows
+cargo run --locked -p supersolid -- --renderer wgpu        # platform-native wgpu API
+cargo run --locked -p supersolid -- --renderer native-metal # macOS legacy renderer
+cargo run --locked -p supersolid -- --renderer metal       # macOS through wgpu
+cargo run --locked -p supersolid -- --renderer dx12        # Windows
+cargo run --locked -p supersolid -- --renderer vulkan      # Linux or Windows
 ```
 
-`MESHMALLOW_RENDERER` accepts the same values plus `auto`, and also applies to renderer
+`SUPERSOLID_RENDERER` accepts the same values plus `auto`, and also applies to renderer
 benchmarks and tests. `--renderer` overrides it in the app. Explicit unsupported
 backends return an error instead of silently changing graphics APIs. The status
 bar reports the active backend and device. See [platform support](docs/PLATFORMS.md)
@@ -163,7 +167,7 @@ for presentation differences and the validation matrix.
 For an optimized executable:
 
 ```sh
-cargo run --locked --release -p meshmallow
+cargo run --locked --release -p supersolid
 ```
 
 ## Meshes and the workspace
@@ -195,13 +199,13 @@ cargo run --locked --release -p meshmallow
   and rename objects.
   Set the progressive sample and bounce limits, with AI denoising for the
   viewport and PNG renders. See [denoising controls and setup](docs/DENOISING.md).
-- Save `.mallow` projects with a versioned object graph, reusable mesh/material
+- Save `.supersolid` projects with a versioned object graph, reusable mesh/material
   data, transforms, camera, world and render preferences. Version-1 projects
   migrate on open. Save replacement is atomic; edits support undo/redo.
 - Import OBJ polygon geometry or ASCII/binary STL. Export transformed OBJ geometry, or choose
   units and a selected/visible scope for binary STL. Export the current render mode to PNG
   while continuing to edit.
-- Personalize the editor with five color themes: Meshmallow Dark, Paper, Midnight,
+- Personalize the editor with five color themes: Supersolid Dark, Paper, Midnight,
   Synthwave and Matcha. Open the palette button in the title bar, **View → Color theme…**,
   or search **Color theme…** in the command panel. Type to filter,
   hover or use arrows to preview, then click or press Return to save your choice.
@@ -238,7 +242,7 @@ mesh and shares vertices with identical coordinates. Export triangulates geometr
 applies world transforms and corrects winding for mirrored objects. Choose
 **Selection** or **Visible scene**; hidden objects, including those hidden through
 parents or collections, are excluded in either scope. Axes are preserved, with
-Meshmallow's **Y up** convention; there is no automatic conversion to Z up. STL carries
+Supersolid's **Y up** convention; there is no automatic conversion to Z up. STL carries
 geometry without materials. Invalid imports leave the scene intact, and failed
 exports preserve an existing destination file.
 
@@ -442,8 +446,8 @@ to OBJ/STL like any object.
 | **Convert to mesh** | command panel, **Part** menu | Bakes a part into an editable mesh: flat faces become single polygons, curved faces triangles. |
 | **Import / Export STEP…** | **Add → Import**, the **Export** menu, **File** menu, command panel | STEP (ISO 10303-21) in millimetres; export uses the selected parts, or all visible parts. |
 
-Regeneration runs in a separate `meshmallow --cad-worker` process, so editing never
-waits on the kernel and a kernel crash or hang cannot take Meshmallow down: the
+Regeneration runs in a separate `supersolid --cad-worker` process, so editing never
+waits on the kernel and a kernel crash or hang cannot take Supersolid down: the
 worker restarts and the feature responsible is skipped and reported. Polygon
 tools do not apply to parts; `Tab` on a part edits its B-rep faces and edges
 instead (see [part edit mode](#part-edit-mode)).
@@ -644,7 +648,7 @@ The menu stays inside the viewport near its edges. Opening, hovering, cancelling
 or choosing the current mode preserves progressive accumulation. During a
 transform, Z continues to constrain the world Z axis.
 
-![Meshmallow shading pie](docs/images/shading-pie.png)
+![Supersolid shading pie](docs/images/shading-pie.png)
 
 Material Preview displays a complete, deterministic frame without accumulating
 path-tracing noise. The modelling modes use the display's backing pixel density
@@ -680,7 +684,7 @@ eight-wide BVH otherwise.
 Material Preview and Rendered share one material evaluator, so image
 textures, node graphs and custom WGSL look the same in both. See
 [surface shaders and textures](docs/MATERIALS.md) for materials and the
-[renderer notes](crates/meshmallow-render/README.md) for transport details,
+[renderer notes](crates/supersolid-render/README.md) for transport details,
 light units and validation.
 
 ![Rendered mode: the studio scene path traced and denoised](docs/images/rendered.png)
@@ -688,12 +692,12 @@ light units and validation.
 ### Against Cycles
 
 Six procedural test scenes in `docs/shots/` are rendered by both renderers:
-`mallow render` for Meshmallow, and Blender 5.0.1's Cycles on the GPU
-through the script `mallow blender` writes, both through the same ACES view
-transform. On an Apple M4 Pro at 1280 × 720, with Meshmallow at 1024 samples
+`solid render` for Supersolid, and Blender 5.0.1's Cycles on the GPU
+through the script `solid blender` writes, both through the same ACES view
+transform. On an Apple M4 Pro at 1280 × 720, with Supersolid at 1024 samples
 and Cycles at 4096:
 
-| Scene | Meshmallow, ms per sample | Cycles, ms per sample | Whole frame, saturation and value (ours minus Cycles) |
+| Scene | Supersolid, ms per sample | Cycles, ms per sample | Whole frame, saturation and value (ours minus Cycles) |
 | --- | --- | --- | --- |
 | S01 the 14 material presets | 51.2 | 25.5 | +0.3, +0.3 |
 | S02 Cornell-style interior | 51.3 | 30.7 | +0.2, −0.4 |
@@ -706,7 +710,7 @@ Saturation and value are HSV, in percentage points, measured by
 `scripts/shots/render-shots.sh`, which also checks a 4 × 4 grid of cells.
 Every cell is within 2.2 points except S05's caustic (−6.4), which is darker
 at 1024 samples because its fireflies clip on screen; at Cycles' render time
-the two agree. Per sample, Meshmallow is about as fast as Cycles on the
+the two agree. Per sample, Supersolid is about as fast as Cycles on the
 engine scene, faster in fog, and up to twice as slow on the material lineup,
 where subsurface walks dominate. Reproduce it with
 `scripts/shots/render-shots.sh`; the remaining differences and their causes
@@ -714,7 +718,7 @@ are listed in [the CLI guide](docs/CLI.md#verification).
 
 ## Compared with Blender
 
-Meshmallow follows Blender's conventions where people already know them
+Supersolid follows Blender's conventions where people already know them
 (modes, `G` `R` `S`, `Tab`, the shading pie, modifier and node semantics,
 F-curves, Cycles' light units) and is checked against Blender where the
 two can be measured: render colour and speed above, scatter counts in
@@ -732,11 +736,11 @@ What it adds:
   compile to the same code.
 - **The same app in a browser tab,** on WebGPU, with tools an in-browser
   agent can call.
-- **Built for scripts and agents.** Every edit is a JSON op; `mallow exec`
+- **Built for scripts and agents.** Every edit is a JSON op; `solid exec`
   applies a batch as one transaction with a dry run; every command answers
   in JSON. The same ops back the WebMCP tools.
 
-Not in Meshmallow yet:
+Not in Supersolid yet:
 
 - Rigging and deformation: armatures, skinning, weight painting, shape keys.
 - Simulation: rigid and soft bodies, cloth, fluids, smoke, particles and hair.
@@ -867,39 +871,39 @@ presets are also available through the visible panels and command panel.
 
 ## Headless CLI and agents
 
-`mallow` edits, inspects, renders and exports `.mallow` scenes without the
+`solid` edits, inspects, renders and exports `.supersolid` scenes without the
 app. Every command takes `--json` and exits non-zero on failure, and
-`mallow exec` applies a JSON batch of ops as one transaction (with
+`solid exec` applies a JSON batch of ops as one transaction (with
 `--dry-run`), which makes it the intended interface for scripts and AI
 agents.
 
 ```sh
-cargo install --path crates/meshmallow-cli
-mallow new scene.mallow --template studio
-mallow add scene.mallow sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
-mallow set scene.mallow Ball material.roughness=0.15
-mallow key insert scene.mallow Ball --frame 1               # location, rotation, scale
-mallow key insert scene.mallow Ball transform.translation.y=2 --frame 48
-mallow add scene.mallow plane --name Ground --size 6
-mallow nodes modifier scene.mallow Ground --preset scatter  # geometry nodes
-mallow render scene.mallow -o scene.png --samples 256
-mallow render scene.mallow -o frames/ball_####.png --frames 1-48
-mallow export scene.mallow scene.glb
-mallow blender scene.mallow -o scene.py   # then: blender -b -P scene.py -- --out ref.png
+cargo install --path crates/supersolid-cli
+solid new scene.supersolid --template studio
+solid add scene.supersolid sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
+solid set scene.supersolid Ball material.roughness=0.15
+solid key insert scene.supersolid Ball --frame 1               # location, rotation, scale
+solid key insert scene.supersolid Ball transform.translation.y=2 --frame 48
+solid add scene.supersolid plane --name Ground --size 6
+solid nodes modifier scene.supersolid Ground --preset scatter  # geometry nodes
+solid render scene.supersolid -o scene.png --samples 256
+solid render scene.supersolid -o frames/ball_####.png --frames 1-48
+solid export scene.supersolid scene.glb
+solid blender scene.supersolid -o scene.py   # then: blender -b -P scene.py -- --out ref.png
 ```
 
-Edits go through one op vocabulary (`mallow schema` prints it), so a batch
-for `mallow exec`, a CLI command and a WebMCP tool call in the browser do
+Edits go through one op vocabulary (`solid schema` prints it), so a batch
+for `solid exec`, a CLI command and a WebMCP tool call in the browser do
 the same thing.
 
-`mallow blender` writes a self-contained Blender 5 script that rebuilds the
+`solid blender` writes a self-contained Blender 5 script that rebuilds the
 scene for Cycles, with the renderer's own shading normals, a Principled BSDF
-mapping, matching light units and Meshmallow's tone curve, as a reference
+mapping, matching light units and Supersolid's tone curve, as a reference
 render. See [the CLI guide](docs/CLI.md) for commands, the op vocabulary,
 the Blender mapping and how closely the two renderers agree. Agent skills
-are in [skills/meshmallow](skills/meshmallow/SKILL.md) for the CLI, with
+are in [skills/supersolid](skills/supersolid/SKILL.md) for the CLI, with
 references for materials, geometry nodes and scripting, and in
-[skills/meshmallow-web](skills/meshmallow-web/SKILL.md) for the browser's
+[skills/supersolid-web](skills/supersolid-web/SKILL.md) for the browser's
 WebMCP tools.
 
 ## Verify
@@ -914,13 +918,13 @@ updates, and the status checks to require before merging.
 cargo fmt --all -- --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo run --locked -p meshmallow -- --smoke-test artifacts/native-smoke
+cargo run --locked -p supersolid -- --smoke-test artifacts/native-smoke
 
 # Render all four modes through the selected GPU backend, without opening a window.
-cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/render 128
+cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/render 128
 
 # The six test scenes against Cycles (needs Blender 5 on PATH or in BLENDER).
-MALLOW=target/release/mallow scripts/shots/render-shots.sh 01
+SOLID=target/release/solid scripts/shots/render-shots.sh 01
 
 # Build the browser version and drive it in Chrome, WebMCP agent session included.
 scripts/build-web.sh && node scripts/verify-web.mjs --out artifacts/web
@@ -935,29 +939,29 @@ X11 or Xwayland, it captures its own window; other platforms export viewport
 images from the smoke workflow. Native file-picker interaction and OS pointer
 routing remain manual checks.
 
-`meshmallow --ui-capture DIR [state…]` saves full-window screenshots of the
-workspace states listed in `crates/meshmallow-app/src/capture.rs` (panels, menus,
+`supersolid --ui-capture DIR [state…]` saves full-window screenshots of the
+workspace states listed in `crates/supersolid-app/src/capture.rs` (panels, menus,
 themes, Draw, timeline and tool states) for design review; the images in
 `docs/images/` come from it.
 
-Core geometry tests can run independently with `cargo test --locked -p meshmallow-core`.
+Core geometry tests can run independently with `cargo test --locked -p supersolid-core`.
 For CPU-only triangulation and validation timings, run
-`cargo run --locked --release -p meshmallow-core --bin mesh-bench`. It reports median
+`cargo run --locked --release -p supersolid-core --bin mesh-bench`. It reports median
 and p95 latency for 65,536-face triangle, quad and concave-polygon meshes without
 requiring a GPU or window system.
 Additional CPU benchmarks cover picking, visibility queries and renderer geometry
 preparation, including the bundled V8 scene and synthetic stress cases:
 
 ```sh
-cargo run --locked --release -p meshmallow-core --bin picking-bench
-cargo run --locked --release -p meshmallow-core --bin surface-query-bench
-cargo test --locked --release -p meshmallow-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo run --locked --release -p supersolid-core --bin picking-bench
+cargo run --locked --release -p supersolid-core --bin surface-query-bench
+cargo test --locked --release -p supersolid-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
 CAD regeneration timings (primitives, a 12-hole plate, push/pull, mesh
 conversion and STEP) are reported by
-`cargo test --locked --release -p meshmallow-cad --test bench -- --ignored --nocapture`;
-`cargo test -p meshmallow-cad` also runs the worker crash-isolation tests through
+`cargo test --locked --release -p supersolid-cad --test bench -- --ignored --nocapture`;
+`cargo test -p supersolid-cad` also runs the worker crash-isolation tests through
 the real worker process.
 These report timings without device-specific pass/fail thresholds. The geometry
 preparation benchmark compares the retained reference implementation with the
@@ -977,13 +981,13 @@ application checks from unverified scale or performance claims.
 
 # macOS:
 ./scripts/bundle-macos.sh release
-open target/release/Meshmallow.app
+open target/release/Supersolid.app
 
 # Faster iteration using the development profile:
 ./scripts/bundle-macos.sh debug
 ```
 
-The macOS script creates `Meshmallow.app`; Linux and Windows scripts create portable
+The macOS script creates `Supersolid.app`; Linux and Windows scripts create portable
 directories and archives under `target/<profile>/`. They package the host
 architecture without signing, notarizing or installing the application. These local bundles do not
 include automatic updates. The release workflow wraps them with Velopack and

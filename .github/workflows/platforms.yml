@@ -57,12 +57,12 @@ jobs:
       - name: Build application and renderer tools
         run: cargo build --locked --workspace --bins
       - name: Core, CAD kernel and application unit tests
-        run: cargo test --locked -p meshmallow-core -p meshmallow-cad -p meshmallow
+        run: cargo test --locked -p supersolid-core -p supersolid-cad -p supersolid
       - name: Validate WGSL and generate Vulkan, Metal, and DirectX shaders
         if: runner.os != 'Linux'
-        run: cargo test --locked -p meshmallow-render --test shaders
+        run: cargo test --locked -p supersolid-render --test shaders
       - name: Execute AI denoiser on CPU or available GPU
-        run: cargo test --locked -p meshmallow-render --test denoise_runtime -- --ignored --test-threads=1
+        run: cargo test --locked -p supersolid-render --test denoise_runtime -- --ignored --test-threads=1
       - name: Select Mesa software Vulkan
         if: runner.os == 'Linux'
         shell: bash
@@ -74,20 +74,20 @@ jobs:
             echo "Expected exactly one Mesa lavapipe Vulkan driver" >&2
             exit 1
           fi
-          runtime="$RUNNER_TEMP/meshmallow-runtime"
+          runtime="$RUNNER_TEMP/supersolid-runtime"
           mkdir -p "$runtime"
           chmod 700 "$runtime"
           {
             echo "VK_DRIVER_FILES=${drivers[0]}"
             echo "XDG_RUNTIME_DIR=$runtime"
-            echo "MESHMALLOW_RENDERER=vulkan"
+            echo "SUPERSOLID_RENDERER=vulkan"
           } >> "$GITHUB_ENV"
       - name: Execute renderer and shader tests on Vulkan
         if: runner.os == 'Linux'
-        run: cargo test --locked -p meshmallow-render -- --test-threads=1
+        run: cargo test --locked -p supersolid-render -- --test-threads=1
       - name: Render all four viewport modes
         if: runner.os == 'Linux'
-        run: cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/render 4
+        run: cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/render 4
       - name: Upload renderer images
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

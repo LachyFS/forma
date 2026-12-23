@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the portable meshmallow-core and meshmallow-cad tests compiled for
+# Run the portable supersolid-core and supersolid-cad tests compiled for
 # wasm32-unknown-unknown, under Node via wasm-bindgen-test-runner. Native
 # `cargo test` runs the same files too.
 #
@@ -25,5 +25,5 @@ if [ ! -x "$runner_root/bin/wasm-bindgen-test-runner" ]; then
 fi
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$root/$runner_root/bin/wasm-bindgen-test-runner"
 
-cargo test -j "$jobs" --target "$target" -p meshmallow-core --test portable
-cargo test -j "$jobs" --target "$target" -p meshmallow-cad --test portable
+cargo test -j "$jobs" --target "$target" -p supersolid-core --test portable
+cargo test -j "$jobs" --target "$target" -p supersolid-cad --test portable

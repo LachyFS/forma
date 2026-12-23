@@ -1,13 +1,13 @@
-// Calls Meshmallow's WebMCP tools the way an in-browser agent would, through
+// Calls Supersolid's WebMCP tools the way an in-browser agent would, through
 // `document.modelContext` (native, or web/webmcp-shim.js), and logs each
 // result. Open the app with `?webmcp=harness` to run it. It edits the open
 // scene (a sphere is added, then undone). The outcome is in
-// `window.meshmallowHarness` and `<html data-webmcp-harness>` for scripts.
+// `window.supersolidHarness` and `<html data-webmcp-harness>` for scripts.
 
 const results = [];
 let resolveDone;
 const done = new Promise((resolve) => { resolveDone = resolve; });
-globalThis.meshmallowHarness = { results, done };
+globalThis.supersolidHarness = { results, done };
 
 function log(step, ok, value) {
   results.push({ step, ok, value });
@@ -37,9 +37,9 @@ async function rejects(tools, name, input) {
 }
 
 function registered() {
-  if (globalThis.meshmallowWebMcp) return Promise.resolve(globalThis.meshmallowWebMcp);
+  if (globalThis.supersolidWebMcp) return Promise.resolve(globalThis.supersolidWebMcp);
   return new Promise((resolve) => {
-    addEventListener("meshmallow:webmcp", (event) => resolve(event.detail), { once: true });
+    addEventListener("supersolid:webmcp", (event) => resolve(event.detail), { once: true });
   });
 }
 
@@ -107,7 +107,7 @@ function render() {
       "font:12px/1.5 ui-monospace,Menlo,monospace;pointer-events:none";
     document.body.append(panel);
   }
-  const source = globalThis.meshmallowWebMcpShim ? "test shim" : "native";
+  const source = globalThis.supersolidWebMcpShim ? "test shim" : "native";
   panel.innerHTML =
     `<div style="color:#e8e9ec;font-weight:600">WebMCP harness (${source})</div>` +
     results.map(({ step, ok }) =>

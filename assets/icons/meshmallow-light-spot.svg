@@ -1,7 +1,0 @@
-<!-- Meshmallow icon, drawn on the Lucide 24-unit grid. Part of Meshmallow (MIT OR Apache-2.0). -->
-<!-- A spot light: a lamp head over its cone of light. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M9.5 3h5l1.5 5h-8Z" fill="currentColor"/>
-  <path d="M8.5 8 4 20"/><path d="M15.5 8 20 20"/>
-  <path d="M7 20h10" stroke-dasharray="2 3"/>
-</svg>

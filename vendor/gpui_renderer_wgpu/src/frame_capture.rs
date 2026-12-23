@@ -1,4 +1,4 @@
-//! Meshmallow addition: copy the next window frame GPUI draws to the CPU.
+//! Supersolid addition: copy the next window frame GPUI draws to the CPU.
 //!
 //! `capture_next_frame` registers a request; the next `WgpuRenderer::draw`
 //! renders the same scene once more into an offscreen texture and sends its

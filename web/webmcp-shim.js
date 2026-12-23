@@ -1,5 +1,5 @@
 // A small stand-in for the WebMCP `document.modelContext` API, for testing
-// Meshmallow's tools in browsers that do not ship WebMCP yet. It follows the
+// Supersolid's tools in browsers that do not ship WebMCP yet. It follows the
 // W3C Web Machine Learning CG draft as of December 2026 (see
 // docs/WEBMCP.md), covering what a page and a test need:
 //
@@ -135,8 +135,8 @@ if (!native) {
     enumerable: true,
     get() { return context; },
   });
-  globalThis.meshmallowWebMcpShim = true;
-  console.info("WebMCP: no native document.modelContext, installed the Meshmallow test shim");
+  globalThis.supersolidWebMcpShim = true;
+  console.info("WebMCP: no native document.modelContext, installed the Supersolid test shim");
 } else {
   console.info("WebMCP: using the browser's native document.modelContext");
 }

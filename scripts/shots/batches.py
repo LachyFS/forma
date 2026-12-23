@@ -1,4 +1,4 @@
-"""`mallow exec` batches for the render shots S01 to S06.
+"""`solid exec` batches for the render shots S01 to S06.
 
 Usage: python3 batches.py WORK_DIR REPO_ROOT
 

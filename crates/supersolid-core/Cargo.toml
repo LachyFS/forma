@@ -1,0 +1,31 @@
+[package]
+name = "supersolid-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+# PNG and JPEG textures in glTF files (pure Rust, so it builds for the browser too).
+image.workspace = true
+# JSON schema of the op vocabulary (`ops`), for agent tooling such as `solid schema`.
+schemars = { version = "1", optional = true }
+
+[features]
+schema = ["dep:schemars"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bench]]
+name = "animation"
+harness = false
+
+
+# The portable tests also run in the browser target under Node.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

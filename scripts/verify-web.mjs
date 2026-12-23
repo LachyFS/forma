@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Load web/dist in a real Chrome and check the browser build of Meshmallow
+// Load web/dist in a real Chrome and check the browser build of Supersolid
 // end to end, saving screenshots and a JSON report:
 //
 //   1. startup: the Studio window up, the bracket regenerated, the first
 //      viewport frame drawn (timed);
 //   2. the three shading modes: Material Preview (the default), Solid and
 //      Rendered, a screenshot each, at the native window's logical size so
-//      they compare with `meshmallow --ui-capture DIR workspace solid-mode
+//      they compare with `supersolid --ui-capture DIR workspace solid-mode
 //      rendered-object-tab`;
 //   3. viewport frame times while orbiting in Material Preview and Solid,
 //      and the Rendered sample rate;
@@ -49,7 +49,7 @@ const option = (name, fallback) => {
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const dist = join(root, "web", "dist");
-const out = resolve(option("--out", join(tmpdir(), "meshmallow-web")));
+const out = resolve(option("--out", join(tmpdir(), "supersolid-web")));
 const chrome = option("--chrome", process.env.CHROME ?? ({
   darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   win32: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -83,7 +83,7 @@ await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const query = harness ? "?webmcp=harness" : nativeWebMcp ? "" : "?webmcp=shim";
 const url = `http://127.0.0.1:${server.address().port}/${query}`;
 
-const profile = mkdtempSync(join(tmpdir(), "meshmallow-chrome-"));
+const profile = mkdtempSync(join(tmpdir(), "supersolid-chrome-"));
 const features = [
   ...(nativeWebMcp ? ["WebMCP"] : []),
   // Linux Chrome exposes WebGPU only on Vulkan.
@@ -212,10 +212,10 @@ try {
     report.screenshots = [...(report.screenshots ?? []), path];
     return path;
   };
-  // A tool call straight into the app (window.meshmallow), for setup and
+  // A tool call straight into the app (window.supersolid), for setup and
   // polling; the agent scenario below goes through document.modelContext.
   const direct = (name, input = {}) => evaluate(
-    `window.meshmallow.callTool(${JSON.stringify(name)}, ${JSON.stringify(input)})`, true);
+    `window.supersolid.callTool(${JSON.stringify(name)}, ${JSON.stringify(input)})`, true);
   // A tool call the way an in-page agent makes it.
   const agent = async (name, input = {}) => {
     const output = await evaluate(`(async () => {
@@ -249,7 +249,7 @@ try {
     await sleep(250);
     return { ms: Date.now() - started, viewport: info?.viewport, pending: info?.stats.pending_parts };
   };
-  const renderStats = () => evaluate("JSON.parse(JSON.stringify(globalThis.meshmallowRenderStats ?? null))");
+  const renderStats = () => evaluate("JSON.parse(JSON.stringify(globalThis.supersolidRenderStats ?? null))");
   // Orbit the viewport with a middle-button drag (as in the native app) for
   // `ms`, then report the frames
   // the renderer delivered meanwhile and the page's animation frame gaps.
@@ -312,14 +312,14 @@ try {
     const started = Date.now();
     let state = null;
     for (let waited = 0; waited < 120_000 && !state; waited += 100) {
-      state = await evaluate("document.documentElement?.dataset.meshmallow ?? null");
+      state = await evaluate("document.documentElement?.dataset.supersolid ?? null");
       if (!state) await sleep(100);
       if (waited % 5000 === 0) console.error(`  waiting for the page: ${Math.round((Date.now() - started) / 1000)} s`);
     }
     const shown = Date.now() - started;
     if (state !== "running") return { state, shownMs: shown };
     for (let waited = 0; waited < 30_000; waited += 100) {
-      if (await evaluate("typeof window.meshmallow?.callTool === 'function'")) break;
+      if (await evaluate("typeof window.supersolid?.callTool === 'function'")) break;
       await sleep(100);
     }
     const settled = await settle(120_000);
@@ -328,13 +328,13 @@ try {
   // When the tools are announced, note the time and the page state, and
   // call one at once: it should wait for the Studio, then answer.
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `
-    addEventListener("meshmallow:webmcp", (event) => {
-      const early = globalThis.meshmallowEarly = {
+    addEventListener("supersolid:webmcp", (event) => {
+      const early = globalThis.supersolidEarly = {
         toolsAtMs: Math.round(performance.now()),
         tools: event.detail.tools.length,
-        state: document.documentElement?.dataset.meshmallow ?? null,
+        state: document.documentElement?.dataset.supersolid ?? null,
       };
-      window.meshmallow.callTool("get_scene_info", { include_objects: false }).then(
+      window.supersolid.callTool("get_scene_info", { include_objects: false }).then(
         (info) => { early.answeredAtMs = Math.round(performance.now()); early.objects = info.stats.objects; },
         (error) => { early.error = String(error.message ?? error); });
     }, { once: true });
@@ -363,7 +363,7 @@ try {
     throw Object.assign(new Error("done"), { done: true });
   }
   check("viewport drew its first frame", startup.viewport?.settled && !startup.viewport?.error, startup.viewport);
-  report.early = await evaluate("globalThis.meshmallowEarly ?? null");
+  report.early = await evaluate("globalThis.supersolidEarly ?? null");
   check("tools register before the Studio is up, and an early call waits for it",
     report.early?.tools >= 29 && report.early.state !== "running" && report.early.objects > 0, report.early);
 
@@ -371,10 +371,10 @@ try {
     // The harness edits the scene (and undoes it) as soon as the page is up;
     // let it finish first. It leaves the Torus selected.
     const result = await evaluate(`(async () => {
-      for (let i = 0; i < 400 && !globalThis.meshmallowHarness; i++) await new Promise(r => setTimeout(r, 50));
-      if (!globalThis.meshmallowHarness) return null;
-      const passed = await globalThis.meshmallowHarness.done;
-      return { passed, results: globalThis.meshmallowHarness.results.map(({ step, ok }) => ({ step, ok })) };
+      for (let i = 0; i < 400 && !globalThis.supersolidHarness; i++) await new Promise(r => setTimeout(r, 50));
+      if (!globalThis.supersolidHarness) return null;
+      const passed = await globalThis.supersolidHarness.done;
+      return { passed, results: globalThis.supersolidHarness.results.map(({ step, ok }) => ({ step, ok })) };
     })()`, true);
     check("harness passed", result?.passed, result);
     await settle();
@@ -484,22 +484,22 @@ try {
     await agent("undo");
     await agent("undo");
     await settle();
-    const log = await evaluate("(globalThis.meshmallowAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
+    const log = await evaluate("(globalThis.supersolidAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
     report.agentLog = log;
     check("every agent call is in the log", log.length >= 10 && log.some((call) => call.tool === "add" && call.mutated));
 
     // Cancelling: restart the accumulation, ask for every sample, abort
     // after 100 ms. The call rejects with the signal's reason and stops (it
     // never reaches the agent log). Once through WebMCP, once through
-    // window.meshmallow.callTool, which has no abort handling of its own.
+    // window.supersolid.callTool, which has no abort handling of its own.
     report.cancel = await evaluate(`(async () => {
       const tools = await document.modelContext.getTools();
       const tool = tools.find((tool) => tool.name === "render_viewport_png");
       const input = { samples: 128, timeout_ms: 60000 };
-      const logged = () => (globalThis.meshmallowAgentLog ?? []).filter((call) => call.tool === "render_viewport_png").length;
+      const logged = () => (globalThis.supersolidAgentLog ?? []).filter((call) => call.tool === "render_viewport_png").length;
       const attempt = async (run) => {
-        await window.meshmallow.callTool("set_view", { shading: "solid" });
-        await window.meshmallow.callTool("set_view", { shading: "rendered" });
+        await window.supersolid.callTool("set_view", { shading: "solid" });
+        await window.supersolid.callTool("set_view", { shading: "rendered" });
         const before = logged();
         const controller = new AbortController();
         const started = performance.now();
@@ -515,7 +515,7 @@ try {
       };
       return {
         webmcp: await attempt((signal) => document.modelContext.executeTool(tool, input, { signal })),
-        direct: await attempt((signal) => window.meshmallow.callTool("render_viewport_png", input, { signal })),
+        direct: await attempt((signal) => window.supersolid.callTool("render_viewport_png", input, { signal })),
       };
     })()`, true);
     const cancelled = (result) => result?.rejected && result.name === "AbortError" && result.ms < 1500 && result.logged === 0;
@@ -572,7 +572,7 @@ try {
     await send("Page.reload", { ignoreCache: false });
     const restartedAt = Date.now();
     for (let waited = 0; waited < 10_000; waited += 100) {
-      if (await evaluate("document.documentElement?.dataset.meshmallow ?? null") === null) break;
+      if (await evaluate("document.documentElement?.dataset.supersolid ?? null") === null) break;
       await sleep(100);
     }
     const restarted = await boot();
@@ -589,15 +589,15 @@ try {
     mkdirSync(downloads, { recursive: true });
     const inputs = join(out, `${label}-inputs`);
     mkdirSync(inputs, { recursive: true });
-    writeFileSync(join(inputs, "Other study.mallow"), JSON.stringify(pristine.scene));
+    writeFileSync(join(inputs, "Other study.supersolid"), JSON.stringify(pristine.scene));
     writeFileSync(join(inputs, "Tetra.obj"), [
       "o Tetra", "v 0 0 0", "v 0.8 0 0", "v 0 0 0.8", "v 0 0.8 0",
       "f 1 3 2", "f 1 2 4", "f 1 4 3", "f 2 3 4", "",
     ].join("\n"));
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
     await send("Page.setInterceptFileChooserDialog", { enabled: true });
-    await evaluate("(globalThis.meshmallowFiles ??= { written: [] }).download = true");
-    const written = () => evaluate("globalThis.meshmallowFiles.written.length");
+    await evaluate("(globalThis.supersolidFiles ??= { written: [] }).download = true");
+    const written = () => evaluate("globalThis.supersolidFiles.written.length");
     const key = async (keyName, code, keyCode, modifiers = 0) => {
       const base = { key: keyName, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, modifiers };
       await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
@@ -646,27 +646,27 @@ try {
     try {
       let count = await written();
       await key("s", "KeyS", 83, command);
-      const saved = await waitFor(async () => (await written()) > count && download(".mallow"));
+      const saved = await waitFor(async () => (await written()) > count && download(".supersolid"));
       const savedScene = saved && JSON.parse(readFileSync(join(downloads, saved), "utf8"));
-      check("Save downloads the project", savedScene?.format === "meshmallow" &&
+      check("Save downloads the project", savedScene?.format === "supersolid" &&
         JSON.stringify(savedScene).includes("Agent Sphere"), { file: saved });
 
       // A save the browser fails to write shows in the status bar.
-      await evaluate(`globalThis.meshmallowFiles.failWrites = "the disk is full (test)"`);
+      await evaluate(`globalThis.supersolidFiles.failWrites = "the disk is full (test)"`);
       await key("s", "KeyS", 83, command);
       const failedSave = await waitFor(async () => {
         const status = (await direct("get_scene_info", { include_objects: false })).project.status;
         return /^Could not save .*the disk is full/.test(status) && status;
       });
-      await evaluate("globalThis.meshmallowFiles.failWrites = null");
+      await evaluate("globalThis.supersolidFiles.failWrites = null");
       check("a failed save shows in the status bar", !!failedSave, failedSave);
 
-      await choose(() => key("o", "KeyO", 79, command), join(inputs, "Other study.mallow"));
+      await choose(() => key("o", "KeyO", 79, command), join(inputs, "Other study.supersolid"));
       const opened = await waitFor(async () => {
         const info = await direct("get_scene_info", { include_objects: false });
         return info.project.name === "Other study" && info;
       });
-      check("Open reads a picked .mallow file", opened?.stats.objects === 6, opened?.project);
+      check("Open reads a picked .supersolid file", opened?.stats.objects === 6, opened?.project);
 
       await choose(() => palette("Import Wavefront OBJ"), join(inputs, "Tetra.obj"));
       const imported = await waitFor(async () => {
@@ -692,7 +692,7 @@ try {
       // The STL dialog asks for units and scope; Enter accepts it.
       if ((await written()) === count) await key("Enter", "Enter", 13);
       const stl = await waitFor(async () => (await written()) > count && download(".stl"));
-      check("Export STL downloads the scene", !!stl, { file: stl, written: await evaluate("globalThis.meshmallowFiles.written") });
+      check("Export STL downloads the scene", !!stl, { file: stl, written: await evaluate("globalThis.supersolidFiles.written") });
 
       const objectCount = async () => (await direct("get_scene_info", { include_objects: false })).stats.objects;
       let before = await objectCount();

@@ -1,10 +1,10 @@
 # AI denoising
 
-Meshmallow uses **Open Image Denoise 2.4.1**, the open-source neural ray-tracing
+Supersolid uses **Open Image Denoise 2.4.1**, the open-source neural ray-tracing
 filter also used by Blender. It works across the native Metal and wgpu renderers.
 The Render inspector exposes independent **Viewport** and **Render export**
 toggles, a viewport **Start sample** (8 by default), and Fast / Balanced / High
-viewport quality. Both toggles default to on. Preferences are saved in `.mallow`
+viewport quality. Both toggles default to on. Preferences are saved in `.supersolid`
 projects and participate in undo/redo; older documents receive the defaults.
 
 ## Why Open Image Denoise
@@ -14,7 +14,7 @@ provide viewport and render denoising with guide passes and quality settings.
 [OIDN's RT filter](https://www.openimagedenoise.org/documentation.html#rt)
 accepts scene-linear HDR color, albedo, and signed shading normals, and supports
 CPU and Apple, NVIDIA, AMD, and Intel GPUs. This makes it a better common backend
-for Meshmallow than the NVIDIA-specific OptiX denoiser. A hand-written spatial blur
+for Supersolid than the NVIDIA-specific OptiX denoiser. A hand-written spatial blur
 would not provide the trained reconstruction that the requested AI workflow needs.
 
 ## Runtime installation and distribution
@@ -29,7 +29,7 @@ For source development:
 
 ```sh
 python3 scripts/setup-denoiser.py
-cargo run --locked -p meshmallow
+cargo run --locked -p supersolid
 ```
 
 For a release build, use `--output-dir target/release/oidn`. The default respects
@@ -43,7 +43,7 @@ and its notices and documentation in `Contents/Resources/oidn`, so code signing
 can validate code separately from data. CMake and pkg-config development metadata
 is excluded from the bundle; the native libraries are signed before the app.
 
-A custom OIDN 2.4+ installation can be selected with `MESHMALLOW_OIDN_LIBRARY`, set to
+A custom OIDN 2.4+ installation can be selected with `SUPERSOLID_OIDN_LIBRARY`, set to
 the **full path to the main library**, including its filename. The override is
 strict; a broken override does not silently load another runtime. Supported
 prebuilt host packages are Linux x86-64, Windows x64, and macOS Apple Silicon
@@ -55,7 +55,7 @@ capacity for the editor. An unavailable runtime leaves the viewport showing the
 fast GPU preview below (or original samples, with it off) and reports its status
 in the inspector. A requested denoised
 export fails explicitly instead of silently saving an undenoised image. Install
-or repair the runtime and restart Meshmallow, or disable Render export denoising to
+or repair the runtime and restart Supersolid, or disable Render export denoising to
 save original samples.
 
 ## Render and scheduling contract
@@ -129,14 +129,14 @@ renderer ignores it.
 
 Each pass has its own GPU timestamps where the adapter supports them:
 `Frame::gpu_denoise_ms`, the inspector status ("Fast preview N ms") and, in
-browsers, `meshmallowRenderStats.last.denoise_ms` report it. On an idle M4 Pro
+browsers, `supersolidRenderStats.last.denoise_ms` report it. On an idle M4 Pro
 the filter costs 4.5 ms per 1280 x 720 frame (median of 39 frames, three
 runs within 0.02 ms): prepare 0.3 ms, variance 0.5 ms, about 0.7 ms per
 a-trous level and 0.2 ms to finish. Apple GPUs sometimes leave a pass's
 timestamps unwritten; that frame then reports no denoiser time.
 
 ```sh
-cargo test --locked -p meshmallow-render --test denoise gpu_denoiser -- --include-ignored --nocapture
+cargo test --locked -p supersolid-render --test denoise gpu_denoiser -- --include-ignored --nocapture
 ```
 
 `gpu_denoiser_smooths_the_display_and_never_the_film` requires that the filter
@@ -149,8 +149,8 @@ ignored `gpu_denoiser_cost_per_frame` prints the cost at 1280 x 720.
 ```sh
 python3 scripts/setup-denoiser.py
 cargo test --locked --workspace -- --test-threads=1
-cargo test --locked -p meshmallow-render --test denoise_runtime -- --ignored
-cargo run --locked -p meshmallow-render --bin denoise-smoke -- artifacts/denoise 8
+cargo test --locked -p supersolid-render --test denoise_runtime -- --ignored
+cargo run --locked -p supersolid-render --bin denoise-smoke -- artifacts/denoise 8
 ```
 
 The explicit runtime test checks HDR noise reduction, guide edge placement,
@@ -160,6 +160,6 @@ surface values, film reset, sample-cap toggles, resumed sampling and mode change
 The smoke binary writes raw/denoised PNGs, a 256-sample reference and numerical
 linear-RGB MSE, and fails if denoising does not materially reduce reference error.
 
-`MESHMALLOW_SMOKE_DENOISE=1 meshmallow --smoke-test artifacts/app-denoise` additionally
+`SUPERSOLID_SMOKE_DENOISE=1 supersolid --smoke-test artifacts/app-denoise` additionally
 exercises the real GPUI controls, final viewport result, raw toggle at the cap,
 undo, quality changes, navigation during inference and a denoised PNG export.

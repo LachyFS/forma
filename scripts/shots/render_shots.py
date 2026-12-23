@@ -1,15 +1,15 @@
-"""Render the shots with Meshmallow and Blender Cycles and compare them.
+"""Render the shots with Supersolid and Blender Cycles and compare them.
 
 Called by scripts/shots/render-shots.sh; see that file for usage. Outputs,
 under COOK_DIR (default: REPO/cook):
 
-  stills/rNN/S0x.png             Meshmallow, at the manifest's samples
-  stills/rNN/S0x-equal-time.png  Meshmallow given Cycles' render time
+  stills/rNN/S0x.png             Supersolid, at the manifest's samples
+  stills/rNN/S0x-equal-time.png  Supersolid given Cycles' render time
   stills/rNN/timings.json        seconds and samples of every render
   refs/render/S0x.png            Cycles reference (re-rendered only when the
                                  generated Blender script or samples change)
   refs/render/S0x.json, .py, .log
-  compare/rNN/all.jpg            reference left, Meshmallow right, one row a shot
+  compare/rNN/all.jpg            reference left, Supersolid right, one row a shot
   compare/rNN/equal-time.jpg     the same with the equal-time stills
   compare/rNN/S0x.jpg            one shot at full height
   compare/rNN/color.txt          per-region saturation and brightness deltas
@@ -32,7 +32,7 @@ DEFAULT_SIDE_BY_SIDE = os.path.expanduser("~/.claude/skills/cook/scripts/side-by
 def parse_args():
     p = argparse.ArgumentParser(prog="render-shots.sh")
     p.add_argument("round", help="round number, e.g. 02")
-    p.add_argument("--samples", type=int, help="Meshmallow samples (default: manifest)")
+    p.add_argument("--samples", type=int, help="Supersolid samples (default: manifest)")
     p.add_argument("--ref-samples", type=int, help="Cycles samples (default: manifest)")
     p.add_argument("--only", help="comma-separated shot ids, e.g. S01,S04")
     p.add_argument("--no-equal-time", action="store_true", help="skip the equal-time renders")
@@ -41,14 +41,14 @@ def parse_args():
     return p.parse_args()
 
 
-def find_mallow():
-    if os.environ.get("MALLOW"):
-        return os.environ["MALLOW"]
+def find_solid():
+    if os.environ.get("SOLID"):
+        return os.environ["SOLID"]
     for candidate in ("release", "debug"):
-        path = os.path.join(ROOT, "target", candidate, "mallow")
+        path = os.path.join(ROOT, "target", candidate, "solid")
         if os.access(path, os.X_OK):
             return path
-    return shutil.which("mallow") or "mallow"
+    return shutil.which("solid") or "solid"
 
 
 def run_json(command):
@@ -75,8 +75,8 @@ def world_args(manifest, shot):
     return args
 
 
-def render_ours(mallow, manifest, shot, out, samples=None, time_limit=None):
-    command = [mallow, "--json", "render", os.path.join(SHOTS, shot["id"] + ".mallow"),
+def render_ours(solid, manifest, shot, out, samples=None, time_limit=None):
+    command = [solid, "--json", "render", os.path.join(SHOTS, shot["id"] + ".supersolid"),
                "-o", out, "--width", str(manifest["width"]), "--height", str(manifest["height"]),
                "--camera", manifest["camera"], "--noise-threshold", "0"] + world_args(manifest, shot)
     if time_limit is not None:
@@ -89,13 +89,13 @@ def render_ours(mallow, manifest, shot, out, samples=None, time_limit=None):
         if report.get(key) is not None}
 
 
-def render_ref(mallow, blender, manifest, shot, refs, samples, allow_render):
+def render_ref(solid, blender, manifest, shot, refs, samples, allow_render):
     """Write the Blender script; render it when the script changed."""
     sid = shot["id"]
     script = os.path.join(refs, sid + ".py")
     png = os.path.join(refs, sid + ".png")
     meta_path = os.path.join(refs, sid + ".json")
-    command = [mallow, "--json", "blender", os.path.join(SHOTS, sid + ".mallow"), "-o", script,
+    command = [solid, "--json", "blender", os.path.join(SHOTS, sid + ".supersolid"), "-o", script,
                "--camera", manifest["camera"], "--samples", str(samples),
                "--width", str(manifest["width"]), "--height", str(manifest["height"])]
     command += world_args(manifest, shot)
@@ -124,8 +124,8 @@ def render_ref(mallow, blender, manifest, shot, refs, samples, allow_render):
     outcome = None
     with open(log) as f:
         for line in f:
-            if line.startswith("MALLOW_RESULT "):
-                outcome = json.loads(line[len("MALLOW_RESULT "):])
+            if line.startswith("SOLID_RESULT "):
+                outcome = json.loads(line[len("SOLID_RESULT "):])
     if result.returncode != 0 or outcome is None or not os.path.exists(png):
         raise RuntimeError(f"{sid}: Blender failed, see {log}")
     meta = {"hash": digest, "seconds": outcome["seconds"], "samples": outcome["samples"],
@@ -148,7 +148,7 @@ def side_by_side(pairs, out, height=540):
 
 def color_report(pairs, out):
     """Mean HSV saturation and brightness (value) per cell of a 4 x 4 grid,
-    reference against Meshmallow, and their deltas (ours minus ref)."""
+    reference against Supersolid, and their deltas (ours minus ref)."""
     import numpy as np
     from PIL import Image
 
@@ -197,20 +197,20 @@ def main():
         os.makedirs(folder, exist_ok=True)
     only = set(args.only.split(",")) if args.only else None
     shots = [s for s in manifest["shots"] if only is None or s["id"] in only]
-    mallow = find_mallow()
+    solid = find_solid()
     blender = os.environ.get("BLENDER", DEFAULT_BLENDER)
     samples = args.samples or manifest["samples"]
     ref_samples = args.ref_samples or manifest["ref_samples"]
 
     missing = [s["id"] for s in shots
-               if args.rebuild or not os.path.exists(os.path.join(SHOTS, s["id"] + ".mallow"))]
+               if args.rebuild or not os.path.exists(os.path.join(SHOTS, s["id"] + ".supersolid"))]
     if missing:
         subprocess.run([os.path.join(ROOT, "scripts", "shots", "build-shots.sh"),
-                        "--only", ",".join(missing)], check=True, env=dict(os.environ, MALLOW=mallow))
+                        "--only", ",".join(missing)], check=True, env=dict(os.environ, SOLID=solid))
 
     timings_path = os.path.join(stills, "timings.json")
     timings = {"round": round_id, "width": manifest["width"], "height": manifest["height"],
-               "mallow": mallow, "shots": {}}
+               "solid": solid, "shots": {}}
     if os.path.exists(timings_path):
         with open(timings_path) as f:
             timings["shots"] = json.load(f).get("shots", {})
@@ -220,9 +220,9 @@ def main():
         entry = {"title": shot.get("title", "")}
         still = os.path.join(stills, sid + ".png")
         try:
-            entry["ours"] = render_ours(mallow, manifest, shot, still, samples=samples)
+            entry["ours"] = render_ours(solid, manifest, shot, still, samples=samples)
             print(f"{sid} ours: {entry['ours']['samples']} samples in {entry['ours']['seconds']} s")
-            entry["cycles"] = render_ref(mallow, blender, manifest, shot, refs, ref_samples,
+            entry["cycles"] = render_ref(solid, blender, manifest, shot, refs, ref_samples,
                                          not args.no_refs)
             print(f"{sid} cycles: {entry['cycles'].get('samples')} samples in "
                   f"{entry['cycles'].get('seconds')} s"
@@ -232,7 +232,7 @@ def main():
             side_by_side([(ref, still)], os.path.join(compare, sid + ".jpg"), height=720)
             if not args.no_equal_time and entry["cycles"].get("seconds"):
                 equal = os.path.join(stills, sid + "-equal-time.png")
-                entry["equal_time"] = render_ours(mallow, manifest, shot, equal,
+                entry["equal_time"] = render_ours(solid, manifest, shot, equal,
                                                   time_limit=entry["cycles"]["seconds"])
                 print(f"{sid} ours at equal time: {entry['equal_time']['samples']} samples")
                 equal_pairs.append((ref, equal))

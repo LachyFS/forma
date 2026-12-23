@@ -6,8 +6,8 @@ surface function. Solid and Wireframe retain their modelling display.
 
 Every material is an [OpenPBR Surface 1.1](https://academysoftwarefoundation.github.io/OpenPBR/)
 parameter set; see [OpenPBR parameters](#openpbr-parameters). The inspector
-does not yet expose every parameter. All of them are saved in `.mallow`
-projects and are available through `meshmallow_core::Material` and
+does not yet expose every parameter. All of them are saved in `.supersolid`
+projects and are available through `supersolid_core::Material` and
 `MaterialPreset`.
 
 - **PBR** combines diffuse shading with metallic/roughness GGX reflection. IOR
@@ -76,12 +76,12 @@ face in slot 1 lands in the target's slot 1.
 Geometry nodes carry the indices through every node. The **Set material** node
 (`set_material`) moves the selected faces of its geometry to the slot that
 holds its material on the object being modified; setting the material through
-`mallow nodes` or the WebMCP `add_node` and `set_node` tools adds a slot for it
+`solid nodes` or the WebMCP `add_node` and `set_node` tools adds a slot for it
 when the object has none. Object info and Join geometry keep the indices as
 numbers. The node editor does not yet have a material picker for Set material.
 
 Solid shading shows each face's slot base color, and Material Preview,
-Rendered and `mallow render` shade each face with its slot's material,
+Rendered and `solid render` shade each face with its slot's material,
 including custom WGSL and node graph materials (they run only on their slot's
 faces). The sculpt live mesh keeps per-face colors while sculpting.
 
@@ -91,13 +91,13 @@ and export writes one primitive per slot the faces use (see
 from a file, the `.mtl` libraries beside it set `Kd`, `Ks`, `Ns` and `d` as
 OpenPBR fields, as Blender's importer maps them. OBJ export writes a `usemtl`
 line per run of faces. STL and STEP carry no materials. The Blender bridge
-(`mallow blender`) gives each Blender object one material slot per Meshmallow
+(`solid blender`) gives each Blender object one material slot per Supersolid
 slot and each triangle its slot's material index.
 
 Scripts use the slot ops `add_material_slot`, `remove_material_slot`,
 `move_material_slot`, `set_slot_material`, `assign_material_slot` and
 `select_material_slot`, and `material` with `slot` edits a slot's material.
-See `mallow slot` in [CLI.md](CLI.md#material-slots) and the tools in
+See `solid slot` in [CLI.md](CLI.md#material-slots) and the tools in
 [WEBMCP.md](WEBMCP.md).
 
 ## OpenPBR parameters
@@ -172,7 +172,7 @@ tracer in `pathtrace.wgsl`:
   by paths and shadow rays, so it casts a tinted shadow.
 
 Energy conservation is measured with white furnace tests
-(`crates/meshmallow-render/tests/furnace.rs`): a white sphere in a uniform
+(`crates/supersolid-render/tests/furnace.rs`): a white sphere in a uniform
 white world must render as 1 for 24 lobe combinations. On an Apple M4 Pro the
 worst case was rough glass at roughness 0.3, 1.32 percent dark; every other
 combination was within 0.4 percent, and the test requires 2 percent.
@@ -193,7 +193,7 @@ every other OpenPBR parameter and the new light shapes are ignored there.
 
 Each slot has an image picker and a remove button. PNG and JPEG files are decoded
 in the background, and a failed or cancelled import leaves the material intact.
-The filename and dimensions appear on the slot. Images are embedded in `.mallow`
+The filename and dimensions appear on the slot. Images are embedded in `.supersolid`
 projects; the source file can be moved or removed after import.
 
 | Slot | Interpretation |
@@ -373,7 +373,7 @@ in Problems.
 
 ## Custom shader contract
 
-Enter a **function body** in the language shown by the editor. Meshmallow supplies the
+Enter a **function body** in the language shown by the editor. Supersolid supplies the
 function signature and WGSL return statement. Texture slots are sampled
 first. `surface` contains the resulting values and `input` provides coordinates.
 The source runs at each shaded intersection, including secondary rays and sampled
@@ -418,40 +418,40 @@ only the `surface` fields in the table and the first five `input` rows.
 `input.time` and `input.frame` stay 0 until something sets
 `RenderSettings::shader_time` and `shader_frame`; the app does not animate
 them yet. `input.object_id` and `input.random` give per-object variation and
-dithering (for example `mm_random(input.object_id)`).
+dithering (for example `ss_random(input.object_id)`).
 
 ### Library
 
-WGSL custom code and generated graphs share one library of `mm_` functions,
-included with every custom surface (`meshmallow_core::shader_code::WGSL_LIBRARY`):
+WGSL custom code and generated graphs share one library of `ss_` functions,
+included with every custom surface (`supersolid_core::shader_code::WGSL_LIBRARY`):
 
 | Function | Returns |
 | --- | --- |
-| `mm_hash1(x)`, `mm_hash2(p)`, `mm_hash3(p)`, `mm_hash33(p)` | stable 0 to 1 hashes of a coordinate's integer cell |
-| `mm_random(seed: u32)` | 0 to 1 random value for an integer seed |
-| `mm_perlin(p)` | signed Perlin gradient noise, about -1 to 1 |
-| `mm_fbm(p, detail, roughness, lacunarity)` | fractal Perlin noise, 0 to 1 |
-| `mm_noise(p, scale, detail, roughness, distortion)` | the Noise node, 0 to 1 |
-| `mm_noise_color(p, scale, detail, roughness, distortion)` | three decorrelated noise channels |
-| `mm_ridged(p, scale, detail, dimension, lacunarity, offset, gain)` | ridged multifractal |
-| `mm_voronoi(p, scale, randomness, second)` | `MmVoronoi` (distance, color, position) |
-| `mm_voronoi_edge(p, scale, randomness)` | distance to the nearest cell boundary |
-| `mm_wave(p, kind, direction, profile, scale, distortion, detail, detail_scale, detail_roughness, phase)` | bands or rings, 0 to 1 |
-| `mm_checker(p, scale)` | 1 on the first color's squares |
-| `mm_gradient(p, kind)` | the Gradient node's seven kinds |
-| `mm_brick(p, scale, mortar_size, mortar_smooth, bias, brick_width, row_height, offset)` | `vec2(tint, mortar)` |
-| `mm_luminance`, `mm_srgb_to_linear`, `mm_linear_to_srgb`, `mm_rgb_to_hsv`, `mm_hsv_to_rgb` | color utilities |
-| `mm_blend(mode, fac, a, b)` | the Mix node's 18 blend modes |
-| `mm_rotate_euler(v, degrees)`, `mm_rotate_euler_inverse(v, degrees)` | XYZ Euler rotation |
-| `mm_fresnel_dielectric(cosine, eta)` | dielectric reflectance |
-| `mm_triplanar_weights`, `mm_triplanar_fbm`, `mm_triplanar_image` | tri-planar projection of noise or an image slot |
-| `mm_bump(normal, tangent, bitangent, h, h_t, h_b, ...)` | normal perturbed by a height field |
-| `mm_normal_map(normal, tangent, bitangent, color, strength)` | tangent-space normal map |
-| `mm_image(input, slot, uv)` | a material image slot (0 to 4), filtered |
-| `mm_map_range`, `mm_smoothstep`, `mm_smootherstep`, `mm_safe_divide`, `mm_safe_mod`, `mm_wrap`, `mm_snap`, `mm_pingpong`, `mm_smooth_min` | scalar math |
+| `ss_hash1(x)`, `ss_hash2(p)`, `ss_hash3(p)`, `ss_hash33(p)` | stable 0 to 1 hashes of a coordinate's integer cell |
+| `ss_random(seed: u32)` | 0 to 1 random value for an integer seed |
+| `ss_perlin(p)` | signed Perlin gradient noise, about -1 to 1 |
+| `ss_fbm(p, detail, roughness, lacunarity)` | fractal Perlin noise, 0 to 1 |
+| `ss_noise(p, scale, detail, roughness, distortion)` | the Noise node, 0 to 1 |
+| `ss_noise_color(p, scale, detail, roughness, distortion)` | three decorrelated noise channels |
+| `ss_ridged(p, scale, detail, dimension, lacunarity, offset, gain)` | ridged multifractal |
+| `ss_voronoi(p, scale, randomness, second)` | `SsVoronoi` (distance, color, position) |
+| `ss_voronoi_edge(p, scale, randomness)` | distance to the nearest cell boundary |
+| `ss_wave(p, kind, direction, profile, scale, distortion, detail, detail_scale, detail_roughness, phase)` | bands or rings, 0 to 1 |
+| `ss_checker(p, scale)` | 1 on the first color's squares |
+| `ss_gradient(p, kind)` | the Gradient node's seven kinds |
+| `ss_brick(p, scale, mortar_size, mortar_smooth, bias, brick_width, row_height, offset)` | `vec2(tint, mortar)` |
+| `ss_luminance`, `ss_srgb_to_linear`, `ss_linear_to_srgb`, `ss_rgb_to_hsv`, `ss_hsv_to_rgb` | color utilities |
+| `ss_blend(mode, fac, a, b)` | the Mix node's 18 blend modes |
+| `ss_rotate_euler(v, degrees)`, `ss_rotate_euler_inverse(v, degrees)` | XYZ Euler rotation |
+| `ss_fresnel_dielectric(cosine, eta)` | dielectric reflectance |
+| `ss_triplanar_weights`, `ss_triplanar_fbm`, `ss_triplanar_image` | tri-planar projection of noise or an image slot |
+| `ss_bump(normal, tangent, bitangent, h, h_t, h_b, ...)` | normal perturbed by a height field |
+| `ss_normal_map(normal, tangent, bitangent, color, strength)` | tangent-space normal map |
+| `ss_image(input, slot, uv)` | a material image slot (0 to 4), filtered |
+| `ss_map_range`, `ss_smoothstep`, `ss_smootherstep`, `ss_safe_divide`, `ss_safe_mod`, `ss_wrap`, `ss_snap`, `ss_pingpong`, `ss_smooth_min` | scalar math |
 
-The comments in `crates/meshmallow-core/src/shader_library.wgsl` give each
-function's exact parameters and ranges. Names starting with `mm_` are
+The comments in `crates/supersolid-core/src/shader_library.wgsl` give each
+function's exact parameters and ranges. Names starting with `ss_` are
 reserved.
 
 Types in the table use Metal notation; WGSL uses `vec2<f32>`, `vec3<f32>` and
@@ -516,16 +516,16 @@ The transport follows the dielectric model described in
 Native runtime compilation uses Metal's
 [source library API](https://developer.apple.com/documentation/metal/mtldevice/makelibrary(source:options:)).
 
-Run `cargo test --locked -p meshmallow-core` for persistence and validation
+Run `cargo test --locked -p supersolid-core` for persistence and validation
 tests, including node graph validation, code generation (checked with naga)
 and CPU evaluation in `shader_graph::tests`, and
-`cargo test --locked -p meshmallow-render --lib` for CPU mip/source/geometry tests.
-`cargo test --locked -p meshmallow-render` runs actual GPU texture, glass, custom
+`cargo test --locked -p supersolid-render --lib` for CPU mip/source/geometry tests.
+`cargo test --locked -p supersolid-render` runs actual GPU texture, glass, custom
 compilation, fallback and recovery regressions on the selected backend, plus
 the furnace and light-unit tests on wgpu. Add `-- --nocapture` to
 `--test furnace` to print the measured table. `cargo run --release -p
-meshmallow-render --bin material-gallery -- <dir> 512` renders every preset
+supersolid-render --bin material-gallery -- <dir> 512` renders every preset
 in Rendered and Material Preview for visual review. Use
-`MESHMALLOW_RENDERER` to choose a backend. Shader translation tests generate SPIR-V,
+`SUPERSOLID_RENDERER` to choose a backend. Shader translation tests generate SPIR-V,
 MSL and HLSL on any host. Native Metal output still requires a Mac; cross-target
 Rust checks do not compile native Metal source.

@@ -1,4 +1,4 @@
-# `mallow blender --post` hook for S06: Cycles node versions of the three
+# `solid blender --post` hook for S06: Cycles node versions of the three
 # custom WGSL surfaces (docs/shots/S06-*.wgsl). Runs inside the generated
 # script with `bpy` in scope.
 #
@@ -10,7 +10,7 @@
 #   the two GPUs' sin() differ in the last bits a cell's value differs; the
 #   veins' frequency, width and waviness are the same.
 #
-# Meshmallow applies OpenPBR coat darkening (base * (1 - k) / (1 - k base))
+# Supersolid applies OpenPBR coat darkening (base * (1 - k) / (1 - k base))
 # and meets the coat with the base's relative IOR; both are applied here
 # because Cycles' coat does neither.
 
@@ -120,7 +120,7 @@ def checker():
 def wood():
     g = Graph(material("Wood ball"))
     gx, gy, gz = g.xyz(g.coords("Generated"))
-    # Meshmallow's generated (x, y, z) is Blender's (x, z, 1 - y).
+    # Supersolid's generated (x, y, z) is Blender's (x, z, 1 - y).
     cx = g.math("MULTIPLY", g.math("SUBTRACT", gx, 0.5), 0.8)
     cy = g.math("MULTIPLY", g.math("SUBTRACT", gz, 0.5), 0.8)
     cz = g.math("MULTIPLY", g.math("SUBTRACT", 0.5, gy), 0.8)
@@ -166,7 +166,7 @@ def value_noise(g, q):
 
 def marble():
     g = Graph(material("Marble ball"))
-    # World position in Meshmallow axes: Blender (x, y, z) is Meshmallow
+    # World position in Supersolid axes: Blender (x, y, z) is Supersolid
     # (x, -z, y).
     bx, by, bz = g.xyz(g.node("ShaderNodeNewGeometry").outputs["Position"])
     p = g.scale(g.combine(bx, bz, g.math("MULTIPLY", by, -1.0)), 2.5)

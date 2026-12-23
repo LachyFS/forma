@@ -1,7 +1,7 @@
 """Procedural OBJ meshes for the render shots: no downloaded assets.
 
 Every mesh is written as triangles, counter-clockwise seen from outside, in
-metres. Meshmallow and the Blender bridge then compute the same shading
+metres. Supersolid and the Blender bridge then compute the same shading
 normals from the same triangles.
 """
 import math

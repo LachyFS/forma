@@ -1,6 +1,6 @@
 # Polygon modelling
 
-Meshmallow's polygon modelling lives in `meshmallow-core` and is plain Rust over
+Supersolid's polygon modelling lives in `supersolid-core` and is plain Rust over
 plain data: no UI, GPU or kernel types. This document describes the mesh data
 model, the conventions every edit operator follows, the operators themselves,
 UV unwrapping, and the non-destructive modifier stack. Blender names are given
@@ -24,7 +24,7 @@ Optional per-element data lives in `Mesh::attributes` (`MeshAttributes`):
 | Sharp edges | `sharp_edges: BTreeSet<[u32; 2]>` | Sorted vertex pairs. |
 
 Primitives carry a `UVMap`. Every field is `serde(default)` and skipped when
-empty, so `.mallow` files written before attributes load unchanged and meshes
+empty, so `.supersolid` files written before attributes load unchanged and meshes
 without attributes serialize byte for byte as before. `Mesh::append` joins
 meshes, matching layers by name.
 
@@ -217,7 +217,7 @@ with the output topology.
 
 ### Geometry Nodes
 
-`meshmallow_core::geometry_nodes` implements Blender's Geometry Nodes
+`supersolid_core::geometry_nodes` implements Blender's Geometry Nodes
 modifier with 36 node types (mesh primitives, transform, join, set
 position, delete, merge by distance, subdivision, extrude, distribute
 points on faces, instance on points, realize, math, vector math, compare,
@@ -254,7 +254,7 @@ its exact positions (the random streams differ). Same surfaces, settings
 and seeds 0 to 4 (Poisson: seeds 0 to 2), counted in Blender headless with
 Points to Vertices:
 
-| Case | Blender 5.0.1 | Meshmallow |
+| Case | Blender 5.0.1 | Supersolid |
 | --- | --- | --- |
 | 4 m plane, random, density 10 | 160 for every seed | 160 for every seed |
 | UV sphere 32 x 16, r 1 (expected 1,246.6), random, density 100 | 1,241 to 1,272, mean 1,254.6 | 1,236 to 1,251, mean 1,242.4 |
@@ -273,11 +273,11 @@ scene a failure skips the modifier and is reported; it never panics.
 ## Benchmarks
 
 Measured on the development machine (Apple silicon) in the dev profile, which
-optimizes `meshmallow-core` at level 2. Medians of 9 runs unless noted.
+optimizes `supersolid-core` at level 2. Medians of 9 runs unless noted.
 Timings are observations, not pass or fail thresholds.
 
 Subdivision Surface on a 10,000-face quad torus
-(`cargo run -p meshmallow-core --bin modifier-bench`):
+(`cargo run -p supersolid-core --bin modifier-bench`):
 
 | Level | Output faces | With a UV map | Without attributes |
 | --- | --- | --- | --- |
@@ -286,7 +286,7 @@ Subdivision Surface on a 10,000-face quad torus
 | 3 | 640,000 | 168.8 ms | 108.2 ms |
 
 Decimate (Collapse) on a triangulated UV sphere with one UV map and one weight
-layer (`cargo run -p meshmallow-core --bin decimate-bench`):
+layer (`cargo run -p supersolid-core --bin decimate-bench`):
 
 | Input triangles | Ratio | Output triangles | Time |
 | --- | --- | --- | --- |
@@ -300,7 +300,7 @@ Voxel remesh of a unit sphere at voxel size 0.02 (46,902 output faces) takes
 15.8 ms for union, 14.8 ms for intersect and 15.3 ms for difference.
 
 UV unwrap of one sphere chart, single run
-(`cargo test -p meshmallow-core --test uv -- --ignored --nocapture`):
+(`cargo test -p supersolid-core --test uv -- --ignored --nocapture`):
 
 | Triangles | Angle based | Conformal |
 | --- | --- | --- |
@@ -310,7 +310,7 @@ UV unwrap of one sphere chart, single run
 Smart UV Project on the 10,000-triangle sphere takes 3.1 ms.
 
 Geometry nodes in a release build, medians of 9 runs
-(`cargo run --release -p meshmallow-core --bin geometry-nodes-bench`):
+(`cargo run --release -p supersolid-core --bin geometry-nodes-bench`):
 
 | Case | Output | Time |
 | --- | --- | --- |

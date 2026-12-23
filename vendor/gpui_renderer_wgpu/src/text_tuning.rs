@@ -1,9 +1,9 @@
-//! Meshmallow patch: how glyphs are rasterized and blended, for applications
+//! Supersolid patch: how glyphs are rasterized and blended, for applications
 //! that want text to match another platform's look.
 //!
 //! The defaults are upstream GPUI's: hinted outlines, no emboldening, and
 //! the `GPUI_FONTS_*` environment variables (or their defaults) for gamma
-//! and contrast. Meshmallow's browser build turns hinting off and adds a
+//! and contrast. Supersolid's browser build turns hinting off and adds a
 //! little weight so Inter reads as it does through Core Text on macOS.
 //! Set the options before the first window opens: rasterized glyphs are
 //! cached, and a renderer reads the blending options when it is created.

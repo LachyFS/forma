@@ -30,15 +30,15 @@ def validate(tag, manifest):
 
 
 def checksums(directory, tag, unsigned=False, public_key=None):
-    expected = {f"Meshmallow-{tag}-{platform}.{extension}" for platform, extension in PLATFORMS.items()}
-    expected.update(f"Meshmallow-{tag}-{platform}-full.nupkg" for platform in PLATFORMS)
+    expected = {f"Supersolid-{tag}-{platform}.{extension}" for platform, extension in PLATFORMS.items()}
+    expected.update(f"Supersolid-{tag}-{platform}-full.nupkg" for platform in PLATFORMS)
     suffix = ".payload.json" if unsigned else ".json"
     expected.update(f"update-{platform}{suffix}" for platform in PLATFORMS)
     actual = {path.name for path in directory.iterdir() if path.name != "SHA256SUMS"}
     if actual != expected:
         raise ValueError(f"Incomplete release: missing {expected - actual}, unexpected {actual - expected}")
     if not unsigned and public_key is None:
-        public_key = Path("crates/meshmallow-update/update-public-key.txt").read_text()
+        public_key = Path("crates/supersolid-update/update-public-key.txt").read_text()
     for platform in PLATFORMS:
         data = (directory / f"update-{platform}{suffix}").read_bytes()
         if not unsigned:
@@ -57,8 +57,8 @@ def checksums(directory, tag, unsigned=False, public_key=None):
         if any(payload.get(key) != value for key, value in {"schema": 1, "repository": "lachyfs/forma", "version": version, "platform": platform, "channel": channel}.items()):
             raise ValueError(f"Incorrect update identity for {platform}")
         asset = payload["asset"]
-        package = directory / f"Meshmallow-{tag}-{platform}-full.nupkg"
-        if asset["FileName"] != package.name or asset["Version"] != version or asset["PackageId"] != "Meshmallow" or asset["Type"] != "Full":
+        package = directory / f"Supersolid-{tag}-{platform}-full.nupkg"
+        if asset["FileName"] != package.name or asset["Version"] != version or asset["PackageId"] != "Forma" or asset["Type"] != "Full":
             raise ValueError(f"Incorrect package identity for {platform}")
         with package.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()

@@ -75,7 +75,7 @@ struct WgpuAtlasTextures {
     dropped_texture_count: u64,
     #[cfg(not(target_family = "wasm"))]
     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
-    /// Meshmallow patch: the application texture registered for the image
+    /// Supersolid patch: the application texture registered for the image
     /// being inserted, if any (see `crate::web_sharing`).
     #[cfg(target_family = "wasm")]
     next_external: Option<crate::web_sharing::ExternalImage>,
@@ -408,7 +408,7 @@ impl AtlasBackend for WgpuAtlasTextures {
 }
 
 impl WgpuAtlasTextures {
-    /// Meshmallow patch: a dedicated atlas entry backed by an application's
+    /// Supersolid patch: a dedicated atlas entry backed by an application's
     /// texture. Its one tile covers the whole texture and nothing is ever
     /// uploaded to it.
     #[cfg(target_family = "wasm")]

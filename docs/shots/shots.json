@@ -1,5 +1,5 @@
 {
-  "about": "Render shots for Meshmallow against Blender Cycles. Scenes are built by scripts/shots/build-shots.sh and rendered by scripts/shots/render-shots.sh. .mallow files have no saved environment setting, so each shot's world and clamp live here and go to both renderers. view_transform pins the display transform for both, whatever each scene saves: with aces, Cycles' linear render goes through Meshmallow's exact curve in NumPy, so the two images share one tone curve.",
+  "about": "Render shots for Supersolid against Blender Cycles. Scenes are built by scripts/shots/build-shots.sh and rendered by scripts/shots/render-shots.sh. .supersolid files have no saved environment setting, so each shot's world and clamp live here and go to both renderers. view_transform pins the display transform for both, whatever each scene saves: with aces, Cycles' linear render goes through Supersolid's exact curve in NumPy, so the two images share one tone curve.",
   "width": 1280,
   "height": 720,
   "camera": "Shot camera",

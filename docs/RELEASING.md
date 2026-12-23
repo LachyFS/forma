@@ -1,4 +1,4 @@
-# Releasing Meshmallow
+# Releasing Supersolid
 
 The [Release workflow](../.github/workflows/release.yml) builds native optimized
 packages for macOS Apple silicon, macOS Intel, Windows x64, and Linux x86_64.
@@ -32,7 +32,7 @@ do not establish native GUI or GPU compatibility. Linux packages target Ubuntu
 2. From that reviewed commit, create and push an annotated tag:
 
    ```sh
-   git tag -a v0.2.0 -m 'Meshmallow 0.2.0'
+   git tag -a v0.2.0 -m 'Supersolid 0.2.0'
    git push origin v0.2.0
    ```
 
@@ -61,7 +61,7 @@ sha256sum --check SHA256SUMS  # Linux
 shasum -a 256 --check SHA256SUMS  # macOS
 ```
 
-On Windows use `Get-FileHash .\Meshmallow-v0.2.0-windows-x64.exe -Algorithm SHA256`
+On Windows use `Get-FileHash .\Supersolid-v0.2.0-windows-x64.exe -Algorithm SHA256`
 and compare with its entry in `SHA256SUMS`. Asset names include the tag, OS,
 and processor. macOS uses an application ZIP, Windows a per-user installer,
 and Linux an AppImage. Keep the macOS application bundle intact. The `.nupkg`
@@ -69,8 +69,8 @@ files and signed `update-*.json` manifests are updater inputs.
 
 Only the final assembly/publication job has `contents: write`; package builds
 have read-only repository access. The assembly job requires the repository secret
-`MESHMALLOW_UPDATE_SIGNING_KEY`, an Ed25519 private key in PEM format. Its public key
-must match `crates/meshmallow-update/update-public-key.txt`; the signer rejects a
+`SUPERSOLID_UPDATE_SIGNING_KEY`, an Ed25519 private key in PEM format. Its public key
+must match `crates/supersolid-update/update-public-key.txt`; the signer rejects a
 mismatch. A key and secret are configured for this repository. Back up the
 private key securely: GitHub does not allow retrieving secret values. No personal
 access token is required in Actions. Protect `v*` tags with a repository ruleset to restrict who can
@@ -81,11 +81,11 @@ The update signature is separate from paid OS code signing. Without Apple or
 Windows credentials, the pipeline preserves ad-hoc macOS signatures and unsigned
 Windows installers. Initial installation can show OS trust warnings. To add
 platform signing later, provision certificates in the appropriate build job and
-set `MESHMALLOW_MAC_SIGN_IDENTITY` (and optionally `MESHMALLOW_MAC_INSTALL_IDENTITY` and
-`MESHMALLOW_MAC_NOTARY_PROFILE`), or `MESHMALLOW_WINDOWS_SIGN_PARAMS`. These are packager
+set `SUPERSOLID_MAC_SIGN_IDENTITY` (and optionally `SUPERSOLID_MAC_INSTALL_IDENTITY` and
+`SUPERSOLID_MAC_NOTARY_PROFILE`), or `SUPERSOLID_WINDOWS_SIGN_PARAMS`. These are packager
 hooks; certificate provisioning is not configured in this repository.
 
 See [update design and recovery](UPDATES.md) for channels, key rotation, rollback,
 and native upgrade tests. The release version is embedded from the complete tag,
-including preview suffixes; a local build without `MESHMALLOW_RELEASE_VERSION` cannot
+including preview suffixes; a local build without `SUPERSOLID_RELEASE_VERSION` cannot
 offer updates.

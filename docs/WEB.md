@@ -1,14 +1,14 @@
-# Meshmallow in the browser
+# Supersolid in the browser
 
-`crates/meshmallow-web` builds the real Meshmallow Studio for
+`crates/supersolid-web` builds the real Supersolid Studio for
 `wasm32-unknown-unknown`. The window, panels, inspector, command palette and
-viewport are the same code as the desktop app (`meshmallow::run_studio_with`
-in `meshmallow-app`), drawn by GPUI 0.3's web platform. The viewport is
-rendered by `meshmallow-render` on WebGPU in all three shading modes
+viewport are the same code as the desktop app (`supersolid::run_studio_with`
+in `supersolid-app`), drawn by GPUI 0.3's web platform. The viewport is
+rendered by `supersolid-render` on WebGPU in all three shading modes
 (Solid, Material Preview and Rendered), as is the Material tab's preview
 ball. The truck B-rep kernel regenerates
 CAD parts in WebAssembly. The page offers 29 WebMCP tools to in-browser
-agents ([WEBMCP.md](WEBMCP.md), and the `meshmallow-web` skill).
+agents ([WEBMCP.md](WEBMCP.md), and the `supersolid-web` skill).
 
 ![The Studio in Chrome 158, Rendered mode](images/web-studio.png)
 
@@ -32,8 +32,8 @@ node scripts/verify-web.mjs --no-gpu           # expect the "not available" page
 scripts/test-wasm.sh                 # portable core and CAD tests under Node
 ```
 
-`web/dist/` holds `index.html`, the wasm-bindgen glue `meshmallow_web.js`,
-`meshmallow_web_bg.wasm`, and the WebMCP shim and harness. It is static: any
+`web/dist/` holds `index.html`, the wasm-bindgen glue `supersolid_web.js`,
+`supersolid_web_bg.wasm`, and the WebMCP shim and harness. It is static: any
 server works if it sends `application/wasm` for `.wasm` and serves over
 HTTPS or `localhost` (WebGPU and WebMCP need a secure context). The build is
 single-threaded, so it needs no SharedArrayBuffer and no COOP/COEP headers.
@@ -62,18 +62,18 @@ It checks, with a screenshot at each step and a JSON report:
 
 It fails on any unexpected console error. `--scale 2` passes
 `--force-device-scale-factor=2` so screenshots match a Retina capture of the
-desktop app (`meshmallow --ui-capture DIR workspace solid-mode
+desktop app (`supersolid --ui-capture DIR workspace solid-mode
 rendered-object-tab`, 1512x884 logical).
 
 ## Toolchain
 
 The workspace pins Rust 1.100.0 in `rust-toolchain.toml`, and the web
 scripts also pass `+1.100.0` explicitly (override with
-`MESHMALLOW_WEB_TOOLCHAIN`). Every GPUI and browser dependency of
-`meshmallow-web` is declared for the wasm target only, so `cargo test` and
+`SUPERSOLID_WEB_TOOLCHAIN`). Every GPUI and browser dependency of
+`supersolid-web` is declared for the wasm target only, so `cargo test` and
 `cargo clippy` build the crate natively and test its tool table. Check the
 browser build with
-`cargo clippy --target wasm32-unknown-unknown -p meshmallow-web`.
+`cargo clippy --target wasm32-unknown-unknown -p supersolid-web`.
 
 The wasm-bindgen CLI and the `wasm-bindgen` crate must be the same version
 exactly; the scripts read it from `Cargo.lock` rather than trusting a global
@@ -84,7 +84,7 @@ install.
 `scripts/build-web.sh` builds the `web` profile (workspace `Cargo.toml`):
 opt-level `"z"`, fat LTO and `panic = "abort"`, then runs `wasm-opt -Oz`.
 The truck kernel, `cgmath`, `spade`, `robust`, `glam` and the
-`meshmallow-core`, `meshmallow-cad` and `meshmallow-render` crates stay at
+`supersolid-core`, `supersolid-cad` and `supersolid-render` crates stay at
 opt-level 3: with everything at `"z"`, a profiled page load took 18.7 s
 to a settled first frame instead of 4.3 s, almost all of it regenerating
 the bracket in truck. With the
@@ -101,7 +101,7 @@ Rust 1.100.0, wasm-opt 117, with the modelling tools included:
 | `web` profile at `"s"`, `wasm-opt -Oz` (CAD 4x slower) | 17.28 MiB | 6.69 MiB | 4.48 MiB |
 | `web` profile at `"z"`, `wasm-opt -Oz` (CAD 4x slower) | 15.55 MiB | 6.03 MiB | 4.11 MiB |
 | Shipped: `web` profile, geometry at 3, `wasm-opt -Oz` | 17.17 MiB | 6.62 MiB | 4.49 MiB |
-| `meshmallow_web.js` glue | 170 KiB | 25 KiB | 21 KiB |
+| `supersolid_web.js` glue | 170 KiB | 25 KiB | 21 KiB |
 
 Fat LTO and `panic = "abort"` change almost nothing on their own
 (`wasm32-unknown-unknown` already aborts on panic); the opt-level does the
@@ -110,7 +110,7 @@ section wasm-bindgen reads, and wasm-opt drops the names anyway.
 
 Of the 18.5 MiB of code in the opt-level 3 build before wasm-opt, the
 largest parts are the Studio (2.4 MiB), `core` and `alloc` generics
-(2.8 MiB), `meshmallow-core`
+(2.8 MiB), `supersolid-core`
 (1.6 MiB), GPUI (1.1 MiB), naga (0.9 MiB), wgpu, the font stack
 (read-fonts, skrifa, harfrust: 1.6 MiB), serde and serde_json (0.9 MiB),
 the STEP reader and writer (0.5 MiB) and the image codecs (1.0 MiB). GPUI
@@ -150,7 +150,7 @@ The page itself stays responsive while orbiting: page frames are 16.7 ms
 at the median and the main thread is mostly idle. The status bar's timer
 shows the last viewport frame time, as on the desktop.
 
-`globalThis.meshmallowRenderStats` holds the last 240 viewport frames (total
+`globalThis.supersolidRenderStats` holds the last 240 viewport frames (total
 milliseconds, time until the GPU finished, GPU pass time from timestamp
 queries, mode, samples, size) for anyone who wants to measure further.
 
@@ -158,13 +158,13 @@ queries, mode, samples, size) for anyone who wants to measure further.
 
 | File | Role |
 | --- | --- |
-| `crates/meshmallow-web/src/lib.rs` | The `#[wasm_bindgen] start()` export: registers the WebMCP tools, then `gpui_platform::web_init()` and `single_threaded_web().with_assets(meshmallow::Assets).run(...)` opening the Studio with `run_studio_with`; tool calls wait until the Studio is up. |
-| `crates/meshmallow-web/src/tools.rs` | The WebMCP tool table and dispatcher: JSON in, JSON out, no browser code, tested natively. |
-| `crates/meshmallow-web/src/host.rs` | Runs the tools against the live Studio (`StudioHandle`), waits for the GPU for `render_viewport_png`, records every call in the agent log. |
-| `crates/meshmallow-web/src/webmcp.rs` | The browser bridge: `registerTool`, cancellation through the caller's `AbortSignal`, `window.meshmallow.callTool`, the agent-call events. |
-| `crates/meshmallow-app/src/platform/` | What differs per platform, behind one interface: `native.rs` and `web.rs` (file pickers, saving, preferences, autosave storage, text tuning), and `render_worker_web.rs` (the viewport renderer as an async task, presenting in place). |
-| `vendor/gpui_renderer_wgpu/` | GPUI's wgpu renderer with three additions for the browser: its WebGPU device shared, atlas images backed by our textures, text rasterization options (`MESHMALLOW-PATCH.md`). |
-| `crates/meshmallow-app/src/app/web.rs` | Restores the autosave on startup and keeps it current, and shows save failures in the status bar. |
+| `crates/supersolid-web/src/lib.rs` | The `#[wasm_bindgen] start()` export: registers the WebMCP tools, then `gpui_platform::web_init()` and `single_threaded_web().with_assets(supersolid::Assets).run(...)` opening the Studio with `run_studio_with`; tool calls wait until the Studio is up. |
+| `crates/supersolid-web/src/tools.rs` | The WebMCP tool table and dispatcher: JSON in, JSON out, no browser code, tested natively. |
+| `crates/supersolid-web/src/host.rs` | Runs the tools against the live Studio (`StudioHandle`), waits for the GPU for `render_viewport_png`, records every call in the agent log. |
+| `crates/supersolid-web/src/webmcp.rs` | The browser bridge: `registerTool`, cancellation through the caller's `AbortSignal`, `window.supersolid.callTool`, the agent-call events. |
+| `crates/supersolid-app/src/platform/` | What differs per platform, behind one interface: `native.rs` and `web.rs` (file pickers, saving, preferences, autosave storage, text tuning), and `render_worker_web.rs` (the viewport renderer as an async task, presenting in place). |
+| `vendor/gpui_renderer_wgpu/` | GPUI's wgpu renderer with three additions for the browser: its WebGPU device shared, atlas images backed by our textures, text rasterization options (`SUPERSOLID-PATCH.md`). |
+| `crates/supersolid-app/src/app/web.rs` | Restores the autosave on startup and keeps it current, and shows save failures in the status bar. |
 | `web/index.html` | Loading state, the canvas host, and errors for missing WebGPU, GPUI's own graphics failure, and a trapped module. |
 
 The desktop build is unchanged: the web code is behind
@@ -174,14 +174,14 @@ The desktop build is unchanged: the web code is behind
 
 On the desktop, the viewport renderer runs on its own thread and blocks on
 the GPU. A page cannot block and this build has no threads, so in the
-browser the same renderer (`meshmallow_render::Renderer`) runs as an async
+browser the same renderer (`supersolid_render::Renderer`) runs as an async
 task on the page's event loop. It is the same wgpu renderer and WGSL the
 desktop uses by default, with the browser's WebGPU as its backend; Rendered
 accumulates samples progressively.
 
 Frames never leave the GPU. The renderer runs on GPUI's own WebGPU device,
 which a patch to GPUI's wgpu renderer shares (`vendor/gpui_renderer_wgpu`,
-see its `MESHMALLOW-PATCH.md`). Each frame stays in the renderer's film
+see its `SUPERSOLID-PATCH.md`). Each frame stays in the renderer's film
 texture, and that texture is registered as the pixels of a 1 x 1 stand-in
 `RenderImage`, so GPUI samples the film directly when it composites the
 window. A frame is done when the GPU says so (a timestamp query, or
@@ -209,14 +209,14 @@ neither did reading triangles in the shader by index rather than by value.
 | --- | --- |
 | Open (⌘O) | The File System Access picker where the browser has it (Chrome, Edge), otherwise a file input. The file is read into memory. |
 | Save (⌘S), Save As (⇧⌘S) | The File System Access save picker, remembered per file so a later Save writes back to it; otherwise a download. |
-| Import OBJ, STL, STEP | A picker, then the byte importers of `meshmallow-core` and `meshmallow-cad`. STL asks for units first, as on the desktop. |
+| Import OBJ, STL, STEP | A picker, then the byte importers of `supersolid-core` and `supersolid-cad`. STL asks for units first, as on the desktop. |
 | Export OBJ, STL, STEP | A save picker or a download. |
 | Autosave | The scene is written to IndexedDB about a second after the last change (edits, undo, camera moves, agent calls) and restored on reload, with the status "Restored your last session from this browser". Selection, shading mode and undo history are not kept. |
 | Preferences | `localStorage`. |
 
-Pages and tests can set `globalThis.meshmallowFiles.download = true` to
+Pages and tests can set `globalThis.supersolidFiles.download = true` to
 skip the File System Access pickers and always use the file input and
-downloads; `globalThis.meshmallowFiles.written` lists what was written.
+downloads; `globalThis.supersolidFiles.written` lists what was written.
 
 ## CAD in the browser
 
@@ -224,15 +224,15 @@ truck 0.6 builds and runs on `wasm32-unknown-unknown` unpatched; its random
 numbers come through `getrandom` 0.2 with the `js` feature and its clock
 through `chrono` with `js-sys`. In our crates:
 
-- `meshmallow-core`: file and atomic-write I/O is compiled out in the
+- `supersolid-core`: file and atomic-write I/O is compiled out in the
   browser, with byte-based equivalents for every format
   (`Scene::to_bytes`/`from_bytes`, `import_obj_bytes`, `import_stl_bytes`,
   `export_obj_bytes`, `export_stl_bytes`).
-- `meshmallow-cad`: the process host (`CadHost`, its thread and sink),
+- `supersolid-cad`: the process host (`CadHost`, its thread and sink),
   `worker::serve_stdio` and the worker binary are compiled out, and
   `std::time::Instant` (which panics in the browser) becomes `web_time`.
 
-`meshmallow_cad::InProcessHost` runs the same request and response protocol
+`supersolid_cad::InProcessHost` runs the same request and response protocol
 as the worker process, in the calling thread, through the same handler the
 worker uses. `default_backend(sink)` picks the process host natively and
 the in-process host in the browser. In the browser each queued job runs in
@@ -242,7 +242,7 @@ jobs, and queued regenerations of one part are coalesced into the newest.
 Limits, because nothing isolates the kernel:
 
 - A panic is fatal. `wasm32-unknown-unknown` aborts on panic, so a kernel
-  panic traps the whole module; the page shows "Meshmallow stopped" and a
+  panic traps the whole module; the page shows "Supersolid stopped" and a
   reload is the only recovery (the autosave brings the last scene back).
 - A hang freezes the tab. Nothing can interrupt code running on the main
   thread, so the per-feature timeout and skip-and-retry of the process host
@@ -257,8 +257,8 @@ point and a `CadBackend` that wraps the Worker.
 ## Compared with the desktop app
 
 The desktop half of the comparison comes from
-`cargo build -p meshmallow --features offscreen-capture` and
-`meshmallow --ui-capture DIR workspace solid-mode rendered-object-tab`,
+`cargo build -p supersolid --features offscreen-capture` and
+`supersolid --ui-capture DIR workspace solid-mode rendered-object-tab`,
 which renders the window offscreen (it works with the screen locked). The
 browser half is `verify-web.mjs --size 1512x884 --scale 2`; join them with
 `ffmpeg -i desktop.png -i web.png -filter_complex hstack both.png`.
@@ -284,7 +284,7 @@ What still differs:
 - Glyph shapes differ slightly at small sizes (different rasterizers).
 - Rendered mode shows the raw path-traced image: Open Image Denoise is not
   available in the browser. `denoise` in
-  `crates/meshmallow-app/src/platform/render_worker_web.rs` is where a
+  `crates/supersolid-app/src/platform/render_worker_web.rs` is where a
   WebGPU denoiser plugs in.
 - Solid and Material Preview frames take about 1.5 times as long (see the
   table above).

@@ -3656,153 +3656,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "meshmallow"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "async-channel",
- "block2 0.6.2",
- "core-foundation 0.10.0",
- "core-graphics",
- "core-video",
- "futures",
- "glam",
- "gpui",
- "gpui_platform",
- "gpui_renderer_wgpu",
- "image",
- "js-sys",
- "meshmallow-cad",
- "meshmallow-core",
- "meshmallow-render",
- "meshmallow-update",
- "objc2 0.6.4",
- "objc2-core-foundation",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "smallvec",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "x11rb",
-]
-
-[[package]]
-name = "meshmallow-cad"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "glam",
- "js-sys",
- "meshmallow-core",
- "serde",
- "serde_json",
- "truck-meshalgo",
- "truck-modeling",
- "truck-polymesh",
- "truck-shapeops",
- "truck-stepio",
- "truck-topology",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasm-bindgen-test",
- "web-time",
-]
-
-[[package]]
-name = "meshmallow-cli"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "clap",
- "flate2",
- "glam",
- "meshmallow-cad",
- "meshmallow-core",
- "meshmallow-render",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "meshmallow-core"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "glam",
- "image",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "wasm-bindgen-test",
-]
-
-[[package]]
-name = "meshmallow-render"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "bytemuck",
- "core-foundation 0.10.0",
- "core-video",
- "foreign-types",
- "glam",
- "image",
- "libloading",
- "meshmallow-core",
- "metal",
- "naga",
- "objc",
- "pollster 0.4.0",
- "web-time",
- "wgpu",
-]
-
-[[package]]
-name = "meshmallow-update"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "ed25519-dalek",
- "reqwest",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "velopack",
-]
-
-[[package]]
-name = "meshmallow-web"
-version = "0.2.3"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures",
- "gpui",
- "gpui_platform",
- "js-sys",
- "meshmallow",
- "meshmallow-core",
- "schemars",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
-]
-
-[[package]]
 name = "metal"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6084,6 +5937,153 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "supersolid"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "block2 0.6.2",
+ "core-foundation 0.10.0",
+ "core-graphics",
+ "core-video",
+ "futures",
+ "glam",
+ "gpui",
+ "gpui_platform",
+ "gpui_renderer_wgpu",
+ "image",
+ "js-sys",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "smallvec",
+ "supersolid-cad",
+ "supersolid-core",
+ "supersolid-render",
+ "supersolid-update",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "x11rb",
+]
+
+[[package]]
+name = "supersolid-cad"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "glam",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "supersolid-core",
+ "truck-meshalgo",
+ "truck-modeling",
+ "truck-polymesh",
+ "truck-shapeops",
+ "truck-stepio",
+ "truck-topology",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-time",
+]
+
+[[package]]
+name = "supersolid-cli"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "glam",
+ "schemars",
+ "serde",
+ "serde_json",
+ "supersolid-cad",
+ "supersolid-core",
+ "supersolid-render",
+ "tempfile",
+]
+
+[[package]]
+name = "supersolid-core"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "glam",
+ "image",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "supersolid-render"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "core-foundation 0.10.0",
+ "core-video",
+ "foreign-types",
+ "glam",
+ "image",
+ "libloading",
+ "metal",
+ "naga",
+ "objc",
+ "pollster 0.4.0",
+ "supersolid-core",
+ "web-time",
+ "wgpu",
+]
+
+[[package]]
+name = "supersolid-update"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "velopack",
+]
+
+[[package]]
+name = "supersolid-web"
+version = "0.2.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "js-sys",
+ "schemars",
+ "serde",
+ "serde_json",
+ "supersolid",
+ "supersolid-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
 
 [[package]]
 name = "svg_fmt"

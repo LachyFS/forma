@@ -1,6 +1,6 @@
 # Automatic updates
 
-Packaged Meshmallow releases check GitHub Releases 30 seconds after launch and roughly
+Packaged Supersolid releases check GitHub Releases 30 seconds after launch and roughly
 every six hours. A worker downloads a full update in the background. The footer
 shows **Update ready**; installation starts only when the user chooses
 **Restart to update**. The application menu and command palette also expose
@@ -12,17 +12,25 @@ Save, Discard, and Cancel are offered for unsaved projects. A save must succeed
 before restart. Active saves, imports, exports, texture loads and shader work
 block restart, and edits are locked while saving for an update. Project identity
 and edit generation are checked again after asynchronous work. The helper waits
-for Meshmallow to exit, replaces the installation, then opens the saved project using
+for Supersolid to exit, replaces the installation, then opens the saved project using
 the same renderer selection. A failed save leaves the editor open.
 
 ## Packaging and authenticity
 
-Meshmallow uses [Velopack](https://docs.velopack.io/) 1.3.39-g8d2844f for native packaging,
+Supersolid was called Forma until 0.2.3. Three identifiers keep the old name so
+installed copies of Forma keep updating: the Velopack package ID `Forma`, the
+repository `lachyfs/forma` named in signed manifests, and the macOS bundle
+identifier `studio.forma.editor`. Changing any of them strands existing
+installs. The signing key also stays in the repository secret
+`FORMA_UPDATE_SIGNING_KEY`, which the release workflow passes on as
+`SUPERSOLID_UPDATE_SIGNING_KEY`.
+
+Supersolid uses [Velopack](https://docs.velopack.io/) 1.3.39-g8d2844f for native packaging,
 download caching, application replacement and relaunch. A full package includes
 the executable, update helper and denoiser runtime. macOS ships an application
 ZIP, Windows a per-user installer, and Linux a writable AppImage. Existing builds
 without this packaging require one manual installation. Development builds,
-standalone binaries and sessions with `MESHMALLOW_DISABLE_UPDATES` set do not update.
+standalone binaries and sessions with `SUPERSOLID_DISABLE_UPDATES` set do not update.
 Package managers should set that environment variable.
 
 The runtime and packager are pinned together to the upstream 1.3.39-g8d2844f
@@ -31,7 +39,7 @@ and RUSTSEC-2026-0369; the previous stable Velopack 1.2.161 used ZIP 8.6.
 CI exercises native installation and restart on all four platforms.
 
 GitHub's release listing discovers versions; it is not the trust authority.
-Each platform has an Ed25519-signed manifest. Meshmallow authenticates the exact
+Each platform has an Ed25519-signed manifest. Supersolid authenticates the exact
 payload bytes with an embedded public key before reading package details. It
 checks repository, platform, channel, package identity, version, full-package
 type, filename, size and SHA-256. Package bytes are checked after downloading and
@@ -49,7 +57,7 @@ implementation. Full packages cost more bandwidth but update companion libraries
 together and simplify verification and recovery.
 
 The release workflow builds and tests all four platforms before assembly. Only
-assembly receives `MESHMALLOW_UPDATE_SIGNING_KEY`. It validates every package, signs
+assembly receives `SUPERSOLID_UPDATE_SIGNING_KEY`. It validates every package, signs
 the manifests, verifies the signatures and hashes, and uploads all assets before
 publishing the draft. Signing or packaging failure prevents publication. OS code
 signing is separate: update authenticity works without paid Apple/Windows
@@ -65,7 +73,7 @@ accounts, but unsigned/ad-hoc initial installs can still display OS warnings.
 - Insufficient disk space, locked files, read-only installations and permissions
   can make native replacement fail. Keep the application in a writable location,
   close other running copies, free space, then retry. Native helper logs contain
-  replacement errors; if Meshmallow cannot start, reinstall from GitHub Releases.
+  replacement errors; if Supersolid cannot start, reinstall from GitHub Releases.
 - A bad release should be superseded by a higher version containing the fix or
   reverted code. Automatic downgrades are rejected. A manual reinstall remains
   the recovery path; projects and preferences are outside the application bundle.
@@ -79,7 +87,7 @@ accounts, but unsigned/ad-hoc initial installs can still display OS warnings.
 
 ## Verification
 
-`cargo test -p meshmallow-update` covers signatures and tampering, channel/version and
+`cargo test -p supersolid-update` covers signatures and tampering, channel/version and
 package rejection, truncated or modified downloads, persisted preferences, and
 restart rejection after failed saves or changed documents. Python release tests
 exercise real OpenSSL signatures and fail incomplete or mismatched asset sets.

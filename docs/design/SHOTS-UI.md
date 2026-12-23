@@ -8,7 +8,7 @@ gap stays visible.
 
 ## The shots
 
-| Shot | Meshmallow state | Blender pair | Proposed scenario | Proxy today |
+| Shot | Supersolid state | Blender pair | Proposed scenario | Proxy today |
 | --- | --- | --- | --- | --- |
 | U1 | Default workspace | `cook/refs/ui/B01-default.png` | `shot-u1-default` | `current/workspace.png` |
 | U2 | Edit mode with a modifier stack and a loop cut preview | `cook/refs/ui/B02-edit-modifiers.png` | `shot-u2-edit-modifiers` | `current/edit-mode.png` |
@@ -20,7 +20,7 @@ gap stays visible.
 | U8 | Code dock split with the Agent log | `cook/refs/ui/B08-scripting.png` | `shot-u8-code-agent` | `current/shader-editor.png` (captures blank today) |
 
 Proxy paths are relative to `cook/refs/ui/`. Scenario names are proposals: they need entries in
-`crates/meshmallow-app/src/capture.rs`, which this design pass does not edit.
+`crates/supersolid-app/src/capture.rs`, which this design pass does not edit.
 
 ### U1. Default workspace (pair: B01)
 
@@ -200,10 +200,10 @@ in the previous round on any criterion.
 
 ## Running a round
 
-Meshmallow (after the scenarios exist in `capture.rs`):
+Supersolid (after the scenarios exist in `capture.rs`):
 
 ```sh
-./target/debug/meshmallow --ui-capture cook/refs/ui/rounds/<round> \
+./target/debug/supersolid --ui-capture cook/refs/ui/rounds/<round> \
   shot-u1-default shot-u2-edit-modifiers shot-u3-material-nodes shot-u4-render \
   shot-u5-timeline shot-u6-uv shot-u7-sculpt shot-u8-code-agent
 ```
@@ -230,5 +230,5 @@ done
 - Log the actual window size with each PNG. To get a true 960 px height, capture on a display
   with at least 1000 logical px of usable height, or on Linux under a virtual X server at
   1512 x 960 with Mesa Vulkan, as the render smoke tests already do.
-- Blender captures at 1512 x 856 and Meshmallow at 1512 x 884 on the current machine. Compare
+- Blender captures at 1512 x 856 and Supersolid at 1512 x 884 on the current machine. Compare
   pairs at the same scale and note the height difference in the score sheet.

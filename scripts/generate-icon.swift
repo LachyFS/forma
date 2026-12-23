@@ -1,7 +1,7 @@
 #!/usr/bin/env swift
-// The canonical, deterministic vector definition of the Meshmallow app icon.
-// Run from any directory: swift /path/to/meshmallow/scripts/generate-icon.swift [output-directory]
-// Only small raster sizes receive optical stroke adjustment. The SVG is the vector master.
+// The canonical, deterministic vector definition of the Supersolid app icon.
+// Run from any directory: swift /path/to/supersolid/scripts/generate-icon.swift [output-directory]
+// Only the 16-pixel raster is simplified. The SVG is the vector master.
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -18,18 +18,27 @@ let output = CommandLine.arguments.count == 2
     ? URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
     : source.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
 
-// A soft marshmallow (a short, slightly pillowy cylinder) wrapped in a quad
-// mesh: the "mesh" and the "mallow" of the name. Charcoal tile, near-white body,
-// the editor's teal for the mesh lines.
+// One outline, two natures: the left half is a hard-edged cube, the right half
+// a smooth sphere. A supersolid is matter that is solid and fluid at once, and
+// the app keeps exact CAD parts and freeform meshes in one scene. Charcoal
+// tile, near-white cube faces, the editor's mint for the sphere.
 let tile = "1B1E21"
 let tileEdge = "39413F"
-let line = "2F8270"
-let topFill = "FCFAFA"
-let sideFill = "E9DEE2"
-let cx: CGFloat = 512, rx: CGFloat = 244, ry: CGFloat = 100
-let yTop: CGFloat = 372, yBottom: CGFloat = 652, bulge: CGFloat = 34
-let verticals: [CGFloat] = [38, 64, 90, 116, 142].map { $0 * .pi / 180 }
-let rings: [CGFloat] = [0.5]
+let cubeTop = "F6F8F8"
+let cubeSide = "BFC7C9"
+let sphere = "6CCFB2"
+let sphereShade = "47A58B"
+let radius: CGFloat = 320
+/// The seam between the halves, left of centre so the mark is centred: the
+/// sphere is wider than the cube's projection.
+let half = radius * sqrt(3) / 2
+let seam: CGFloat = 512 - (radius - half) / 2
+let middle: CGFloat = 512
+/// Slight rounding of the cube's outer corners, as a stroke of its own color.
+let rounding: CGFloat = 14
+/// The lit part of the sphere: a circle of `litRadius` shifted up and left.
+let litOffset = radius * 0.16
+let litRadius = radius * 0.98
 
 func color(_ hex: String) -> CGColor {
     let bits = UInt32(hex, radix: 16)!
@@ -38,91 +47,50 @@ func color(_ hex: String) -> CGColor {
                    blue: CGFloat(bits & 255) / 255, alpha: 1)
 }
 
-func ellipseTransform(_ y: CGFloat, scale: CGFloat = 1) -> CGAffineTransform {
-    CGAffineTransform(translationX: cx, y: y).scaledBy(x: rx * scale, y: ry * scale)
-}
+let topFace = [CGPoint(x: seam, y: middle - radius), CGPoint(x: seam - half, y: middle - radius / 2),
+               CGPoint(x: seam, y: middle)]
+let cubeOutline = [CGPoint(x: seam, y: middle - radius), CGPoint(x: seam - half, y: middle - radius / 2),
+                   CGPoint(x: seam - half, y: middle + radius / 2), CGPoint(x: seam, y: middle + radius)]
 
-/// The visible side: between the top ellipse's front half and the bottom's.
-func sidePath() -> CGPath {
+func polygon(_ points: [CGPoint]) -> CGPath {
     let path = CGMutablePath()
-    path.move(to: CGPoint(x: cx - rx, y: yTop))
-    path.addQuadCurve(to: CGPoint(x: cx - rx, y: yBottom),
-                      control: CGPoint(x: cx - rx - bulge, y: (yTop + yBottom) / 2))
-    path.addRelativeArc(center: .zero, radius: 1, startAngle: .pi, delta: -.pi,
-                        transform: ellipseTransform(yBottom))
-    path.addQuadCurve(to: CGPoint(x: cx + rx, y: yTop),
-                      control: CGPoint(x: cx + rx + bulge, y: (yTop + yBottom) / 2))
-    path.addRelativeArc(center: .zero, radius: 1, startAngle: 0, delta: .pi,
-                        transform: ellipseTransform(yTop))
+    path.addLines(between: points)
     path.closeSubpath()
     return path
 }
 
-func topPath(scale: CGFloat = 1) -> CGPath {
+/// The right half of the sphere's outline.
+func hemisphere() -> CGPath {
     let path = CGMutablePath()
-    path.addEllipse(in: CGRect(x: -1, y: -1, width: 2, height: 2), transform: ellipseTransform(yTop, scale: scale))
-    return path
-}
-
-/// Mesh lines: verticals down the side, a ring around it, a ring on the top.
-func meshPath() -> CGPath {
-    let path = CGMutablePath()
-    for angle in verticals {
-        let x = cx + rx * cos(angle)
-        let lift = ry * sin(angle)
-        path.move(to: CGPoint(x: x, y: yTop + lift))
-        path.addLine(to: CGPoint(x: x, y: yBottom + lift))
-    }
-    for t in rings {
-        let y = yTop + (yBottom - yTop) * t
-        let widen = 1 + bulge * 2 * t * (1 - t) / rx
-        path.move(to: CGPoint(x: cx + rx * widen, y: y))
-        path.addRelativeArc(center: .zero, radius: 1, startAngle: 0, delta: .pi,
-                            transform: CGAffineTransform(translationX: cx, y: y).scaledBy(x: rx * widen, y: ry))
-    }
-    // The cap reads like a cylinder's mesh: an inner ring and spokes that
-    // continue the side's vertical edges.
-    path.addEllipse(in: CGRect(x: -1, y: -1, width: 2, height: 2), transform: ellipseTransform(yTop, scale: 0.46))
-    for angle in verticals + verticals.map({ $0 + .pi }) {
-        path.move(to: CGPoint(x: cx + rx * 0.46 * cos(angle), y: yTop + ry * 0.46 * sin(angle)))
-        path.addLine(to: CGPoint(x: cx + rx * cos(angle), y: yTop + ry * sin(angle)))
-    }
+    path.move(to: CGPoint(x: seam, y: middle - radius))
+    path.addArc(center: CGPoint(x: seam, y: middle), radius: radius,
+                startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+    path.closeSubpath()
     return path
 }
 
 func f(_ v: CGFloat) -> String { String(format: "%.1f", Double(v)) }
 
+func data(_ points: [CGPoint]) -> String {
+    "M" + points.map { "\(f($0.x)) \(f($0.y))" }.joined(separator: "L") + "Z"
+}
+
 func vectorMaster() -> String {
-    let mid = (yTop + yBottom) / 2
-    let side = "M\(f(cx - rx)) \(f(yTop)) Q\(f(cx - rx - bulge)) \(f(mid)) \(f(cx - rx)) \(f(yBottom)) "
-        + "A\(f(rx)) \(f(ry)) 0 0 0 \(f(cx + rx)) \(f(yBottom)) "
-        + "Q\(f(cx + rx + bulge)) \(f(mid)) \(f(cx + rx)) \(f(yTop)) "
-        + "A\(f(rx)) \(f(ry)) 0 0 1 \(f(cx - rx)) \(f(yTop)) Z"
-    var mesh = verticals.map { angle -> String in
-        let x = cx + rx * cos(angle), lift = ry * sin(angle)
-        return "M\(f(x)) \(f(yTop + lift)) L\(f(x)) \(f(yBottom + lift))"
-    }
-    for t in rings {
-        let y = yTop + (yBottom - yTop) * t
-        let r = rx * (1 + bulge * 2 * t * (1 - t) / rx)
-        mesh.append("M\(f(cx + r)) \(f(y)) A\(f(r)) \(f(ry)) 0 0 1 \(f(cx - r)) \(f(y))")
-    }
-    for angle in verticals + verticals.map({ $0 + .pi }) {
-        mesh.append("M\(f(cx + rx * 0.46 * cos(angle))) \(f(yTop + ry * 0.46 * sin(angle))) L\(f(cx + rx * cos(angle))) \(f(yTop + ry * sin(angle)))")
-    }
+    let dome = "M\(f(seam)) \(f(middle - radius))A\(f(radius)) \(f(radius)) 0 0 1 \(f(seam)) \(f(middle + radius))Z"
     return """
     <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
-      <title id="title">Meshmallow</title>
-      <desc id="description">A soft marshmallow wrapped in a teal quad mesh on a rounded charcoal tile.</desc>
+      <title id="title">Supersolid</title>
+      <desc id="description">One solid whose left half is a white cube and whose right half is a mint sphere, on a rounded charcoal tile.</desc>
       <!-- Generated by scripts/generate-icon.swift; the script is the canonical source. -->
+      <defs><clipPath id="dome"><path d="\(dome)"/></clipPath></defs>
       <rect x="64" y="64" width="896" height="896" rx="200" fill="#\(tile)" stroke="#\(tileEdge)" stroke-width="2"/>
-      <path d="\(side)" fill="#\(sideFill)"/>
-      <ellipse cx="\(f(cx))" cy="\(f(yTop))" rx="\(f(rx))" ry="\(f(ry))" fill="#\(topFill)"/>
-      <g fill="none" stroke="#\(line)" stroke-width="18" stroke-linejoin="round" stroke-linecap="round">
-        <path d="\(mesh.joined(separator: " "))"/>
-        <ellipse cx="\(f(cx))" cy="\(f(yTop))" rx="\(f(rx * 0.46))" ry="\(f(ry * 0.46))"/>
-        <path d="\(side)"/>
-        <ellipse cx="\(f(cx))" cy="\(f(yTop))" rx="\(f(rx))" ry="\(f(ry))"/>
+      <g stroke-width="\(f(rounding))" stroke-linejoin="round">
+        <path d="\(data(cubeOutline))" fill="#\(cubeSide)" stroke="#\(cubeSide)"/>
+        <path d="\(data(topFace))" fill="#\(cubeTop)" stroke="#\(cubeTop)"/>
+      </g>
+      <g clip-path="url(#dome)">
+        <path d="\(dome)" fill="#\(sphereShade)"/>
+        <circle cx="\(f(seam - litOffset))" cy="\(f(middle - litOffset))" r="\(f(litRadius))" fill="#\(sphere)"/>
       </g>
     </svg>
 
@@ -150,31 +118,25 @@ func render(size: Int) throws -> CGImage {
     context.setStrokeColor(color(tileEdge))
     context.setLineWidth(max(2, 0.4 / scale))
     context.strokePath()
-    context.addPath(sidePath())
-    context.setFillColor(color(sideFill))
-    context.fillPath()
-    context.addPath(topPath())
-    context.setFillColor(color(topFill))
-    context.fillPath()
-    context.setStrokeColor(color(line))
     context.setLineJoin(.round)
-    context.setLineCap(.round)
-    // Small sizes drop the inner mesh and keep a heavier outline, so the
-    // marshmallow still reads at 16 and 32 pixels.
-    if size >= 64 {
-        context.setLineWidth(max(18, 0.9 / scale))
-        context.addPath(meshPath())
-        context.strokePath()
-    } else {
-        context.setLineWidth(max(18, 1.1 / scale))
-        context.move(to: CGPoint(x: cx, y: yTop + ry))
-        context.addLine(to: CGPoint(x: cx, y: yBottom + ry))
-        context.strokePath()
+    context.setLineWidth(rounding)
+    for (points, fill) in [(cubeOutline, cubeSide), (topFace, cubeTop)] {
+        context.addPath(polygon(points))
+        context.setFillColor(color(fill))
+        context.setStrokeColor(color(fill))
+        context.drawPath(using: .fillStroke)
     }
-    context.setLineWidth(max(18, 1.1 / scale))
-    context.addPath(sidePath())
-    context.addPath(topPath())
-    context.strokePath()
+    context.addPath(hemisphere())
+    context.clip()
+    context.addPath(hemisphere())
+    context.setFillColor(color(sphereShade))
+    context.fillPath()
+    // At 16 pixels the shaded rim is under a pixel wide and only blurs the edge.
+    let lit = size >= 32 ? CGRect(x: seam - litOffset - litRadius, y: middle - litOffset - litRadius,
+                                  width: litRadius * 2, height: litRadius * 2)
+                         : CGRect(x: 0, y: 0, width: 1024, height: 1024)
+    context.setFillColor(color(sphere))
+    context.fillEllipse(in: size >= 32 ? lit : lit.insetBy(dx: -400, dy: -400))
     guard let image = context.makeImage() else { throw IconError("Could not finalize icon image") }
     return image
 }
@@ -189,8 +151,8 @@ func writePNG(_ image: CGImage, to url: URL) throws {
 func generate() throws {
     guard CommandLine.arguments.count <= 2 else { throw IconError("Usage: generate-icon.swift [output-directory]") }
     try fileManager.createDirectory(at: output, withIntermediateDirectories: true)
-    let temporary = fileManager.temporaryDirectory.appendingPathComponent("meshmallow-icon-\(UUID().uuidString)", isDirectory: true)
-    let iconset = temporary.appendingPathComponent("Meshmallow.iconset", isDirectory: true)
+    let temporary = fileManager.temporaryDirectory.appendingPathComponent("supersolid-icon-\(UUID().uuidString)", isDirectory: true)
+    let iconset = temporary.appendingPathComponent("Supersolid.iconset", isDirectory: true)
     try fileManager.createDirectory(at: iconset, withIntermediateDirectories: true)
     defer { try? fileManager.removeItem(at: temporary) }
     let sizes: [(String, Int)] = [
@@ -207,22 +169,22 @@ func generate() throws {
         else { image = try render(size: size); renders[size] = image }
         try writePNG(image, to: iconset.appendingPathComponent(name))
     }
-    let icns = temporary.appendingPathComponent("Meshmallow.icns")
+    let icns = temporary.appendingPathComponent("Supersolid.icns")
     let iconutil = Process()
     iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
     iconutil.arguments = ["--convert", "icns", "--output", icns.path, iconset.path]
     try iconutil.run()
     iconutil.waitUntilExit()
     guard iconutil.terminationStatus == 0 else { throw IconError("iconutil exited with \(iconutil.terminationStatus)") }
-    try Data(contentsOf: icns).write(to: output.appendingPathComponent("Meshmallow.icns"), options: .atomic)
+    try Data(contentsOf: icns).write(to: output.appendingPathComponent("Supersolid.icns"), options: .atomic)
     try Data(contentsOf: iconset.appendingPathComponent("icon_512x512@2x.png"))
-        .write(to: output.appendingPathComponent("Meshmallow.png"), options: .atomic)
-    try vectorMaster().write(to: output.appendingPathComponent("Meshmallow.svg"), atomically: true, encoding: .utf8)
+        .write(to: output.appendingPathComponent("Supersolid.png"), options: .atomic)
+    try vectorMaster().write(to: output.appendingPathComponent("Supersolid.svg"), atomically: true, encoding: .utf8)
     // A small native-size reference makes optical adjustments straightforward to inspect.
     try Data(contentsOf: iconset.appendingPathComponent("icon_32x32@2x.png"))
-        .write(to: output.appendingPathComponent("Meshmallow-64.png"), options: .atomic)
-    print("Generated Meshmallow.svg, Meshmallow.png, Meshmallow-64.png and Meshmallow.icns in \(output.path)")
+        .write(to: output.appendingPathComponent("Supersolid-64.png"), options: .atomic)
+    print("Generated Supersolid.svg, Supersolid.png, Supersolid-64.png and Supersolid.icns in \(output.path)")
 }
 
 do { try generate() }
-catch { fputs("Meshmallow icon: \(error)\n", stderr); exit(1) }
+catch { fputs("Supersolid icon: \(error)\n", stderr); exit(1) }

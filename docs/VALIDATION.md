@@ -14,7 +14,7 @@ UVs and base colour (`live::tests::patches_keep_uv_coordinates_and_base_color`).
 
 `tests/sculpt_live.rs`'s ignored benchmark, on an Apple M4 Pro, a sphere
 subdivided to 1,015,808 triangles, 1512 x 900 Solid with the sculpt matcap,
-60 frames of six Draw dabs each. Before is cook/meshmallow at `0577ea4`, after
+60 frames of six Draw dabs each. Before is cook/supersolid at `0577ea4`, after
 is the merge. Each run started after the GPU had been under 10% busy for two
 seconds, alternating the two binaries: seven runs before and six after (a
 seventh after-run, which another process's render overlapped, is left out).
@@ -50,13 +50,13 @@ The shot harness now pins one view transform for both renderers
 (`view_transform` in `docs/shots/shots.json`, `aces`), because the shot scenes
 save a mix of AgX and ACES and Blender's AgX is an OCIO lookup table, close to
 ours but not identical. With ACES, Cycles writes linear light and the bridge
-applies Meshmallow's exact curve, so the two images share one tone curve.
+applies Supersolid's exact curve, so the two images share one tone curve.
 
 Commands: `cargo fmt --all -- --check`, `cargo clippy --locked --workspace
 --all-targets -- -D warnings`, `cargo clippy --target wasm32-unknown-unknown
--p meshmallow-web -- -D warnings`, `cargo test -p meshmallow-core -p
-meshmallow -p meshmallow-cli -p meshmallow-web` (915 passed, 2 ignored) and
-`cargo test -p meshmallow-render -- --test-threads=1` (100 passed, including
+-p supersolid-web -- -D warnings`, `cargo test -p supersolid-core -p
+supersolid -p supersolid-cli -p supersolid-web` (915 passed, 2 ignored) and
+`cargo test -p supersolid-render -- --test-threads=1` (100 passed, including
 `sculpt_live` and the live patch unit tests). UI captures with
 `--features offscreen-capture`: `shot-u7-sculpt`, `sculpt-brush`,
 `rendered-mode`, `rendered-fast-denoise`, `material-preview`, `shot-u6-uv`
@@ -64,7 +64,7 @@ and `solid-mode`.
 
 ## wgpu path tracing speed, UV textures and fast GPU denoising (2026-12-14)
 
-Measured on an Apple M4 Pro (24 GB) with release builds of `mallow` on wgpu's
+Measured on an Apple M4 Pro (24 GB) with release builds of `solid` on wgpu's
 Metal backend, comparing the renderer before this work (`93ff69b`) with this
 one. Each shot in `docs/shots/` was rendered at 1280 x 720 and 128 samples
 with `--noise-threshold 0` and the shot's world settings, alternating old and
@@ -96,7 +96,7 @@ The time went down because of four changes:
 - On this machine Rendered uses hardware ray queries (`traversal: hardware`
   in the CLI's report). Devices without them use an eight-wide compressed BVH
   built from the binned-SAH binary BVH, and the binary BVH is kept as the
-  reference (`MESHMALLOW_TRAVERSAL=binary`).
+  reference (`SUPERSOLID_TRAVERSAL=binary`).
 - Up to 32 samples go in one submission with one readback, instead of one
   submission and readback per sample.
 - The denoising guides (albedo and normal) come from the path tracer's own
@@ -149,7 +149,7 @@ is never filtered, so it stays bit for bit the same.
 
 ### Tests
 
-- `cargo test -p meshmallow-render -- --test-threads=1`: all suites pass,
+- `cargo test -p supersolid-render -- --test-threads=1`: all suites pass,
   including `every_traversal_renders_the_reference_film` (the hardware
   traversal differs from binary in 0 of 6144 pixels),
   `batched_samples_accumulate_the_same_film` (one sample per submission and
@@ -158,34 +158,34 @@ is never filtered, so it stays bit for bit the same.
   `uv_mapped_checker_renders_where_the_uvs_say` and
   `uv_checker_paints_the_selected_mesh_in_material_preview`. The white
   furnace, radiometry, materials and shader validation suites pass.
-- `cargo test -p meshmallow-core`, `-p meshmallow` and `-p meshmallow-cli`
+- `cargo test -p supersolid-core`, `-p supersolid` and `-p supersolid-cli`
   pass.
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`,
   `cargo fmt --all --check` and
-  `cargo check -p meshmallow-web --target wasm32-unknown-unknown` pass.
+  `cargo check -p supersolid-web --target wasm32-unknown-unknown` pass.
 
 Reproduce the denoiser cost with
-`cargo test --release -p meshmallow-render --test denoise gpu_denoiser_cost_per_frame -- --ignored --nocapture`,
+`cargo test --release -p supersolid-render --test denoise gpu_denoiser_cost_per_frame -- --ignored --nocapture`,
 and a shot's time per sample with:
 
 ```sh
-mallow --json render docs/shots/S03.mallow -o S03.png --width 1280 --height 720 \
+solid --json render docs/shots/S03.supersolid -o S03.png --width 1280 --height 720 \
   --camera "Shot camera" --noise-threshold 0 --samples 128 \
   --world studio --world-strength 0.6 --indirect-clamp 10
 ```
 
-`MESHMALLOW_TRAVERSAL=wide` or `binary` selects a software traversal.
+`SUPERSOLID_TRAVERSAL=wide` or `binary` selects a software traversal.
 
 ## GPUI 0.3 and Rust 1.100 (2026-12-12)
 
-`meshmallow-app` moved from GPUI 0.2.2 to GPUI 0.3.0 with `gpui_platform`
+`supersolid-app` moved from GPUI 0.2.2 to GPUI 0.3.0 with `gpui_platform`
 0.3.0, and the toolchain pin moved to Rust 1.100.0. Checked on macOS, Apple M4
 Pro, with debug builds:
 
-- `cargo test -p meshmallow`: 173 library tests and 3 executable tests passed.
-  `cargo clippy -p meshmallow --all-targets` reports nothing in the app crate
-  (one new lint remains in `meshmallow-core`'s STL reader).
-- `meshmallow --ui-capture` passed all 107 states with native Metal. Compared
+- `cargo test -p supersolid`: 173 library tests and 3 executable tests passed.
+  `cargo clippy -p supersolid --all-targets` reports nothing in the app crate
+  (one new lint remains in `supersolid-core`'s STL reader).
+- `supersolid --ui-capture` passed all 107 states with native Metal. Compared
   pixel by pixel with the GPUI 0.2.2 build, 87 states differ in under 1% of
   pixels and 97 in under 5%. The other 10 were inspected by eye: in each the
   GPUI 0.2.2 capture showed a stale state (an overlay not drawn yet, or a
@@ -201,7 +201,7 @@ draw. GPUI stops the display link while AppKit reports a window occluded. The un
 both the GPUI 0.2.2 and 0.3 builds. With an uncommitted patch that forced a
 draw every 16 ms, the GPUI 0.3 build passed the whole smoke test, including
 background image export with the Open Image Denoise 2.4.1 runtime. The denoise
-workflow (`MESHMALLOW_SMOKE_DENOISE`) was not run. Linux, Windows and the
+workflow (`SUPERSOLID_SMOKE_DENOISE`) was not run. Linux, Windows and the
 browser target were not built.
 
 ## CAD exchange and object editing (2026-10-15)
@@ -363,7 +363,7 @@ box comparisons. Exact byte comparisons run before renderer timing as well.
 The full standard GPUI smoke workflow passes on Linux/X11 with llvmpipe,
 including cache reuse during camera movement, invalidation on hide/undo/redo,
 component selection, modelling, navigation, document I/O and concurrent image
-export. An earlier run with optional `MESHMALLOW_SMOKE_DENOISE=1` reached the first
+export. An earlier run with optional `SUPERSOLID_SMOKE_DENOISE=1` reached the first
 16-sample denoising wait and exceeded its 20-second limit; its cause is not
 established by the smoke log. The separate CPU denoiser test passes as noted
 above. Native macOS/Windows UI execution remains unverified here.
@@ -371,9 +371,9 @@ above. Native macOS/Windows UI execution remains unverified here.
 Reproduce the workloads with:
 
 ```sh
-cargo run --locked --release -p meshmallow-core --bin picking-bench
-cargo run --locked --release -p meshmallow-core --bin surface-query-bench
-cargo test --locked --release -p meshmallow-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo run --locked --release -p supersolid-core --bin picking-bench
+cargo run --locked --release -p supersolid-core --bin surface-query-bench
+cargo test --locked --release -p supersolid-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
 Local timing logs and medians are in `artifacts/performance-round2/final/`.
@@ -416,7 +416,7 @@ meshes, including invalid polygons.
 Reproduce the timing workloads with:
 
 ```sh
-cargo run --locked --release -p meshmallow-core --bin mesh-bench
+cargo run --locked --release -p supersolid-core --bin mesh-bench
 ```
 
 ## Rust 1.92.0 compatibility (2026-09-13)
@@ -443,7 +443,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   passed, as did formatting, actionlint, ShellCheck and all **8 website tests**.
   Cross-compilation does not establish native execution on macOS or Windows.
 - The full GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `MESHMALLOW_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
+  `SUPERSOLID_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
   final-sample denoising, raw/denoised switching, undo and concurrent PNG export.
   The report and images are in `artifacts/app-denoise-merged/`; the full-window
   capture was inspected with the denoising controls in the compact render card.
@@ -452,7 +452,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
 
 - `cargo test --locked --workspace -- --test-threads=1`: **93 passed**; the
   runtime-dependent OIDN test is ignored by default and was executed separately.
-- `cargo test --locked -p meshmallow-render --test denoise_runtime -- --ignored`:
+- `cargo test --locked -p supersolid-render --test denoise_runtime -- --ignored`:
   **passed on the automatically selected NVIDIA GPU and with
   `OIDN_DEFAULT_DEVICE=cpu`**. Covers all three quality modes, accurate guide
   prefiltering, HDR edge/noise behavior, cached buffers, resize, alpha, unchanged
@@ -469,13 +469,13 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   took **6.4 ms** on this run. These observations are scene/device-specific.
   Raw, viewport-denoised, High-quality export and reference PNGs were inspected.
 - The complete real GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `MESHMALLOW_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
+  `SUPERSOLID_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
   restoring raw samples at the cap without retracing, undo, quality changes,
   navigation during inference and a separate denoised PNG export. A full X11
   capture of this app's window verified the inspector layout at 1120 × 760.
 - `scripts/bundle-linux.sh debug`: passed with the verified OIDN runtime and
   notices included. Loading the bundled library by its relocated path passed.
-  An explicitly missing `MESHMALLOW_OIDN_LIBRARY` returned an actionable error
+  An explicitly missing `SUPERSOLID_OIDN_LIBRARY` returned an actionable error
   without loading a different runtime. macOS/Windows package scripts were
   updated but not executed on this Linux host.
 
@@ -490,7 +490,7 @@ checks; no system packages were changed. Source setup and the design are in
 Validated the CI configuration locally on Linux with the repository's pinned
 Rust 1.98.1 toolchain:
 
-- All **103 workspace tests** passed with `MESHMALLOW_RENDERER=vulkan` and the Mesa
+- All **103 workspace tests** passed with `SUPERSOLID_RENDERER=vulkan` and the Mesa
   llvmpipe driver explicitly selected, including shader translation tests.
 - `cargo build --locked --workspace --bins` built the Linux application and
   renderer tools successfully.
@@ -514,8 +514,8 @@ Executed locally with Rust 1.98.1 on Linux, Mesa 26.0.3 and an AMD Ryzen 7
   integration tests and 3 shader translation/layout tests.
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`: passed.
 - `cargo fmt --all -- --check` and `git diff --check`: passed.
-- `cargo run --locked -p meshmallow-render --bin render-smoke -- artifacts/linux-render-smoke 32`
-  with `MESHMALLOW_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
+- `cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/linux-render-smoke 32`
+  with `SUPERSOLID_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
   nonblank PNGs. Observed sample costs were 10.4 ms Wireframe, 6.4 ms Solid,
   149.0 ms initial Material Preview (including environment baking), and 29.2 ms
   Rendered at 32 samples. These observations are not performance guarantees.
@@ -534,7 +534,7 @@ The full live GPUI smoke workflow passed on **X11 with Mesa llvmpipe Vulkan**:
 
 ```sh
 env -u WAYLAND_DISPLAY VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
-  target/debug/meshmallow --renderer vulkan --smoke-test artifacts/linux-app-smoke
+  target/debug/supersolid --renderer vulkan --smoke-test artifacts/linux-app-smoke
 ```
 
 It exercised all viewport modes, HDR/preview controls, invalid and stale imports,
@@ -589,7 +589,7 @@ compact workspace UI. Checks executed on Linux with Rust 1.98.1:
   local undo/redo, failed compilation with document retention, successful WGSL
   apply, scene undo, all viewport modes, preview/HDR controls, navigation,
   resizing, asynchronous project/OBJ operations and concurrent image export.
-  It reported `MESHMALLOW_NATIVE_SMOKE_PASS`.
+  It reported `SUPERSOLID_NATIVE_SMOKE_PASS`.
 
 Native Metal runtime compilation and DirectX 12 GPU execution still require
 validation on their respective operating systems. Cross-target Rust checks and
@@ -598,14 +598,14 @@ behavior. The earlier Mac validation below describes pre-existing functionality.
 
 ## Geometry and documents
 
-`cargo test -p meshmallow-core` passed 30 tests covering primitive winding, closed topology,
+`cargo test -p supersolid-core` passed 30 tests covering primitive winding, closed topology,
 concave-polygon triangulation, Catmull–Clark interior and boundary rules,
 extrusion, perspective/orthographic ray agreement, picking, undo/redo,
 versioned scene persistence, invalid input rejection, and OBJ transforms.
 The suite also checks exact top/bottom camera bases, persisted render
 preferences and their undo/redo behavior, and legacy-document defaults.
 
-Independent cases in `crates/meshmallow-core/tests/regression_review.rs` verify:
+Independent cases in `crates/supersolid-core/tests/regression_review.rs` verify:
 
 - An asymmetric crossing polygon with nonzero signed area is rejected.
 - A validated cube at a small nonsingular scale remains selectable.
@@ -617,7 +617,7 @@ Independent cases in `crates/meshmallow-core/tests/regression_review.rs` verify:
 
 ## GPU rendering
 
-`cargo test -p meshmallow-render` passes eight unit tests and fifteen integration
+`cargo test -p supersolid-render` passes eight unit tests and fifteen integration
 tests. These execute Metal, including floating-point white-furnace checks
 and linear world-intensity scaling. Other checks cover BVH leaf coverage,
 host/shader layouts, original polygon edge masks, nonuniform-scale smooth
@@ -687,7 +687,7 @@ with SIGSEGV in the material renderer tests; the complete suite passed with
 `cargo test --locked --workspace` passes **71 tests**. The full workspace passes
 strict Clippy (`--all-targets -- -D warnings`) and formatting checks.
 
-`cargo run -p meshmallow -- --smoke-test artifacts/native-smoke` opens a real GPUI
+`cargo run -p supersolid -- --smoke-test artifacts/native-smoke` opens a real GPUI
 window and passes the following runtime checks:
 
 - Searchable command palette and four render modes through GPUI keyboard dispatch.
@@ -771,7 +771,7 @@ local and unsigned for distribution; notarization is outside this build.
 ## Release bundle
 
 `./scripts/bundle-macos.sh release` built the optimized ARM64 bundle at
-`target/release/Meshmallow.app`. Its Info.plist validates and it contains the generated
+`target/release/Supersolid.app`. Its Info.plist validates and it contains the generated
 multi-resolution icon. Running the bundled executable with `--smoke-test
 artifacts/release-smoke` passes the complete native workflow suite, including
 continuous input, preview/HDR workflows and concurrent PNG export. The final
@@ -829,15 +829,15 @@ passes without weakening its tolerance.
 Validation: 237 workspace tests pass (two manual benchmarks and one runtime test
 are ignored by the default command); the ignored neural denoiser runtime test was
 then run successfully. Ten additional grid/material/preview-review tests pass
-with `MESHMALLOW_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
+with `SUPERSOLID_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
 release-version validation, Python release tests and website tests pass. A native
 optimized application bundle was built with the verified OIDN 2.4.1 runtime.
 
 Reproduce the renderer measurements with:
 
 ```sh
-cargo run --locked --release -p meshmallow-render --bin navigation-bench -- artifacts/navigation
-cargo run --locked --release -p meshmallow-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.mallow 2560 1600
+cargo run --locked --release -p supersolid-render --bin navigation-bench -- artifacts/navigation
+cargo run --locked --release -p supersolid-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.supersolid 2560 1600
 ```
 
 The benchmark accepts `OUTPUT [PROJECT|-] [WIDTH] [HEIGHT]`; `-` selects the
@@ -854,4 +854,4 @@ navigation delivered 79 of 80 sampled pointer presentations and 80 of 80 trackpa
 presentations. The run also exposed and fixed a GPUI ellipsis-layout crash on
 narrow fields containing the multibyte caret: numeric/name/search inputs now clip
 single-line text without mutating shaped text-run lengths. The complete rerun,
-including narrow-field and Unicode entry cases, ends in `MESHMALLOW_NATIVE_SMOKE_PASS`.
+including narrow-field and Unicode entry cases, ends in `SUPERSOLID_NATIVE_SMOKE_PASS`.

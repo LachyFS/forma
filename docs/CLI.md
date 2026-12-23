@@ -1,19 +1,19 @@
-# `mallow`: the headless CLI
+# `solid`: the headless CLI
 
-`mallow` (crate `crates/meshmallow-cli`) edits, inspects, renders and
-exports `.mallow` scenes without opening the app. It is built for scripts
+`solid` (crate `crates/supersolid-cli`) edits, inspects, renders and
+exports `.supersolid` scenes without opening the app. It is built for scripts
 and AI agents: every command has a `--json` mode, errors are specific and
 exit non-zero, and multi-step edits run as transactions. It depends on
-`meshmallow-core`, `meshmallow-cad` and `meshmallow-render` only.
+`supersolid-core`, `supersolid-cad` and `supersolid-render` only.
 
 ```sh
-cargo install --path crates/meshmallow-cli      # or: cargo run -p meshmallow-cli -- <args>
-mallow new scene.mallow --template studio
-mallow add scene.mallow sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
-mallow render scene.mallow -o scene.png --samples 256
+cargo install --path crates/supersolid-cli      # or: cargo run -p supersolid-cli -- <args>
+solid new scene.supersolid --template studio
+solid add scene.supersolid sphere --name Ball --at 0,0.6,0 --size 1.2 --preset gold
+solid render scene.supersolid -o scene.png --samples 256
 ```
 
-The agent skill in `skills/meshmallow/` is the task-oriented guide; its
+The agent skill in `skills/supersolid/` is the task-oriented guide; its
 `references/cli.md` lists every flag. This page covers the design, the
 op vocabulary and the Blender bridge.
 
@@ -45,7 +45,7 @@ Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
 
 ## How edits work
 
-The op vocabulary lives in `meshmallow-core` (`src/ops.rs`): serde types
+The op vocabulary lives in `supersolid-core` (`src/ops.rs`): serde types
 for `add`, `set`, `remove`, `duplicate`, `rename`, `parent`, `material`,
 `view`, the material slot ops (see [Material slots](#material-slots)) and
 the animation ops `insert_keyframe`, `delete_keyframe`,
@@ -65,16 +65,16 @@ not round-trip is rejected with the list of known fields. New fields added
 to `Material` or `Light` therefore work in `set`, `schema` and the Blender
 bridge with no CLI change.
 
-Parts are regenerated in-process through `meshmallow_cad::worker::handle`
+Parts are regenerated in-process through `supersolid_cad::worker::handle`
 (the same handler the app's worker process runs), so `info`, `render`,
 `export` and `blender` always see current tessellations.
 
-`mallow schema` output is generated with `schemars` (behind core's optional
+`solid schema` output is generated with `schemars` (behind core's optional
 `schema` feature) and by probing each settable type's serde form.
 
 ## Rendering
 
-`mallow render` drives `meshmallow_render::Renderer` exactly as the app's
+`solid render` drives `supersolid_render::Renderer` exactly as the app's
 Rendered, Material Preview, Solid and Wireframe modes do, accumulating
 samples until the target (or `--time-limit SECONDS` of sampling) and
 writing a PNG (`--denoise` uses Open Image Denoise). It reports wall time,
@@ -84,7 +84,7 @@ from GPU timestamps, where the adapter has them. Rendered submits up to 32
 samples at once (about a second of work), with one readback each, so the
 loop is not limited by round trips; images match one sample per submission.
 `traversal` names the wgpu ray traversal: `hardware` ray queries where the
-GPU has them, else the eight-wide BVH `wide`; `MESHMALLOW_TRAVERSAL=binary`
+GPU has them, else the eight-wide BVH `wide`; `SUPERSOLID_TRAVERSAL=binary`
 (or `wide`, `hardware`) overrides it for comparisons.
 
 The scene renders as saved. Rendered mode lights it from light objects
@@ -102,11 +102,11 @@ X and Z, scaled by the object, emitting along local -Y; suns have
 | `--world` | Light |
 | --- | --- |
 | `constant` (default for rendered) | the scene's `world.color` × `world.strength` |
-| `studio` (default for preview), `courtyard`, `sunset` | Meshmallow's procedural environments, importance sampled and seen by the camera |
+| `studio` (default for preview), `courtyard`, `sunset` | Supersolid's procedural environments, importance sampled and seen by the camera |
 | `hdri:PATH` or `PATH.hdr` | a Radiance HDR panorama |
 
 `--world-rotation DEG` turns an environment about +Y and `--world-strength`
-scales it. `.mallow` files have no saved environment setting yet, so
+scales it. `.supersolid` files have no saved environment setting yet, so
 scripts pass these flags (the render shots keep them in
 `docs/shots/shots.json`). `--indirect-clamp` (default 10, 0 to disable)
 limits each sample's light that bounced at least once, as Cycles' Clamp
@@ -121,7 +121,7 @@ clipping. The view camera has no roll, so roll is reported and ignored.
 
 Each mesh or part object has an ordered list of material slots and each
 face uses one of them (see [Material slots](MATERIALS.md#material-slots)
-for the rules). `mallow slot` edits them, one op per command:
+for the rules). `solid slot` edits them, one op per command:
 
 | Subcommand | Op | Does |
 | --- | --- | --- |
@@ -135,9 +135,9 @@ for the rules). `mallow slot` edits them, one op per command:
 
 Slots count from 0. Adding, removing and moving a slot changes every object
 that shares the mesh; `slot set` and `material --slot N` change only the
-named object's slot, so linked duplicates can differ. `mallow info` lists
+named object's slot, so linked duplicates can differ. `solid info` lists
 each object's slot materials and, with more than one slot, the faces per
-slot (`slot_faces` in `--json`). The ops work in `mallow exec` batches with
+slot (`slot_faces` in `--json`). The ops work in `solid exec` batches with
 the same fields:
 
 ```json
@@ -148,14 +148,14 @@ the same fields:
 ]
 ```
 
-`mallow render`, `mallow export` and `mallow blender` draw and write every
+`solid render`, `solid export` and `solid blender` draw and write every
 slot: glTF writes one primitive per used slot, OBJ writes `usemtl` runs, and
 the Blender bridge gives each Blender object one material slot per
-Meshmallow slot and each triangle its slot's material index.
+Supersolid slot and each triangle its slot's material index.
 
 ## Animation
 
-A scene carries an `animation` block (`meshmallow_core::animation`): a frame
+A scene carries an `animation` block (`supersolid_core::animation`): a frame
 rate, a playback range, the current frame, and one action per animated
 object. An action holds F-curves, one per scalar channel, named by the same
 dotted paths `set` uses: `transform.translation.x`, `transform.rotation.y`
@@ -175,22 +175,22 @@ easing in one word.
 
 Evaluation writes animated values into the scene at the current frame, so
 `info`, `render`, `export` and `blender` all see the scene as it is at that
-frame with no extra step. `set_frame` (or `mallow key frame`) moves the
+frame with no extra step. `set_frame` (or `solid key frame`) moves the
 playhead and re-evaluates. An edit to an animated value holds until the
 next frame change unless it is keyed; `set` says so in its output.
 Evaluating 1000 animated objects (9 transform curves each) takes about
-0.2 ms; `cargo bench -p meshmallow-core --bench animation` measures it.
+0.2 ms; `cargo bench -p supersolid-core --bench animation` measures it.
 
 ```sh
-mallow key range scene.mallow --start 1 --end 48 --fps 24
-mallow key insert scene.mallow Ball --frame 1 transform.translation=-1.5,0.5,0
-mallow key insert scene.mallow Ball --frame 24 transform.translation=0,1.6,0 transform.rotation_deg=0,90,45
-mallow key insert scene.mallow Ball --frame 48 transform.translation=1.5,0.5,0 --ease ease-in-out
-mallow key insert scene.mallow Ball --frame 12 location        # key current values
-mallow key interpolation scene.mallow Ball --frames 24 --ease bounce
-mallow key delete scene.mallow Ball --frame 12
-mallow key list scene.mallow
-mallow render scene.mallow --frames 1-48 -o out/frame_####.png --mp4 out/ball.mp4
+solid key range scene.supersolid --start 1 --end 48 --fps 24
+solid key insert scene.supersolid Ball --frame 1 transform.translation=-1.5,0.5,0
+solid key insert scene.supersolid Ball --frame 24 transform.translation=0,1.6,0 transform.rotation_deg=0,90,45
+solid key insert scene.supersolid Ball --frame 48 transform.translation=1.5,0.5,0 --ease ease-in-out
+solid key insert scene.supersolid Ball --frame 12 location        # key current values
+solid key interpolation scene.supersolid Ball --frames 24 --ease bounce
+solid key delete scene.supersolid Ball --frame 12
+solid key list scene.supersolid
+solid render scene.supersolid --frames 1-48 -o out/frame_####.png --mp4 out/ball.mp4
 ```
 
 `key insert` takes paths (key the current values) and `path=value` pairs
@@ -216,19 +216,19 @@ In `exec`, the animation ops are:
 | `set_frame_range` | `start`, `end`, `fps` (each optional) |
 | `set_interpolation` | `target`, `paths`, `frames` (default every key), `ease`, `interpolation`, `easing`, `handles` |
 
-`mallow info --json` reports an `animation` block (range, fps, frame, key
+`solid info --json` reports an `animation` block (range, fps, frame, key
 frames and each animated object's channels) when the scene has keys.
 
 ## glTF
 
-`mallow import scene.mallow model.glb` and `mallow export scene.mallow
+`solid import scene.supersolid model.glb` and `solid export scene.supersolid
 out.glb` read and write glTF 2.0, binary `.glb` or JSON `.gltf` (export
 embeds buffers and images as data URIs; import also reads `.bin` and image
 files beside a `.gltf`, but never outside its folder). The code is
-`meshmallow-core/src/gltf/`, which works on bytes, so the app, the CLI and
+`supersolid-core/src/gltf/`, which works on bytes, so the app, the CLI and
 the browser's `import_gltf` and `export_gltf` tools share it.
 
-| glTF | Meshmallow |
+| glTF | Supersolid |
 | --- | --- |
 | Node hierarchy and TRS or matrix | Objects with parents and transforms |
 | Mesh positions, normals, `TEXCOORD_0`, indices | One mesh object per node; each primitive material becomes a material slot and its faces use that slot. Export writes one primitive per slot the faces use |
@@ -241,7 +241,7 @@ Export writes evaluated meshes (modifiers applied), CAD parts as their
 tessellation, the hierarchy, materials, cameras, lights and keyframe
 animation. Area lights have no glTF type: they are written as hemisphere
 spot lights with the same on-axis intensity, and the full light rides in
-the light's `extras`, so a Meshmallow round trip restores it. Curves glTF
+the light's `extras`, so a Supersolid round trip restores it. Curves glTF
 cannot carry (Bezier handles, easing) are sampled once per frame.
 Unsupported features never fail an import: skins, morph targets, occlusion
 maps and compressed data (Draco, KTX2, WebP) are skipped, and the import
@@ -251,10 +251,10 @@ top-level objects report every new object in `"objects"`.
 ## Geometry nodes
 
 `ModifierKind::Nodes` holds a geometry node graph
-(`meshmallow_core::geometry_nodes`), saved in the `.mallow` file with the
-rest of the modifier stack. `mallow nodes` edits it one op per command;
+(`supersolid_core::geometry_nodes`), saved in the `.supersolid` file with the
+rest of the modifier stack. `solid nodes` edits it one op per command;
 each subcommand is a thin wrapper over an op in `src/ops/nodes.rs`, so the
-same edits work in `mallow exec` batches and through the WebMCP tools:
+same edits work in `solid exec` batches and through the WebMCP tools:
 
 | Subcommand | Op | Does |
 | --- | --- | --- |
@@ -284,20 +284,20 @@ takes `material=NAME` (or `#id`) and moves its selected faces to the slot
 holding that material; naming a material the object has no slot for adds
 one, reported in the notes (`Added slot 1 for material Red`).
 
-`mallow nodes kinds` and `show` print values in their socket's type
+`solid nodes kinds` and `show` print values in their socket's type
 (integers whole, booleans `true`/`false`); `--json` gives the same data as
 the WebMCP `list_node_kinds` and `get_node_graph` tools. The agent guide
 with every node type and a worked scatter example is
-`skills/meshmallow/references/geometry-nodes.md`.
+`skills/supersolid/references/geometry-nodes.md`.
 
 ## Blender bridge
 
-`mallow blender scene.mallow -o scene.py` writes one self-contained Python
+`solid blender scene.supersolid -o scene.py` writes one self-contained Python
 file (meshes embedded as zlib and base64) that rebuilds the scene in
 Blender 5 and renders it with Cycles:
 
 ```sh
-mallow blender docs/scenes/v8-engine.mallow -o scene.py
+solid blender docs/scenes/v8-engine.supersolid -o scene.py
 blender -b -P scene.py -- --out ref.png --samples 128
 ```
 
@@ -306,7 +306,7 @@ Script arguments after `--`: `--out PNG`, `--samples N`, `--width`,
 `--view-transform NAME`, `--view-exposure STOPS`,
 `--show-lights/--no-show-lights`, `--blend FILE`, `--seed N`,
 `--time-limit SECONDS`, `--keep-exr`. Without `--out` it only builds the
-scene. It prints `MALLOW_RESULT {...}` with the render time.
+scene. It prints `SOLID_RESULT {...}` with the render time.
 
 `--post FILE` embeds a Python file that runs after the scene is built and
 before rendering, with `bpy` in scope, for node setups the bridge cannot
@@ -325,7 +325,7 @@ Cycles nodes).
 - **Materials**: one Principled BSDF v2 per material (multiscatter GGX,
   random-walk subsurface), mapped from the typed OpenPBR material (table
   below), plus node setups where Principled has no input. Emissive
-  materials sample both sides, matching Meshmallow's two-sided emission.
+  materials sample both sides, matching Supersolid's two-sided emission.
 - **Lights**: native Blender lights with the same units, `normalize` on,
   exposure 0. Point and spot: watts, `shadow_soft_size` = radius, soft
   falloff off; spot `spot_size` is the full cone and `spot_blend` carries
@@ -333,20 +333,20 @@ Cycles nodes).
   `RECTANGLE`, `DISK` or `ELLIPSE`, `size` = width and `size_y` = height,
   each times the object's scale on that axis, spread 180 degrees. Sun:
   `strength` in W/m², `angle` = `sun_angle`. Lights shine along local -Y in
-  Meshmallow and local -Z in Blender; the matrix converts, scale is folded
+  Supersolid and local -Z in Blender; the matrix converts, scale is folded
   into the area size.
 - **Camera**: the view camera (`--camera view`, vertical sensor fit, lens
   from the vertical field of view) or a camera object (focal length, sensor
   width with Auto fit, orthographic scale, clipping).
-- **World** (`--world`, as `mallow render`): the constant colour and
+- **World** (`--world`, as `solid render`): the constant colour and
   strength; a procedural environment evaluated by a NumPy port on the same
-  512 × 256 texel grid Meshmallow bakes, so the two are identical; or the
+  512 × 256 texel grid Supersolid bakes, so the two are identical; or the
   HDRI loaded as is. Environments use linear interpolation, `--world-strength`
   and a Mapping node turning the lookup by minus the rotation about Z, which
-  equals Meshmallow's turn about +Y. The camera sees the environment, as in
+  equals Supersolid's turn about +Y. The camera sees the environment, as in
   Rendered.
 - **Cycles settings**: bounce limits `render.max_bounces - 1` (Cycles stops
-  one scattering event later than its setting; Meshmallow counts events), 32
+  one scattering event later than its setting; Supersolid counts events), 32
   transparent bounces, Clamp Indirect = `--indirect-clamp`, no direct
   clamp, no glossy blur, caustics on, light threshold 0, box pixel filter
   1 px wide, adaptive sampling off, GPU when available (Metal, OptiX, CUDA,
@@ -364,18 +364,18 @@ fields.
 | `base_metalness` | Metallic (Glass: 0) |
 | `base_diffuse_roughness` | Diffuse Roughness |
 | `specular_roughness` | Roughness, at least 0.025 as the renderer clamps |
-| `specular_roughness_anisotropy`, `geometry_tangent_rotation` | Anisotropic and Roughness solved so Cycles' alphas equal Meshmallow's (`r² √(2 / (1 + (1-a)²))` along the tangent, `(1-a)` times that across); Anisotropic Rotation = rotation / 2π; a radial Z Tangent node, the direction Meshmallow uses by default. Ratios beyond Cycles' range (a > 0.9) keep the tangent alpha, with a note. |
-| `specular_ior`, `specular_weight` | IOR with F0 scaled by the weight, as Meshmallow folds it in; Specular IOR Level 0.5 |
+| `specular_roughness_anisotropy`, `geometry_tangent_rotation` | Anisotropic and Roughness solved so Cycles' alphas equal Supersolid's (`r² √(2 / (1 + (1-a)²))` along the tangent, `(1-a)` times that across); Anisotropic Rotation = rotation / 2π; a radial Z Tangent node, the direction Supersolid uses by default. Ratios beyond Cycles' range (a > 0.9) keep the tangent alpha, with a note. |
+| `specular_ior`, `specular_weight` | IOR with F0 scaled by the weight, as Supersolid folds it in; Specular IOR Level 0.5 |
 | `specular_color` | Specular Tint (F82 tint on metals, as both renderers use) |
 | `transmission_weight` | Transmission Weight |
-| `transmission_color`, depth 0 | Base Color = color², because Principled tints each crossing by √Base Color and Meshmallow by the color |
+| `transmission_color`, depth 0 | Base Color = color², because Principled tints each crossing by √Base Color and Supersolid by the color |
 | `transmission_color`, `transmission_depth` > 0 | Volume Absorption: Beer-Lambert density so the transmittance is the color at that depth |
 | `transmission_scatter`, `transmission_scatter_anisotropy` | Volume Scatter, density scatter / depth, Henyey-Greenstein anisotropy |
-| `transmission_dispersion_scale`, `_abbe_number` | three Glass BSDFs (multiscatter GGX), one per RGB channel at that channel's response-weighted mean IOR of Meshmallow's Cauchy fit, mixed by transmission weight |
+| `transmission_dispersion_scale`, `_abbe_number` | three Glass BSDFs (multiscatter GGX), one per RGB channel at that channel's response-weighted mean IOR of Supersolid's Cauchy fit, mixed by transmission weight |
 | `geometry_thin_walled` with transmission | Principled reflection plus a Transparent BSDF of `tint (1 - F) / (1 + F)` (a slab), with the Fresnel IOR kept on back faces |
-| `subsurface_weight`, `_color`, `_radius`, `_radius_scale`, `_scatter_anisotropy` | Subsurface Weight, Base Color mixed toward the color, Scale, Radius, Anisotropy (Random Walk). Each Radius channel is 4π s(a) times its scale, s(a) = 1.9 − a + 3.5 (a − 0.8)², because Cycles divides the radius by 4π and Meshmallow multiplies it by s(a) of the subsurface color |
+| `subsurface_weight`, `_color`, `_radius`, `_radius_scale`, `_scatter_anisotropy` | Subsurface Weight, Base Color mixed toward the color, Scale, Radius, Anisotropy (Random Walk). Each Radius channel is 4π s(a) times its scale, s(a) = 1.9 − a + 3.5 (a − 0.8)², because Cycles divides the radius by 4π and Supersolid multiplies it by s(a) of the subsurface color |
 | `coat_weight`, `_color`, `_roughness`, `_ior` | Coat Weight, Tint, Roughness, IOR |
-| coat over the base | Roughness roughened `(r⁴ + 2 r_c⁴)^¼` by the coat weight, Base Color darkened by `(1 - k) / (1 - k albedo)` times `coat_darkening`, IOR replaced by the base-to-coat relative IOR, as OpenPBR and Meshmallow do and Cycles' coat does not |
+| coat over the base | Roughness roughened `(r⁴ + 2 r_c⁴)^¼` by the coat weight, Base Color darkened by `(1 - k) / (1 - k albedo)` times `coat_darkening`, IOR replaced by the base-to-coat relative IOR, as OpenPBR and Supersolid do and Cycles' coat does not |
 | `fuzz_weight`, `_color`, `_roughness` | Sheen Weight, Tint, Roughness (at least 0.05) |
 | `thin_film_thickness` (µm), `thin_film_ior` | Thin Film Thickness (nm), Thin Film IOR |
 | `thin_film_weight` below 1 | Mix Shader between the material with and without the film |
@@ -388,26 +388,26 @@ see `--post`), thin-walled subsurface.
 
 ### View transform
 
-By default (`--view-transform meshmallow`) the script follows the scene's
+By default (`--view-transform supersolid`) the script follows the scene's
 `render.view_transform`. New scenes use AgX, which Blender's own AgX view
 matches (mean error 0.30 of 255 over 3,598 test colours), and Standard maps
 to Blender's Standard. Older scenes keep the ACES-style curve below.
-`--view-transform agx`, `aces` or `standard` pins one of Meshmallow's
-transforms whatever the scene saves, as `mallow render --view-transform`
+`--view-transform agx`, `aces` or `standard` pins one of Supersolid's
+transforms whatever the scene saves, as `solid render --view-transform`
 does; any other value is passed to Blender as a view name.
 
 The render shots pin `aces` for both renderers (`view_transform` in
 `docs/shots/shots.json`). It is the one transform where both images go
 through the same function: Cycles writes linear light and the script applies
-Meshmallow's curve to it, so a difference in the side-by-sides is a
+Supersolid's curve to it, so a difference in the side-by-sides is a
 difference in light, never in tone mapping. AgX through Blender's OCIO
 lookup table is close but not identical, and the shot scenes save a mix of
 AgX and ACES.
 
-Meshmallow's display transform is exposure, then
+Supersolid's display transform is exposure, then
 `x(2.51x + 0.03) / (x(2.43x + 0.59) + 0.14)` (Narkowicz's ACES fit,
 without his 0.6 input scale), then the sRGB curve. No stock Blender view
-matches it exactly, so by default (`--view-transform meshmallow`) the script
+matches it exactly, so by default (`--view-transform supersolid`) the script
 renders a linear EXR, applies that exact curve in NumPy and writes the PNG
 itself. The EXR is deleted unless `--keep-exr`.
 
@@ -435,10 +435,10 @@ than the fitted curve.
 `scripts/shots/render-shots.sh` renders the six procedural shots in
 `docs/shots/` (built by `scripts/shots/build-shots.sh`) with both renderers
 and writes side-by-sides and a colour check. Round 02, on an Apple M4 Pro
-with Blender 5.0.1 at 1280 × 720, Meshmallow at 1024 samples and Cycles at
+with Blender 5.0.1 at 1280 × 720, Supersolid at 1024 samples and Cycles at
 4096:
 
-| Shot | Meshmallow | Cycles | Meshmallow in Cycles' time | Whole-frame S, V (ours minus Cycles) |
+| Shot | Supersolid | Cycles | Supersolid in Cycles' time | Whole-frame S, V (ours minus Cycles) |
 | --- | --- | --- | --- | --- |
 | S01 material lineup (14 presets) | 86.2 s (84 ms/spp) | 113.2 s (28 ms/spp) | 1322 spp | −0.2, −0.1 |
 | S02 Cornell box | 82.6 s (81 ms/spp) | 162.8 s (40 ms/spp) | 1888 spp | +0.2, −0.6 |
@@ -453,7 +453,7 @@ exclude its first-run kernel compile (about 70 s).
 Round 95, after the render speed work, with both renderers through the
 ACES curve (`"view_transform": "aces"` in `docs/shots/shots.json`):
 
-| Shot | Meshmallow | Cycles | Meshmallow in Cycles' time | Whole-frame S, V | Largest cell gap in V |
+| Shot | Supersolid | Cycles | Supersolid in Cycles' time | Whole-frame S, V | Largest cell gap in V |
 | --- | --- | --- | --- | --- | --- |
 | S01 material lineup | 54.2 s (53 ms/spp) | 106.3 s (26 ms/spp) | 1678 spp | +0.3, +0.3 | +2.2, the soap bubble |
 | S02 Cornell box | 55.0 s (54 ms/spp) | 133.5 s (33 ms/spp) | 2486 spp | +0.2, −0.4 | −0.8 |
@@ -469,33 +469,33 @@ S05's caustic.
 Bright, firefly-driven regions such as caustics read darker at fewer
 samples because each pixel clips on screen: in round 94 S05's caustic was
 0.21 (display-linear) at 1024 samples against Cycles' 0.47 at 4096, but
-0.46 when Meshmallow took Cycles' time (5500 samples). Compare caustics at
+0.46 when Supersolid took Cycles' time (5500 samples). Compare caustics at
 equal samples.
 
 Differences that are the renderers, not the bridge, by visual impact:
 
 1. **Lamp shape (S04).** The spot's cone hides its 0.3 m sphere from the
    camera, so both renderers show the lamp only through the fog inside
-   it. Cycles' disc has one side cut straight, a D; Meshmallow's is round.
+   it. Cycles' disc has one side cut straight, a D; Supersolid's is round.
    Not yet traced.
-2. **Lights inside a refracting volume (S04).** Meshmallow's BTDF carries
+2. **Lights inside a refracting volume (S04).** Supersolid's BTDF carries
    radiance's 1/η² through a refraction and Cycles' does not, so light
    emitted inside a dielectric leaves it 1/η² dimmer than in Cycles: 2%
    for S04's fog, whose IOR is 1.01, most of that frame's −0.7.
-3. **Speed.** Per sample Meshmallow is about twice as slow as Cycles on
+3. **Speed.** Per sample Supersolid is about twice as slow as Cycles on
    S01, 1.6 times on S02 and 15% faster on S04. Subsurface walks are the
    largest share on S01: before the speed work, compiling them out took it
    from 94 to 66 ms per sample.
 
 Thin walls differ through the bridge: Cycles has no thin-walled mode, so
 the soap bubble is Principled's one-interface reflection F plus a
-transparent (1 − F) / (1 + F) lobe. Meshmallow's slab also reflects off
+transparent (1 − F) / (1 + F) lobe. Supersolid's slab also reflects off
 its far face, 2F / (1 + F) in all, so the bubble reads about 5 levels
 brighter in sRGB, most at its rim.
 
 S06's marble, checker and wood are node-for-node ports of their WGSL in
 `docs/shots/S06-post.py`, and the marble matches vein for vein.
 
-Partly metallic materials: Meshmallow scales the diffuse lobe by (1 − F)
+Partly metallic materials: Supersolid scales the diffuse lobe by (1 − F)
 with the metal-tinted F0, so at `base_metalness` 0.5 it is about 5% darker
 than Cycles' linear blend.

@@ -451,7 +451,7 @@ impl WgpuContext {
             required_features |= adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_STATISTICS_QUERY);
         }
-        // Meshmallow patch: the browser's WebGPU device is shared with the
+        // Supersolid patch: the browser's WebGPU device is shared with the
         // application's own compute work (see `crate::web_sharing`), which
         // times its passes when the browser allows it.
         #[cfg(target_family = "wasm")]
@@ -476,7 +476,7 @@ impl WgpuContext {
         let required_limits = base_limits
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
-        // Meshmallow patch: an application rendering on the shared WebGPU
+        // Supersolid patch: an application rendering on the shared WebGPU
         // device needs WebGPU's default binding limits and the adapter's
         // storage buffer sizes, not the WebGL2-compatible downlevel ones.
         #[cfg(target_family = "wasm")]

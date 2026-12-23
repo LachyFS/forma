@@ -544,7 +544,7 @@ impl CosmicTextSystemState {
         };
 
         let mut renderer = Render::new(sources);
-        // Meshmallow patch: optional faux-bold weight (see `text_tuning`).
+        // Supersolid patch: optional faux-bold weight (see `text_tuning`).
         let embolden = crate::text_tuning::embolden() * params.scale_factor;
         if embolden > 0. && !params.is_emoji {
             renderer.embolden(embolden);

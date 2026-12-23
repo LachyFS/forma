@@ -31,7 +31,7 @@ async function updateRelease() {
   const result = await fetchLatestRelease();
   if (result.state === "unavailable") {
     document.querySelector("#release-version").textContent = "Release not available";
-    downloadStatus.textContent = "A public release could not be found. Check GitHub for updates or build Meshmallow from source.";
+    downloadStatus.textContent = "A public release could not be found. Check GitHub for updates or build Supersolid from source.";
     downloadLabel.textContent = "Check releases on GitHub";
     downloadLink.href = RELEASES_URL;
     document.querySelector("#release-notes").href = RELEASES_URL;
@@ -49,7 +49,7 @@ async function updateRelease() {
   document.querySelector("#release-notes").href = release.url;
   downloadLink.href = release.url;
   if (release.downloads.length === 0) {
-    downloadStatus.textContent = "This release has no packaged Mac download. See its release notes or build Meshmallow from source.";
+    downloadStatus.textContent = "This release has no packaged Mac download. See its release notes or build Supersolid from source.";
     return;
   }
 

@@ -1167,7 +1167,7 @@ impl WgpuRenderer {
             return false;
         }
 
-        // Meshmallow: answer a pending frame capture with this scene.
+        // Supersolid: answer a pending frame capture with this scene.
         #[cfg(all(not(target_family = "wasm"), any(test, feature = "test-support")))]
         if let Some(reply) = crate::frame_capture::take_request() {
             // The receiver may have given up waiting; nothing else to do then.
