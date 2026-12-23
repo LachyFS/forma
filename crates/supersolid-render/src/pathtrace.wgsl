@@ -12,13 +12,13 @@ const ALPHA_MIN: f32 = 2.0e-4;
 // for a scene without the feature (ShaderFeatures in material.rs), so that
 // code compiles away and the path tracer keeps its register use and speed.
 // Participating media inside transmissive solids.
-const MM_MEDIA: bool = true;
+const SS_MEDIA: bool = true;
 // Thin walls that transmit, which light and paths cross straight through.
-const MM_THIN_WALLS: bool = true;
+const SS_THIN_WALLS: bool = true;
 // Subsurface random walks.
-const MM_SUBSURFACE: bool = true;
+const SS_SUBSURFACE: bool = true;
 // Thin-film iridescence.
-const MM_THIN_FILM: bool = true;
+const SS_THIN_FILM: bool = true;
 const FUZZ_ROUGHNESS_MIN: f32 = 0.05;
 
 // ----------------------------------------------------------------------------
@@ -705,7 +705,7 @@ fn coat_transmittance(c: Closure, mu_o: f32, mu_i: f32) -> vec3<f32> {
     return pow(max(c.coat_color, vec3(1e-6)), vec3(0.5 * (1.0 / co + 1.0 / ci)));
 }
 fn film_mix(f: vec3<f32>, c: Closure, mu: f32, base_f0: vec3<f32>) -> vec3<f32> {
-    if !MM_THIN_FILM || c.film_weight <= 0.0 { return f; }
+    if !SS_THIN_FILM || c.film_weight <= 0.0 { return f; }
     return mix(f, thin_film_fresnel(mu, c.film_ior, c.film_thickness, base_f0), c.film_weight);
 }
 fn dispersive_ior(nd: f32, abbe: f32, wavelength: f32) -> f32 {
@@ -799,14 +799,14 @@ fn make_closure(s: Surface, wo_world: vec3<f32>, wavelength: f32) -> Closure {
     // Dielectric specular layer
     let opaque = dielectric_table(mu, r_eff, eta_opaque);
     var e_r = vec3(opaque.x);
-    if MM_THIN_FILM && c.film_weight > 0.0 {
+    if SS_THIN_FILM && c.film_weight > 0.0 {
         let f = max(dielectric_fresnel(mu, eta_opaque), 1e-4);
         let film = thin_film_fresnel(mu, c.film_ior, c.film_thickness, vec3(dielectric_f0(eta_opaque)));
         e_r = clamp(e_r * mix(vec3(1.0), film / f, c.film_weight), vec3(0.0), vec3(1.0));
     }
     c.opaque_albedo = e_r;
     c.transmission = clamp(s.transmission_weight, 0.0, 1.0);
-    c.thin_transparent = MM_THIN_WALLS && c.thin && c.transmission > 0.0 && max(c.alpha.x, c.alpha.y) <= THIN_SPECULAR_ALPHA;
+    c.thin_transparent = SS_THIN_WALLS && c.thin && c.transmission > 0.0 && max(c.alpha.x, c.alpha.y) <= THIN_SPECULAR_ALPHA;
     var translucent_reflect = 0.0;
     if c.thin {
         c.interface_norm = 1.0 / max(single_table(mu, r_eff).x, 1e-3);
@@ -823,7 +823,7 @@ fn make_closure(s: Surface, wo_world: vec3<f32>, wavelength: f32) -> Closure {
         c.fon_albedo = single_table(mu, c.diffuse_sigma).w;
         c.fon_average = average_table(c.diffuse_sigma).y;
     }
-    c.subsurface = select(0.0, clamp(s.subsurface_weight, 0.0, 1.0), MM_SUBSURFACE);
+    c.subsurface = select(0.0, clamp(s.subsurface_weight, 0.0, 1.0), SS_SUBSURFACE);
     c.subsurface_color = s.subsurface_color;
     // Lobe selection from albedos seen from wo.
     let coat_pass = c.above_fuzz * ((1.0 - c.coat_weight)
@@ -1067,7 +1067,7 @@ struct Medium { sigma_a: vec3<f32>, sigma_s: vec3<f32>, g: f32 }
 fn no_medium() -> Medium { return Medium(vec3(0.0), vec3(0.0), 0.0); }
 // `medium` is a material index plus one; zero is outside every medium.
 fn medium_at(medium: u32) -> Medium {
-    if !MM_MEDIA || medium == 0u { return no_medium(); }
+    if !SS_MEDIA || medium == 0u { return no_medium(); }
     let m = materials[medium - 1u];
     let depth = max(m.transmission_medium.w, 1e-6);
     return Medium(-log(max(m.transmission.xyz, vec3(1e-4))) / depth,
@@ -1272,7 +1272,7 @@ fn shadow_pass(ray: Ray, hit: Hit) -> vec3<f32> {
 // thin wall, or one cut out by opacity.
 fn shadow_crosses(m: GpuMaterial) -> bool {
     let thin = (m.info.w & 1u) != 0u && m.transmission.w > 0.0;
-    return (MM_THIN_WALLS && thin) || m.emission.w < 1.0;
+    return (SS_THIN_WALLS && thin) || m.emission.w < 1.0;
 }
 // Transmittance toward a light `distance` away, starting in `medium`.
 // Shadow rays cross only surfaces that leave the medium unchanged.
@@ -1474,7 +1474,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
                 let reach = min(flight, segment);
                 radiance += clamp_indirect(throughput * analytic_light_hits(ray, reach, prev_pdf, prev_position, sigma_t, probs), depth - 1u);
             }
-            if MM_MEDIA && flight < segment {
+            if SS_MEDIA && flight < segment {
                 // Scattering: a path vertex that counts as a bounce, as in Cycles.
                 let tr = exp(-sigma_t * flight);
                 throughput *= md.sigma_s * tr / max(dot(probs, sigma_t * tr), 1e-20);
@@ -1498,7 +1498,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
             if max_component(md.sigma_s) > 0.0 {
                 let tr = exp(-sigma_t * segment);
                 throughput *= tr / max(dot(probs, tr), 1e-20);
-            } else if MM_MEDIA && medium != 0u {
+            } else if SS_MEDIA && medium != 0u {
                 throughput *= exp(-md.sigma_a * segment);
             }
             if hit.triangle == NO_HIT {
@@ -1530,7 +1530,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
         let c = make_closure(s, wo, wavelength);
         radiance += clamp_indirect(throughput * direct_light(s, c, medium, rng), depth);
         let bs = sample_closure(c, rng);
-        if MM_THIN_WALLS && bs.lobe == LOBE_TRANSPARENT {
+        if SS_THIN_WALLS && bs.lobe == LOBE_TRANSPARENT {
             // Straight through a transparent thin wall, which is no path
             // vertex: depth and the MIS state of the last vertex stay.
             throughput *= bs.weight;
@@ -1539,7 +1539,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
             ray = Ray(offset_origin(s.position, s.geometric_normal, ray.direction), ray.direction);
             continue;
         }
-        if MM_SUBSURFACE && bs.lobe == LOBE_SUBSURFACE {
+        if SS_SUBSURFACE && bs.lobe == LOBE_SUBSURFACE {
             let walk = subsurface_walk(s, -ray.direction, rng);
             if !walk.ok { break; }
             throughput *= bs.weight * walk.weight;
@@ -1554,7 +1554,7 @@ fn path_trace(initial_ray: Ray, primary: Hit, rng: ptr<function, u32>) -> vec3<f
         if !finite3(throughput) { break; }
         if bs.lobe == LOBE_TRANSMISSION && !c.thin {
             if s.front_face {
-                if MM_MEDIA && materials[s.material].transmission_medium.w > 0.0 { medium = s.material + 1u; }
+                if SS_MEDIA && materials[s.material].transmission_medium.w > 0.0 { medium = s.material + 1u; }
             } else { medium = 0u; }
         }
         prev_pdf = bs.pdf; prev_position = s.position; prev_normal = s.normal;

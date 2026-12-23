@@ -1445,7 +1445,7 @@ fn modifier_stacks_round_trip_through_scene_files() {
         )
         .unwrap();
     let evaluated = scene.mesh_instance(object).unwrap().mesh.clone();
-    let dir = std::env::temp_dir().join(format!("mm-modifiers-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("supersolid-modifiers-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stack.supersolid");
     scene.save(&path).unwrap();
@@ -1516,7 +1516,10 @@ fn exports_use_evaluated_meshes() {
             modifier(ModifierKind::Triangulate(TriangulateModifier::default())),
         )
         .unwrap();
-    let dir = std::env::temp_dir().join(format!("mm-modifiers-export-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "supersolid-modifiers-export-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("out.obj");
     scene.export_obj(&path).unwrap();

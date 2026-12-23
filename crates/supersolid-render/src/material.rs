@@ -454,7 +454,7 @@ pub(crate) fn specialized_wgsl_source(
 }
 
 /// Path tracer features a scene uses: the feature constants of pathtrace.wgsl
-/// (MM_MEDIA and the rest). Code for a feature the scene lacks compiles
+/// (SS_MEDIA and the rest). Code for a feature the scene lacks compiles
 /// away. A custom surface may change the fields it assigns, and any field
 /// when it uses `surface` otherwise; the rest keep the material's values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -490,10 +490,10 @@ impl ShaderFeatures {
 
     fn flags(self) -> [(&'static str, bool); 4] {
         [
-            ("MM_MEDIA", self.media),
-            ("MM_THIN_WALLS", self.thin_walls),
-            ("MM_SUBSURFACE", self.subsurface),
-            ("MM_THIN_FILM", self.thin_film),
+            ("SS_MEDIA", self.media),
+            ("SS_THIN_WALLS", self.thin_walls),
+            ("SS_SUBSURFACE", self.subsurface),
+            ("SS_THIN_FILM", self.thin_film),
         ]
     }
 }
@@ -545,10 +545,10 @@ mod tests {
         let id = scene.add(Primitive::Cube);
         assert_eq!(ShaderFeatures::of(&scene), ShaderFeatures::default());
         let lean = specialized_wgsl_source(&[], crate::Traversal::Wide, ShaderFeatures::default());
-        assert!(lean.contains("const MM_MEDIA: bool = false;"));
-        assert!(lean.contains("const MM_THIN_WALLS: bool = false;"));
-        assert!(lean.contains("const MM_SUBSURFACE: bool = false;"));
-        assert!(lean.contains("const MM_THIN_FILM: bool = false;"));
+        assert!(lean.contains("const SS_MEDIA: bool = false;"));
+        assert!(lean.contains("const SS_THIN_WALLS: bool = false;"));
+        assert!(lean.contains("const SS_SUBSURFACE: bool = false;"));
+        assert!(lean.contains("const SS_THIN_FILM: bool = false;"));
         let m = scene.object_material_mut(id).unwrap();
         m.transmission_weight = 1.0;
         m.transmission_depth = 0.5;

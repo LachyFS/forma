@@ -19,7 +19,7 @@ const DENOISER: &str = include_str!("../src/gpu_denoise.wgsl");
 /// feature off as the portable renderer compiles it for simple scenes.
 fn validate_and_translate(source: &str, expected_entries: &[&str]) {
     let mut lean = source.to_string();
-    for name in ["MM_MEDIA", "MM_THIN_WALLS", "MM_SUBSURFACE", "MM_THIN_FILM"] {
+    for name in ["SS_MEDIA", "SS_THIN_WALLS", "SS_SUBSURFACE", "SS_THIN_FILM"] {
         let line = format!("const {name}: bool = true;");
         assert!(lean.contains(&line), "{name}");
         lean = lean.replace(&line, &format!("const {name}: bool = false;"));

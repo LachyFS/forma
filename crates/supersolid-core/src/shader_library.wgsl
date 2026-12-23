@@ -9,8 +9,8 @@
 //   ss_material_emission(input) -> vec4<f32> emission_color.rgb, emission_luminance
 //   ss_material_subsurface(input) -> vec4<f32> radius_scale.rgb, subsurface_radius
 
-const MM_PI: f32 = 3.14159265358979323846;
-const MM_TAU: f32 = 6.28318530717958647692;
+const SS_PI: f32 = 3.14159265358979323846;
+const SS_TAU: f32 = 6.28318530717958647692;
 
 // ---------------------------------------------------------------- hashes
 // Low-bias 32-bit integer hash (Wellons). Deterministic on every backend.
@@ -210,14 +210,14 @@ fn ss_wave(p: vec3<f32>, kind: u32, direction: u32, profile: u32, scale: f32,
         n += distortion * (ss_fbm(q * detail_scale, detail, detail_roughness, 2.0) * 2.0 - 1.0);
     }
     if profile == 1u {
-        let t = n / MM_TAU;
+        let t = n / SS_TAU;
         return t - floor(t);
     }
     if profile == 2u {
-        let t = n / MM_TAU;
+        let t = n / SS_TAU;
         return abs(t - floor(t + 0.5)) * 2.0;
     }
-    return 0.5 + 0.5 * sin(n - MM_PI * 0.5);
+    return 0.5 + 0.5 * sin(n - SS_PI * 0.5);
 }
 // 1 on the first color's squares, 0 on the second's.
 fn ss_checker(p: vec3<f32>, scale: f32) -> f32 {
@@ -235,7 +235,7 @@ fn ss_gradient(p: vec3<f32>, kind: u32) -> f32 {
         case 3u: { return (p.x + p.y) * 0.5; }
         case 4u: { return max(1.0 - length(p), 0.0); }
         case 5u: { let r = max(1.0 - length(p), 0.0); return r * r; }
-        case 6u: { return atan2(p.y, p.x) / MM_TAU + 0.5; }
+        case 6u: { return atan2(p.y, p.x) / SS_TAU + 0.5; }
         default: { return p.x; }
     }
 }
@@ -323,7 +323,7 @@ fn ss_blend(mode: u32, fac: f32, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
 // ---------------------------------------------------------------- geometry
 // Rotate `v` by Euler angles in degrees, X then Y then Z.
 fn ss_rotate_euler(v: vec3<f32>, degrees: vec3<f32>) -> vec3<f32> {
-    let a = degrees * (MM_PI / 180.0);
+    let a = degrees * (SS_PI / 180.0);
     let cx = cos(a.x); let sx = sin(a.x);
     let cy = cos(a.y); let sy = sin(a.y);
     let cz = cos(a.z); let sz = sin(a.z);
@@ -332,7 +332,7 @@ fn ss_rotate_euler(v: vec3<f32>, degrees: vec3<f32>) -> vec3<f32> {
     return vec3(y.x * cz - y.y * sz, y.x * sz + y.y * cz, y.z);
 }
 fn ss_rotate_euler_inverse(v: vec3<f32>, degrees: vec3<f32>) -> vec3<f32> {
-    let a = -degrees * (MM_PI / 180.0);
+    let a = -degrees * (SS_PI / 180.0);
     let cx = cos(a.x); let sx = sin(a.x);
     let cy = cos(a.y); let sy = sin(a.y);
     let cz = cos(a.z); let sz = sin(a.z);
