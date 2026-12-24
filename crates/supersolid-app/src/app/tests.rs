@@ -1146,3 +1146,21 @@ fn the_title_bar_has_window_buttons_where_the_system_draws_none(cx: &mut TestApp
         assert!(bounds.right() <= px(1512.));
     }
 }
+
+#[gpui::test]
+fn a_running_step_export_counts_as_an_export(cx: &mut TestAppContext) {
+    let folder = Folder::new("step-export");
+    let path = folder.file("bracket.step");
+    let window = studio_with_kernel(cx);
+    run(window, cx, Command::Cad(crate::cad::CadCommand::ExportStep));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    // One step at a time: the kernel answers long after the dialog closes.
+    while !get(window, cx, |s| s.cad.exporting()) {
+        assert!(cx.executor().tick());
+    }
+    assert!(close(window, cx) && cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(path.exists());
+    assert!(!close(window, cx));
+}

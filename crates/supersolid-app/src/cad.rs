@@ -87,6 +87,8 @@ pub(crate) struct CadState {
     /// Stamp requested per part, so unchanged parts are not resubmitted.
     requested: HashMap<u64, u64>,
     pending: HashMap<u64, Pending>,
+    /// STEP files being written, after the kernel has produced them.
+    writing: usize,
     next_ticket: u64,
     /// Face groups of each part's latest tessellation, for face picking.
     pub(crate) faces: HashMap<u64, Vec<FaceInfo>>,
@@ -95,8 +97,6 @@ pub(crate) struct CadState {
     pub(crate) busy: usize,
     /// Show the next regeneration's outcome in the status line.
     pub(crate) announce: bool,
-    /// STEP files being written after the worker has made their text.
-    writing_step: usize,
 }
 
 impl CadState {
@@ -131,28 +131,13 @@ impl CadState {
             events,
             requested: HashMap::new(),
             pending: HashMap::new(),
+            writing: 0,
             next_ticket: 0,
             faces: HashMap::new(),
             last_stats: None,
             busy: 0,
             announce: false,
-            writing_step: 0,
         }
-    }
-
-    /// Whether a STEP export is still on its way to its file.
-    pub(crate) fn exporting_step(&self) -> bool {
-        self.writing_step > 0
-            || self
-                .pending
-                .values()
-                .any(|pending| matches!(pending, Pending::Export { .. }))
-    }
-
-    /// Drop results kept by part id with the document they belong to.
-    pub(crate) fn forget_document(&mut self) {
-        self.faces.clear();
-        self.last_stats = None;
     }
 
     fn host(&mut self) -> Result<&dyn CadBackend, String> {
@@ -176,6 +161,21 @@ impl CadState {
         self.next_ticket += 1;
         self.pending.insert(self.next_ticket, pending);
         self.next_ticket
+    }
+
+    /// Drop results kept by part id with the document they belong to.
+    pub(crate) fn forget_document(&mut self) {
+        self.faces.clear();
+        self.last_stats = None;
+    }
+
+    /// Whether a STEP export has not finished writing its file.
+    pub(crate) fn exporting(&self) -> bool {
+        self.writing > 0
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export { .. }))
     }
 
     /// Regenerate a candidate part for display under a preview job id (see
@@ -684,7 +684,10 @@ impl Studio {
                 host.submit(Job::ExportStep { ticket, parts });
                 self.status = "Exporting STEP…".into();
             }
-            Err(error) => self.status = error,
+            Err(error) => {
+                self.cad.pending.remove(&ticket);
+                self.status = error;
+            }
         }
     }
 
@@ -820,18 +823,18 @@ impl Studio {
                 if let Some(Pending::Export { path }) = self.cad.pending.remove(&ticket) {
                     match result {
                         Ok(text) => {
+                            self.cad.writing += 1;
                             let destination = path.clone();
-                            self.cad.writing_step += 1;
                             let write = cx.background_executor().spawn(async move {
                                 crate::platform::write_file(&destination, text.as_bytes())
                             });
                             cx.spawn(async move |this, cx| {
                                 let result = write.await;
                                 let _ = this.update(cx, |s, cx| {
-                                    s.cad.writing_step -= 1;
+                                    s.cad.writing -= 1;
                                     s.status = match result {
                                         Ok(()) => format!("STEP exported · {}", path.display()),
-                                        Err(error) => format!("STEP export failed: {error}"),
+                                        Err(error) => format!("STEP export failed: {error:#}"),
                                     };
                                     cx.notify();
                                 });

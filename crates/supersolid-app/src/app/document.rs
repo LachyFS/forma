@@ -42,7 +42,7 @@ impl Studio {
             || self.exporting_obj
             || self.exporting_stl
             || self.exporting_gltf
-            || self.cad.exporting_step()
+            || self.cad.exporting()
     }
 
     /// Whether replacing the document now could lose something: edits, code

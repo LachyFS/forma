@@ -113,6 +113,8 @@ pub use modifiers::{
 };
 pub use object_ops::ApplyTransform;
 pub use render_settings::{ImageFormat, RenderOutput, RenderQuality, ViewTransform, WorldSource};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+pub use scene::atomic_write;
 pub use scene::{
     AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,
     Light, LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,
