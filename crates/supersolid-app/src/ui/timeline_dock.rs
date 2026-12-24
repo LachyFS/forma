@@ -3073,8 +3073,9 @@ mod tests {
         shown_paths, tick_step, value_range, value_step,
     };
     use crate::app::Field;
-    use crate::testing::TestStudio;
+    use crate::testing::{NONE, TestStudio};
     use glam::Vec2;
+    use gpui::MouseButton;
     use std::collections::BTreeSet;
     use supersolid_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use supersolid_core::{Primitive, Scene};
@@ -3137,6 +3138,24 @@ mod tests {
             );
             assert!(curve.key_at(20.).is_none());
         });
+    }
+
+    /// The undo step of a drag here is the scene from before it, so an import
+    /// that landed meanwhile would be missing after an undo.
+    #[test]
+    fn an_import_waits_for_a_drag_in_the_timeline() {
+        let mut test = TestStudio::open(keyed().0);
+        let range_end = test.update(|s, _, _| {
+            let (map, track) = s.track_map();
+            let end = map.x(s.scene.animation.frame_end as f32);
+            Vec2::new(end, f32::from(track.top()) + RULER_H - 4.)
+        });
+        let waits = |test: &mut TestStudio| test.update(|s, _, _| s.holds_earlier_scene());
+        assert!(!waits(&mut test));
+        test.press(range_end, MouseButton::Left, NONE);
+        assert!(waits(&mut test));
+        test.release(range_end, MouseButton::Left, NONE);
+        assert!(!waits(&mut test));
     }
 
     fn keyed() -> (Scene, u64) {
