@@ -358,8 +358,13 @@ impl Studio {
         if record {
             self.history.checkpoint(&self.scene);
         }
+        let keyed = self.is_playing().then(|| self.keyed_material_values(id));
         if let Some(data) = self.scene.material_mut(id) {
             data.material = material;
+        }
+        // Playback would write a keyed value back at its next frame.
+        if keyed.is_some_and(|keyed| keyed != self.keyed_material_values(id)) {
+            self.stop_playback();
         }
         self.mark_edited();
         if surface_changed || taken_over {

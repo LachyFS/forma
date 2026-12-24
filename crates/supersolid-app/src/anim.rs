@@ -458,6 +458,27 @@ impl Studio {
         }
     }
 
+    /// The values of material `id` that curves drive, in the curves' order. An
+    /// object's material curves write to the material in its first slot.
+    pub(crate) fn keyed_material_values(&self, id: u64) -> Vec<f32> {
+        let animation = &self.scene.animation;
+        animation
+            .actions
+            .iter()
+            .filter(|action| self.scene.material_slots(action.object).first() == Some(&id))
+            .flat_map(|action| {
+                action
+                    .curves
+                    .iter()
+                    .filter(|curve| !curve.muted && !curve.keys.is_empty())
+                    .filter(|curve| curve.path.starts_with("material."))
+                    .filter_map(|curve| {
+                        animation::channel_value(&self.scene, action.object, &curve.path).ok()
+                    })
+            })
+            .collect()
+    }
+
     /// Pause for a file command. Every frame of playback counts as a change
     /// to the scene, and a file dialog's answer or a loaded project is
     /// refused once the scene has changed since the command.
@@ -904,6 +925,8 @@ impl Studio {
             .iter()
             .any(|path| self.channel_key_state(id, path) == Some(KeyState::Changed))
         {
+            // Playback would reset it at once.
+            self.stop_playback();
             "Change not keyed · I over a value to key it, or it resets on frame change".into()
         } else {
             return;
@@ -1478,15 +1501,21 @@ mod tests {
         };
         let roughness = |s: &Studio| s.scene.object_material(id).unwrap().specular_roughness;
         test.update(|s, w, cx| {
+            let play = Command::Anim(AnimCommand::TogglePlay);
+            s.execute(play, w, cx);
             run(s, copper, w, cx);
             assert!(
                 s.status.starts_with("Applied Copper · Change not keyed"),
                 "{}",
                 s.status
             );
+            assert!(!s.is_playing(), "the next frame resets the preset");
             // Nothing that is animated changed.
+            s.execute(play, w, cx);
             run(s, coat, w, cx);
             assert_eq!(s.status, "Coat on");
+            assert!(s.is_playing());
+            s.stop_playback();
 
             s.go_to_frame(16., cx);
             s.anim.autokey = true;

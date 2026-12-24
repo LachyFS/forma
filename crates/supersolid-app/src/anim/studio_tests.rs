@@ -814,6 +814,53 @@ fn dragged_keys_land_where_they_are_dropped() {
 }
 
 #[test]
+fn a_material_edit_in_the_node_editor_pauses_what_would_undo_it() {
+    use crate::material_editor::ColorTarget;
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    for (frame, value) in [(1., 0.2), (100., 0.4)] {
+        let options = KeyOptions::default();
+        animation::insert_key(
+            &mut scene,
+            id,
+            "material.base_color.r",
+            frame,
+            value,
+            options,
+        )
+        .unwrap();
+    }
+    let mut test = TestStudio::open(scene);
+    let material = test.update(|s, _, _| {
+        s.select_objects([id].into(), Some(id));
+        s.active_material_id().unwrap()
+    });
+    // No curve drives the emission colour: playback goes on.
+    for (value, color, playing) in [
+        ("emission_color", [0., 1., 0.], true),
+        ("base_color", [0.9, 0., 0.], false),
+    ] {
+        play(&mut test);
+        test.update(|s, _, cx| {
+            let target = ColorTarget::Material(value);
+            assert!(s.set_color(material, target, color, true, cx), "{value}");
+            assert_eq!(s.is_playing(), playing, "{value}");
+        });
+        play_for(&mut test, 64);
+        test.update(|s, _, _| {
+            let shown = &s.scene.material(material).unwrap().material;
+            let shown = match value {
+                "base_color" => shown.base_color,
+                _ => shown.emission_color,
+            };
+            assert_eq!(shown.to_array(), color, "{value} was written back");
+            assert_eq!(s.is_playing(), playing, "{value}");
+            s.stop_playback();
+        });
+    }
+}
+
+#[test]
 fn the_range_can_be_typed() {
     let (mut test, _) = animated_cube();
     let tab = test.update(|s, _, _| s.panels.tab);
