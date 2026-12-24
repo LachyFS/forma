@@ -13,6 +13,7 @@
 //! display link of such a window and reports no presentation times, so the
 //! refreshes are a virtual 120 Hz clock and the finished frames go into
 //! textures of our own (vendor/gpui_platform_apple/src/driven.rs).
+mod alert;
 mod command;
 pub(crate) mod dialogs;
 mod look;
@@ -120,9 +121,7 @@ impl DriveOptions {
 pub(crate) fn start(window: WindowHandle<Studio>, options: DriveOptions, cx: &mut App) {
     // No icon in the Dock, and no way to end up in front.
     cx.set_activation_policy(ActivationPolicy::Accessory);
-    // The Mac would put its own box over the window. GPUI draws the same words
-    // and buttons inside it, where the script can read and click them.
-    cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+    cx.set_prompt_builder(alert::build);
     let (sender, lines) = async_channel::unbounded();
     let listening = std::thread::Builder::new()
         .name("script".into())
@@ -911,8 +910,12 @@ impl Driver<'_> {
         if let Some(dialog) = dialogs::waiting() {
             fields["dialog_open"] = dialog;
         }
-        if self.freeze > PERIOD * 3 {
-            fields["frozen_ms"] = json!(tenths(self.freeze.as_secs_f64() * 1000.0));
+        if let Some(question) = alert::open() {
+            fields["alert_open"] = question;
+        }
+        let freeze = std::mem::take(&mut self.freeze);
+        if freeze > PERIOD * 3 {
+            fields["frozen_ms"] = json!(tenths(freeze.as_secs_f64() * 1000.0));
         }
         Ok(fields)
     }

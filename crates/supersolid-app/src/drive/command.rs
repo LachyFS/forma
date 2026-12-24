@@ -346,7 +346,7 @@ impl Command {
         let (name, arguments) = words.split_first().context("the line is empty")?;
         // Text after these is taken as it stands, so quotes are optional.
         let text = line.trim_start();
-        let text = text[name.len().min(text.len())..].trim();
+        let text = text.get(name.len()..).unwrap_or_default().trim();
         let mut rest = Arguments {
             words: arguments.iter().peekable(),
         };
@@ -733,6 +733,7 @@ mod tests {
             }
         );
         assert!(refused("   ").contains("empty"));
+        assert!(refused("\"a\u{e9}\" 1").contains("there is no command"));
         assert_eq!(read("wait"), Command::Wait { seconds: 30.0 });
         assert_eq!(read("wait 2.5"), Command::Wait { seconds: 2.5 });
     }
