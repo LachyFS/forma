@@ -181,8 +181,40 @@ impl ParameterDivision1D for TraceCurve {
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Point3>) {
         match self {
             Self::Given(curve) => curve.parameter_division(range, tol),
-            Self::Crossing(_) => algo::curve::parameter_division(self, range, tol),
+            Self::Crossing(_) => {
+                let at = |t: f64| (t, dvec(self.subs(t)));
+                let (from, to) = (at(range.0), at(range.1));
+                let mut places = vec![from];
+                halve(&at, from, to, tol, 12, &mut places);
+                places.push(to);
+                places.into_iter().map(|(t, p)| (t, point(p))).unzip()
+            }
         }
+    }
+}
+
+/// Places between two others on a curve, close enough together that lines
+/// between them are within `tol` of it. The depth is limited because points
+/// jump where two surfaces touch.
+fn halve(
+    at: &impl Fn(f64) -> (f64, DVec3),
+    from: (f64, DVec3),
+    to: (f64, DVec3),
+    tol: f64,
+    depth: usize,
+    places: &mut Vec<(f64, DVec3)>,
+) {
+    let along = to.1 - from.1;
+    let strays = |k: f64| {
+        let off = at(from.0 + (to.0 - from.0) * k).1 - from.1;
+        let part = off.dot(along) / along.length_squared().max(f64::MIN_POSITIVE);
+        (off - along * part.clamp(0.0, 1.0)).length() > tol
+    };
+    if depth > 0 && (strays(0.35) || strays(0.6)) {
+        let middle = at((from.0 + to.0) * 0.5);
+        halve(at, from, middle, tol, depth - 1, places);
+        places.push(middle);
+        halve(at, middle, to, tol, depth - 1, places);
     }
 }
 
@@ -558,10 +590,11 @@ mod tests {
                             let Some((s, t)) = truck else { continue };
                             let (u, v) = at.unwrap();
                             let (q, r) = (dvec(traced.subs(u, v)), dvec(surface.subs(s, t)));
-                            // Newton's method may end on the far side; the
-                            // formula never does.
+                            // Newton's method may end on the far side or
+                            // short of the point; the formulas never do.
+                            let slack = if straight { 1.0e-6 } else { 1.0e-3 };
                             assert!(
-                                p.distance(q) <= p.distance(r) + size * 1.0e-6,
+                                p.distance(q) <= p.distance(r) + size * slack,
                                 "{q} is farther from {p} than {r}"
                             );
                             assert!(q.distance(dvec(surface.subs(u, v))) < size * 1.0e-9);

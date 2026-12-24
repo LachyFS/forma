@@ -237,7 +237,8 @@ pub(crate) fn box_body(size: DVec3) -> Result<Body, KernelError> {
 /// A cylinder centered on the origin along Y.
 pub(crate) fn cylinder_body(radius: f64, height: f64) -> Result<Body, KernelError> {
     let base = DVec3::new(0.0, -height * 0.5, 0.0);
-    let face = attach(&[circle_wire(base, DVec3::Y, DVec3::X, radius)])?;
+    let start = DVec3::new(SEAM_TURN.cos(), 0.0, SEAM_TURN.sin());
+    let face = attach(&[circle_wire(base, DVec3::Y, start, radius)])?;
     let solid = extrude_face(&face, Vector3::new(0.0, height, 0.0));
     finish(solid, radius)
 }
@@ -257,12 +258,16 @@ pub(crate) fn cone_body(bottom: f64, top: f64, height: f64) -> Result<Body, Kern
     let pointed = top <= bottom.max(height) * 1.0e-6;
     let apex = builder::vertex(Point3::new(0.0, height * 0.5, 0.0));
     let bottom_center = builder::vertex(Point3::new(0.0, -height * 0.5, 0.0));
-    let bottom_rim = builder::vertex(Point3::new(bottom, -height * 0.5, 0.0));
+    let rim = |radius: f64, y: f64| {
+        let (sin, cos) = SEAM_TURN.sin_cos();
+        builder::vertex(Point3::new(radius * cos, y, radius * sin))
+    };
+    let bottom_rim = rim(bottom, -height * 0.5);
     let mut edges = Vec::new();
     if pointed {
         edges.push(builder::line(&apex, &bottom_rim));
     } else {
-        let top_rim = builder::vertex(Point3::new(top, height * 0.5, 0.0));
+        let top_rim = rim(top, height * 0.5);
         edges.push(builder::line(&apex, &top_rim));
         edges.push(builder::line(&top_rim, &bottom_rim));
     }
@@ -314,6 +319,11 @@ fn attach(wires: &[Wire]) -> Result<Face, KernelError> {
         )
     })
 }
+
+/// Where round faces start, as a turn from the axes of what they are drawn
+/// on. Most parts are symmetric about those, and truck struggles where a seam
+/// lies in a plane of symmetry: cuts end or cross there.
+const SEAM_TURN: f64 = PI * 0.1;
 
 /// A full circle of two half arcs around `center` in the plane normal to
 /// `axis`, starting along `reference`.
@@ -501,7 +511,7 @@ fn loop_wire(
             }
             SketchCurve::Circle { center, radius } => {
                 *min_radius = min_radius.min(mm(radius));
-                arc_pieces(mm2(center), mm(radius), 0.0, TAU, &mut pieces);
+                arc_pieces(mm2(center), mm(radius), SEAM_TURN, TAU, &mut pieces);
             }
         }
     }
