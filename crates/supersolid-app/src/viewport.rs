@@ -1615,6 +1615,7 @@ impl Studio {
             &event,
             f32::from(self.bounds.get().size.height),
         ) {
+            self.pacing.begin_motion();
             self.invalidate(false, cx);
         }
         cx.stop_propagation();
@@ -1634,6 +1635,7 @@ impl Studio {
         // across small updates without snapping to wheel-sized steps.
         self.scene.camera.zoom(magnification * 100.);
         if self.scene.camera != before {
+            self.pacing.begin_motion();
             self.invalidate(false, cx);
         }
     }

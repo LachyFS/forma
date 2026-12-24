@@ -162,15 +162,75 @@ impl Tree<'_> {
     }
 }
 
+/// The rows of the tree, of which only those in view become elements: every
+/// row costs layout and paint time in every frame the window draws, so a
+/// scene with hundreds of objects would otherwise spend it on rows nobody
+/// sees. All rows are [`ROW`] tall, so the rest is empty space.
+struct Rows {
+    /// Rows in view, with some to spare on either side.
+    view: std::ops::Range<usize>,
+    /// Rows so far, in view or not.
+    count: usize,
+    elements: Vec<AnyElement>,
+}
+
+/// Rows built beyond each end of the view: the view's size is the last
+/// frame's.
+const OVERSCAN: usize = 6;
+
+impl Rows {
+    /// Rows for a list scrolled down by `scrolled` and `height` tall.
+    fn new(scrolled: f32, height: f32) -> Self {
+        // Nothing is laid out before the first frame.
+        let height = if height > 0. { height } else { 60. * ROW };
+        let first = (scrolled.max(0.) / ROW) as usize;
+        let last = ((scrolled.max(0.) + height) / ROW).ceil() as usize;
+        Self {
+            view: first.saturating_sub(OVERSCAN)..last + OVERSCAN,
+            count: 0,
+            elements: Vec::new(),
+        }
+    }
+
+    /// Counts the next row; true when it needs an element.
+    fn next(&mut self) -> bool {
+        self.count += 1;
+        self.view.contains(&(self.count - 1))
+    }
+
+    /// Heights of the rows above and below those with elements.
+    fn space(&self) -> (f32, f32) {
+        let above = self.view.start.min(self.count);
+        let below = self.count.saturating_sub(self.view.end);
+        (above as f32 * ROW, below as f32 * ROW)
+    }
+}
+
+fn object_rows(
+    t: Colors,
+    s: &Studio,
+    tree: &Tree,
+    object: &Object,
+    depth: usize,
+    rows: &mut Rows,
+    cx: &mut Context<Studio>,
+) {
+    if rows.next() {
+        rows.elements.push(object_row(t, s, tree, object, depth, cx));
+    }
+    for child in tree.children(object) {
+        object_rows(t, s, tree, child, depth + 1, rows, cx);
+    }
+}
+
 fn object_row(
     t: Colors,
     s: &Studio,
     tree: &Tree,
     object: &Object,
     depth: usize,
-    rows: &mut Vec<AnyElement>,
     cx: &mut Context<Studio>,
-) {
+) -> AnyElement {
     let id = object.id;
     let selected = tree.selected.contains(&id);
     let active = tree.active == Some(id);
@@ -191,7 +251,7 @@ fn object_row(
         kind_ink(t, kind)
     };
     let group = SharedString::from(format!("outliner-row-{id}"));
-    let row_element = row()
+    row()
         .id(SharedString::from(format!("object-{id}")))
         .relative()
         .h(px(ROW))
@@ -362,11 +422,8 @@ fn object_row(
                     s.panels.rename_in_outliner = true;
                 }
             }
-        }));
-    rows.push(row_element.into_any_element());
-    for child in tree.children(object) {
-        object_row(t, s, tree, child, depth + 1, rows, cx);
-    }
+        }))
+        .into_any_element()
 }
 
 fn collection_rows(
@@ -375,13 +432,41 @@ fn collection_rows(
     tree: &Tree,
     collection: &supersolid_core::Collection,
     depth: usize,
-    rows: &mut Vec<AnyElement>,
+    rows: &mut Rows,
     cx: &mut Context<Studio>,
 ) {
     let id = collection.id;
     let open = !s.panels.collapsed_collections.contains(&id);
+    if rows.next() {
+        rows.elements
+            .push(collection_row(t, tree, collection, open, depth, cx));
+    }
+    if !open {
+        return;
+    }
+    for object in tree.roots(id) {
+        object_rows(t, s, tree, object, depth + 1, rows, cx);
+    }
+    for child in tree
+        .scene
+        .collections
+        .iter()
+        .filter(|candidate| candidate.parent == Some(id))
+    {
+        collection_rows(t, s, tree, child, depth + 1, rows, cx);
+    }
+}
+
+fn collection_row(
+    t: Colors,
+    tree: &Tree,
+    collection: &supersolid_core::Collection,
+    open: bool,
+    depth: usize,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let id = collection.id;
     let count = tree.count(id);
-    rows.push(
         row()
             .id(SharedString::from(format!("collection-{id}")))
             .h(px(ROW))
@@ -447,30 +532,25 @@ fn collection_rows(
                 }
                 cx.notify();
             }))
-            .into_any_element(),
-    );
-    if !open {
-        return;
-    }
-    for object in tree.roots(id) {
-        object_row(t, s, tree, object, depth + 1, rows, cx);
-    }
-    for child in tree
-        .scene
-        .collections
-        .iter()
-        .filter(|candidate| candidate.parent == Some(id))
-    {
-        collection_rows(t, s, tree, child, depth + 1, rows, cx);
-    }
+            .into_any_element()
 }
 
 pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let tree = Tree::new(&s.scene, s.selected_ids(), s.selected);
-    let mut rows = Vec::with_capacity(s.scene.objects.len() + s.scene.collections.len());
+    let scroll = &s.panels.outliner_scroll;
+    let height = f32::from(scroll.bounds().size.height);
+    let mut rows = Rows::new(-f32::from(scroll.offset().y), height);
     if let Some(root) = s.scene.collection(s.scene.root_collection) {
         collection_rows(t, s, &tree, root, 0, &mut rows, cx);
+        if rows.elements.is_empty() {
+            // The list became shorter than it was scrolled: show its end,
+            // where layout will put the scroll position.
+            rows = Rows::new(rows.count as f32 * ROW - height, height);
+            collection_rows(t, s, &tree, root, 0, &mut rows, cx);
+        }
     }
+    let (above, below) = rows.space();
+    let space = |height: f32| div().h(px(height)).flex_shrink_0();
     let menu_open = s
         .panels
         .menu
@@ -516,7 +596,9 @@ pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                 .pb(px(SP_2))
                 .overflow_y_scroll()
                 .track_scroll(&s.panels.outliner_scroll)
-                .children(rows)
+                .child(space(above))
+                .children(rows.elements)
+                .child(space(below))
                 .when(s.scene.objects.is_empty(), |d| {
                     d.child(
                         div()
@@ -594,7 +676,7 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tree, object_kind};
+    use super::{ROW, Rows, Tree, object_kind};
     use std::collections::BTreeSet;
     use supersolid_core::{Primitive, Scene, Vec3};
 
@@ -616,6 +698,26 @@ mod tests {
         assert_eq!(kind(lamp), "light");
         assert_eq!(kind(glow), "mesh", "a faint glow is still a mesh");
         assert_eq!(kind(plain), "mesh");
+    }
+
+    #[test]
+    fn only_rows_in_view_become_elements() {
+        let built = |scrolled: f32, height: f32, total: usize| {
+            let mut rows = Rows::new(scrolled, height);
+            let built: Vec<usize> = (0..total).filter(|_| rows.next()).collect();
+            let (above, below) = rows.space();
+            // Space and elements always add up to the whole list.
+            assert_eq!(above + below + built.len() as f32 * ROW, total as f32 * ROW);
+            (built.first().copied(), built.len())
+        };
+        assert_eq!(built(0., 260., 5), (Some(0), 5));
+        assert_eq!(built(0., 260., 1000), (Some(0), 16));
+        assert_eq!(built(2600., 260., 1000), (Some(94), 22));
+        assert_eq!(built(25_740., 260., 1000), (Some(984), 16));
+        // Scrolled past a list that just got shorter: nothing in view yet.
+        assert_eq!(built(9000., 260., 20), (None, 0));
+        // Before the first layout a screenful is built.
+        assert_eq!(built(0., 0., 1000), (Some(0), 66));
     }
 
     #[test]

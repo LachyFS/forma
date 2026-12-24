@@ -854,6 +854,7 @@ impl Studio {
         self.navigation.is_some()
             || self.transform_drag.is_some()
             || self.cad_tool.feature.drag.is_some()
+            || self.panels.is_scrubbing()
     }
 
     /// Draws the view at full size once it has stopped changing.

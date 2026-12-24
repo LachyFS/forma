@@ -77,6 +77,12 @@ impl FramePacing {
         moving
     }
 
+    /// The change about to be recorded is part of a continuous gesture (a
+    /// scroll or pinch), even if it is the first one.
+    pub(crate) fn begin_motion(&mut self) {
+        self.last_change = Some(Instant::now());
+    }
+
     /// The smallest divisor that keeps `pixels` within the GPU budget.
     fn fitting(&self, mode: RenderMode, pixels: u64) -> u32 {
         let Some(cost) = self.cost[mode as usize] else {
