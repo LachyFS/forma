@@ -1133,6 +1133,22 @@ async fn check_panel_resize(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> 
     Ok(())
 }
 
+/// What the menu bar and the bound keys send arrives while the window itself
+/// is handing it on.
+async fn check_menu_bar(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::Commands), cx)
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(24))
+        .await;
+    ensure!(
+        window.update(cx, |s, _, _| s.palette_open)?,
+        "View > Commands did not open the commands"
+    );
+    keys(window, &["escape"], cx).await
+}
+
 async fn check_export_formats(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |s, w, cx| -> Result<()> {
         s.execute(Command::TogglePalette, w, cx);
@@ -1355,6 +1371,7 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
     crate::app::update_smoke::check(window, &output, cx).await?;
     check_preview_workflow(window, &output, cx).await?;
     check_shader_workflow(window, cx).await?;
+    check_menu_bar(window, cx).await?;
     check_export_formats(window, cx).await?;
     let palette_key = platform_shortcut("cmd-k", "ctrl-k");
     keys(window, &[palette_key, palette_key], cx).await?;

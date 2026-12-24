@@ -47,6 +47,10 @@ const SHADERS_SOURCE_FILE: &str = include_str!(concat!(env!("OUT_DIR"), "/stitch
 const INSTANCE_BUFFER_ALIGNMENT: usize = 256;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
+/// Supersolid patch: see the module.
+#[path = "driven.rs"]
+pub mod driven;
+
 pub type Context = Arc<Mutex<InstanceBufferPool>>;
 pub type Renderer = MetalRenderer;
 
@@ -472,6 +476,10 @@ impl MetalRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
+        if driven::is_on() {
+            self.draw_driven(scene);
+            return;
+        }
         let layer = match &self.layer {
             Some(l) => l.clone(),
             None => {

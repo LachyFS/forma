@@ -1061,9 +1061,10 @@ const GRID_LEVELS: usize = 6;
 
 /// A grid run cut into pieces by fade level: `strength` from the distance
 /// fade, lowered where `mask` says geometry covers the plane. Pieces with
-/// no strength left are dropped. Without a mask the run stays whole; with
-/// one it is first clipped to `view` (its window corners), as only the part
-/// on screen needs sampling.
+/// no strength left are dropped. The run is first clipped to `view` (its
+/// window corners): only that part needs sampling, and GPUI cuts a path into
+/// cells by its whole extent, so lines that reach far outside would have the
+/// GPU try each of them at every pixel of the window.
 fn masked_runs(
     run: &[Point<Pixels>],
     strength: f32,
@@ -1073,11 +1074,14 @@ fn masked_runs(
     let level_of = |s: f32| ((s * GRID_LEVELS as f32).round() as usize).min(GRID_LEVELS);
     let Some(mask) = mask else {
         let level = level_of(strength);
-        return if level == 0 {
-            Vec::new()
-        } else {
-            vec![(level, run.to_vec())]
-        };
+        if level == 0 {
+            return Vec::new();
+        }
+        return run
+            .windows(2)
+            .filter_map(|pair| clip_segment(to_vec(pair[0]), to_vec(pair[1]), view))
+            .map(|(a, b)| (level, vec![to_point(a), to_point(b)]))
+            .collect();
     };
     let mut pieces = Vec::new();
     for pair in run.windows(2) {
@@ -1936,8 +1940,30 @@ mod tests {
             let (a, b) = (to_vec(piece[0]).x, to_vec(piece[1]).x);
             assert!(b <= 42.0 + 1.0e-3 || a >= 56.0 - 1.0e-3, "{a}..{b}");
         }
-        // Unmasked runs stay whole.
+        // Without a mask a run is one piece.
         assert_eq!(masked_runs(&run, 1.0, None, view).len(), 1);
         assert!(masked_runs(&run, 0.01, None, view).is_empty());
+    }
+
+    /// While the camera flies into Draw it passes the plane at a low angle and
+    /// the lines beside it reach thousands of windows far. Those once stopped
+    /// the GPU for seconds.
+    #[test]
+    fn grid_runs_end_at_the_window_while_the_view_moves() {
+        let view = (Vec2::ZERO, Vec2::new(100.0, 50.0));
+        let far = [
+            to_point(Vec2::new(-1.0e5, 25.0)),
+            to_point(Vec2::new(1.0e5, 25.0)),
+        ];
+        let pieces = masked_runs(&far, 1.0, None, view);
+        assert_eq!(pieces.len(), 1);
+        for p in &pieces[0].1 {
+            assert!((-1.0..=101.0).contains(&to_vec(*p).x), "{p:?}");
+        }
+        let outside = [
+            to_point(Vec2::new(-1.0e5, 80.0)),
+            to_point(Vec2::new(1.0e5, 80.0)),
+        ];
+        assert!(masked_runs(&outside, 1.0, None, view).is_empty());
     }
 }

@@ -54,7 +54,7 @@ use {
     std::sync::OnceLock,
 };
 
-use crate::open_type::apply_features_and_fallbacks;
+use crate::{metal_renderer::driven, open_type::apply_features_and_fallbacks};
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
@@ -222,11 +222,21 @@ impl PlatformTextSystem for AppleTextSystem {
         glyph_id: &RenderGlyphParams,
         raster_bounds: Bounds<DevicePixels>,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        if driven::is_on() {
+            let state = self.0.read();
+            let per_em = state.fonts[glyph_id.font_id.0].metrics().units_per_em as f32;
+            let advance = state.advance(glyph_id.font_id, glyph_id.glyph_id)?;
+            driven::glyph_rasterized(glyph_id, raster_bounds, advance.width / per_em);
+        }
         self.0.read().rasterize_glyph(glyph_id, raster_bounds)
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-        self.0.write().layout_line(text, font_size, font_runs)
+        let line = self.0.write().layout_line(text, font_size, font_runs);
+        if driven::is_on() {
+            driven::line_shaped(text, &line);
+        }
+        line
     }
 
     fn recommended_rendering_mode(

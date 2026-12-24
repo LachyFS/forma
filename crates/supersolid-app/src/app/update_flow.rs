@@ -40,7 +40,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn update_busy(&self) -> bool {
+    pub(crate) fn update_busy(&self) -> bool {
         self.saving
             || self.loading
             || self.exports_running()
@@ -131,7 +131,8 @@ impl Studio {
         let directory = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let receiver = cx.prompt_for_new_path(
+        let receiver = crate::platform::prompt_for_new_path(
+            cx,
             &directory,
             Some(&format!("{}.{PROJECT_EXTENSION}", self.project_name)),
         );

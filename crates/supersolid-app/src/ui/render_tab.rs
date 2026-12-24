@@ -489,12 +489,15 @@ pub(crate) fn image_encoding(output: &RenderOutput, path: &Path) -> (ImageFormat
 /// Ask for a folder and make it the output folder: relative when it sits
 /// inside the scene's folder, so a project moves with its renders.
 fn choose_output_folder(s: &mut Studio, cx: &mut Context<Studio>) {
-    let receiver = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Choose the folder for rendered images".into()),
-    });
+    let receiver = crate::platform::prompt_for_paths(
+        cx,
+        PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the folder for rendered images".into()),
+        },
+    );
     let epoch = s.project_epoch;
     cx.spawn(async move |this, cx| {
         let Ok(Ok(Some(paths))) = receiver.await else {
@@ -550,12 +553,15 @@ fn display_path(path: &Path) -> String {
 
 /// Ask for a `.hdr` file, check it decodes, then make it the world.
 fn choose_hdri(s: &mut Studio, cx: &mut Context<Studio>) {
-    let receiver = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Light the scene with a Radiance HDR panorama (.hdr)".into()),
-    });
+    let receiver = crate::platform::prompt_for_paths(
+        cx,
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Light the scene with a Radiance HDR panorama (.hdr)".into()),
+        },
+    );
     let epoch = s.project_epoch;
     cx.spawn(async move |this, cx| {
         let Ok(Ok(Some(paths))) = receiver.await else {

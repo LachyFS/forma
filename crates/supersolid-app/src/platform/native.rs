@@ -9,10 +9,10 @@ use supersolid_render::Backend;
 
 pub(crate) use std::time::Instant;
 
-/// The native smoke harness changes a few startup defaults, and so do unit
-/// tests: neither looks for updates.
+/// The native smoke harness changes a few startup defaults, and so do a driven
+/// run and unit tests: none of them looks for updates.
 pub(crate) fn smoke_session() -> bool {
-    cfg!(test) || std::env::args().any(|arg| arg == "--smoke-test")
+    cfg!(test) || std::env::args().any(|arg| arg == "--smoke-test" || arg == "--drive")
 }
 
 pub(crate) fn process_id() -> u32 {
@@ -23,6 +23,10 @@ pub(crate) fn prompt_for_paths(
     cx: &mut App,
     options: PathPromptOptions,
 ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+    #[cfg(target_os = "macos")]
+    if let Some(answer) = crate::drive::dialogs::choose(&options) {
+        return answer;
+    }
     cx.prompt_for_paths(options)
 }
 
@@ -31,6 +35,10 @@ pub(crate) fn prompt_for_new_path(
     directory: &Path,
     suggested_name: Option<&str>,
 ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+    #[cfg(target_os = "macos")]
+    if let Some(answer) = crate::drive::dialogs::save(directory, suggested_name) {
+        return answer;
+    }
     cx.prompt_for_new_path(directory, suggested_name)
 }
 

@@ -39,7 +39,7 @@ use supersolid_core::{
 use supersolid_render::RenderMode;
 
 /// One refresh at 120 Hz.
-const PERIOD: Duration = Duration::from_nanos(8_333_333);
+pub(crate) const PERIOD: Duration = Duration::from_nanos(8_333_333);
 /// Measured inputs per interaction, one per refresh as a 120 Hz pointer sends.
 const INPUTS: usize = 120;
 /// Inputs before the measured ones. The first is reported on its own: it pays
@@ -272,7 +272,7 @@ fn reset(
 }
 
 /// Yields to the main thread's other tasks until `at`, without sleeping past it.
-async fn until(at: Instant, cx: &AsyncApp) {
+pub(crate) async fn until(at: Instant, cx: &AsyncApp) {
     loop {
         let left = at.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -505,7 +505,7 @@ async fn measure(
 }
 
 /// The first refresh at or after `at`.
-fn refresh_after(at: Instant, start: Instant) -> u64 {
+pub(crate) fn refresh_after(at: Instant, start: Instant) -> u64 {
     let since = at.saturating_duration_since(start).as_nanos();
     since.div_ceil(PERIOD.as_nanos()) as u64
 }
@@ -525,7 +525,7 @@ fn spread(values: &[f64]) -> Option<[f64; 3]> {
     Some([at(0.5), at(0.95), at(1.0)])
 }
 
-fn load_average() -> String {
+pub(crate) fn load_average() -> String {
     #[cfg(target_os = "macos")]
     let read = std::process::Command::new("/usr/sbin/sysctl")
         .args(["-n", "vm.loadavg"])
