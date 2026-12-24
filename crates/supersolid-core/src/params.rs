@@ -9,8 +9,8 @@
 //! sketch dimensions evaluates them with [`Parameters::table`] as the names.
 use crate::expression::{
     ExprError, ExprErrorKind, Expression, MAX_EXPRESSION_BYTES, MAX_NAME_BYTES, NameLookup,
-    NameTable, Named, NoNames, ParseContext, Quantity, Value, check_name, evaluate_all, literal,
-    measure, names,
+    NameTable, Named, NoNames, ParseContext, Quantity, Value, check_name, evaluate_all, measure,
+    names,
 };
 use crate::units::Units;
 use anyhow::{Result, ensure};
@@ -99,6 +99,14 @@ impl From<ExprError> for ParameterError {
     }
 }
 
+/// An edit tried out on a copy of the list.
+struct Trial {
+    list: Parameters,
+    report: ParameterUpdate,
+    /// A parameter that worked before and does not after it.
+    broke: Option<ParameterIssue>,
+}
+
 fn refused<T>(message: impl Into<String>) -> Result<T, ParameterError> {
     Err(ParameterError::Refused(message.into()))
 }
@@ -183,6 +191,49 @@ impl Parameters {
         }
     }
 
+    /// Apply an edit to a copy and work out what follows from it.
+    fn try_edit(
+        &self,
+        edit: impl FnOnce(&mut Self) -> Result<(), ParameterError>,
+    ) -> Result<Trial, ParameterError> {
+        let mut list = self.clone();
+        let broken: HashSet<u64> = list.evaluate().issues.iter().map(|i| i.id).collect();
+        edit(&mut list)?;
+        let mut report = list.evaluate();
+        report.changed = self
+            .0
+            .iter()
+            .zip(&list.0)
+            .filter(|(before, after)| before.value != after.value || before.kind != after.kind)
+            .map(|(before, _)| before.id)
+            .collect();
+        let broke = report.issues.iter().find(|i| !broken.contains(&i.id));
+        Ok(Trial {
+            broke: broke.cloned(),
+            list,
+            report,
+        })
+    }
+
+    /// Take over an edit of the formula or kind of `id`, unless that no longer
+    /// works itself or stopped another one that did.
+    fn accept(&mut self, trial: Trial, id: u64) -> Result<ParameterUpdate, ParameterError> {
+        let Trial {
+            list,
+            report,
+            broke,
+        } = trial;
+        if let Some(issue) = report.issues.iter().find(|issue| issue.id == id) {
+            return Err(issue.error.clone().into());
+        }
+        if let Some(issue) = broke {
+            let name = list.get(issue.id).map_or("", |p| p.name.as_str());
+            return refused(format!("This would break {name}. {}", issue.error));
+        }
+        *self = list;
+        Ok(report)
+    }
+
     /// Add a parameter at the end of the list. Returns its id.
     pub fn add(&mut self, name: &str, text: &str, units: Units) -> Result<u64, ParameterError> {
         let name = name.trim();
@@ -199,7 +250,7 @@ impl Parameters {
             .any(|used| used.eq_ignore_ascii_case(name))
         {
             return Err(ExprError {
-                kind: ExprErrorKind::Cycle(vec![name.to_owned()]),
+                kind: ExprErrorKind::cycle([name]),
                 at: 0..text.len(),
             }
             .into());
@@ -207,24 +258,32 @@ impl Parameters {
         let kind = self.infer_kind(text, units)?;
         let expression = Expression::new(text, units);
         let value = expression.evaluate(kind, &self.table())?;
-        let id = self.0.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        let mut next = self.clone();
-        next.0.push(Parameter {
-            id,
-            name: name.to_owned(),
-            expression,
-            kind,
-            value,
-            comment: String::new(),
-        });
+        let id = self.free_id();
         // Formulas left broken by a missing name may have been waiting for
         // this one, and could lead back to it.
-        let issues = next.evaluate().issues;
-        if let Some(issue) = issues.into_iter().find(|issue| issue.id == id) {
-            return Err(issue.error.into());
-        }
-        *self = next;
+        let trial = self.try_edit(|list| {
+            list.0.push(Parameter {
+                id,
+                name: name.to_owned(),
+                expression,
+                kind,
+                value,
+                comment: String::new(),
+            });
+            Ok(())
+        })?;
+        self.accept(trial, id)?;
         Ok(id)
+    }
+
+    /// An id above every other, so one that was deleted is not used again. A
+    /// file may hold the largest there is; then the lowest free one has to do.
+    fn free_id(&self) -> u64 {
+        let largest = self.0.iter().map(|p| p.id).max().unwrap_or(0);
+        largest.checked_add(1).unwrap_or_else(|| {
+            let taken: HashSet<u64> = self.0.iter().map(|p| p.id).collect();
+            (1..=u64::MAX).find(|id| !taken.contains(id)).unwrap_or(1)
+        })
     }
 
     /// Change a formula and everything that follows from it. A formula that
@@ -235,9 +294,12 @@ impl Parameters {
         text: &str,
         units: Units,
     ) -> Result<ParameterUpdate, ParameterError> {
-        self.try_change(id, |parameter| {
-            parameter.expression = Expression::new(text, units);
-        })
+        let index = self.index(id)?;
+        let trial = self.try_edit(|list| {
+            list.0[index].expression = Expression::new(text, units);
+            Ok(())
+        })?;
+        self.accept(trial, id)
     }
 
     /// Change what kind of value a parameter is. Its formula has to work out
@@ -247,37 +309,12 @@ impl Parameters {
         id: u64,
         kind: ParameterKind,
     ) -> Result<ParameterUpdate, ParameterError> {
-        self.try_change(id, |parameter| parameter.kind = kind)
-    }
-
-    /// Apply a change, evaluate, and take it back if the parameter itself no
-    /// longer works or if it broke another one that did.
-    fn try_change(
-        &mut self,
-        id: u64,
-        change: impl FnOnce(&mut Parameter),
-    ) -> Result<ParameterUpdate, ParameterError> {
         let index = self.index(id)?;
-        let mut next = self.clone();
-        let broken: HashSet<u64> = next.evaluate().issues.iter().map(|i| i.id).collect();
-        change(&mut next.0[index]);
-        let mut report = next.evaluate();
-        if let Some(issue) = report.issues.iter().find(|issue| issue.id == id) {
-            return Err(issue.error.clone().into());
-        }
-        if let Some(issue) = report.issues.iter().find(|i| !broken.contains(&i.id)) {
-            let name = next.get(issue.id).map_or("", |p| p.name.as_str());
-            return refused(format!("This would break {name}. {}", issue.error));
-        }
-        report.changed = self
-            .0
-            .iter()
-            .zip(&next.0)
-            .filter(|(before, after)| before.value != after.value || before.kind != after.kind)
-            .map(|(before, _)| before.id)
-            .collect();
-        *self = next;
-        Ok(report)
+        let trial = self.try_edit(|list| {
+            list.0[index].kind = kind;
+            Ok(())
+        })?;
+        self.accept(trial, id)
     }
 
     pub fn set_comment(&mut self, id: u64, comment: &str) -> Result<(), ParameterError> {
@@ -294,23 +331,34 @@ impl Parameters {
 
     /// Rename a parameter in the list and in every parameter that uses it.
     /// Returns the old name, for [`Expression::rename`] on formulas elsewhere.
+    ///
+    /// A broken formula may have been waiting for the new name. It starts
+    /// working, as it does after [`Self::add`], unless that would stop another.
     pub fn rename(&mut self, id: u64, name: &str) -> Result<String, ParameterError> {
         let index = self.index(id)?;
         let name = name.trim();
         self.check_new_name(name, Some(id))?;
-        let mut next = self.clone();
-        let old = std::mem::replace(&mut next.0[index].name, name.to_owned());
-        for parameter in &mut next.0 {
-            if parameter.expression.rename(&old, name)
-                && parameter.expression.text.len() > MAX_EXPRESSION_BYTES
-            {
-                return refused(format!(
-                    "The formula of {} would be too long. Choose a shorter name.",
-                    parameter.name
-                ));
+        let old = self.0[index].name.clone();
+        let trial = self.try_edit(|list| {
+            list.0[index].name = name.to_owned();
+            for parameter in &mut list.0 {
+                if parameter.expression.rename(&old, name).is_err() {
+                    return refused(format!(
+                        "The formula of {} would be too long. Choose a shorter name.",
+                        parameter.name
+                    ));
+                }
             }
+            Ok(())
+        })?;
+        if let Some(issue) = trial.broke {
+            let broken = self.get(issue.id).map_or("", |p| p.name.as_str());
+            return refused(format!(
+                "Another formula already uses the name {name}, and this would break {broken}. \
+                 Choose another name."
+            ));
         }
-        *self = next;
+        *self = trial.list;
         Ok(old)
     }
 
@@ -322,15 +370,12 @@ impl Parameters {
         let table = self.table();
         let removed = self.0.remove(index);
         for parameter in &mut self.0 {
-            let before = parameter.expression.clone();
-            if parameter
-                .expression
-                .replace_name(&removed.name, parameter.kind, &table)
-                && parameter.expression.text.len() > MAX_EXPRESSION_BYTES
-            {
-                let value = Value::new(parameter.value, parameter.kind);
-                parameter.expression.text = literal(value, before.unit);
-            }
+            parameter.expression.replace_name(
+                &removed.name,
+                parameter.kind,
+                parameter.value,
+                &table,
+            );
         }
         Ok(removed)
     }
@@ -679,7 +724,7 @@ mod tests {
         let table = parameters.table();
         let value = outside.evaluate(Quantity::Length, &table).unwrap();
         let removed = parameters.remove(board).unwrap();
-        assert!(outside.replace_name(&removed.name, Quantity::Length, &table));
+        assert!(outside.replace_name(&removed.name, Quantity::Length, value, &table));
         assert_eq!(outside.text, "(2.4mm) / 2 + 1");
         assert_eq!(
             outside.evaluate(Quantity::Length, &parameters.table()),
@@ -692,6 +737,79 @@ mod tests {
         let report = parameters.evaluate();
         assert!(report.issues.is_empty() && report.changed.is_empty());
         assert_eq!(parameters.len(), before.len() - 1);
+    }
+
+    #[test]
+    fn a_rename_that_would_break_something_is_refused() {
+        // As a file could hold it: `a` lost the parameter it used.
+        let mut parameters = list(&[("gone", "3"), ("a", "gone + 1"), ("b", "a * 2")]);
+        parameters.0.remove(0);
+        assert_eq!(parameters.evaluate().issues.len(), 1);
+        let before = parameters.clone();
+        let b = id(&parameters, "b");
+        assert_eq!(
+            parameters.rename(b, "gone").unwrap_err().to_string(),
+            "Another formula already uses the name gone, and this would break b. \
+             Choose another name."
+        );
+        assert_eq!(parameters, before);
+        // Anything else may take the name, and `a` works again.
+        parameters.add("c", "10", MM).unwrap();
+        let c = id(&parameters, "c");
+        assert_eq!(parameters.rename(c, "gone").unwrap(), "c");
+        assert_eq!(parameters.evaluate(), Default::default());
+        assert_eq!(shown(&parameters), ["11 mm", "22 mm", "10 mm"]);
+        // A parameter that is broken itself can still be renamed.
+        let mut broken = before.clone();
+        let a = id(&broken, "a");
+        assert_eq!(broken.rename(a, "lip").unwrap(), "a");
+        assert_eq!(broken.by_name("b").unwrap().expression.text, "lip * 2");
+    }
+
+    #[test]
+    fn a_new_name_cannot_make_another_formula_fail() {
+        let mut parameters = list(&[("gone", "3"), ("a", "gone + 1"), ("b", "a / (a - 11)")]);
+        parameters.0.remove(0);
+        let before = parameters.clone();
+        assert_eq!(
+            parameters.add("gone", "10", MM).unwrap_err().to_string(),
+            "This would break b. This divides by zero. Change the value after /."
+        );
+        assert_eq!(parameters, before);
+    }
+
+    #[test]
+    fn formulas_never_outgrow_a_file() {
+        let sum = "a+".repeat(120);
+        let mut parameters = list(&[("a", "12.345678"), ("long", &format!("{sum}1"))]);
+        let a = id(&parameters, "a");
+        let before = parameters.clone();
+        assert_eq!(
+            parameters
+                .rename(a, "a_much_longer_name")
+                .unwrap_err()
+                .to_string(),
+            "The formula of long would be too long. Choose a shorter name."
+        );
+        assert_eq!(parameters, before);
+        // Broken for another reason as well, so there is only the kept value.
+        parameters.0[1].expression.text = format!("{sum}zzz");
+        assert_eq!(parameters.evaluate().issues.len(), 1);
+        let kept = parameters.by_name("long").unwrap().shown(MM);
+        parameters.remove(a).unwrap();
+        parameters.validate().unwrap();
+        assert_eq!(parameters.evaluate().issues, []);
+        assert_eq!(parameters.by_name("long").unwrap().shown(MM), kept);
+    }
+
+    #[test]
+    fn the_largest_id_in_a_file_does_not_wrap_around() {
+        let mut parameters = list(&[("wall", "3"), ("lip", "4")]);
+        parameters.0[1].id = u64::MAX;
+        parameters.validate().unwrap();
+        assert_eq!(parameters.add("gap", "1", MM), Ok(2));
+        assert_eq!(parameters.add("rim", "gap", MM), Ok(3));
+        parameters.validate().unwrap();
     }
 
     #[test]
