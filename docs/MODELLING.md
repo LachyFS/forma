@@ -85,7 +85,7 @@ are listed in parentheses.
 | --- | --- | --- |
 | Loop cut and slide | `loop_cut(edge, LoopCutOptions)` | N cuts across a quad ring, slide in [-1, 1], smoothness. |
 | Bridge edge loops | `bridge_edge_loops(selection, BridgeOptions)` | Open, closed or paired loops, segments (linear), twist, reverse, merge. |
-| Knife | `knife_cut(selection, polyline, view_direction, KnifeOptions)` | Orthographic projection along the view direction; optional cut through and only selected. |
+| Knife | `knife_cut(selection, polyline, view_direction, KnifeOptions)` | Projects along the view direction, or from an eye point for a perspective view; optional cut through and only selected. |
 | Bisect | `bisect(selection, point, normal, BisectOptions)` | Clear inner or outer, fill caps (n-gon, or ear-clipped when the outline has holes). |
 | Merge | `merge_vertices(selection, MergeMode)` | Center, cursor, collapse (per connected group), first, last. |
 | Merge by distance | `merge_by_distance_selected(selection, distance)` | Returns the merged count. |
@@ -119,7 +119,7 @@ These return a new mesh and back the modifiers of the same name.
 | --- | --- | --- |
 | Decimate | `decimated(DecimateOptions)` | Quadric error edge collapse to a triangle ratio. Keeps borders, optionally UV seams, symmetry about an axis plane, vertex group restriction; rejoins untouched quads unless triangulating. Closed manifold input stays closed. |
 | Voxel remesh | `remeshed_voxel(VoxelRemeshOptions)` | Even quad surface from a voxel grid, optional adaptivity, voxel budget up to 2^27, weights copied from the nearest vertex. |
-| Boolean | `boolean(other, BooleanOperation, BooleanOptions)` | Union, difference or intersection with exact predicates (Blender's Exact solver). Shares vertices along cut curves, so closed operands give a closed result; coplanar and touching faces are handled. Optional hole tolerant mode for open operands. |
+| Boolean | `boolean(other, BooleanOperation, BooleanOptions)` | Union, difference or intersection with exact predicates (Blender's Exact solver). Shares vertices along cut curves, so closed operands give a closed result; coplanar and touching faces are handled. Open operands count as enclosing what their surface covers more than half of all around; an optional hole tolerant mode is for damaged ones. |
 
 Existing destructive tools (`triangulate_faces`, `flip_faces`,
 `recalculate_normals`, `bevel_edges`, `subdivide`, `extrude_region`,
@@ -150,15 +150,17 @@ Mesh objects carry `modifiers: Vec<Modifier>` in `ObjectData::Mesh`
 `enabled` switch, `show_in_viewport` and `show_in_render`, and a tagged
 `ModifierKind` with its settings, serialized as for example
 `{"type": "subdivision", "levels": 2}`. Missing settings take their defaults;
-an unknown type from a newer version loads as `Unsupported` and passes its
-input through.
+an unknown type from a newer version loads as `Unsupported`, passes its input
+through and is written back unchanged.
 
 Evaluation is pure: `evaluate_modifiers(base, &modifiers)` runs the active
 modifiers in order and fails on the first error;
 `evaluate_modifiers_with(base, &modifiers, &ModifierContext)` adds the
 evaluation mode and a resolver for referenced objects; and
 `evaluate_modifier_stack` is the lenient form the scene uses, which skips a
-failing modifier, keeps its input and reports a `ModifierIssue`.
+failing modifier, keeps its input and reports a `ModifierIssue`. A boolean that
+removes everything is not a failure: it leaves an empty mesh, with an issue
+that says so, and the modifiers after it do not run.
 
 ### Scene integration
 
@@ -182,8 +184,10 @@ The scene evaluates stacks lazily behind `&Scene`:
 
 Each object keeps an append-only cache of evaluations keyed by a hash of
 everything the result depends on: base mesh contents including attributes,
-modifier settings, evaluation mode, and the relative transforms and evaluated
-meshes of referenced objects. Shared access can only add entries, so `&Mesh`
+active modifiers' settings, evaluation mode, and the relative transforms and
+evaluated meshes of referenced objects. It also keeps the hash of the base mesh
+until the next mutable access, and the mesh entering the modifier edited last,
+so changing one modifier runs only it and those after it. Shared access can only add entries, so `&Mesh`
 references stay valid without `unsafe`; mutable scene accessors
 (`object_mut`, `mesh_mut`, `object_mesh_mut`) prune each cache to its two
 latest entries. Cloning a scene shares the latest result, and history
@@ -195,16 +199,16 @@ and removing an object clears references to it.
 
 | Modifier | Settings | Notes |
 | --- | --- | --- |
-| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image weld. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
+| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image move onto the plane and weld. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
 | Array | count, relative, constant and object offsets, merge (and first/last) with distance, per-copy UV offset | Merge pairs are found once between the first two copies, as in Blender. |
 | Subdivision Surface | viewport and render levels (0 to 6), Catmull-Clark or Simple, keep corners | Shares its step with the destructive Subdivide tool. UVs interpolate linearly. |
 | Solidify | thickness, offset, even thickness, rim fill, rim only, flip, vertex group and factor | Simple mode. Zero-thickness vertices weld so rims collapse cleanly. |
 | Weld | distance, all or connected, vertex group | Wraps Merge by Distance; connected mode only collapses short edges. |
-| Displace | strength, midlevel, normal or axis direction, built-in noise texture, local or UV coordinates, vertex group | Seeded Perlin noise (fBm, turbulence, ridged). Without a texture the whole mesh shifts by `(1 - midlevel) * strength`. |
+| Displace | strength, midlevel, normal or axis direction, built-in noise texture, local or UV coordinates, vertex group | Seeded Perlin noise (fBm, turbulence, ridged). Without a texture the whole mesh shifts by `(1 - midlevel) * strength`. Polygons that fold over themselves are split into triangles. |
 | Triangulate | quad method (beauty, fixed, alternate, shortest, longest), n-gon method (beauty, clip), minimum vertices | Non-convex quads always use their valid diagonal. |
 | Wireframe | thickness, offset, even thickness, boundary, replace original | Closed square beams; a closed input gives a closed output. |
 | Bevel | edges or vertices, width and width mode, segments, profile, limit (none, angle, vertex group), clamp overlap, loop slide | Default limit is 30 degrees, as in Blender. |
-| Smooth | factor, repeat, axes, vertex group | Uniform Laplacian. |
+| Smooth | factor, repeat, axes, vertex group | Uniform Laplacian. Polygons that fold over themselves are split into triangles, here and in Laplacian Smooth. |
 | Laplacian Smooth | lambda, repeat, preserve volume, cotangent weights, boundary, axes, vertex group | Lambda is normalized, so it is not on Blender's scale. |
 | Screw | axis (or axis object), angle, screw offset, iterations, viewport and render steps, merge | Sweeps the open boundary of the input; closed inputs fail. |
 | Decimate | Collapse: ratio, symmetry, triangulate, preserve seams, vertex group and factor. Planar: angle limit and delimits | Quadric error collapse that keeps UVs and weights; planar mode is limited dissolve. Un-subdivide is not available. |
@@ -333,9 +337,8 @@ with a message asking for fewer instances.
   approximate patch.
 - Loop cut has no even slide and rejects rings that cross the same quad twice.
   Grid fill takes one closed loop. Bridge interpolates linearly.
-- Knife projects orthographically along the view direction and rejects
-  self-crossing paths inside a face. Bisect fill needs exactly one side
-  cleared.
+- Knife rejects self-crossing paths inside a face. Bisect fill needs exactly
+  one side cleared.
 - Select Similar has no material or UV based kinds.
 - Spin and screw copy faces only in duplicate mode, and a merged full turn of
   a region still attached to other faces is rejected.
@@ -352,7 +355,7 @@ with a message asking for fewer instances.
   operands touch along a line or at a point, a difference is non-manifold
   there (the exact answer, as in Blender). The second operand may move by a
   few float units in the last place when snapped onto the first. An empty
-  result is an error.
+  result is an error (`EmptyResult`); a modifier stack shows nothing instead.
 - Subdivision Surface interpolates UVs linearly (no UV smoothing options).
 - Modifier references resolve through the scene: Mirror, Array, Screw and
   Boolean object references need `Scene` evaluation, and the pure functions

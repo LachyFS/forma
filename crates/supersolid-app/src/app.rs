@@ -2467,10 +2467,11 @@ impl Studio {
     // Shared by compact display and exact edit text; dimensions retain their
     // geometry-invalidated cache rather than scanning vertices per axis.
     pub(crate) fn field_numeric_value(&self, field: Field) -> Option<f32> {
-        let object = self.selected_object();
+        // Only for the fields that use it: it looks up the evaluated mesh.
+        let object = || self.selected_object();
         match field {
             Field::Name => None,
-            Field::Color(axis) => object.map(|o| linear_to_srgb(o.material.base_color[axis])),
+            Field::Color(axis) => object().map(|o| linear_to_srgb(o.material.base_color[axis])),
             // Location and rotation apply to every object kind, lights too.
             Field::Translation(axis) => self
                 .selected
@@ -2480,8 +2481,8 @@ impl Studio {
                 .selected
                 .and_then(|id| self.scene.object(id))
                 .map(|o| o.transform.rotation[axis].to_degrees()),
-            Field::Scale(axis) => object.map(|o| o.transform.scale[axis]),
-            Field::Dimensions(axis) => object.and_then(|object| {
+            Field::Scale(axis) => object().map(|o| o.transform.scale[axis]),
+            Field::Dimensions(axis) => object().and_then(|object| {
                 let mut cached = self.local_dimension_cache.borrow_mut();
                 if cached.as_ref().is_none_or(|(id, _)| *id != object.id) {
                     *cached = Some((
@@ -2496,13 +2497,13 @@ impl Studio {
                     .as_ref()
                     .and_then(|(_, dimensions)| dimensions.map(|size| size[axis]))
             }),
-            Field::Roughness => object.map(|o| o.material.specular_roughness),
-            Field::Ior => object.map(|o| o.material.specular_ior),
-            Field::NormalStrength => object.map(|o| o.material.normal_strength),
-            Field::TextureScale(axis) => object.map(|o| o.material.texture_scale[axis]),
-            Field::TextureOffset(axis) => object.map(|o| o.material.texture_offset[axis]),
-            Field::Metallic => object.map(|o| o.material.base_metalness),
-            Field::Emission => object.map(|o| o.material.emission().max_element()),
+            Field::Roughness => object().map(|o| o.material.specular_roughness),
+            Field::Ior => object().map(|o| o.material.specular_ior),
+            Field::NormalStrength => object().map(|o| o.material.normal_strength),
+            Field::TextureScale(axis) => object().map(|o| o.material.texture_scale[axis]),
+            Field::TextureOffset(axis) => object().map(|o| o.material.texture_offset[axis]),
+            Field::Metallic => object().map(|o| o.material.base_metalness),
+            Field::Emission => object().map(|o| o.material.emission().max_element()),
             Field::Exposure => Some(self.settings.exposure),
             Field::WorldStrength => Some(self.scene.world.strength),
             Field::PreviewRotation => Some(self.settings.preview.rotation.to_degrees()),

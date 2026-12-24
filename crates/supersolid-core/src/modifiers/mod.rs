@@ -53,7 +53,7 @@ pub use weld::{WeldMode, WeldModifier};
 pub use wireframe::WireframeModifier;
 
 use crate::geometry_nodes::GeometryNodesModifier;
-use crate::{FxHasher, Mesh};
+use crate::{EmptyResult, FxHasher, Mesh};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ pub struct Modifier {
 /// example `{"type": "mirror", "axes": [true, false, false]}`; missing
 /// settings take their defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
 #[non_exhaustive]
 pub enum ModifierKind {
     Mirror(MirrorModifier),
@@ -124,14 +124,61 @@ pub enum ModifierKind {
     Boolean(BooleanModifier),
     /// A geometry node graph (see [`crate::geometry_nodes`]).
     Nodes(GeometryNodesModifier),
-    /// A modifier type written by a newer Supersolid. It is kept in the
-    /// stack as a pass-through and reported; its settings are not preserved
-    /// when the scene is saved again.
-    #[serde(other)]
-    Unsupported,
+    /// A modifier type written by a newer Supersolid, exactly as the file has
+    /// it. It passes its input through and is reported, and saving the scene
+    /// writes it back unchanged.
+    #[serde(skip)]
+    Unsupported(serde_json::Value),
 }
 
-/// A modifier that failed during evaluation. Its input passed through.
+/// The `type` tags this version reads. Any other becomes
+/// [`ModifierKind::Unsupported`].
+const KNOWN_TYPES: [&str; 16] = [
+    "mirror",
+    "array",
+    "subdivision",
+    "solidify",
+    "weld",
+    "displace",
+    "triangulate",
+    "wireframe",
+    "smooth",
+    "laplacian_smooth",
+    "screw",
+    "bevel",
+    "decimate",
+    "remesh",
+    "boolean",
+    "nodes",
+];
+
+impl Serialize for ModifierKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unsupported(settings) => settings.serialize(serializer),
+            // The function the `remote = "Self"` derive generates.
+            _ => ModifierKind::serialize(self, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ModifierKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let settings = serde_json::Value::deserialize(deserializer)?;
+        let known = settings
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|tag| KNOWN_TYPES.contains(&tag));
+        if !known {
+            return Ok(Self::Unsupported(settings));
+        }
+        ModifierKind::deserialize(settings).map_err(D::Error::custom)
+    }
+}
+
+/// A modifier that failed during evaluation, so its input passed through, or
+/// that left nothing of the object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModifierIssue {
     /// Position in the stack.
@@ -143,7 +190,8 @@ pub struct ModifierIssue {
 }
 
 /// The result of evaluating a stack leniently: the mesh after every
-/// modifier that succeeded, and the modifiers that failed.
+/// modifier that succeeded, and the modifiers that failed. The mesh is empty
+/// when a boolean removed everything.
 #[derive(Clone, Debug, Default)]
 pub struct StackEvaluation {
     pub mesh: Mesh,
@@ -312,7 +360,7 @@ impl ModifierKind {
             Self::Remesh(_) => "Remesh",
             Self::Boolean(_) => "Boolean",
             Self::Nodes(_) => "Geometry Nodes",
-            Self::Unsupported => "Unsupported",
+            Self::Unsupported(_) => "Unsupported",
         }
     }
 
@@ -335,7 +383,7 @@ impl ModifierKind {
             Self::Remesh(modifier) => modifier.validate(),
             Self::Boolean(modifier) => modifier.validate(),
             Self::Nodes(modifier) => modifier.validate(),
-            Self::Unsupported => Ok(()),
+            Self::Unsupported(_) => Ok(()),
         }
     }
 
@@ -406,7 +454,7 @@ impl ModifierKind {
             Self::Remesh(modifier) => modifier.apply(mesh),
             Self::Boolean(modifier) => modifier.apply(mesh, context),
             Self::Nodes(modifier) => modifier.apply(mesh, context),
-            Self::Unsupported => {
+            Self::Unsupported(_) => {
                 bail!("This modifier type needs a newer version of Supersolid")
             }
         }
@@ -444,39 +492,85 @@ pub fn evaluate_modifiers_with(
 }
 
 /// Evaluate a stack leniently, as the scene does: a failing modifier is
-/// skipped and reported, and evaluation continues with its input.
+/// skipped and reported, and evaluation continues with its input. A boolean
+/// that leaves nothing ends the stack with an empty mesh and a note.
 pub fn evaluate_modifier_stack(
     base: &Mesh,
     modifiers: &[Modifier],
     context: &ModifierContext,
 ) -> StackEvaluation {
-    let mut issues = Vec::new();
-    if modifiers.len() > MAX_MODIFIERS {
+    evaluate_stack_from(base, modifiers, context, None, None).0
+}
+
+/// [`evaluate_modifier_stack`], going on from the result of the stack's first
+/// active modifiers when `start` holds one (and how many they are). Also
+/// returns the state after the first `keep` active modifiers, if evaluation
+/// got there from an earlier one.
+pub(crate) fn evaluate_stack_from(
+    base: &Mesh,
+    modifiers: &[Modifier],
+    context: &ModifierContext,
+    start: Option<(usize, &StackEvaluation)>,
+    keep: Option<usize>,
+) -> (StackEvaluation, Option<StackEvaluation>) {
+    let (done, mut issues, mut current) = match start {
+        Some((done, evaluation)) => (
+            done,
+            evaluation.issues.clone(),
+            Some(std::borrow::Cow::Borrowed(&evaluation.mesh)),
+        ),
+        None => (0, Vec::new(), None),
+    };
+    if start.is_some_and(|(_, evaluation)| evaluation.mesh.faces.is_empty()) {
+        // Nothing was left to go on with.
+        let mesh = Mesh::default();
+        return (StackEvaluation { mesh, issues }, None);
+    }
+    if start.is_none() && modifiers.len() > MAX_MODIFIERS {
         issues.push(ModifierIssue {
             index: MAX_MODIFIERS,
             name: String::new(),
             message: format!("Only the first {MAX_MODIFIERS} modifiers are evaluated"),
         });
     }
-    if let Err(error) = base.validate() {
+    if start.is_none()
+        && let Err(error) = base.validate()
+    {
         issues.push(ModifierIssue {
             index: 0,
             name: String::new(),
             message: format!("The base mesh is invalid: {error:#}"),
         });
-        return StackEvaluation {
-            mesh: base.clone(),
-            issues,
-        };
+        let mesh = base.clone();
+        return (StackEvaluation { mesh, issues }, None);
     }
-    let mut current: Option<Mesh> = None;
-    for (index, modifier) in modifiers.iter().enumerate().take(MAX_MODIFIERS) {
-        if !modifier.is_active(context.mode) {
-            continue;
+    let mut kept = None;
+    let active = modifiers
+        .iter()
+        .enumerate()
+        .take(MAX_MODIFIERS)
+        .filter(|(_, modifier)| modifier.is_active(context.mode));
+    for (position, (index, modifier)) in active.enumerate().skip(done) {
+        let input = current.as_deref().unwrap_or(base);
+        if keep == Some(position) && position > done {
+            kept = Some(StackEvaluation {
+                mesh: input.clone(),
+                issues: issues.clone(),
+            });
         }
-        let input = current.as_ref().unwrap_or(base);
         match modifier.apply(input, context) {
-            Ok(output) => current = Some(output),
+            Ok(output) => current = Some(std::borrow::Cow::Owned(output)),
+            Err(error) if error.is::<EmptyResult>() => {
+                // A valid answer: the object is gone, and showing its input
+                // instead would bring it back whole.
+                issues.push(ModifierIssue {
+                    index,
+                    name: modifier.name.clone(),
+                    message: "Nothing is left of this object. Move or resize the other one".into(),
+                });
+                let mesh = Mesh::default();
+                return (StackEvaluation { mesh, issues }, kept);
+            }
             Err(error) => issues.push(ModifierIssue {
                 index,
                 name: modifier.name.clone(),
@@ -484,10 +578,8 @@ pub fn evaluate_modifier_stack(
             }),
         }
     }
-    StackEvaluation {
-        mesh: current.unwrap_or_else(|| base.clone()),
-        issues,
-    }
+    let mesh = current.map_or_else(|| base.clone(), std::borrow::Cow::into_owned);
+    (StackEvaluation { mesh, issues }, kept)
 }
 
 /// A content hash of a mesh: positions, faces, groups and attributes.
@@ -548,31 +640,22 @@ pub fn mesh_fingerprint(mesh: &Mesh) -> u64 {
     hasher.finish()
 }
 
-/// A hash of a modifier list's settings. Node graph layout (positions,
-/// collapsed nodes) is left out: moving nodes needs no re-evaluation.
+/// A hash of what a modifier list computes. Names and visibility switches are
+/// left out, and so is node graph layout (positions, collapsed nodes): changing
+/// them needs no re-evaluation.
 pub(crate) fn modifiers_fingerprint(modifiers: &[Modifier]) -> u64 {
     let mut hasher = FxHasher::default();
-    let modifiers: std::borrow::Cow<[Modifier]> = if modifiers
-        .iter()
-        .any(|m| matches!(m.kind, ModifierKind::Nodes(_)))
-    {
-        modifiers
-            .iter()
-            .map(|m| match &m.kind {
-                ModifierKind::Nodes(nodes) => Modifier {
-                    kind: ModifierKind::Nodes(nodes.without_layout()),
-                    ..m.clone()
-                },
-                _ => m.clone(),
-            })
-            .collect::<Vec<_>>()
-            .into()
-    } else {
-        modifiers.into()
-    };
-    match serde_json::to_vec(&*modifiers) {
-        Ok(bytes) => hasher.write(&bytes),
-        Err(_) => hasher.write_u64(u64::MAX),
+    for modifier in modifiers {
+        let bytes = match &modifier.kind {
+            ModifierKind::Nodes(nodes) => {
+                serde_json::to_vec(&ModifierKind::Nodes(nodes.without_layout()))
+            }
+            kind => serde_json::to_vec(kind),
+        };
+        match bytes {
+            Ok(bytes) => hasher.write(&bytes),
+            Err(_) => hasher.write_u64(u64::MAX),
+        }
     }
     hasher.write_usize(modifiers.len());
     hasher.finish()
@@ -580,4 +663,77 @@ pub(crate) fn modifiers_fingerprint(modifiers: &[Modifier]) -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_type_reads_back_as_itself() {
+        let kinds = [
+            ModifierKind::Mirror(Default::default()),
+            ModifierKind::Array(Default::default()),
+            ModifierKind::Subdivision(Default::default()),
+            ModifierKind::Solidify(Default::default()),
+            ModifierKind::Weld(Default::default()),
+            ModifierKind::Displace(Default::default()),
+            ModifierKind::Triangulate(Default::default()),
+            ModifierKind::Wireframe(Default::default()),
+            ModifierKind::Smooth(Default::default()),
+            ModifierKind::LaplacianSmooth(Default::default()),
+            ModifierKind::Screw(Default::default()),
+            ModifierKind::Bevel(Default::default()),
+            ModifierKind::Decimate(Default::default()),
+            ModifierKind::Remesh(Default::default()),
+            ModifierKind::Boolean(Default::default()),
+            ModifierKind::Nodes(Default::default()),
+        ];
+        assert_eq!(kinds.len(), KNOWN_TYPES.len());
+        for kind in kinds {
+            let json = serde_json::to_value(&kind).unwrap();
+            assert!(KNOWN_TYPES.contains(&json["type"].as_str().unwrap()));
+            assert_eq!(serde_json::from_value::<ModifierKind>(json).unwrap(), kind);
+        }
+        // A known type with broken settings is an error, not a newer type.
+        let broken = serde_json::json!({"type": "mirror", "axes": 3});
+        assert!(serde_json::from_value::<ModifierKind>(broken).is_err());
+        assert!(serde_json::from_value::<ModifierKind>(serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn evaluation_goes_on_from_any_stage() {
+        let base = Mesh::primitive(crate::Primitive::Cube);
+        let stack: Vec<Modifier> = [
+            ModifierKind::Subdivision(Default::default()),
+            ModifierKind::Mirror(MirrorModifier {
+                axes: [false, false, true],
+                merge: false,
+                ..Default::default()
+            }),
+            // Fails, and stays reported at its own row.
+            ModifierKind::Weld(WeldModifier {
+                merge_distance: 100.0,
+                ..Default::default()
+            }),
+            ModifierKind::Array(Default::default()),
+        ]
+        .into_iter()
+        .map(Modifier::new)
+        .collect();
+        let context = ModifierContext::default();
+        let whole = evaluate_modifier_stack(&base, &stack, &context);
+        assert_eq!(whole.issues.len(), 1, "{:?}", whole.issues);
+        for keep in 1..4 {
+            let (again, kept) = evaluate_stack_from(&base, &stack, &context, None, Some(keep));
+            assert_eq!((&again.mesh, &again.issues), (&whole.mesh, &whole.issues));
+            let kept = kept.unwrap();
+            let start = Some((keep, &kept));
+            let (resumed, _) = evaluate_stack_from(&base, &stack, &context, start, Some(keep));
+            assert_eq!(
+                (&resumed.mesh, &resumed.issues),
+                (&whole.mesh, &whole.issues)
+            );
+        }
+    }
 }

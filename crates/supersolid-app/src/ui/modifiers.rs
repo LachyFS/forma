@@ -24,12 +24,14 @@ use supersolid_core::geometry_nodes::{GeometryNodesModifier, GeometryPreset};
 use supersolid_core::modifiers::{
     ArrayModifier, BevelLimitMethod, BevelModifier, BooleanModifier, DecimateMode,
     DecimateModifier, DisplaceDirection, DisplaceModifier, LaplacianSmoothModifier, MirrorModifier,
-    QuadMethod, RemeshModifier, ScrewModifier, SmoothModifier, SolidifyModifier,
+    NoiseTexture, QuadMethod, RemeshModifier, ScrewModifier, SmoothModifier, SolidifyModifier,
     SubdivisionModifier, SubdivisionType, TriangulateModifier, WeldMode, WeldModifier,
     WireframeModifier,
 };
 use supersolid_core::shader_graph::{SocketType, Value};
-use supersolid_core::{BevelAffect, BooleanOperation, EvalMode, Modifier, ModifierKind, Scene};
+use supersolid_core::{
+    BevelAffect, BooleanOperation, EvalMode, Modifier, ModifierKind, Scene, Vec3,
+};
 
 /// Add-menu sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,10 +241,19 @@ impl ModifierType {
             Self::Triangulate => ModifierKind::Triangulate(TriangulateModifier::default()),
             Self::Decimate => ModifierKind::Decimate(DecimateModifier::default()),
             Self::Remesh => ModifierKind::Remesh(RemeshModifier::default()),
-            Self::Displace => ModifierKind::Displace(DisplaceModifier {
-                strength: 0.1,
-                ..Default::default()
-            }),
+            Self::Displace => {
+                let texture = NoiseTexture::default();
+                ModifierKind::Displace(DisplaceModifier {
+                    strength: 0.1,
+                    texture: Some(NoiseTexture {
+                        // Off the lattice the noise is built on, where it is
+                        // flat: the primitives' corners all lie on it.
+                        offset: Vec3::new(0.37, 0.71, 0.13) * texture.size,
+                        ..texture
+                    }),
+                    ..Default::default()
+                })
+            }
             Self::Smooth => ModifierKind::Smooth(SmoothModifier::default()),
             Self::LaplacianSmooth => {
                 ModifierKind::LaplacianSmooth(LaplacianSmoothModifier::default())
@@ -267,6 +278,7 @@ impl ModifierType {
                 P::ArrayOffsetX,
                 P::ArrayOffsetY,
                 P::ArrayOffsetZ,
+                P::ArrayMerge,
             ],
             Self::Bevel => &[
                 P::BevelWidth,
@@ -334,6 +346,7 @@ pub enum ModParam {
     ArrayOffsetX,
     ArrayOffsetY,
     ArrayOffsetZ,
+    ArrayMerge,
     BevelWidth,
     BevelSegments,
     BevelProfile,
@@ -367,7 +380,7 @@ impl ModParam {
         match self {
             P::SubdivLevels => "Levels",
             P::SubdivRender => "Render",
-            P::MirrorMerge | P::WeldDistance => "Distance",
+            P::MirrorMerge | P::ArrayMerge | P::WeldDistance => "Distance",
             P::ArrayCount => "Count",
             P::ArrayOffsetX | P::ArrayOffsetY | P::ArrayOffsetZ => "Offset",
             P::BevelWidth => "Width",
@@ -404,6 +417,7 @@ impl ModParam {
             P::ArrayOffsetX => "mod-array-x",
             P::ArrayOffsetY => "mod-array-y",
             P::ArrayOffsetZ => "mod-array-z",
+            P::ArrayMerge => "mod-array-merge",
             P::BevelWidth => "mod-bevel-width",
             P::BevelSegments => "mod-bevel-segments",
             P::BevelProfile => "mod-bevel-profile",
@@ -445,6 +459,7 @@ impl ModParam {
             | P::SmoothIterations
             | P::LaplacianIterations => Unit::Count,
             P::MirrorMerge
+            | P::ArrayMerge
             | P::BevelWidth
             | P::SolidifyThickness
             | P::ScrewRise
@@ -519,6 +534,7 @@ impl ModParam {
             | P::SolidifyThickness
             | P::WireThickness
             | P::MirrorMerge
+            | P::ArrayMerge
             | P::WeldDistance
             | P::DisplaceSize => value.clamp(0., 1.0e4),
             _ => value.clamp(-1.0e4, 1.0e4),
@@ -918,6 +934,7 @@ pub(crate) fn param_value(kind: &ModifierKind, param: ModParam) -> Option<f32> {
         (K::Subdivision(m), P::SubdivRender) => m.render_levels as f32,
         (K::Mirror(m), P::MirrorMerge) => m.merge_distance,
         (K::Array(m), P::ArrayCount) => m.count as f32,
+        (K::Array(m), P::ArrayMerge) => m.merge_distance,
         (K::Array(m), P::ArrayOffsetX) => m.relative_offset.x,
         (K::Array(m), P::ArrayOffsetY) => m.relative_offset.y,
         (K::Array(m), P::ArrayOffsetZ) => m.relative_offset.z,
@@ -961,6 +978,7 @@ pub(crate) fn set_param(kind: &mut ModifierKind, param: ModParam, value: f32) ->
         (K::Subdivision(m), P::SubdivRender) => m.render_levels = count,
         (K::Mirror(m), P::MirrorMerge) => m.merge_distance = value,
         (K::Array(m), P::ArrayCount) => m.count = count.max(1),
+        (K::Array(m), P::ArrayMerge) => m.merge_distance = value,
         (K::Array(m), P::ArrayOffsetX) => m.relative_offset.x = value,
         (K::Array(m), P::ArrayOffsetY) => m.relative_offset.y = value,
         (K::Array(m), P::ArrayOffsetZ) => m.relative_offset.z = value,
@@ -2664,6 +2682,7 @@ fn _assert_any(_: AnyElement) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supersolid_core::{Mesh, Primitive};
 
     #[test]
     fn every_type_round_trips_through_its_kind_and_params() {
@@ -2688,6 +2707,22 @@ mod tests {
                 assert_eq!(toggle_value(&modifier, *toggle), Some(!on));
             }
             assert!(!summary(&modifier, &Scene::empty()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_new_displace_moves_the_primitives() {
+        for primitive in [Primitive::Cube, Primitive::Plane] {
+            let base = Mesh::primitive(primitive);
+            let modifier = Modifier::new(ModifierType::Displace.default_kind());
+            let moved = modifier.apply(&base, &Default::default()).unwrap();
+            let most = moved
+                .positions
+                .iter()
+                .zip(&base.positions)
+                .map(|(p, q)| p.distance(*q))
+                .fold(0., f32::max);
+            assert!(most > 0.005, "{primitive:?} moved {most}");
         }
     }
 
