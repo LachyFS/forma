@@ -3534,4 +3534,37 @@ mod tests {
             "{error:#}"
         );
     }
+
+    #[test]
+    fn set_node_moves_wires_off_outputs_it_hides() {
+        let mut scene = scene_with(json!([
+            {"op": "add", "kind": "plane", "name": "Ground"},
+            {"op": "add_geometry_nodes", "target": "Ground", "preset": "scatter_on_surface"},
+        ]));
+        let scale_wire = |scene: &Scene| {
+            let info = node_graph(scene, "Ground", None).unwrap();
+            let wires: Vec<_> = info
+                .links
+                .iter()
+                .filter(|link| link.starts_with("Random scale:"))
+                .cloned()
+                .collect();
+            assert_eq!(wires.len(), 1, "{wires:?}");
+            wires[0].clone()
+        };
+        assert_eq!(
+            scale_wire(&scene),
+            "Random scale:value -> Instance:scale",
+            "the preset this test starts from"
+        );
+        apply(
+            &mut scene,
+            &op(
+                json!({"op": "set_node", "target": "Ground", "node": "Random scale",
+                "settings": {"data_type": "vector"}}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(scale_wire(&scene), "Random scale:vector -> Instance:scale");
+    }
 }

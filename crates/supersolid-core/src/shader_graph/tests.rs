@@ -489,6 +489,30 @@ fn duplicating_past_the_limits_changes_nothing() {
 }
 
 #[test]
+fn duplicating_past_the_link_limit_changes_nothing() {
+    // Few nodes with many wires: 60 copies fit, their 240 links do not.
+    let mut g = ShaderGraph::new_default();
+    let value = g.add_node(NodeKind::Value, [0.0, 0.0]);
+    let mut ids = vec![value];
+    for _ in 0..60 {
+        let noise = g.add_node(NodeKind::Noise, [200.0, 0.0]);
+        for input in ["scale", "detail", "roughness", "distortion"] {
+            g.connect(value, "value", noise, input).unwrap();
+        }
+        ids.push(noise);
+    }
+    assert!(g.nodes.len() + ids.len() <= MAX_NODES);
+    let before = g.clone();
+    let error = g.duplicate(&ids, [10.0, 10.0]).unwrap_err().to_string();
+    assert!(error.contains("at most 384 links"), "{error}");
+    assert_eq!(g, before);
+    // Without the node the wires come from, no link is copied.
+    assert_eq!(g.duplicate(&ids[1..], [10.0, 10.0]).unwrap().len(), 60);
+    assert_eq!(g.links.len(), before.links.len());
+    g.validate().unwrap();
+}
+
+#[test]
 fn a_node_change_that_hides_an_output_moves_its_links() {
     let mut g = ShaderGraph::new_default();
     let surface = g.surface_node().unwrap();

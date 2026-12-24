@@ -1200,17 +1200,13 @@ impl Studio {
             self.status = "Select nodes to duplicate".into();
             return;
         }
-        let Some(mut graph) = K::graph(self).cloned() else {
+        let Some(graph) = K::graph(self) else {
             return;
         };
-        let copies = match graph.duplicate(&ids, [2. * GRID, 2. * GRID]) {
-            Ok(copies) if copies.is_empty() => {
-                self.status = "The output node cannot be duplicated".into();
-                return;
-            }
-            Ok(copies) => copies,
-            Err(error) => {
-                self.status = format!("{error:#}");
+        let (graph, copies) = match with_copies(graph, &ids) {
+            Ok(result) => result,
+            Err(message) => {
+                self.status = message;
                 return;
             }
         };
@@ -1449,10 +1445,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         K::edit(self, true, cx, |graph| {
-            if let Some(mut kind) = graph.node(node).map(|n| n.kind.clone()) {
-                kind.set_option(option, choice);
-                graph.set_node_kind(node, kind);
-            }
+            choose_option(graph, node, option, choice)
         });
         self.material_editor.nodes.menu = None;
     }
@@ -4702,11 +4695,89 @@ fn object_menu<K: EditorKind>(
     )
 }
 
+/// `graph` with copies of the nodes `ids`, and the ids of the copies; or why
+/// there are none, for the status bar.
+fn with_copies<K: EditorKind>(
+    graph: &NodeGraph<K>,
+    ids: &[u32],
+) -> Result<(NodeGraph<K>, Vec<u32>), String> {
+    let mut graph = graph.clone();
+    let copies = graph
+        .duplicate(ids, [2. * GRID, 2. * GRID])
+        .map_err(|error| format!("{error:#}"))?;
+    if copies.is_empty() {
+        return Err("The output node cannot be duplicated".into());
+    }
+    Ok((graph, copies))
+}
+
+/// Pick `choice` in dropdown `option` of a node. Its wires follow, since a
+/// choice may hide the output they start from.
+fn choose_option<K: EditorKind>(graph: &mut NodeGraph<K>, node: u32, option: usize, choice: usize) {
+    if let Some(mut kind) = graph.node(node).map(|n| n.kind.clone()) {
+        kind.set_option(option, choice);
+        graph.set_node_kind(node, kind);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        GeoNodeKind, GraphKind, NodeKind, RampInterpolation, RampStop, ramp_color, search_results,
+        GRID, GeoNodeKind, GraphKind, NodeKind, RampInterpolation, RampStop, ShaderGraph,
+        choose_option, ramp_color, search_results, with_copies,
     };
+    use supersolid_core::shader_graph::{MAX_NODES, VectorOp};
+
+    #[test]
+    fn duplicates_stay_inside_the_limits_and_leave_out_the_output() {
+        let mut graph = ShaderGraph::new_default();
+        let ids: Vec<u32> = (0..70)
+            .map(|_| graph.add_node(NodeKind::Value, [0., 0.]))
+            .collect();
+        let (copied, copies) = with_copies(&graph, &ids[..2]).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(copied.nodes.len(), graph.nodes.len() + 2);
+        assert_eq!(
+            copied.node(copies[1]).unwrap().position,
+            [2. * GRID, 2. * GRID]
+        );
+        let message = with_copies(&graph, &ids).unwrap_err();
+        assert!(
+            message.contains(&format!("at most {MAX_NODES} nodes")),
+            "{message}"
+        );
+        let output = graph
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::MaterialOutput))
+            .unwrap()
+            .id;
+        assert_eq!(
+            with_copies(&graph, &[output]).unwrap_err(),
+            "The output node cannot be duplicated"
+        );
+    }
+
+    #[test]
+    fn choosing_an_option_moves_wires_off_the_output_it_hides() {
+        let mut graph = ShaderGraph::new_default();
+        let surface = graph.surface_node().unwrap();
+        let vector = graph.add_node(NodeKind::VectorMath { op: VectorOp::Dot }, [0., 0.]);
+        graph
+            .connect(vector, "value", surface, "specular_roughness")
+            .unwrap();
+        let (_, labels, _) = NodeKind::VectorMath { op: VectorOp::Dot }.options()[0].clone();
+        let add = labels.iter().position(|label| *label == "Add").unwrap();
+        choose_option(&mut graph, vector, 0, add);
+        assert_eq!(
+            graph.node(vector).unwrap().kind,
+            NodeKind::VectorMath { op: VectorOp::Add }
+        );
+        let wire = graph.link_into(surface, "specular_roughness").unwrap();
+        assert_eq!((wire.from, wire.output.as_str()), (vector, "vector"));
+        // A node that is gone, as after an undo with the menu open.
+        choose_option(&mut graph, 9999, 0, 0);
+    }
 
     #[test]
     fn search_ranks_label_prefixes_first() {
