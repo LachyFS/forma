@@ -492,10 +492,10 @@ fn apply(
                 ),
                 body.min_radius.min(tool.min_radius),
             )),
-            (Geometry::Step(a), Geometry::Step(b)) => Ok(Body {
-                geometry: Geometry::Step(a.iter().cloned().chain(b).collect()),
-                min_radius: body.min_radius.min(tool.min_radius),
-            }),
+            (Geometry::Step(a), Geometry::Step(b)) => Ok(Body::step(
+                a.iter().cloned().chain(b).collect(),
+                body.min_radius.min(tool.min_radius),
+            )),
             _ => Err(KernelError::new(
                 "STEP bodies and modelled bodies cannot share a part yet",
                 "Keep the STEP import in its own part",

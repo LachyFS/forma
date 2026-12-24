@@ -259,10 +259,7 @@ pub(crate) fn step_body(text: &str) -> Result<Body, KernelError> {
                 )
             })
             .collect();
-        Ok(Body {
-            geometry: Geometry::Step(shells),
-            min_radius: f64::INFINITY,
-        })
+        Ok(Body::step(shells, f64::INFINITY))
     })
 }
 

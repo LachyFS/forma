@@ -16,6 +16,7 @@ use crate::geom::{Bounds, TriMesh, dvec, point, vector};
 use crate::units::{Frame, mm, mm2, mm3};
 use glam::{DVec2, DVec3, Vec2};
 use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, Mutex, PoisonError};
 use supersolid_core::{PrimitiveShape, ProfileLoop, Sketch, SketchCurve, SketchPlane};
 use truck_modeling::{
     BoundedCurve, Edge, Face, InnerSpace, ParametricCurve, ParametricSurface3D, Point3, Rad, Shell,
@@ -37,6 +38,9 @@ pub(crate) enum Geometry {
     Step(Vec<StepShell>),
 }
 
+/// A tolerance and the mesh made with it.
+type Meshed = (f64, Arc<TriMesh>);
+
 /// A part body in millimetres, plus construction metadata that guides
 /// tolerances.
 #[derive(Clone, Debug)]
@@ -45,6 +49,9 @@ pub(crate) struct Body {
     /// Smallest radius of curvature introduced by construction (arcs,
     /// cylinders, revolved profiles), or infinity for straight geometry.
     pub min_radius: f64,
+    /// The last mesh of this geometry and its tolerance. Every step of a part
+    /// checks its result with the mesh the next step starts from.
+    mesh: Arc<Mutex<Option<Meshed>>>,
 }
 
 impl Body {
@@ -52,6 +59,15 @@ impl Body {
         Self {
             geometry: Geometry::Solid(solid),
             min_radius,
+            mesh: Arc::default(),
+        }
+    }
+
+    pub fn step(shells: Vec<StepShell>, min_radius: f64) -> Self {
+        Self {
+            geometry: Geometry::Step(shells),
+            min_radius,
+            mesh: Arc::default(),
         }
     }
 
@@ -113,7 +129,11 @@ impl Body {
 
     /// Oriented triangles of every face within `tolerance` of it, with the
     /// face index per triangle.
-    pub fn trimesh(&self, tolerance: f64) -> Result<TriMesh, KernelError> {
+    pub fn trimesh(&self, tolerance: f64) -> Result<Arc<TriMesh>, KernelError> {
+        let last = || self.mesh.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, mesh)) = last().as_ref().filter(|(t, _)| *t == tolerance) {
+            return Ok(mesh.clone());
+        }
         let facets = Facets::new(self, Detail::within(tolerance))?;
         if facets.triangles.is_empty() {
             return Err(KernelError::new(
@@ -121,7 +141,9 @@ impl Body {
                 "Try a coarser tessellation quality or simplify the last feature",
             ));
         }
-        Ok(facets.trimesh())
+        let mesh = Arc::new(facets.trimesh());
+        *last() = Some((tolerance, mesh.clone()));
+        Ok(mesh)
     }
 
     /// Signed volume from a tessellation; positive for an outward solid.

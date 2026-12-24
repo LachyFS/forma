@@ -1,8 +1,8 @@
 //! Booleans with the robustness layer truck-shapeops 0.4 needs in practice.
 //!
 //! Measured hazards and the guard for each:
-//! * coplanar or flush faces make truck return `None` → retry with a finer
-//!   tracing tolerance, then with the tool inflated by a tiny overshoot so
+//! * coplanar or flush faces make truck return `None` → retry with finer
+//!   tracing tolerances, then with the tool inflated by a tiny overshoot so
 //!   no faces coincide;
 //! * disjoint operands give an empty subtraction → bounding-box pre-check;
 //! * a tool strictly inside a solid panics ("shell is not oriented and
@@ -18,7 +18,7 @@ use crate::trace::{crossing, exact_curve, traceable, traced};
 use crate::units::length_token;
 use glam::{DMat4, DVec3};
 use truck_modeling::{
-    BSplineCurve, BoundedCurve, Curve, KnotVec, ParameterDivision1D, Solid, builder,
+    BSplineCurve, BoundedCurve, Curve, Face, KnotVec, ParameterDivision1D, Solid, Wire, builder,
 };
 use truck_topology::shell::ShellCondition;
 
@@ -128,16 +128,10 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
     }
     let base = base.clamp((size * 3.0e-5).max(2.0e-6), size * 0.015);
     let probes = Probes::new(&mesh_a, &mesh_b, op, size);
-    let check = |result: &Solid| {
-        sane(
-            result,
-            op,
-            volume_a,
-            volume_b,
-            check_tolerance,
-            min_radius,
-            &probes,
-        )
+    // The result as a body, which keeps the mesh it was checked with.
+    let checked = |result: Solid| {
+        let body = Body::solid(result, min_radius);
+        sane(&body, op, volume_a, volume_b, check_tolerance, &probes).map(|()| body)
     };
 
     // Nested bounds: truck panics or silently returns an operand unchanged
@@ -149,10 +143,11 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         return Ok(body);
     }
     let mut last_error = None;
-    for (attempt, tolerance) in [base, base * 0.3].into_iter().enumerate() {
+    for (attempt, scale) in [1.0, 0.3, 0.1].into_iter().enumerate() {
+        let tolerance = base * scale;
         match run(solid_a, solid_b, op, tolerance) {
-            Ok(Some(result)) => match check(&result) {
-                Ok(()) => return Ok(Body::solid(result, min_radius)),
+            Ok(Some(result)) => match checked(result) {
+                Ok(body) => return Ok(body),
                 Err(error) => last_error = Some(error),
             },
             Ok(None) => {}
@@ -180,8 +175,8 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
             continue;
         };
         match run(solid_a, &tool, op, base * scale) {
-            Ok(Some(result)) => match check(&result) {
-                Ok(()) => {
+            Ok(Some(result)) => match checked(result) {
+                Ok(body) => {
                     // Surfaces moved by up to half the growth of the diagonal.
                     let moved = (factor - 1.0) * bounds_b.diagonal() * 0.5;
                     note(format!(
@@ -190,7 +185,7 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
                         op.verb().to_lowercase(),
                         length_token(moved)
                     ));
-                    return Ok(Body::solid(result, min_radius));
+                    return Ok(body);
                 }
                 Err(error) => last_error = Some(error),
             },
@@ -244,7 +239,6 @@ fn run(a: &Solid, b: &Solid, op: BoolOp, tolerance: f64) -> Result<Option<Solid>
     })
 }
 
-/// Reject results that are empty, open or have implausible volumes.
 /// Points whose membership in a correct result is known in advance: just
 /// inside the tool's surface (and inside the target), and for intersections
 /// just inside the target but outside the tool. They catch results truck
@@ -356,16 +350,16 @@ fn hollow_face(mesh: &TriMesh, region: &Bounds) -> Option<u32> {
         })
 }
 
+/// Reject results that are empty, open or have implausible volumes.
 fn sane(
-    result: &Solid,
+    body: &Body,
     op: BoolOp,
     volume_a: f64,
     volume_b: f64,
     tolerance: f64,
-    min_radius: f64,
     probes: &Probes,
 ) -> Result<(), KernelError> {
-    let shells = result.boundaries();
+    let shells = body.as_solid().map_or(&[][..], |solid| solid.boundaries());
     if shells.iter().all(|shell| shell.is_empty()) {
         return Err(KernelError::new("the result was empty", ""));
     }
@@ -375,7 +369,18 @@ fn sane(
     {
         return Err(KernelError::new("the result was not a closed solid", ""));
     }
-    let body = Body::solid(result.clone(), min_radius);
+    // Debug builds of truck refuse these faces, release builds make them.
+    let simple = |face: &Face| face.absolute_boundaries().iter().all(Wire::is_simple);
+    if !shells
+        .iter()
+        .flat_map(|shell| shell.face_iter())
+        .all(simple)
+    {
+        return Err(KernelError::new(
+            "an outline of the result touched itself",
+            "",
+        ));
+    }
     let mesh = body.trimesh(tolerance)?;
     let volume = mesh.volume();
     // Every face must have material just behind it and none just in front:
