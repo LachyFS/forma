@@ -84,7 +84,6 @@ pub struct Request {
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
-    pub revision: u64,
     pub generation: u64,
     /// The mesh being sculpted, drawn in place of the scene's copy.
     pub live: Option<Arc<supersolid_render::LiveMesh>>,
@@ -199,7 +198,7 @@ impl RenderWorker {
                 let mut renderer = Renderer::with_backend_async(backend).await?;
                 let frame = loop {
                     let frame = renderer
-                        .render_async(&scene, &request.settings, request.revision)
+                        .render_async(&scene, &request.settings, request.scene.revision)
                         .await?;
                     if !request.settings.mode.progressive()
                         || frame.samples >= request.settings.max_samples
@@ -306,7 +305,7 @@ async fn run(
         let mut settings = request.settings.clone();
         settings.gpu_denoise = settings.denoise.viewport && settings.denoise.fast_preview;
         let rendered = renderer
-            .render_async(scene.as_ref().unwrap(), &settings, request.revision)
+            .render_async(scene.as_ref().unwrap(), &settings, request.scene.revision)
             .await;
         let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
         let rendered = rendered.and_then(|frame| {

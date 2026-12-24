@@ -823,7 +823,6 @@ impl Studio {
             camera: self.scene.camera,
             world: self.scene.world.clone(),
             settings,
-            revision: self.scene_revision,
             generation: self.generation,
             live: self.sculpt_live(),
         }
@@ -2447,11 +2446,11 @@ impl Studio {
             cx.notify();
             return;
         }
-        if self.needs_snapshot {
-            self.scene_snapshot = Arc::new(Snapshot::new(self.scene.clone()));
-            self.needs_snapshot = false;
-        }
+        // An image shows the document, not what a tool or a drag previews.
+        let mut scene = self.scene.clone();
+        self.sculpt_render_scene(&mut scene);
         let mut request = self.request();
+        request.scene = Arc::new(Snapshot::new(scene));
         let render = &self.scene.render;
         if final_render {
             let settings = &mut request.settings;

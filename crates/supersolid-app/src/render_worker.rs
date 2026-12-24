@@ -26,7 +26,6 @@ pub struct Request {
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
-    pub revision: u64,
     pub generation: u64,
     /// The mesh being sculpted, drawn in place of the scene's copy.
     pub live: Option<Arc<supersolid_render::LiveMesh>>,
@@ -258,7 +257,7 @@ impl RenderWorker {
                     worker_output.started(request.generation, &settings);
                     let started = Instant::now();
                     let rendered = renderer
-                        .render(scene.as_ref().unwrap(), &settings, request.revision)
+                        .render(scene.as_ref().unwrap(), &settings, request.scene.revision)
                         .and_then(|frame| {
                             // GPUI's portable image path uses BGRA. Prepare it on the
                             // worker so megapixel channel conversion never blocks input.
@@ -380,7 +379,8 @@ impl RenderWorker {
                     scene.world = request.world.clone();
                     let mut renderer = Renderer::with_backend(backend)?;
                     loop {
-                        let frame = renderer.render(&scene, &request.settings, request.revision)?;
+                        let frame =
+                            renderer.render(&scene, &request.settings, request.scene.revision)?;
                         if !request.settings.mode.progressive()
                             || frame.samples >= request.settings.max_samples
                             || frame.converged

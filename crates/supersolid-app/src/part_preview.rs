@@ -18,6 +18,7 @@ use crate::cad_tools::{Tool, preview_job};
 use glam::Vec3;
 use gpui::Context;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use supersolid_cad::{PartPreview, Recipe};
 use supersolid_core::{PartData, Scene, SharedMesh};
 
@@ -48,8 +49,11 @@ impl MeshEdit {
 }
 
 /// Everything the renderer draws, as of one change of the scene.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Snapshot {
+    /// No two snapshots share one. The renderer looks for changes to the scene
+    /// only when this differs from the last it saw.
+    pub revision: u64,
     pub scene: Scene,
     /// Meshes of `scene` to draw differently, by mesh id.
     pub edits: Vec<(u64, MeshEdit)>,
@@ -62,9 +66,13 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub fn new(scene: Scene) -> Self {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
         Self {
+            revision: REVISION.fetch_add(1, Ordering::Relaxed),
             scene,
-            ..Default::default()
+            edits: Vec::new(),
+            shows: Vec::new(),
+            candidate: None,
         }
     }
 
@@ -402,6 +410,16 @@ mod tests {
         previews.received(3, cuboid(1.6).stamp, None);
         near(shown(&mut previews, 1.8), (0.7, 0.9));
         assert_eq!(previews.exact(3).unwrap().1, cuboid(1.4).stamp);
+    }
+
+    /// The renderer repeats its last picture for a revision it has seen, so a
+    /// drag that reused one would leave the solid standing still.
+    #[test]
+    fn every_snapshot_has_a_revision_of_its_own() {
+        let scene = Scene::default();
+        let first = Snapshot::new(scene.clone());
+        let second = Snapshot::new(scene);
+        assert!(second.revision > first.revision);
     }
 
     #[test]

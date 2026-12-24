@@ -159,6 +159,8 @@ pub struct Frame {
     /// Adaptive sampling found the film's noise below
     /// `PathTracingSettings::noise_threshold`: more samples are not needed.
     pub converged: bool,
+    /// The renderer's last picture again: nothing it shows had changed since.
+    pub reused: bool,
 }
 
 impl Frame {
@@ -182,6 +184,7 @@ impl Frame {
                 gpu_denoised: false,
                 denoise_ms: None,
                 shader_error: input.shader_error.clone(),
+                reused: false,
             }),
             samples: input.samples,
             elapsed_ms,
@@ -190,6 +193,7 @@ impl Frame {
             denoised: true,
             denoise_device: Some(device),
             converged: false,
+            reused: false,
         }
     }
 
@@ -545,19 +549,21 @@ impl Renderer {
                     .await?,
             ),
         };
-        let (samples, elapsed_ms, gpu_ms, shader_error) = match &storage {
+        let (samples, elapsed_ms, gpu_ms, shader_error, reused) = match &storage {
             #[cfg(target_os = "macos")]
             FrameStorage::Native(frame) => (
                 frame.samples,
                 frame.elapsed_ms,
                 None,
                 frame.shader_error.clone(),
+                frame.reused,
             ),
             FrameStorage::Rgba(frame) => (
                 frame.samples,
                 frame.elapsed_ms,
                 frame.gpu_ms,
                 frame.shader_error.clone(),
+                frame.reused,
             ),
         };
         let mut frame = Frame {
@@ -569,6 +575,7 @@ impl Renderer {
             denoised: false,
             denoise_device: None,
             converged: false,
+            reused,
         };
         frame.converged = self.adaptive_sampling(settings, samples).await?;
         self.last_frame = Some(frame.clone());

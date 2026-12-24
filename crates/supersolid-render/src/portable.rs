@@ -58,6 +58,8 @@ pub(crate) struct Frame {
     /// GPU time of the fast viewport denoiser, when it ran and is measured.
     pub denoise_ms: Option<f64>,
     pub shader_error: Option<String>,
+    /// The last picture again: nothing it shows had changed.
+    pub reused: bool,
 }
 
 /// The film texture of a frame presented in place, with what reading it
@@ -874,7 +876,9 @@ impl Renderer {
         let refresh = self.samples >= limit;
         if refresh {
             if self.overlay_selection == Some(uniforms.settings[2]) {
-                return self.frame.clone().context("Missing completed frame");
+                let mut frame = self.frame.clone().context("Missing completed frame")?;
+                frame.reused = true;
+                return Ok(frame);
             }
             uniforms.settings[3] = 1.0;
         }
@@ -1177,6 +1181,7 @@ impl Renderer {
             gpu_denoised: denoise,
             denoise_ms,
             shader_error: self.shader_error.clone(),
+            reused: false,
         };
         self.frame = Some(frame.clone());
         Ok(frame)

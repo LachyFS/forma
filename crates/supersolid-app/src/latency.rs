@@ -13,7 +13,8 @@
 //! further refresh adds one to its `frames_late`. "Shows its result" means the
 //! next draw for overlay-only work (hover, tool ghosts, the sketch cursor), a
 //! 3D frame rendered from the changed scene or camera for everything else, and
-//! for CAD drags a solid with the dragged value.
+//! for CAD drags a solid with the dragged value. A frame counts only when the
+//! renderer drew it anew: one that repeats the last picture shows nothing.
 use crate::app::{Command, EditMode, Field, Studio, Tool};
 use crate::cad_tools::{Tool as CadTool, ToolCommand};
 use crate::sketch::{DrawCommand, DrawTool};
@@ -91,6 +92,9 @@ struct Outcome {
     coalesced: usize,
     unchanged: usize,
     unfinished: usize,
+    /// 3D frames painted, and how many of them were the last picture again.
+    frames: usize,
+    repeated: usize,
     first_ms: f64,
     settle_ms: Option<f64>,
     latency: Vec<f64>,
@@ -333,6 +337,8 @@ async fn measure(
     let mut wanted: Vec<(u64, usize)> = Vec::new();
     let mut solids: Vec<(usize, u64)> = Vec::new();
     let mut last_frame = 0;
+    // The newest generation on screen in a picture of its own.
+    let mut pictured = 0;
     let start = Instant::now() + PERIOD * 2;
     let refresh = |k: u64| start + PERIOD * k as u32;
     let hardware = |i: usize| start + PERIOD.mul_f64(i as f64 + PHASES[i % PHASES.len()]);
@@ -422,27 +428,35 @@ async fn measure(
                 s.painted_generation.get(),
                 s.frame
                     .as_ref()
-                    .map(|f| (f.elapsed_ms, f.gpu_ms, f.width())),
+                    .map(|f| (f.elapsed_ms, f.gpu_ms, f.width(), f.reused)),
             )
         })?;
         if painted != last_frame {
             last_frame = painted;
-            if next_input > WARM_UP
-                && let Some((elapsed, gpu, width)) = frame
-            {
-                outcome.render.push(elapsed);
-                outcome.gpu.extend(gpu);
-                outcome.width.push(f64::from(width));
+            if let Some((elapsed, gpu, width, reused)) = frame {
+                if !reused {
+                    pictured = painted;
+                }
+                if next_input > WARM_UP {
+                    outcome.frames += 1;
+                    if reused {
+                        outcome.repeated += 1;
+                    } else {
+                        outcome.render.push(elapsed);
+                        outcome.gpu.extend(gpu);
+                        outcome.width.push(f64::from(width));
+                    }
+                }
             }
         }
         if let Some(end) = drawn {
             waiting.retain(|input| {
                 let visible = match input.need {
                     Need::Draw => true,
-                    Need::Generation(generation) => painted >= generation,
-                    Need::Value => solids
-                        .iter()
-                        .any(|(index, generation)| *index >= input.index && painted >= *generation),
+                    Need::Generation(generation) => pictured >= generation,
+                    Need::Value => solids.iter().any(|(index, generation)| {
+                        *index >= input.index && pictured >= *generation
+                    }),
                 };
                 if visible {
                     let latency = ms(end.saturating_duration_since(input.at));
@@ -550,6 +564,12 @@ impl Outcome {
         if let Some([width, ..]) = spread(&self.width) {
             let _ = write!(line, " width {width:.0}");
         }
+        if self.frames > 0 {
+            let _ = write!(line, " frames {}", self.frames);
+        }
+        if self.repeated > 0 {
+            let _ = write!(line, " of them repeated {}", self.repeated);
+        }
         if self.coalesced > 0 {
             let _ = write!(line, " coalesced {}", self.coalesced);
         }
@@ -573,7 +593,7 @@ impl Outcome {
         };
         format!(
             "    {{\"scene\": \"{}\", \"interaction\": \"{}\", \"inputs\": {}, \"coalesced\": {}, \"unchanged\": {}, \
-             \"never_shown\": {}, \"frames_late\": {}, \"latency_ms\": {}, \"event_cpu_ms\": {}, \
+             \"never_shown\": {}, \"frames_painted\": {}, \"frames_repeated\": {}, \"frames_late\": {}, \"latency_ms\": {}, \"event_cpu_ms\": {}, \
              \"draw_cpu_ms\": {}, \"draw_waited_ms\": {}, \"render_worker_ms\": {}, \"gpu_ms\": {}, \
              \"render_width_px\": {}, \
              \"first_latency_ms\": {:.3}, \"exact_after_release_ms\": {}}}",
@@ -583,6 +603,8 @@ impl Outcome {
             self.coalesced,
             self.unchanged,
             self.unfinished,
+            self.frames,
+            self.repeated,
             show(&self.late),
             show(&self.latency),
             show(&self.event),
@@ -1000,7 +1022,7 @@ fn push_pull(s: &mut Studio, shows: Shows, cx: &mut Context<Studio>) -> Option<D
         press: vec![moved(grab, None), pressed(grab)],
         input: Box::new(move |i| {
             let travel = 24.0 + swing(i, 90.0) * 16.0;
-            vec![moved(grab + direction * travel, Some(MouseButton::Left))]
+            vec![dragged_freely(grab + direction * travel)]
         }),
         release: vec![released(grab + direction * 24.0)],
         coalesces: true,
@@ -1029,7 +1051,7 @@ fn extrude(
         press: vec![moved(grab, None), pressed(grab)],
         input: Box::new(move |i| {
             let travel = 60.0 + swing(i, 90.0) * 40.0;
-            vec![moved(grab + direction * travel, Some(MouseButton::Left))]
+            vec![dragged_freely(grab + direction * travel)]
         }),
         release: vec![released(grab + direction * 60.0)],
         coalesces: true,
@@ -1108,6 +1130,19 @@ fn moved(position: Vec2, pressed_button: Option<MouseButton>) -> PlatformInput {
         position: at(position),
         pressed_button,
         ..Default::default()
+    })
+}
+
+/// A drag with the key held that turns snapping off, so that every input asks
+/// for a new solid.
+fn dragged_freely(position: Vec2) -> PlatformInput {
+    PlatformInput::MouseMove(MouseMoveEvent {
+        position: at(position),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers {
+            platform: true,
+            ..Default::default()
+        },
     })
 }
 
