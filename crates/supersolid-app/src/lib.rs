@@ -315,10 +315,14 @@ fn register_actions(window: WindowHandle<Studio>, cx: &mut App) {
         async {}
     })
     .detach();
+    // The menu bar and the bound keys reach us while GPUI has the window in
+    // hand for them, when it cannot be updated. It can right after.
     macro_rules! register {
         ($action:ty, $command:expr) => {
             cx.on_action(move |_: &$action, cx| {
-                let _ = window.update(cx, |s, w, cx| s.execute($command, w, cx));
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |s, w, cx| s.execute($command, w, cx));
+                });
             });
         };
     }
@@ -382,10 +386,12 @@ fn register_actions(window: WindowHandle<Studio>, cx: &mut App) {
     register!(Help, Command::ToggleHelp);
     register!(CheckForUpdates, Command::CheckForUpdates);
     cx.on_action(move |_: &Quit, cx| {
-        let _ = window.update(cx, |s, w, cx| {
-            if s.should_close(w, cx) {
-                w.remove_window();
-            }
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |s, w, cx| {
+                if s.should_close(w, cx) {
+                    w.remove_window();
+                }
+            });
         });
     });
     // A page cannot close its tab, and ⌘W / Ctrl+W belong to the browser.
