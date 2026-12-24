@@ -252,7 +252,7 @@ pub(crate) fn turned_euler(from: Vec3, angle: f32, at: impl Fn(f32) -> Quat) -> 
 /// Numeric input accepts unit suffixes without treating them as tool shortcuts.
 /// Axis keys remain reserved for constraints during modal operations.
 pub fn numeric_input_char(c: char) -> bool {
-    c.is_ascii_digit() || ".+-*/() ".contains(c) || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
+    c.is_ascii_digit() || ".+-*/() °".contains(c) || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,10 +531,11 @@ pub fn distance_value(input: &str) -> Option<f32> {
     parse_numeric(input, NumericContext::Distance)
 }
 
-/// Exact angle in radians. Bare expressions are degrees; `deg` and `rad` can
-/// be mixed in an explicitly dimensioned expression, e.g. `90deg + 1rad`.
+/// Exact angle in radians. Bare expressions are degrees; `deg`, or `°` as
+/// fields show it, and `rad` can be mixed in an explicitly dimensioned
+/// expression, e.g. `90deg + 1rad`.
 pub fn angle_value(input: &str) -> Option<f32> {
-    parse_numeric(input, NumericContext::Angle)
+    parse_numeric(&input.replace('°', "deg"), NumericContext::Angle)
 }
 
 /// Compact inspector text. Editing uses the original value separately, so
@@ -921,21 +922,26 @@ mod tests {
             ("1.57079632679rad", std::f32::consts::FRAC_PI_2),
             ("180deg + 1rad", std::f32::consts::PI + 1.),
             ("-2 * 45deg", -std::f32::consts::FRAC_PI_2),
+            ("90°", std::f32::consts::FRAC_PI_2),
+            ("180 / 2 °", std::f32::consts::FRAC_PI_2),
+            ("45° + 45deg", std::f32::consts::FRAC_PI_2),
         ] {
             assert!(
                 (angle_value(input).unwrap() - expected).abs() < 1e-6,
                 "{input}"
             );
         }
-        for input in ["1m", "1in", "90deg + 2", "2rad * 3rad"] {
+        for input in ["1m", "1in", "90deg + 2", "2rad * 3rad", "°", "90°m", "90°5"] {
             assert_eq!(angle_value(input), None, "{input}");
         }
+        assert_eq!(numeric_value("90°"), None);
+        assert_eq!(distance_value("90°"), None);
     }
 
     #[test]
     fn numeric_input_supports_every_documented_expression_and_reserves_axes() {
         assert!(
-            "(2.5e-3m + 4cm) / 2 90deg 1RAD 6in 1ft"
+            "(2.5e-3m + 4cm) / 2 90deg 90° 1RAD 6in 1ft"
                 .chars()
                 .all(numeric_input_char)
         );

@@ -260,7 +260,7 @@ Working on the canvas:
 | Connect | Drag from an output to an input (or the reverse); incompatible sockets refuse |
 | Re-route or disconnect | Drag a linked input to another input, or drop it on empty canvas |
 | New node for a link | Drop a dragged link on empty canvas: search opens and connects the new node |
-| Edit a number | Drag it to scrub (Shift for fine steps, Ctrl to round), click to type |
+| Edit a number | Drag it to scrub (Shift for fine steps, Ctrl to round), click to type a value or arithmetic |
 | Edit a color | Click the swatch for an HSV picker (linear values shown) |
 | Select | Click, Shift+click to extend, drag on empty canvas to box select, ⌘A for all |
 | Move | Drag a header; hold Ctrl to snap to the 20-unit grid |
@@ -332,17 +332,21 @@ The **Code** tab edits the selected material's WGSL surface body.
   right with their line and column (click one to jump to it), underlined in
   the code and marked in the gutter.
 - With **Live** on (the default) code that checks clean is applied at once.
-  Applies within two seconds of each other share one undo step. Turn Live off
-  to apply only with **Apply** (⌘Return / Ctrl+Return).
+  Applies within two seconds of each other share one undo step. Undo, Detach
+  or a graph edit made after the code was typed stands: the code then waits for
+  **Apply** or the next edit. Turn Live off to apply only with **Apply**
+  (⌘Return / Ctrl+Return).
 - Applying still compiles the full Preview and Rendered pipelines on a
   background executor before the material changes. A failed compile keeps
   the applied material and history unchanged and shows the compiler output.
 - **Presets** replaces the text with a starting point (one local undo step):
   the template, Marble, Wood, Brushed metal, Carbon fibre, Toon, Hologram and
-  Procedural tiles. Choosing one resets stored parameter values.
+  Procedural tiles. Applying one resets stored parameter values; choosing the
+  applied one again resets them at once.
 - ⌘Z / Ctrl+Z inside the editor undoes typing; outside it, document history.
-  ⌘/ toggles comments and Escape returns to the viewport. Unapplied text is
-  kept per material while the app runs; only applied code is saved.
+  Tab and Shift+Tab indent and outdent the selected lines, ⌘/ toggles their
+  comments, and Escape returns to the viewport. Unapplied text is kept per
+  material until you open another project; only applied code is saved.
 - When the code came from a node graph a banner says so. Applying edited code
   replaces the graph (undo brings it back); applying the generated code
   unchanged keeps it.

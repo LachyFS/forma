@@ -1561,6 +1561,52 @@ mod tests {
     }
 
     #[test]
+    fn a_node_edit_during_a_uv_drag_undoes_after_it() {
+        use supersolid_core::geometry_nodes::GeoNodeKind;
+        use supersolid_core::shader_graph::NodeKind;
+        for geometry in [false, true] {
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            studio.update(|s, _, cx| {
+                s.add_modifier(crate::ui::modifiers::ModifierType::GeometryNodes, cx)
+                    .unwrap();
+            });
+            let nodes = |studio: &mut TestStudio| {
+                studio.update(|s, _, _| {
+                    let material = s.scene.object_material(id).unwrap();
+                    let modifier = &s.scene.object_modifiers(id).unwrap()[0].kind;
+                    let supersolid_core::ModifierKind::Nodes(geometry) = modifier else {
+                        panic!("not geometry nodes");
+                    };
+                    let shader = material.graph.as_ref().map_or(0, |g| g.nodes.len());
+                    (shader, geometry.graph.nodes.len())
+                })
+            };
+            let start = nodes(&mut studio);
+            let (before, at) = pull(&mut studio, id);
+            let moved = uvs(&mut studio, id);
+            studio.update(|s, _, cx| {
+                if geometry {
+                    s.edit_geometry_graph((id, 0), true, cx, |graph| {
+                        graph.add_node(GeoNodeKind::JoinGeometry, [0., 0.]);
+                    });
+                } else {
+                    let material = s.scene.material_slots(id)[0];
+                    s.edit_graph(material, true, cx, |graph, _| {
+                        graph.add_node(NodeKind::Noise, [0., 0.]);
+                    });
+                }
+            });
+            assert!(nodes(&mut studio) != start);
+            assert!(!dragging(&mut studio), "the node edit left the drag open");
+            studio.release(at, MouseButton::Left, NONE);
+            studio.keys("secondary-z");
+            assert!(nodes(&mut studio) == start && uvs(&mut studio, id) == moved);
+            studio.keys("secondary-z");
+            assert!(uvs(&mut studio, id) == before);
+        }
+    }
+
+    #[test]
     fn undo_and_escape_put_a_uv_drag_back_and_nothing_else() {
         let (mut studio, id) = uv_editing(unwrapped_cube());
         studio.update(|s, w, cx| s.execute(Command::Model(ModelCommand::MirrorUvs), w, cx));

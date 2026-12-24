@@ -1097,6 +1097,7 @@ impl Studio {
                 }
             }
             _ => {
+                self.refresh_graph_code();
                 self.restore_render_preferences();
                 self.restart_sculpt_session(cx);
             }
@@ -1206,6 +1207,14 @@ impl Studio {
             SculptField::AutoSmooth => settings.auto_smooth,
             SculptField::VoxelSize => self.sculpt_voxel_size(),
         })
+    }
+
+    /// Whether the brush settings show `field`: painting a mask, smoothing
+    /// and grabbing have nothing to smooth afterwards.
+    pub(crate) fn sculpt_field_shown(&self, field: SculptField) -> bool {
+        let brush = self.sculpt.brush;
+        field != SculptField::AutoSmooth
+            || !(brush.is_mask() || matches!(brush, Brush::Smooth | Brush::Grab))
     }
 
     pub(crate) fn sculpt_field_text(&self, field: SculptField) -> Option<String> {

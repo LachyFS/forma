@@ -1,13 +1,19 @@
 //! Small single-line editors with an end caret and optional whole-text selection.
 //! Validate an entire input before mutation so rejected paste never loses text.
 use crate::app::Field;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const MAX_BYTES: usize = 128;
 
 #[derive(Clone, Copy)]
 pub(crate) enum EntryKind {
     Name,
+    /// A number, expression or word in one of the inspector's fields. Each
+    /// field knows its own units, so it says what is wrong when the text is
+    /// entered rather than swallowing characters here.
     Expression,
+    /// A number typed during a transform, where other letters are commands.
+    Transform,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,8 +32,8 @@ pub(crate) fn insert(
         return Ok(false);
     }
     if !input.chars().all(|c| match kind {
-        EntryKind::Name => !c.is_control(),
-        EntryKind::Expression => crate::transform::numeric_input_char(c),
+        EntryKind::Name | EntryKind::Expression => !c.is_control(),
+        EntryKind::Transform => crate::transform::numeric_input_char(c),
     }) {
         return Err(InputError::UnsupportedCharacter);
     }
@@ -57,20 +63,27 @@ pub(crate) fn erase(text: &mut String, selected: &mut bool, how: Erase) -> bool 
         text.clear();
     } else {
         match how {
+            // One character as a reader sees it: an emoji or an accented
+            // letter goes whole, however many code points spell it.
             Erase::Backspace => {
-                text.pop();
+                let last = text.grapheme_indices(true).next_back();
+                text.truncate(last.map_or(0, |(index, _)| index));
             }
             Erase::PreviousWord => {
                 let trimmed = text.trim_end_matches(char::is_whitespace).len();
                 text.truncate(trimmed);
-                if let Some(last) = text.chars().next_back() {
-                    let word = last.is_alphanumeric() || last == '_';
+                // Combining marks follow their letter, so a cluster's first
+                // character says what kind it is.
+                let kind = |cluster: &str| {
+                    let c = cluster.chars().next().unwrap_or(' ');
+                    (!c.is_whitespace()).then_some(c.is_alphanumeric() || c == '_')
+                };
+                if let Some(last) = text.graphemes(true).next_back() {
+                    let word = kind(last);
                     let start = text
-                        .char_indices()
+                        .grapheme_indices(true)
                         .rev()
-                        .take_while(|(_, c)| {
-                            !c.is_whitespace() && (c.is_alphanumeric() || *c == '_') == word
-                        })
+                        .take_while(|(_, cluster)| kind(cluster) == word)
                         .last()
                         .map(|(index, _)| index)
                         .unwrap_or(text.len());
@@ -95,6 +108,20 @@ const FEATURE_FIELDS: [Field; crate::timeline::FeatureField::ORDER.len()] = {
     }
     fields
 };
+
+/// Step through a cycle of fields to the next one on screen, or stay on
+/// `current` when it is the only one.
+fn next_available<F: Copy + PartialEq>(
+    current: F,
+    next: impl Fn(F) -> F,
+    available: impl Fn(F) -> bool,
+) -> F {
+    let mut field = next(current);
+    while field != current && !available(field) {
+        field = next(field);
+    }
+    field
+}
 
 /// Tab stays in the current inspector section and skips controls hidden by the
 /// current shader, texture configuration or viewport mode.
@@ -149,8 +176,20 @@ pub(crate) fn next_field(
         ],
         Feature(_) => &FEATURE_FIELDS,
         Prop(prop) => prop.group(),
-        Model(field) => return Model(field.next(backwards)),
-        Sculpt(field) => return Sculpt(field.next(backwards)),
+        Model(field) => {
+            return Model(next_available(
+                field,
+                |field| field.next(backwards),
+                |field| available(Model(field)),
+            ));
+        }
+        Sculpt(field) => {
+            return Sculpt(next_available(
+                field,
+                |field| field.next(backwards),
+                |field| available(Sculpt(field)),
+            ));
+        }
     };
     let Some(index) = group.iter().position(|field| *field == current) else {
         return current;
@@ -193,15 +232,168 @@ mod tests {
             Ok(true)
         );
         assert_eq!(text, "1/8in+2mm");
-        for input in ["1;2", "2mm\n3mm", "4xyz"] {
+        for (input, kind) in [
+            ("2mm\n3mm", EntryKind::Expression),
+            ("2mm\n3mm", EntryKind::Transform),
+            // Letters are axis keys during a transform.
+            ("1;2", EntryKind::Transform),
+            ("4xyz", EntryKind::Transform),
+        ] {
             selected = true;
             assert_eq!(
-                insert(&mut text, &mut selected, input, EntryKind::Expression),
+                insert(&mut text, &mut selected, input, kind),
                 Err(InputError::UnsupportedCharacter)
             );
             assert_eq!(text, "1/8in+2mm");
             assert!(selected);
         }
+    }
+
+    #[test]
+    fn fields_take_every_unit_they_show() {
+        use crate::props::Prop;
+        use crate::ui::light_inspector::LightProp;
+        use crate::ui::material_tab::MaterialProp;
+        use crate::ui::render_tab::RenderProp;
+        for (prop, input, value) in [
+            (Prop::Light(LightProp::Power), "500 W", 500.),
+            (Prop::Light(LightProp::Strength), "3 W/m²", 3.),
+            (Prop::Light(LightProp::Temperature), "5600K", 5600.),
+            (Prop::Light(LightProp::SpotBlend), "15%", 15.),
+            (Prop::Light(LightProp::SpotAngle), "45°", 45.),
+            (Prop::Render(RenderProp::Exposure), "1.5 EV", 1.5),
+            (Prop::Render(RenderProp::OutputWidth), "1920 px", 1920.),
+            (Prop::Render(RenderProp::Samples), "1,024", 1024.),
+            (Prop::Render(RenderProp::NoiseThreshold), "Off", 0.),
+            (Prop::Render(RenderProp::IndirectClamp), "off", 0.),
+            (
+                Prop::Material(MaterialProp::ThinFilmThickness),
+                "0.5 µm",
+                500.,
+            ),
+            (
+                Prop::Material(MaterialProp::ThinFilmThickness),
+                "0.5um",
+                500.,
+            ),
+            (Prop::Material(MaterialProp::Opacity), "50%", 50.),
+        ] {
+            // Pasted whole, then typed a character at a time.
+            let mut text = String::new();
+            let mut selected = false;
+            assert_eq!(
+                insert(&mut text, &mut selected, input, EntryKind::Expression),
+                Ok(true),
+                "{input}"
+            );
+            assert_eq!(prop.parse(&text), Some(value), "{input}");
+            text.clear();
+            for c in input.chars() {
+                let typed = insert(
+                    &mut text,
+                    &mut selected,
+                    &c.to_string(),
+                    EntryKind::Expression,
+                );
+                assert_eq!(typed, Ok(true), "{input}");
+            }
+            assert_eq!(prop.parse(&text), Some(value), "{input}");
+        }
+    }
+
+    #[gpui::test]
+    fn fields_outside_the_property_rows_take_their_units_too(cx: &mut gpui::TestAppContext) {
+        use crate::cad_tools::AdjustParam;
+        use crate::edit_tools::{ModelField, ToolParam};
+        use crate::timeline::FeatureField;
+        use crate::ui::modifiers::{ModParam, ModifierType};
+        let mut f = crate::test_studio::Fixture::new(cx);
+        f.update(|s, _, cx| {
+            s.add_modifier(ModifierType::Array, cx).unwrap();
+            s.add_modifier(ModifierType::Screw, cx).unwrap();
+        });
+        let turn = Field::Model(ModelField::Modifier(1, ModParam::ScrewAngle));
+        assert_eq!(f.read(|s| s.field_value(turn)), "360°");
+        for (field, typed, value) in [
+            (Field::Rotation(0), "45°", Some(45.)),
+            (Field::Rotation(1), "0.5rad", Some(0.5_f32.to_degrees())),
+            (turn, "90°", Some(90.)),
+            (
+                Field::Model(ModelField::Modifier(0, ModParam::ArrayOffsetX)),
+                "2×",
+                Some(2.),
+            ),
+            (Field::PreviewRotation, "45°", Some(45.)),
+            (Field::PreviewStrength, "1.5×", Some(1.5)),
+            (Field::PreviewOpacity, "50%", Some(50.)),
+            (Field::PreviewBlur, "25 %", Some(25.)),
+            (Field::NormalStrength, "0.5×", Some(0.5)),
+            (Field::DenoiseStart, "16 spp", Some(16.)),
+            // There is no tool or operation here for these to change, but
+            // the field takes the text and closes.
+            (
+                Field::Model(ModelField::Tool(ToolParam::SpinAngle)),
+                "90°",
+                None,
+            ),
+            (Field::CadAdjust(AdjustParam::Angle), "90°", None),
+        ] {
+            f.update(|s, window, cx| s.begin_field(field, window, cx));
+            for c in typed.chars() {
+                let key = c.to_string().replace(' ', "space");
+                f.cx.simulate_keystrokes(&key);
+            }
+            f.read(|s| assert_eq!(s.active_field.as_ref().unwrap().1, typed));
+            f.cx.simulate_keystrokes("enter");
+            f.read(|s| {
+                assert!(s.active_field.is_none(), "{typed}: {}", s.status);
+                if let Some(value) = value {
+                    let now = s.field_numeric_value(field).unwrap();
+                    assert!((now - value).abs() < 1e-3, "{typed}: {now}");
+                }
+            });
+        }
+        assert_eq!(FeatureField::Angle.parse("90°"), Some(90.));
+        assert_eq!(FeatureField::Rotation(0).parse("-45°"), Some(-45.));
+    }
+
+    #[test]
+    fn erasing_takes_whole_characters_and_accented_words() {
+        let mut selected = false;
+        for (before, after) in [
+            // A woman technologist: two emoji and a joiner.
+            ("Rig \u{1f469}\u{200d}\u{1f4bb}", "Rig "),
+            ("Rig \u{1f1ef}\u{1f1f5}", "Rig "),
+            // An accent written as its own code point, as Finder writes it.
+            ("cafe\u{301}", "caf"),
+        ] {
+            let mut text = before.to_owned();
+            assert!(erase(&mut text, &mut selected, Erase::Backspace));
+            assert_eq!(text, after);
+        }
+        let mut text = "Le cafe\u{301}".to_owned();
+        assert!(erase(&mut text, &mut selected, Erase::PreviousWord));
+        assert_eq!(text, "Le ");
+    }
+
+    #[test]
+    fn tab_skips_modifier_and_brush_fields_that_are_not_on_screen() {
+        use crate::edit_tools::ModelField;
+        use crate::sculpt::SculptField;
+        use crate::ui::modifiers::ModParam;
+        let ratio = Field::Model(ModelField::Modifier(0, ModParam::DecimateRatio));
+        let angle = Field::Model(ModelField::Modifier(0, ModParam::DecimateAngle));
+        for backwards in [false, true] {
+            assert_eq!(next_field(ratio, backwards, |_| true), angle);
+            assert_eq!(next_field(ratio, backwards, |f| f != angle), ratio);
+        }
+        let spacing = Field::Sculpt(SculptField::Spacing);
+        let smooth = Field::Sculpt(SculptField::AutoSmooth);
+        assert_eq!(next_field(spacing, false, |_| true), smooth);
+        assert_eq!(
+            next_field(spacing, false, |f| f != smooth),
+            Field::Sculpt(SculptField::Radius)
+        );
     }
 
     #[test]

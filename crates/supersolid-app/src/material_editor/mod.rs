@@ -12,10 +12,10 @@ use crate::ui::dock::DockCommand;
 use crate::ui::tokens::*;
 use gpui::{prelude::*, *};
 use nodes::{Domain, GraphKey};
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 use supersolid_core::geometry_nodes::{GeometryGraph, GeometryPreset};
 use supersolid_core::shader_graph::{self as sg, NodeKind, ShaderGraph, Value};
-use supersolid_core::{EvalMode, Material, ModifierKind, ShaderKind};
+use supersolid_core::{EvalMode, Material, ModifierKind, Scene, ShaderKind, ShaderLanguage};
 
 pub(crate) mod arrange;
 #[cfg(not(target_family = "wasm"))]
@@ -28,16 +28,34 @@ pub(crate) mod wires;
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Node previews follow edits after this pause.
 const PREVIEW_DELAY: Duration = Duration::from_millis(90);
+/// The most different custom shaders `Scene::validate` lets a project hold.
+const MAX_CUSTOM_SHADERS: usize = 32;
 
 pub(crate) struct MaterialEditor {
     pub(crate) nodes: nodes::NodeView,
     pub(crate) code: code::CodeState,
     pub(crate) color: Option<ColorEdit>,
     sync_request: u64,
-    /// A graph edit whose code has not been generated yet.
-    pub(crate) sync_pending: bool,
-    /// The last code generation failed; the material keeps its last code.
-    pub(crate) sync_error: Option<String>,
+    /// The material whose graph changed and whose code has not been generated
+    /// yet.
+    pub(crate) sync_pending: Option<u64>,
+    /// Every material whose code has waited like that. Only their undo steps
+    /// can hold code older than the graph; see `refresh_graph_code`.
+    synced_late: BTreeSet<u64>,
+    /// The material whose last code generation failed, and why; it keeps its
+    /// last code.
+    pub(crate) sync_error: Option<(u64, String)>,
+    /// What the tabs last showed; see `close_stale_editors`.
+    shown: Shown,
+}
+
+/// What an open value field, popover or menu of the tabs belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shown {
+    graph: Option<GraphKey>,
+    material: Option<u64>,
+    nodes_tab: bool,
+    code_tab: bool,
 }
 
 impl MaterialEditor {
@@ -47,8 +65,10 @@ impl MaterialEditor {
             code: code::CodeState::default(),
             color: None,
             sync_request: 0,
-            sync_pending: false,
+            sync_pending: None,
+            synced_late: BTreeSet::new(),
             sync_error: None,
+            shown: Shown::default(),
         }
     }
 }
@@ -95,6 +115,8 @@ pub(crate) enum ColorTarget {
 
 /// The open color popover. Colors are edited as display-referred HSV.
 pub(crate) struct ColorEdit {
+    /// The material the color is on.
+    pub(crate) material: u64,
     pub(crate) target: ColorTarget,
     pub(crate) anchor: Point<Pixels>,
     pub(crate) hsv: [f32; 3],
@@ -168,31 +190,34 @@ impl Studio {
     /// Change the edited geometry nodes graph through the scene, so the
     /// modifier is validated and re-evaluated. `record` starts an undo step.
     /// Moving nodes changes only the layout, which never re-evaluates.
+    /// Returns whether the graph changed: an edit that changes nothing, or
+    /// that the scene rejects, records no undo step.
     pub(crate) fn edit_geometry_graph(
         &mut self,
+        (object, index): (u64, usize),
         record: bool,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut GeometryGraph),
-    ) {
-        let Some((object, index)) = self.geometry_target() else {
-            return;
-        };
+    ) -> bool {
+        if record {
+            self.end_uv_drag(false, cx);
+        }
         let Some(mut modifier) = self
             .scene
             .object_modifiers(object)
             .and_then(|stack| stack.get(index))
             .cloned()
         else {
-            return;
+            return false;
         };
         let ModifierKind::Nodes(nodes) = &mut modifier.kind else {
-            return;
+            return false;
         };
         let before = nodes.clone();
         edit(&mut nodes.graph);
+        cx.notify();
         if *nodes == before {
-            cx.notify();
-            return;
+            return false;
         }
         let layout_only = nodes.without_layout() == before.without_layout();
         let snapshot = record.then(|| self.scene.clone());
@@ -205,10 +230,13 @@ impl Studio {
                 if !layout_only {
                     self.invalidate(true, cx);
                 }
+                true
             }
-            Err(error) => self.status = format!("{error:#}"),
+            Err(error) => {
+                self.status = format!("{error:#}");
+                false
+            }
         }
-        cx.notify();
     }
 
     /// Show the Shader or Geometry graph on the node tab.
@@ -218,14 +246,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = &mut self.material_editor.nodes;
-        if view.domain != domain {
+        if self.material_editor.nodes.domain != domain {
+            self.close_graph_editors(cx);
+            let view = &mut self.material_editor.nodes;
             view.domain = domain;
-            view.search = None;
-            view.menu = None;
-            view.typing = None;
             view.materials = None;
-            self.material_editor.color = None;
             // The page that goes with the graph: the material's fields, or
             // the modifier stack with the graph's exposed inputs.
             if self.panels.dock.shows("nodes") {
@@ -277,63 +302,92 @@ impl Studio {
         }
     }
 
-    /// Change the selected material's graph (and, for unlinked OpenPBR
-    /// inputs, the material). `record` starts a new undo step; a drag passes
-    /// it only on its first change.
+    /// Change a material's graph (and, for unlinked OpenPBR inputs, the
+    /// material). `record` starts a new undo step; a drag passes it only on
+    /// its first change. Returns whether anything changed: an edit that
+    /// changes nothing records no undo step.
     pub(crate) fn edit_graph(
         &mut self,
+        id: u64,
         record: bool,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut ShaderGraph, &mut Material),
-    ) {
-        let Some(id) = self.authoring_material() else {
-            return;
-        };
+    ) -> bool {
         if record {
-            // Undo steps always hold code that matches their graph.
-            if self.material_editor.sync_pending {
-                self.sync_graph_now(cx);
-            }
-            self.history.checkpoint(&self.scene);
+            // Undo steps always hold code that matches their graph, and no
+            // half-finished UV drag.
+            self.sync_graph_now(cx);
+            self.end_uv_drag(false, cx);
         }
-        let Some(data) = self.scene.material_mut(id) else {
-            return;
+        let Some(data) = self.scene.material(id) else {
+            return false;
         };
-        let material = &mut data.material;
-        let before = material.clone();
+        let before = data.material.clone();
+        let mut material = before.clone();
         let mut graph = material
             .graph
             .take()
             .unwrap_or_else(ShaderGraph::new_default);
-        edit(&mut graph, material);
-        material.graph = Some(graph);
+        edit(&mut graph, &mut material);
+        cx.notify();
         let surface_changed = {
-            let mut a = before.clone();
-            let mut b = material.clone();
-            a.graph = None;
-            b.graph = None;
-            a != b
+            let mut own = before.clone();
+            own.graph = None;
+            own != material
         };
-        let graph_changed = before.graph != material.graph;
+        // Moving, collapsing or previewing a node leaves the surface alone,
+        // so it does not take a detached material back.
+        let graph_changed = before
+            .graph
+            .as_ref()
+            .is_none_or(|before| surface_graph(before) != surface_graph(&graph));
+        material.graph = Some(graph);
+        if material == before {
+            return false;
+        }
+        if graph_changed && !room_for_shader(&self.scene, Some(id), None) {
+            self.status = no_room_for_shader();
+            return false;
+        }
+        // A graph that did not drive the material takes over at once. If it
+        // waited for the pause too, an undo step another tool records until
+        // then would hold the new graph with the old shader.
+        let taken_over = graph_changed
+            && surface_driver(&material) != Some(SurfaceDriver::Graph)
+            && material.sync_graph().is_ok();
+        if record {
+            self.history.checkpoint(&self.scene);
+        }
+        if let Some(data) = self.scene.material_mut(id) {
+            data.material = material;
+        }
         self.dirty = true;
-        if surface_changed {
+        if surface_changed || taken_over {
             self.invalidate(true, cx);
         }
         if graph_changed {
-            self.schedule_graph_sync(cx);
+            self.schedule_graph_sync(id, cx);
         }
-        cx.notify();
+        true
     }
 
-    fn schedule_graph_sync(&mut self, cx: &mut Context<Self>) {
+    fn schedule_graph_sync(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .material_editor
+            .sync_pending
+            .is_some_and(|pending| pending != id)
+        {
+            self.sync_graph_now(cx);
+        }
         let editor = &mut self.material_editor;
         editor.sync_request += 1;
-        editor.sync_pending = true;
+        editor.sync_pending = Some(id);
+        editor.synced_late.insert(id);
         let request = editor.sync_request;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
             let _ = this.update(cx, |s, cx| {
-                if s.material_editor.sync_request == request && s.material_editor.sync_pending {
+                if s.material_editor.sync_request == request {
                     s.sync_graph_now(cx);
                 }
             });
@@ -341,10 +395,10 @@ impl Studio {
         .detach();
     }
 
-    /// Generate the selected material's code from its graph now.
+    /// Generate the code of the material whose graph changed last, when that
+    /// is still waiting. The selection may have moved on since.
     pub(crate) fn sync_graph_now(&mut self, cx: &mut Context<Self>) {
-        self.material_editor.sync_pending = false;
-        let Some(id) = self.authoring_material() else {
+        let Some(id) = self.material_editor.sync_pending.take() else {
             return;
         };
         let Some(data) = self.scene.material_mut(id) else {
@@ -361,7 +415,9 @@ impl Studio {
         );
         match material.sync_graph() {
             Ok(()) => {
-                self.material_editor.sync_error = None;
+                self.material_editor
+                    .sync_error
+                    .take_if(|(failed, _)| *failed == id);
                 if before
                     != (
                         material.custom_code.clone(),
@@ -372,14 +428,90 @@ impl Studio {
                     self.invalidate(true, cx);
                 }
             }
-            Err(error) => self.material_editor.sync_error = Some(format!("{error:#}")),
+            Err(error) => self.material_editor.sync_error = Some((id, format!("{error:#}"))),
         }
         cx.notify();
+    }
+
+    /// After undo or redo: a step another tool recorded while code was still
+    /// waiting holds the new graph with the old code. Generate it here, since
+    /// no graph edit follows that would.
+    pub(crate) fn refresh_graph_code(&mut self) {
+        for id in &self.material_editor.synced_late {
+            if let Some(data) = self.scene.material_mut(*id)
+                && data.material.code_from_graph()
+                && let Some(graph) = &data.material.graph
+                && let Ok(code) = graph.generate_wgsl()
+            {
+                data.material.custom_code = code;
+            }
+        }
+    }
+
+    /// Forget everything the tabs hold about the project's materials. Ids
+    /// start over in every project, so a draft or a pending result would
+    /// land on whichever material of the next one has the same id.
+    /// `synced_late` stays: undo can lead back from an agent's new scene.
+    pub(crate) fn reset_material_editor(&mut self) {
+        self.reset_code_tab();
+        let editor = &mut self.material_editor;
+        editor.color = None;
+        editor.sync_pending = None;
+        editor.sync_request += 1;
+        editor.sync_error = None;
+        editor.shown = Shown::default();
+        editor.nodes.forget_project();
+    }
+
+    /// Close the tabs' popovers. Returns whether one was open.
+    pub(crate) fn close_material_popovers(&mut self, cx: &mut Context<Self>) -> bool {
+        let color = self.material_editor.color.take().is_some();
+        let presets = self.material_editor.code.presets.take().is_some();
+        if color || presets {
+            cx.notify();
+        }
+        color || presets
+    }
+
+    /// Finish what is open on the graph canvas: a typed value is stored in
+    /// the graph it was typed for, the rest closes.
+    fn close_graph_editors(&mut self, cx: &mut Context<Self>) {
+        if !self.commit_node_typing(cx) {
+            self.status = "The typed text was not a number, so the value stays as it was".into();
+        }
+        self.material_editor.color = None;
+        let view = &mut self.material_editor.nodes;
+        view.typing = None;
+        view.search = None;
+        view.menu = None;
+        view.drag = None;
+        view.selected_wire = None;
+        view.hover_wire = None;
+    }
+
+    /// Close fields and popovers whose material, graph or tab is no longer
+    /// shown, so they never edit the thing that took its place.
+    fn close_stale_editors(&mut self, cx: &mut Context<Self>) {
+        let now = Shown {
+            graph: self.node_target(),
+            material: self.authoring_material(),
+            nodes_tab: self.panels.dock.shows("nodes"),
+            code_tab: self.panels.dock.shows("code"),
+        };
+        let was = std::mem::replace(&mut self.material_editor.shown, now);
+        if was.graph != now.graph {
+            self.close_graph_editors(cx);
+        }
+        if was != now {
+            self.material_editor.color = None;
+            self.material_editor.code.presets = None;
+        }
     }
 
     /// Per-frame upkeep: follow the selection, refresh previews and keep the
     /// Code tab on the selected material.
     pub(crate) fn sync_material_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_stale_editors(cx);
         let target = self.node_target();
         let nodes_visible = self.panels.dock.shows("nodes");
         if nodes_visible {
@@ -500,22 +632,24 @@ impl Studio {
         }
     }
 
-    /// Write a linear color to `target`; `record` starts an undo step.
+    /// Write a linear color to `target` of material `id`; `record` starts an
+    /// undo step. Returns whether the color changed.
     pub(crate) fn set_color(
         &mut self,
+        id: u64,
         target: ColorTarget,
         color: [f32; 3],
         record: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         match target {
-            ColorTarget::Input { node, input } => self.edit_graph(record, cx, |graph, _| {
+            ColorTarget::Input { node, input } => self.edit_graph(id, record, cx, |graph, _| {
                 graph.set_value(node, input, Value::Vec3(color))
             }),
-            ColorTarget::Material(name) => self.edit_graph(record, cx, |_, material| {
+            ColorTarget::Material(name) => self.edit_graph(id, record, cx, |_, material| {
                 sg::set_material_value(material, name, Value::Vec3(color))
             }),
-            ColorTarget::RampStop { node, stop } => self.edit_graph(record, cx, |graph, _| {
+            ColorTarget::RampStop { node, stop } => self.edit_graph(id, record, cx, |graph, _| {
                 if let Some(NodeKind::ColorRamp { stops, .. }) =
                     graph.node_mut(node).map(|n| &mut n.kind)
                     && let Some(s) = stops.get_mut(stop)
@@ -523,7 +657,11 @@ impl Studio {
                     s.color = [color[0], color[1], color[2], s.color[3]];
                 }
             }),
-            ColorTarget::Param(index) => self.set_param(index, color.to_vec(), record, cx),
+            // The parameters are those of the code on screen.
+            ColorTarget::Param(index) => {
+                self.authoring_material() == Some(id)
+                    && self.set_param(index, color.to_vec(), record, cx)
+            }
         }
     }
 
@@ -533,8 +671,12 @@ impl Studio {
         anchor: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let Some(material) = self.authoring_material() else {
+            return;
+        };
         let linear = self.color_of(target).unwrap_or([0.8; 3]);
         self.material_editor.color = Some(ColorEdit {
+            material,
             target,
             anchor,
             hsv: rgb_to_hsv(linear_to_display(linear)),
@@ -556,11 +698,14 @@ impl Studio {
         let width = f32::from(bar.size.width).max(1.);
         let t = (f32::from(position.x - bar.left()) / width).clamp(0., 1.);
         edit.hsv[channel] = t;
-        let target = edit.target;
+        let (material, target) = (edit.material, edit.target);
         let color = display_to_linear(hsv_to_rgb(edit.hsv));
         let record = record && !edit.recorded;
-        edit.recorded = true;
-        self.set_color(target, color, record, cx);
+        let changed = self.set_color(material, target, color, record, cx);
+        if let Some(edit) = self.material_editor.color.as_mut() {
+            edit.recorded |= changed;
+        }
+        cx.notify();
     }
 }
 
@@ -572,6 +717,40 @@ fn layout_free(graph: &ShaderGraph) -> ShaderGraph {
     }
     graph.reroutes.clear();
     graph
+}
+
+/// The parts of the graph its generated code depends on.
+fn surface_graph(graph: &ShaderGraph) -> ShaderGraph {
+    let mut graph = layout_free(graph);
+    for node in &mut graph.nodes {
+        node.collapsed = false;
+        node.preview = false;
+    }
+    graph
+}
+
+/// Whether material `id`, or a new one, can drive a shader of its own without
+/// the project passing the number of different shaders it can be saved with.
+/// `code` is that shader when it is known: one other materials use takes no
+/// room.
+fn room_for_shader(scene: &Scene, id: Option<u64>, code: Option<&String>) -> bool {
+    if scene.materials.len() + usize::from(id.is_none()) <= MAX_CUSTOM_SHADERS {
+        return true;
+    }
+    let others: BTreeSet<_> = scene
+        .materials
+        .iter()
+        .filter(|data| Some(data.id) != id && data.material.shader == ShaderKind::Custom)
+        .map(|data| (data.material.custom_language, &data.material.custom_code))
+        .collect();
+    others.len() < MAX_CUSTOM_SHADERS
+        || code.is_some_and(|code| others.contains(&(ShaderLanguage::Wgsl, code)))
+}
+
+fn no_room_for_shader() -> String {
+    format!(
+        "A project holds at most {MAX_CUSTOM_SHADERS} different shaders. Delete a material, or give two the same shader, then try again"
+    )
 }
 
 /// The material without its generated code.
@@ -663,7 +842,12 @@ fn color_released(
 }
 
 /// The HSV popover for the open color edit, drawn above everything.
-pub(crate) fn color_popover(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Option<AnyElement> {
+pub(crate) fn color_popover(
+    t: Colors,
+    s: &Studio,
+    window: &Window,
+    cx: &mut Context<Studio>,
+) -> Option<AnyElement> {
     let edit = s.material_editor.color.as_ref()?;
     let linear = display_to_linear(hsv_to_rgb(edit.hsv));
     let hsv = edit.hsv;
@@ -767,12 +951,31 @@ pub(crate) fn color_popover(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> 
             color_released,
         ));
     }
+    let size = window.viewport_size();
     Some(
         deferred(
-            anchored()
-                .position(edit.anchor)
-                .snap_to_window_with_margin(px(8.))
-                .child(card),
+            anchored().position(point(px(0.), px(0.))).child(
+                // A press anywhere else closes the popover.
+                div()
+                    .id("color-dismiss")
+                    .w(size.width)
+                    .h(size.height)
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.material_editor.color = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        anchored()
+                            .position(edit.anchor)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(card),
+                    ),
+            ),
         )
         .with_priority(2)
         .into_any_element(),

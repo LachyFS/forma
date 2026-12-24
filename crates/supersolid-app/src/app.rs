@@ -1017,6 +1017,8 @@ impl Studio {
         if self.updates.open {
             return;
         }
+        // Undo steps, saved files and renders hold code that matches its graph.
+        self.sync_graph_now(cx);
         if let Command::Dock(command) = command {
             self.execute_dock(command, window, cx);
             return;
@@ -1293,6 +1295,7 @@ impl Studio {
                     self.history.redo(&mut self.scene)
                 };
                 if changed {
+                    self.refresh_graph_code();
                     self.restore_render_preferences();
                     if self
                         .selected
@@ -1577,6 +1580,7 @@ impl Studio {
                     }
                 }
             }
+            Command::SetDenoiseQuality(quality) if quality == self.settings.denoise.quality => {}
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
             | Command::ToggleFastDenoise
@@ -1721,6 +1725,7 @@ impl Studio {
         self.project_epoch += 1;
         self.reset_cad_tools();
         self.reset_animation_state();
+        self.reset_material_editor();
         self.scene = crate::startup::studio_scene();
         self.history = History::default();
         self.restore_render_preferences();
@@ -2027,6 +2032,7 @@ impl Studio {
                         s.project_epoch += 1;
                         s.reset_cad_tools();
                         s.reset_animation_state();
+                        s.reset_material_editor();
                         s.scene = scene;
                         s.restore_render_preferences();
                         s.history = History::default();
@@ -2643,7 +2649,7 @@ impl Studio {
             &mut drag.numeric,
             &mut drag.numeric_replace,
             input,
-            EntryKind::Expression,
+            EntryKind::Transform,
         ) {
             Ok(true) => {
                 let snapping = gesture_modifier(modifiers);
@@ -2685,6 +2691,10 @@ impl Studio {
             }
             Field::Feature(field) => self.feature_field_available(field),
             Field::Prop(prop) => prop.available(self),
+            Field::Model(crate::edit_tools::ModelField::Modifier(index, param)) => {
+                self.modifier_param_shown(index as usize, param)
+            }
+            Field::Sculpt(field) => self.sculpt_field_shown(field),
             Field::WorldStrength => {
                 self.settings.mode.progressive()
                     || (self.settings.mode == RenderMode::MaterialPreview
@@ -2761,6 +2771,13 @@ impl Studio {
         let parsed = match field {
             Field::Translation(_) | Field::Dimensions(_) => crate::transform::distance_value(&text),
             Field::Rotation(_) | Field::PreviewRotation => crate::transform::angle_value(&text),
+            Field::PreviewOpacity | Field::PreviewBlur => {
+                crate::props::parse_with_units(&text, &["%"])
+            }
+            Field::PreviewStrength | Field::NormalStrength => {
+                crate::props::parse_with_units(&text, &["×"])
+            }
+            Field::DenoiseStart => crate::props::parse_with_units(&text, &["spp"]),
             _ => crate::transform::numeric_value(&text),
         };
         let Some(value) = parsed else {
@@ -2771,7 +2788,8 @@ impl Studio {
                 Field::Rotation(_) | Field::PreviewRotation => {
                     "Enter an angle expression, e.g. 90, 45deg or 1.57rad"
                 }
-                _ => "Enter a finite, unitless expression, e.g. (2+3)/4",
+                Field::PreviewOpacity | Field::PreviewBlur => "Enter a percentage, e.g. 50 or 50%",
+                _ => "Enter a number, e.g. 3 or (2+3)/4",
             }
             .into();
             cx.notify();
@@ -3078,6 +3096,10 @@ impl Studio {
             return;
         }
         if self.code_editor_focused(window, cx) {
+            return;
+        }
+        if key == "escape" && self.close_material_popovers(cx) {
+            cx.stop_propagation();
             return;
         }
         if self.help_open {

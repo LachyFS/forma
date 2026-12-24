@@ -925,6 +925,18 @@ fn trim(value: f32) -> String {
     }
 }
 
+/// Whether a modifier's settings show `param`: some apply only in one mode.
+pub(crate) fn param_shown(kind: &ModifierKind, param: ModParam) -> bool {
+    match (kind, param) {
+        (ModifierKind::Decimate(m), ModParam::DecimateRatio) => m.mode != DecimateMode::Planar,
+        (ModifierKind::Decimate(m), ModParam::DecimateAngle) => m.mode == DecimateMode::Planar,
+        (ModifierKind::Bevel(m), ModParam::BevelAngle) => {
+            m.limit_method == BevelLimitMethod::Angle && m.affect == BevelAffect::Edges
+        }
+        _ => true,
+    }
+}
+
 /// Read one numeric setting.
 pub(crate) fn param_value(kind: &ModifierKind, param: ModParam) -> Option<f32> {
     use ModParam as P;
@@ -1740,6 +1752,13 @@ impl Studio {
         }
     }
 
+    /// Whether Tab may land on this setting now.
+    pub(crate) fn modifier_param_shown(&self, index: usize, param: ModParam) -> bool {
+        self.modifier_target()
+            .and_then(|id| self.scene.object_modifiers(id)?.get(index))
+            .is_some_and(|modifier| param_shown(&modifier.kind, param))
+    }
+
     pub(crate) fn modifier_param_value(&self, index: usize, param: ModParam) -> Option<f32> {
         let id = self.modifier_target()?;
         let modifier = self.scene.object_modifiers(id)?.get(index)?;
@@ -2462,9 +2481,6 @@ fn modifier_body(
         }
         body = body.child(property_row(t, "Axes", seg));
     }
-    let planar =
-        matches!(&modifier.kind, ModifierKind::Decimate(m) if m.mode == DecimateMode::Planar);
-    let angle_limited = matches!(&modifier.kind, ModifierKind::Bevel(m) if m.limit_method == BevelLimitMethod::Angle && m.affect == BevelAffect::Edges);
     let params = kind.params();
     let offsets = [
         ModParam::ArrayOffsetX,
@@ -2473,9 +2489,7 @@ fn modifier_body(
     ];
     for param in params {
         match param {
-            ModParam::DecimateRatio if planar => continue,
-            ModParam::DecimateAngle if !planar => continue,
-            ModParam::BevelAngle if !angle_limited => continue,
+            param if !param_shown(&modifier.kind, *param) => continue,
             ModParam::ArrayOffsetY | ModParam::ArrayOffsetZ => continue,
             ModParam::ArrayOffsetX => {
                 body = body.child(vector_row(
@@ -2682,7 +2696,35 @@ fn _assert_any(_: AnyElement) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_studio::Fixture;
     use supersolid_core::{Mesh, Primitive};
+
+    #[gpui::test]
+    fn tab_stays_on_the_settings_the_modifier_shows(cx: &mut gpui::TestAppContext) {
+        let mut f = Fixture::new(cx);
+        let field = |param| Field::Model(ModelField::Modifier(0, param));
+        let object = f.objects[0];
+        let angle = |f: &Fixture| {
+            f.read(|s| {
+                let modifier = &s.scene.object_modifiers(object).unwrap()[0];
+                param_value(&modifier.kind, ModParam::DecimateAngle).unwrap()
+            })
+        };
+        f.update(|s, window, cx| {
+            s.add_modifier(ModifierType::Decimate, cx).unwrap();
+            s.begin_field(field(ModParam::DecimateRatio), window, cx);
+        });
+        let before = angle(&f);
+        f.cx.simulate_keystrokes("tab");
+        assert!(f.read(|s| s.field_is_active(field(ModParam::DecimateRatio))));
+        f.cx.simulate_keystrokes("0 . 5 enter");
+        assert_eq!(angle(&f), before);
+        f.read(|s| {
+            let value = s.modifier_param_value(0, ModParam::DecimateRatio);
+            assert_eq!(value, Some(0.5));
+            assert!(!s.modifier_param_shown(0, ModParam::DecimateAngle));
+        });
+    }
 
     #[test]
     fn every_type_round_trips_through_its_kind_and_params() {
@@ -2696,6 +2738,13 @@ mod tests {
             };
             assert_eq!(ModifierType::of(&modifier.kind), Some(of));
             modifier.validate().unwrap();
+            // Settings hidden in one mode show in another.
+            assert!(
+                kind.params()
+                    .iter()
+                    .any(|param| param_shown(&modifier.kind, *param))
+                    || kind.params().is_empty()
+            );
             for param in kind.params() {
                 let value = param_value(&modifier.kind, *param).unwrap();
                 assert!(set_param(&mut modifier.kind, *param, param.clamp(value)));
