@@ -23,6 +23,7 @@ mod features;
 mod geom;
 pub mod host;
 mod polyhedron;
+pub mod preview;
 pub mod protocol;
 pub mod regions;
 mod step;
@@ -35,6 +36,7 @@ pub use features::{RegenCache, regenerate};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use host::CadHost;
 pub use host::{HostConfig, HostEvent, Job, WorkerMode};
+pub use preview::{PartPreview, Recipe};
 pub use protocol::{FaceInfo, RegenRequest, RegenResult, RegenStats, StepPart, SurfaceKind};
 pub use step::{export_step, import_step, part_to_mesh};
 

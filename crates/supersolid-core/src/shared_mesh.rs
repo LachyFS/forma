@@ -62,6 +62,14 @@ impl SharedMesh {
         }))
     }
 
+    /// A mesh nobody needs to check again: one derived from a valid mesh for
+    /// display, where a degenerate face does no harm.
+    pub fn assume_valid(mesh: Mesh) -> Self {
+        let shared = Self::new(mesh);
+        let _ = shared.0.derived.valid.set(());
+        shared
+    }
+
     /// Names this content within the process: clones share it, a write
     /// replaces it, and it is never reused. Meshes with equal content that
     /// were built separately have different ids.
