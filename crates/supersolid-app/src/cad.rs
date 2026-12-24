@@ -111,6 +111,22 @@ impl CadState {
         })
         .detach();
         Self {
+            // A test binary cannot serve as the worker process, so there the
+            // same kernel answers from the event loop.
+            #[cfg(test)]
+            host: Some(Box::new(supersolid_cad::InProcessHost::with_scheduler(
+                {
+                    let events = events.clone();
+                    move |event| {
+                        let _ = events.try_send(event);
+                    }
+                },
+                {
+                    let executor = cx.foreground_executor().clone();
+                    move |task| executor.spawn(async move { task() }).detach()
+                },
+            ))),
+            #[cfg(not(test))]
             host: None,
             events,
             requested: HashMap::new(),

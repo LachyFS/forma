@@ -36,6 +36,9 @@ mod sketch;
 #[cfg(not(target_family = "wasm"))]
 mod smoke;
 mod startup;
+#[cfg(test)]
+#[allow(dead_code)]
+mod testing;
 mod text_entry;
 mod theme;
 mod timeline;
