@@ -878,7 +878,7 @@ impl Studio {
         let parsed = match unit {
             Unit::Length => crate::transform::distance_value(text),
             Unit::Angle => crate::transform::angle_value(text).map(f32::to_degrees),
-            Unit::Plain | Unit::Count => crate::transform::numeric_value(text),
+            Unit::Plain | Unit::Count => crate::props::parse_with_units(text, &["×"]),
         };
         let Some(mut value) = parsed.filter(|v| v.is_finite()) else {
             self.status = match unit {

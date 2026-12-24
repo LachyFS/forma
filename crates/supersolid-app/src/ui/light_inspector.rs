@@ -4,7 +4,7 @@ use super::components::*;
 use super::prop_section::{Disclosure, disclosure};
 use super::tokens::*;
 use crate::app::{Command, Field, Studio};
-use crate::props::{Prop, PropCommand, parse_with_units, with_unit};
+use crate::props::{Prop, PropCommand, parse_degrees, parse_with_units, with_unit};
 use crate::theme::Colors;
 use crate::ui::assets::Icon;
 use crate::ui::commands::CommandInfo;
@@ -92,12 +92,6 @@ const GROUP: &[Field] = &[
     field(LightProp::Height),
     field(LightProp::SunAngle),
 ];
-
-/// Angle text in degrees: "45", "45°", or an explicit `rad` expression.
-fn parse_degrees(text: &str) -> Option<f32> {
-    parse_with_units(text, &["°"])
-        .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees))
-}
 
 impl LightProp {
     pub(crate) fn value(self, s: &Studio) -> Option<f32> {

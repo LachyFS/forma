@@ -263,6 +263,7 @@ mod tests {
             (Prop::Light(LightProp::SpotAngle), "45°", 45.),
             (Prop::Render(RenderProp::Exposure), "1.5 EV", 1.5),
             (Prop::Render(RenderProp::OutputWidth), "1920 px", 1920.),
+            (Prop::Render(RenderProp::Samples), "1,024", 1024.),
             (Prop::Render(RenderProp::NoiseThreshold), "Off", 0.),
             (Prop::Render(RenderProp::IndirectClamp), "off", 0.),
             (
@@ -298,6 +299,62 @@ mod tests {
             }
             assert_eq!(prop.parse(&text), Some(value), "{input}");
         }
+    }
+
+    #[gpui::test]
+    fn fields_outside_the_property_rows_take_their_units_too(cx: &mut gpui::TestAppContext) {
+        use crate::cad_tools::AdjustParam;
+        use crate::edit_tools::{ModelField, ToolParam};
+        use crate::timeline::FeatureField;
+        use crate::ui::modifiers::{ModParam, ModifierType};
+        let mut f = crate::test_studio::Fixture::new(cx);
+        f.update(|s, _, cx| {
+            s.add_modifier(ModifierType::Array, cx).unwrap();
+            s.add_modifier(ModifierType::Screw, cx).unwrap();
+        });
+        let turn = Field::Model(ModelField::Modifier(1, ModParam::ScrewAngle));
+        assert_eq!(f.read(|s| s.field_value(turn)), "360°");
+        for (field, typed, value) in [
+            (Field::Rotation(0), "45°", Some(45.)),
+            (Field::Rotation(1), "0.5rad", Some(0.5_f32.to_degrees())),
+            (turn, "90°", Some(90.)),
+            (
+                Field::Model(ModelField::Modifier(0, ModParam::ArrayOffsetX)),
+                "2×",
+                Some(2.),
+            ),
+            (Field::PreviewRotation, "45°", Some(45.)),
+            (Field::PreviewStrength, "1.5×", Some(1.5)),
+            (Field::PreviewOpacity, "50%", Some(50.)),
+            (Field::PreviewBlur, "25 %", Some(25.)),
+            (Field::NormalStrength, "0.5×", Some(0.5)),
+            (Field::DenoiseStart, "16 spp", Some(16.)),
+            // There is no tool or operation here for these to change, but
+            // the field takes the text and closes.
+            (
+                Field::Model(ModelField::Tool(ToolParam::SpinAngle)),
+                "90°",
+                None,
+            ),
+            (Field::CadAdjust(AdjustParam::Angle), "90°", None),
+        ] {
+            f.update(|s, window, cx| s.begin_field(field, window, cx));
+            for c in typed.chars() {
+                let key = c.to_string().replace(' ', "space");
+                f.cx.simulate_keystrokes(&key);
+            }
+            f.read(|s| assert_eq!(s.active_field.as_ref().unwrap().1, typed));
+            f.cx.simulate_keystrokes("enter");
+            f.read(|s| {
+                assert!(s.active_field.is_none(), "{typed}: {}", s.status);
+                if let Some(value) = value {
+                    let now = s.field_numeric_value(field).unwrap();
+                    assert!((now - value).abs() < 1e-3, "{typed}: {now}");
+                }
+            });
+        }
+        assert_eq!(FeatureField::Angle.parse("90°"), Some(90.));
+        assert_eq!(FeatureField::Rotation(0).parse("-45°"), Some(-45.));
     }
 
     #[test]

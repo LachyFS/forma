@@ -2749,6 +2749,13 @@ impl Studio {
         let parsed = match field {
             Field::Translation(_) | Field::Dimensions(_) => crate::transform::distance_value(&text),
             Field::Rotation(_) | Field::PreviewRotation => crate::transform::angle_value(&text),
+            Field::PreviewOpacity | Field::PreviewBlur => {
+                crate::props::parse_with_units(&text, &["%"])
+            }
+            Field::PreviewStrength | Field::NormalStrength => {
+                crate::props::parse_with_units(&text, &["×"])
+            }
+            Field::DenoiseStart => crate::props::parse_with_units(&text, &["spp"]),
             _ => crate::transform::numeric_value(&text),
         };
         let Some(value) = parsed else {
@@ -2759,7 +2766,8 @@ impl Studio {
                 Field::Rotation(_) | Field::PreviewRotation => {
                     "Enter an angle expression, e.g. 90, 45deg or 1.57rad"
                 }
-                _ => "Enter a finite, unitless expression, e.g. (2+3)/4",
+                Field::PreviewOpacity | Field::PreviewBlur => "Enter a percentage, e.g. 50 or 50%",
+                _ => "Enter a number, e.g. 3 or (2+3)/4",
             }
             .into();
             cx.notify();

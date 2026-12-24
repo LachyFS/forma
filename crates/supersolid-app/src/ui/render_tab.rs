@@ -152,6 +152,8 @@ impl RenderProp {
             {
                 Some(0.)
             }
+            // Shown with thousands separators.
+            RenderProp::Samples => parse_with_units(&text.replace(',', ""), &[]),
             RenderProp::Exposure => parse_with_units(text, &["EV"]),
             RenderProp::WorldRotation => parse_with_units(text, &["°"])
                 .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees)),

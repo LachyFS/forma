@@ -450,12 +450,14 @@ pub(crate) struct Typing {
     pub(crate) text: String,
     /// The text the field opened with; entering it changes nothing.
     initial: String,
+    /// The value is an angle, which the canvas shows with its degree sign.
+    degrees: bool,
     /// The whole text is selected, so typing replaces it.
     pub(crate) selected: bool,
 }
 
 impl Typing {
-    fn new(graph: GraphKey, target: ValueTarget, value: Option<f32>) -> Self {
+    fn new(graph: GraphKey, target: ValueTarget, value: Option<f32>, degrees: bool) -> Self {
         // The shortest text that reads back as the same value: a rounded
         // one would change it.
         let text = value.map(|v| v.to_string()).unwrap_or_default();
@@ -464,6 +466,7 @@ impl Typing {
             target,
             initial: text.clone(),
             text,
+            degrees,
             selected: true,
         }
     }
@@ -515,12 +518,17 @@ impl Typing {
         );
     }
 
-    /// The typed number: plain, with an exponent, or arithmetic.
+    /// The typed number: plain, with an exponent, or arithmetic. An angle
+    /// also takes the units angles take elsewhere.
     fn value(&self) -> Option<f32> {
         let text = self.text.trim().replace('\u{2212}', "-");
         text.parse::<f32>()
             .ok()
             .or_else(|| crate::transform::numeric_value(&text))
+            .or_else(|| {
+                let angle = || crate::props::parse_degrees(&text);
+                self.degrees.then(angle).flatten()
+            })
             .filter(|value| value.is_finite())
     }
 }
@@ -2046,10 +2054,15 @@ impl Studio {
     }
 
     fn start_typing<K: EditorKind>(&mut self, target: ValueTarget) {
-        let value = K::graph(self).and_then(|graph| value_of(self, graph, target));
+        let graph = K::graph(self);
+        let value = graph.and_then(|graph| value_of(self, graph, target));
+        let degrees = matches!(target, ValueTarget::Input { node, input, .. }
+            if graph
+                .and_then(|graph| graph.node(node)?.input_def(input))
+                .is_some_and(|def| unit_note(def.label).is_some()));
         self.material_editor.nodes.typing = self
             .node_target()
-            .map(|graph| Typing::new(graph, target, value));
+            .map(|graph| Typing::new(graph, target, value, degrees));
     }
 
     pub(crate) fn node_pan_down(
