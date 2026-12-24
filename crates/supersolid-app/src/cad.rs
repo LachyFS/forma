@@ -122,6 +122,11 @@ impl CadState {
     }
 
     fn host(&mut self) -> Result<&dyn CadBackend, String> {
+        // The worker is this executable, which in unit tests is the test
+        // runner: it would start itself over and over.
+        if cfg!(test) {
+            return Err("The CAD worker does not run in unit tests".into());
+        }
         if self.host.is_none() {
             // Natively the worker process (this executable); in a browser the
             // kernel runs in the page, without crash isolation.

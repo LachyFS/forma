@@ -32,6 +32,8 @@ pub(crate) mod overlay;
 pub(crate) mod select;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
 pub(crate) mod tool;
 
 pub(crate) use hud::floating;
