@@ -11,7 +11,8 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 
 use std::collections::BTreeSet;
 use supersolid_core::{
-    Camera, Primitive, Ray, Scene, Sketch, SketchCurve, SketchPlane, Vec2, Vec3,
+    Camera, Parameters, Primitive, Ray, Scene, Sketch, SketchCurve, SketchPlane, ThreeMfOptions,
+    Units, Vec2, Vec3, threemf,
 };
 
 const ASCII_TRIANGLE: &str = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 20 0\nendloop\nendfacet\nendsolid t\n";
@@ -152,4 +153,34 @@ fn path_and_byte_forms_agree() {
         .import_stl_bytes("studio.stl", &std::fs::read(&stl).unwrap(), 0.01)
         .unwrap();
     assert_eq!(from_path, from_bytes);
+}
+
+#[test]
+fn scenes_are_checked_and_written_for_printing() {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    scene.object_mut(id).unwrap().transform.scale = Vec3::splat(0.01);
+    let reports = supersolid_core::print_check::check(&scene, &Default::default()).unwrap();
+    assert_eq!(reports[0].summary(), "Closed solid, ready to print");
+    let options = ThreeMfOptions {
+        title: "Cube".into(),
+        ..Default::default()
+    };
+    let written = threemf::encode(&scene, &options).unwrap();
+    assert!(written.bytes.starts_with(b"PK"));
+    assert_eq!(written, threemf::encode(&scene, &options).unwrap());
+}
+
+#[test]
+fn formulas_evaluate_the_same_everywhere() {
+    let units = Units::new_document();
+    let mut parameters = Parameters::default();
+    parameters.add("wall", "1/8in", units).unwrap();
+    parameters.add("tilt", "30deg", units).unwrap();
+    parameters
+        .add("lip", "round(wall * 2 + 10 * sin(tilt), 0.5)", units)
+        .unwrap();
+    // Bits, so a browser and a desktop never disagree on a saved value.
+    let lip = parameters.by_name("lip").unwrap().value;
+    assert_eq!(lip.to_bits(), 0.0115f64.to_bits());
 }
