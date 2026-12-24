@@ -3,9 +3,10 @@ mod common;
 use common::*;
 use glam::Vec3;
 use std::f64::consts::PI;
+use supersolid_cad::{check_closed_manifold, part_to_mesh};
 use supersolid_core::FeatureOperation::{Cut, Join};
 use supersolid_core::{
-    ChamferFeature, EdgeRef, FaceRef, FeatureKind, PushPullFeature, SketchEntity,
+    ChamferFeature, EdgeRef, FaceRef, FeatureKind, PartData, PushPullFeature, SketchEntity,
 };
 
 const TURNED: Vec3 = Vec3::new(0.4, 0.2, -0.7);
@@ -280,42 +281,85 @@ fn pushes_that_meet_something_still_cut() {
     }
 }
 
+/// A rod or tube with a bore across it that misses its axis.
+struct CrossBored {
+    radius: f32,
+    inner: Option<f32>,
+    length: f32,
+    bore: f32,
+    aside: f32,
+}
+
+impl CrossBored {
+    fn part(&self, angle: f32, scale: f32) -> PartData {
+        let rod = |radius: f32, length: f32| cylinder(radius * scale, length * scale);
+        let mut features = vec![placed(
+            rod(self.radius, self.length),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Join,
+        )];
+        if let Some(inner) = self.inner {
+            let bore = rod(inner, self.length * 1.5);
+            features.push(placed(bore, Vec3::ZERO, Vec3::ZERO, Cut));
+        }
+        features.push(placed(
+            rod(self.bore, self.radius * 4.0),
+            Vec3::new(angle.sin(), 0.0, angle.cos()) * self.aside * scale,
+            Vec3::new(0.0, angle, std::f32::consts::FRAC_PI_2),
+            Cut,
+        ));
+        let Self { inner, aside, .. } = self;
+        part(
+            &format!("bore at {angle}, {aside} aside, inner {inner:?}, scale {scale}"),
+            features,
+        )
+    }
+}
+
 #[test]
 fn rods_with_a_bore_beside_their_axis_are_closed() {
     // The edges of the two ends of the bore come close to each other and to
-    // the seams of the rod, in another way at every angle. At the last two
-    // angles they pass over a seam by less than a micrometre.
-    let mut failed = Vec::new();
-    for scale in [0.05_f32, 1.0, 20.0] {
-        let angles = (0..100).map(|k| -3.1 + 0.062 * k as f32);
-        for (angle, side) in angles
-            .chain([0.690_799_95, -2.386_400_2])
-            .flat_map(|a| [(a, 1.2), (a, -1.2)])
-        {
-            for tube in [false, true] {
-                let mut features = vec![placed(
-                    cylinder(14.6 * scale, 80.0 * scale),
-                    Vec3::ZERO,
-                    Vec3::ZERO,
-                    Join,
-                )];
-                if tube {
-                    let bore = cylinder(11.0 * scale, 120.0 * scale);
-                    features.push(placed(bore, Vec3::ZERO, Vec3::ZERO, Cut));
-                }
-                features.push(placed(
-                    cylinder(10.85 * scale, 58.4 * scale),
-                    Vec3::new(angle.sin(), 0.0, angle.cos()) * side * scale,
-                    Vec3::new(0.0, angle, std::f32::consts::FRAC_PI_2),
-                    Cut,
-                ));
-                let name = format!("rod at {scale}, {angle}, {side}, tube {tube}");
-                let result = regen(&part(&name, features));
-                let (volume, open) = measure(&result.mesh.unwrap());
-                if volume <= 0.0 || open > 0 || result.issues.iter().any(|issue| !issue.warning) {
-                    failed.push(format!("{name}: {open} open edges, {:?}", result.issues));
-                }
+    // the seams of the rod, in another way at every angle. At the two angles
+    // with many digits they pass over a seam by less than a micrometre.
+    let mut parts = Vec::new();
+    for aside in [1.2, -1.2] {
+        for inner in [None, Some(11.0)] {
+            let rod = CrossBored {
+                radius: 14.6,
+                inner,
+                length: 80.0,
+                bore: 10.85,
+                aside,
+            };
+            for scale in [0.05, 1.0, 20.0] {
+                let angles = (0..40).map(|k| -3.1 + 0.155 * k as f32);
+                let angles = angles.chain([0.690_799_95, -2.386_400_2]);
+                parts.extend(angles.map(|angle| rod.part(angle, scale)));
             }
+        }
+        let tube = CrossBored {
+            radius: 5.1,
+            inner: Some(1.6),
+            length: 30.0,
+            bore: 1.8,
+            aside: aside / 0.75,
+        };
+        let angles = (0..30).map(|k| -2.01 + 0.001 * k as f32);
+        parts.extend(angles.map(|angle| tube.part(angle, 1.0)));
+    }
+    let mut failed = Vec::new();
+    for rod in &parts {
+        let name = &rod.name;
+        let result = regen(rod);
+        let (volume, open) = measure(&result.mesh.unwrap());
+        if volume <= 0.0 || open > 0 || result.issues.iter().any(|issue| !issue.warning) {
+            failed.push(format!("{name}: {open} open edges, {:?}", result.issues));
+        }
+        // Tools for meshes only take one that is a solid.
+        let mesh = part_to_mesh(rod).unwrap();
+        if let Err(reason) = check_closed_manifold(&mesh) {
+            failed.push(format!("{name}: {reason}"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
