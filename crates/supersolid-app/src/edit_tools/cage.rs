@@ -47,6 +47,18 @@ struct CageKey {
 #[derive(Default)]
 pub(crate) struct CageCache(RefCell<Option<(CageKey, Rc<CageWire>)>>);
 
+impl CageCache {
+    /// The scene went from revision `from` to `to` without moving the cage
+    /// or the surface that hides it, so the wire still holds.
+    pub(crate) fn keep(&mut self, from: u64, to: u64) {
+        if let Some((key, _)) = self.0.get_mut()
+            && key.revision == from
+        {
+            key.revision = to;
+        }
+    }
+}
+
 /// Whether `object` has a modifier that changes what the viewport shows, so
 /// Edit mode must draw the cage separately from the surface.
 pub(crate) fn has_viewport_modifiers(scene: &Scene, object: u64) -> bool {

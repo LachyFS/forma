@@ -9,7 +9,8 @@ use crate::app::Studio;
 use crate::theme::Colors;
 use glam::{Mat4, Vec4};
 use gpui::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, TextRun, Window, fill, point, px, size,
+    App, Bounds, Hsla, Path, PathBuilder, Pixels, Point, Rgba, TextRun, Window, fill, point, px,
+    size,
 };
 use std::{collections::BTreeSet, rc::Rc};
 use supersolid_core::{ObjectData, SKETCH_TOLERANCE, SketchCurve, Vec2, Vec3};
@@ -635,22 +636,24 @@ pub(crate) fn stroke_runs(
     width: f32,
     color: Rgba,
 ) {
+    for path in stroke_paths(runs, width) {
+        window.paint_path(path, color);
+    }
+}
+
+/// The paths [`stroke_runs`] paints, for callers that keep them: building
+/// them costs far more than painting them again.
+pub(crate) fn stroke_paths(runs: &[Vec<Point<Pixels>>], width: f32) -> Vec<Path> {
+    let mut paths = Vec::new();
     let mut path = PathBuilder::stroke(px(width));
     let mut points = 0;
-    let flush = |path: PathBuilder, window: &mut Window| {
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    };
     for run in runs {
         if run.len() < 2 {
             continue;
         }
         if points + run.len() > 4000 {
-            flush(
-                std::mem::replace(&mut path, PathBuilder::stroke(px(width))),
-                window,
-            );
+            let full = std::mem::replace(&mut path, PathBuilder::stroke(px(width)));
+            paths.extend(full.build());
             points = 0;
         }
         path.move_to(run[0]);
@@ -660,8 +663,9 @@ pub(crate) fn stroke_runs(
         points += run.len();
     }
     if points > 0 {
-        flush(path, window);
+        paths.extend(path.build());
     }
+    paths
 }
 
 pub(crate) fn stroke_dashed(
@@ -685,6 +689,13 @@ pub(crate) fn stroke_dashed(
 }
 
 pub(crate) fn fill_polygons(window: &mut Window, polygons: &[Vec<Point<Pixels>>], color: Rgba) {
+    if let Some(path) = fill_path(polygons) {
+        window.paint_path(path, color);
+    }
+}
+
+/// The path [`fill_polygons`] paints, for callers that keep it.
+pub(crate) fn fill_path(polygons: &[Vec<Point<Pixels>>]) -> Option<Path> {
     let mut path = PathBuilder::fill();
     let mut any = false;
     for polygon in polygons.iter().filter(|p| p.len() > 2) {
@@ -695,9 +706,7 @@ pub(crate) fn fill_polygons(window: &mut Window, polygons: &[Vec<Point<Pixels>>]
         path.close();
         any = true;
     }
-    if any && let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
+    if any { path.build().ok() } else { None }
 }
 
 pub(crate) fn dot(window: &mut Window, center: Point<Pixels>, diameter: f32, color: Rgba) {

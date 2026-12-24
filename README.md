@@ -312,7 +312,8 @@ or use Smart UV Project or a cube, cylinder or sphere projection. Islands are
 packed with margins that hold after scaling. Open the UV editor in Edit mode
 and the viewport splits with the UV canvas on the left: islands on a
 checker, seams in red, and a selection that stays in sync with the 3D view.
-Its rail moves, rotates and scales islands and holds the island actions.
+Its rail moves, rotates and scales islands and holds the island actions. The
+model shows a drag as it goes; `Esc` or undo puts it back.
 Unwrapping a 10,000-triangle sphere takes 344 ms angle-based and
 108 ms conformal; Smart UV Project takes 3.1 ms. Details are in
 [UV unwrapping](docs/MODELLING.md#uv-unwrapping).

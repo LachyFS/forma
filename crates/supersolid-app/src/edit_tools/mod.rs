@@ -561,6 +561,10 @@ impl Studio {
             return self.menu_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.model.uv.drag.is_some() {
+            self.end_uv_drag(true, cx);
+            return true;
+        }
         let mods = event.keystroke.modifiers;
         let plain = !mods.platform && !mods.control && !mods.alt;
         if self.model.modifiers.width_drag.is_some() && self.active_field.is_none() {

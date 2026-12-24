@@ -229,6 +229,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_uv_drag(false, cx);
         self.tool = tool;
         self.transform_drag = Some(TransformDrag {
             tool,

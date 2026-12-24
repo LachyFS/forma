@@ -1056,6 +1056,9 @@ impl Studio {
                 return;
             }
         }
+        if self.uv_drag_before_command(command, cx) {
+            return;
+        }
         self.box_select = None;
         self.active_field = None;
         if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
