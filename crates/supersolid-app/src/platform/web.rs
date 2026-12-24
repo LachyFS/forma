@@ -31,7 +31,8 @@ async function claimPath(name, handle) {
   for (let number = 1; ; number += 1) {
     const path = number === 1 ? name : `${number}/${name}`;
     const known = handles.get(path);
-    if (!known || (handle && (await handle.isSameEntry(known)))) {
+    const same = handle && known ? await handle.isSameEntry(known) : handle === known;
+    if (known === undefined || same) {
       handles.set(path, handle);
       return path;
     }

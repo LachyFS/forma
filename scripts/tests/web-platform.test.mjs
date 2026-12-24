@@ -158,6 +158,16 @@ test("a save picker that is dropped does not redirect later saves", async () => 
   assert.equal(copy.content, "copied");
 });
 
+test("a downloaded file keeps its path when another one of the same name is picked", async () => {
+  const page = await openPage();
+  const project = await page.ss_choose_save("part.supersolid");
+  const other = new FakeFile("part.supersolid", "other");
+  await pick(page, other);
+  await write(page, project, "project");
+  assert.equal(other.content, "other");
+  assert.deepEqual(downloads, ["part.supersolid"]);
+});
+
 test("without a picker a save is downloaded, never written to the open file", async () => {
   const page = await openPage();
   const open = new FakeFile("part.supersolid", "one");
