@@ -619,17 +619,21 @@ Honestly, as of this release:
 - Region picks and face/edge references are stored geometrically; heavy sketch
   edits can still leave a feature pointing at nothing, which the timeline flags.
 - The pinned truck releases have no fillets. Chamfers work on straight, convex
-  edges between flat faces that end at convex corners.
+  edges between flat faces that end at convex corners. Edges that share a
+  corner need room there: with a hole or another face closer to the corner than
+  the chamfer distance, the feature is reported and skipped.
 - Booleans with spheres, cones and tori usually fail in truck (the feature
   is reported and skipped); boxes, cylinders, extrusions and converted meshes
   combine reliably. Sketches on a face cut and join exactly; other faces that
   touch exactly are retried with the tool enlarged by a fraction of a
   millimetre, and the feature is marked **Check** with the amount, or fail.
-- Push/pull works on flat faces of polyhedral parts, of parts that are
-  extrusions along the face normal (such as drilled plates), and otherwise
-  when the neighbouring faces are not coplanar with the move.
+- Push/pull works on flat faces of polyhedral parts, on faces whose neighbours
+  all run along the move (such as the sides and the top of a drilled plate),
+  and otherwise when the neighbouring faces are not coplanar with the move.
 - Imported STEP parts render and export but cannot be combined yet; convert
-  them to a mesh and back to a part (they become faceted).
+  them to a mesh and back to a part (they become faceted). Faces a file
+  describes in a way Supersolid cannot read are left out, and the part is
+  marked with how many.
 - Parts converted from curved meshes keep one flat face per polygon, so
   booleans on dense meshes are slow.
 - Parts with many booleans take a few tenths of a second to regenerate from

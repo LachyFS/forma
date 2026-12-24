@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use glam::Vec3;
 use std::f64::consts::PI;
-use supersolid_core::FeatureOperation::Join;
+use supersolid_core::FeatureOperation::{Cut, Join};
 use supersolid_core::{
     ChamferFeature, EdgeRef, FaceRef, FeatureKind, PushPullFeature, SketchEntity,
 };
@@ -276,5 +276,73 @@ fn pushes_that_meet_something_still_cut() {
         None => assert_closed("deep", &result.mesh.unwrap(), expected, 1.0e-3),
         // Never a wrong shape without a word.
         Some(issue) => assert!(issue.message.contains("push/pull"), "{issue:?}"),
+    }
+}
+
+#[test]
+fn rods_with_a_bore_beside_their_axis_are_closed() {
+    // The edges of the two ends of the bore come close to each other and to
+    // the seams of the rod, in another way at every angle. At the last two
+    // angles they pass over a seam by less than a micrometre.
+    let mut failed = Vec::new();
+    for scale in [0.05_f32, 1.0, 20.0] {
+        let angles = (0..100).map(|k| -3.1 + 0.062 * k as f32);
+        for (angle, side) in angles
+            .chain([0.690_799_95, -2.386_400_2])
+            .flat_map(|a| [(a, 1.2), (a, -1.2)])
+        {
+            for tube in [false, true] {
+                let mut features = vec![placed(
+                    cylinder(14.6 * scale, 80.0 * scale),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    Join,
+                )];
+                if tube {
+                    let bore = cylinder(11.0 * scale, 120.0 * scale);
+                    features.push(placed(bore, Vec3::ZERO, Vec3::ZERO, Cut));
+                }
+                features.push(placed(
+                    cylinder(10.85 * scale, 58.4 * scale),
+                    Vec3::new(angle.sin(), 0.0, angle.cos()) * side * scale,
+                    Vec3::new(0.0, angle, std::f32::consts::FRAC_PI_2),
+                    Cut,
+                ));
+                let name = format!("rod at {scale}, {angle}, {side}, tube {tube}");
+                let result = regen(&part(&name, features));
+                let (volume, open) = measure(&result.mesh.unwrap());
+                if volume <= 0.0 || open > 0 || result.issues.iter().any(|issue| !issue.warning) {
+                    failed.push(format!("{name}: {open} open edges, {:?}", result.issues));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn large_turned_plates_take_their_holes() {
+    // A corner that is solved for to a millionth of a millimetre leaves the
+    // arc of a hole several metres wide too far off its wall for the next cut.
+    let mut random = Random(3);
+    for size in [1000.0_f32; 24].into_iter().chain([10.0; 6]) {
+        let mut turn = |limit: f32| random.between(-limit, limit);
+        let origin = Vec3::new(turn(10.0), turn(10.0), turn(10.0)) * size;
+        let rotation = Vec3::new(turn(3.0), turn(1.5), turn(3.0));
+        let holes = [(-4.0, -2.0), (4.0, -2.0), (4.0, 2.0), (-4.0, 2.0)]
+            .map(|(x, y)| circle((x * size, y * size), 0.3 * size));
+        let outline = rounded(10.0 * size, 6.0 * size, size);
+        let depth = 0.8 * size;
+        let name = format!("plate of {size} at {origin} turned {rotation}");
+        let plate = part(
+            &name,
+            vec![
+                extrude(plane(origin, rotation, 0.0), outline, depth, Join),
+                extrude(plane(origin, rotation, depth), holes.to_vec(), depth, Cut),
+            ],
+        );
+        let area = 60.0 - (4.0 - PI) - 4.0 * PI * 0.3 * 0.3;
+        let volume = area * 0.8 * f64::from(size).powi(3);
+        assert_closed(&name, &clean(&plate), volume, 2.0e-3);
     }
 }

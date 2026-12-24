@@ -11,10 +11,11 @@
 //!
 //! Straight pieces can cross where the curves they stand for come close to
 //! each other, such as the rims of two holes that nearly touch. The edges of
-//! such a face are divided more finely until they no longer do. truck's own
-//! tessellator takes over for a single face that cannot be laid flat, between
-//! the same points. What is still open after all that is counted, so that it
-//! can be reported.
+//! such a face are divided more finely until they no longer do. Curves that
+//! really cross by less than the kernel sees never stop, so such a face gets
+//! corners where they do, and a tiny fold. truck's own tessellator takes over
+//! for a single face that cannot be laid flat, between the same points. What
+//! is still open after all that is counted, so that it can be reported.
 use crate::KernelError;
 use crate::analytic::{CurveShape, Shape, recognize, recognize_curve};
 use crate::body::{Body, Geometry, guard};
@@ -137,14 +138,20 @@ impl Facets {
         }
     }
 
-    /// Make points that `key` cannot tell apart one point. Triangles without
-    /// three different corners disappear, which leaves no gap.
+    /// Make points that `key` cannot tell apart one point.
     pub fn merge_points<K: Eq + std::hash::Hash>(&mut self, key: impl Fn(DVec3) -> K) {
         let mut first = HashMap::with_capacity(self.points.len());
         let merged: Vec<u32> = (0_u32..)
             .zip(&self.points)
             .map(|(index, p)| *first.entry(key(*p)).or_insert(index))
             .collect();
+        self.replace_points(&merged);
+    }
+
+    /// Use another point, given by its index, in place of every point.
+    /// Triangles without three different corners disappear, which leaves no
+    /// gap.
+    pub fn replace_points(&mut self, merged: &[u32]) {
         for corner in self.triangles.iter_mut().flat_map(|(_, corners)| corners) {
             *corner = merged[*corner as usize];
         }
@@ -189,17 +196,20 @@ impl Facets {
         let mut patches: Vec<Option<Patch>> = Vec::new();
         patches.resize_with(shell.faces.len(), || None);
         let mut pending: Vec<usize> = (0..shell.faces.len()).collect();
+        let mut crossed = Vec::new();
         for round in 1..=ROUNDS + 1 {
             let mut finer = vec![false; shell.edges.len()];
+            crossed.clear();
             for index in pending {
                 let face = &shell.faces[index];
                 patches[index] = None;
                 let Some(loops) = outline(shell, face, &lines) else {
                     continue;
                 };
-                match Patch::new(shapes[index], face, &loops, detail) {
+                match Patch::new(shapes[index], face, &loops, detail, false) {
                     Ok(patch) => patches[index] = Some(patch),
                     Err(Undivided::Crossed) => {
+                        crossed.push(index);
                         let uses = face.boundaries.iter().flatten();
                         uses.for_each(|used| finer[used.index] = true);
                     }
@@ -225,7 +235,24 @@ impl Facets {
                 break;
             }
         }
-        let mut whole = uses.iter().all(|faces| {
+        // Dividing did not help, so the many points it made are of no use.
+        let mut coarse = vec![false; shell.edges.len()];
+        for used in crossed
+            .iter()
+            .flat_map(|face| shell.faces[*face].boundaries.iter().flatten())
+        {
+            if !std::mem::replace(&mut coarse[used.index], true) {
+                lines[used.index] = cut(used.index, 0);
+            }
+        }
+        for (index, face) in shell.faces.iter().enumerate() {
+            if face.boundaries.iter().flatten().any(|e| coarse[e.index]) {
+                patches[index] = outline(shell, face, &lines)
+                    .and_then(|loops| Patch::new(shapes[index], face, &loops, detail, true).ok());
+            }
+        }
+        let mut whole = crossed.is_empty();
+        whole &= uses.iter().all(|faces| {
             let forward = faces.iter().filter(|(_, forward)| *forward).count();
             forward * 2 == faces.len()
         });
@@ -285,7 +312,7 @@ impl Facets {
     }
 
     /// Count the edges of triangles without a neighbour.
-    fn count_open(&mut self) {
+    pub fn count_open(&mut self) {
         let mut balance: HashMap<(u32, u32), i32> = HashMap::new();
         for (_, corners) in &self.triangles {
             for k in 0..3 {
@@ -361,11 +388,13 @@ struct Patch {
 }
 
 impl Patch {
+    /// `fold` allows an outline that crosses itself a little.
     fn new(
         shape: Shape,
         face: &Face,
         loops: &[Vec<DVec3>],
         detail: Detail,
+        fold: bool,
     ) -> Result<Self, Undivided> {
         let around: usize = loops.iter().map(Vec::len).sum();
         if loops.iter().any(|wire| wire.len() < 3) {
@@ -394,12 +423,15 @@ impl Patch {
             inner.push(apex);
         }
         let flat = Rings::new(flat).ok_or(Undivided::NotFlat)?;
-        let (outline, region) = (0..flat.ways())
-            .find_map(|way| {
+        let find = |fold: bool| {
+            (0..flat.ways()).find_map(|way| {
                 let outline = flat.outline(way, &chart.periods());
-                let region = triangulate(&chart, &outline)?;
+                let region = triangulate(&chart, &outline, fold)?;
                 Some((outline, region))
             })
+        };
+        let (outline, region) = find(false)
+            .or_else(|| fold.then(|| find(true)).flatten())
             .ok_or(Undivided::Crossed)?;
         let numbers: Vec<usize> = outline.iter().flatten().map(|(_, k)| *k).collect();
         let first = around + inner.len();
@@ -420,8 +452,25 @@ impl Patch {
             }
         }
         inner.extend(region.inner.iter().map(|q| chart.lift(*q)));
+        let triangles: Vec<[usize; 3]> = region.triangles.iter().map(|t| t.map(vertex)).collect();
+        // Folds no wider than the mesh is exact do not show. A wider one
+        // means that the outline was not understood.
+        let at = |k: usize| match k.checked_sub(around) {
+            Some(k) => inner.get(k).copied(),
+            None => loops.iter().flatten().nth(k).copied(),
+        };
+        let narrow = |triangle: &[usize; 3]| {
+            let [Some(a), Some(b), Some(c)] = triangle.map(at) else {
+                return false;
+            };
+            let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+            (b - a).cross(c - a).length() <= longest * detail.chord * 4.0
+        };
+        if !triangles[region.folded..].iter().all(narrow) {
+            return Err(Undivided::Crossed);
+        }
         Ok(Self {
-            triangles: region.triangles.iter().map(|t| t.map(vertex)).collect(),
+            triangles,
             inner,
             normals,
         })
@@ -1361,21 +1410,34 @@ fn probe_steps(chart: &Chart, low: DVec2, high: DVec2, detail: Detail) -> Option
 
 /// A divided region of the plane: corners below the number of outline points
 /// are those, in order, and the rest are `inner`.
+/// The triangles of an outline. Corners below its number of points are
+/// those, the others `inner`.
 struct Region {
     triangles: Vec<[usize; 3]>,
     inner: Vec<DVec2>,
+    /// Where the triangles start that lie in folds of the outline.
+    folded: usize,
 }
 
 type Cdt = ConstrainedDelaunayTriangulation<spade::Point2<f64>>;
 /// A loop in flat coordinates with the number of each point.
 type FlatLoop = Vec<(DVec2, usize)>;
 
-/// Triangles between the loops of a face. `None` when loops touch or cross.
-fn triangulate(chart: &Chart, outline: &[FlatLoop]) -> Option<Region> {
-    let corners: Vec<DVec2> = outline.iter().flatten().map(|(q, _)| *q).collect();
-    if corners.len() < 3 || corners.iter().any(|q| !q.is_finite()) {
+/// Triangles between the loops of a face. `None` when loops touch or cross,
+/// unless they may `fold`. Then they get corners where they do, and a part
+/// they run around the wrong way gets triangles that face the other way, so
+/// that the sides of the triangles still make up the outline exactly.
+fn triangulate(chart: &Chart, outline: &[FlatLoop], fold: bool) -> Option<Region> {
+    let outside: Vec<DVec2> = outline.iter().flatten().map(|(q, _)| *q).collect();
+    if outside.len() < 3 || outside.iter().any(|q| !q.is_finite()) {
         return None;
     }
+    let net = if fold {
+        Net::untangled(outline)?
+    } else {
+        Net::new(outline)
+    };
+    let corners = &net.places;
     let to_spade = |q: DVec2| {
         let clean = |c: f64| if c.abs() < 1.0e-100 { 0.0 } else { c };
         spade::Point2::new(clean(q.x), clean(q.y))
@@ -1389,19 +1451,24 @@ fn triangulate(chart: &Chart, outline: &[FlatLoop]) -> Option<Region> {
     }
     let handle = spade::handles::FixedVertexHandle::from_index;
     let mut segments = Vec::with_capacity(corners.len());
-    let mut first = 0;
-    for wire in outline {
-        let n = wire.len();
-        for k in 0..n {
-            let (a, b) = (handle(first + k), handle(first + (k + 1) % n));
-            if n < 3 || !cdt.can_add_constraint(a, b) {
+    for piece in net.sides.iter().flat_map(|side| side.windows(2)) {
+        let (a, b) = (handle(piece[0]), handle(piece[1]));
+        // Folded outlines can run along the same line twice.
+        if !cdt.exists_constraint(a, b) || !fold {
+            if !cdt.can_add_constraint(a, b) {
                 return None;
             }
             cdt.add_constraint(a, b);
-            segments.push((a, b));
         }
-        first += n;
+        segments.push((a, b));
     }
+    let around = |cdt: &Cdt| {
+        if fold {
+            windings(cdt, &segments)
+        } else {
+            fill(cdt, &segments)
+        }
+    };
     let mut inner = Vec::new();
     let mut add = |cdt: &mut Cdt, q: DVec2| -> Option<()> {
         let index = cdt.insert(to_spade(q)).ok()?.index();
@@ -1421,13 +1488,13 @@ fn triangulate(chart: &Chart, outline: &[FlatLoop]) -> Option<Region> {
             add(&mut cdt, q)?;
         }
     }
-    let mut inside = fill(&cdt, &segments)?;
+    let mut turns = around(&cdt)?;
     // Split lines that cut through the surface.
     for _ in 0..6 {
         let mut middles = Vec::new();
         for edge in cdt.undirected_edges() {
             let edge = edge.as_directed();
-            let is_inside = |face: Option<usize>| face.is_some_and(|face| inside[face]);
+            let is_inside = |face: Option<usize>| face.is_some_and(|face| turns[face] != 0);
             let faces = [edge, edge.rev()].map(|e| e.face().as_inner().map(|f| f.fix().index()));
             if edge.is_constraint_edge() || !faces.into_iter().any(is_inside) {
                 continue;
@@ -1446,31 +1513,246 @@ fn triangulate(chart: &Chart, outline: &[FlatLoop]) -> Option<Region> {
         for q in middles {
             add(&mut cdt, q)?;
         }
-        inside = fill(&cdt, &segments)?;
+        turns = around(&cdt)?;
     }
-    let triangles: Vec<[usize; 3]> = cdt
-        .inner_faces()
-        .filter(|face| inside[face.fix().index()])
-        .map(|face| face.vertices().map(|v| v.fix().index()))
-        .collect();
-    // Euler's formula for a region with holes: anything else has a gap.
-    let expected = corners.len() + 2 * inner.len() + 2 * outline.len() - 4;
-    (triangles.len() == expected).then_some(Region { triangles, inner })
+    let number = |k: usize| match net.numbers.get(k) {
+        Some(number) => *number,
+        None => k + outside.len() - net.corners(),
+    };
+    let mut triangles = Vec::with_capacity(cdt.num_inner_faces());
+    let mut folds = Vec::new();
+    for face in cdt.inner_faces() {
+        let [a, b, c] = face.vertices().map(|v| number(v.fix().index()));
+        match turns[face.fix().index()] {
+            0 => {}
+            1 => triangles.push([a, b, c]),
+            turns => {
+                let triangle = if turns > 0 { [a, b, c] } else { [a, c, b] };
+                folds.extend((0..turns.abs()).map(|_| triangle));
+            }
+        }
+    }
+    let folded = triangles.len();
+    if fold {
+        triangles.extend(folds);
+        triangles.extend(net.seams());
+        let places = corners[net.corners()..].iter().copied();
+        inner.splice(0..0, places);
+    } else {
+        // Euler's formula for a region with holes: anything else has a gap.
+        let expected = corners.len() + 2 * inner.len() + 2 * outline.len() - 4;
+        (triangles.len() == expected).then_some(())?;
+    }
+    Some(Region {
+        triangles,
+        inner,
+        folded,
+    })
 }
 
-/// Which faces of the triangulation, by index, lie left of the outline.
-fn fill(
-    cdt: &Cdt,
-    segments: &[(
-        spade::handles::FixedVertexHandle,
-        spade::handles::FixedVertexHandle,
-    )],
-) -> Option<Vec<bool>> {
-    let mut inside = vec![false; cdt.num_all_faces()];
+/// The lines around a face as a net whose lines only meet in its places.
+struct Net {
+    /// The different corners of the outline, then where its sides cross.
+    places: Vec<DVec2>,
+    /// Which corner of the outline each of the first places is.
+    numbers: Vec<usize>,
+    /// The first and the last corner of every side.
+    ends: Vec<(usize, usize)>,
+    /// The places on the way along every side.
+    sides: Vec<Vec<usize>>,
+}
+
+/// Places closer than this part of a step are the same.
+const SAME_PLACE: f64 = 1.0e-9;
+
+impl Net {
+    fn new(outline: &[FlatLoop]) -> Self {
+        let places: Vec<DVec2> = outline.iter().flatten().map(|(q, _)| *q).collect();
+        let mut ends = Vec::with_capacity(places.len());
+        for wire in outline {
+            let first = ends.len();
+            ends.extend((0..wire.len()).map(|k| (first + k, first + (k + 1) % wire.len())));
+        }
+        Self {
+            numbers: (0..places.len()).collect(),
+            sides: ends.iter().map(|(a, b)| vec![*a, *b]).collect(),
+            places,
+            ends,
+        }
+    }
+
+    /// How many places are corners of the outline.
+    fn corners(&self) -> usize {
+        self.numbers.len()
+    }
+
+    /// The net of an outline that crosses or touches itself. `None` if its
+    /// sides still cross after the crossings became places a few times over,
+    /// which moves them by rounding.
+    fn untangled(outline: &[FlatLoop]) -> Option<Self> {
+        let mut net = Self::new(outline);
+        let mut places: Vec<DVec2> = Vec::with_capacity(net.places.len());
+        net.numbers.clear();
+        let mut place = Vec::with_capacity(net.places.len());
+        for (number, q) in net.places.iter().enumerate() {
+            place.push(find_place(&mut places, *q));
+            if places.len() > net.numbers.len() {
+                net.numbers.push(number);
+            }
+        }
+        net.places = places;
+        for side in &mut net.sides {
+            side.iter_mut().for_each(|k| *k = place[*k]);
+            side.dedup();
+        }
+        for _ in 0..8 {
+            let cuts = net.cuts();
+            if cuts.is_empty() {
+                return Some(net);
+            }
+            // From the end, so that the places before stay where they are.
+            for (side, after, _, place) in cuts.into_iter().rev() {
+                net.sides[side].insert(after + 1, place);
+            }
+            net.sides.iter_mut().for_each(Vec::dedup);
+        }
+        None
+    }
+
+    /// Where the pieces of the sides touch or cross: the side, the place on it
+    /// before, how far along the piece, and the place there, in this order.
+    fn cuts(&mut self) -> Vec<(usize, usize, f64, usize)> {
+        let pieces: Vec<(usize, usize, [usize; 2])> = (0..)
+            .zip(&self.sides)
+            .flat_map(|(side, places)| {
+                let pairs = places.windows(2).enumerate();
+                pairs.map(move |(after, pair)| (side, after, [pair[0], pair[1]]))
+            })
+            .collect();
+        let mut cuts = Vec::new();
+        for (i, &(side, after, ends)) in pieces.iter().enumerate() {
+            let [a, b] = ends.map(|k| self.places[k]);
+            let (low, high) = (a.min(b) - SAME_PLACE, a.max(b) + SAME_PLACE);
+            for &(other, later, others) in &pieces[i + 1..] {
+                let [c, d] = others.map(|k| self.places[k]);
+                if c.min(d).cmpgt(high).any() || c.max(d).cmplt(low).any() {
+                    continue;
+                }
+                let mut touched = false;
+                for (side, after, line, [a, b], places) in [
+                    (side, after, ends, [a, b], others),
+                    (other, later, others, [c, d], ends),
+                ] {
+                    for place in places {
+                        let q = self.places[place];
+                        let along = (q - a).dot(b - a) / (b - a).length_squared();
+                        if line.contains(&place) {
+                            touched = true;
+                        } else if (0.0..=1.0).contains(&along)
+                            && a.lerp(b, along).distance(q) < SAME_PLACE
+                        {
+                            touched = true;
+                            cuts.push((side, after, along, place));
+                        }
+                    }
+                }
+                let across = (b - a).perp_dot(d - c);
+                let s = (c - a).perp_dot(d - c) / across;
+                let t = (c - a).perp_dot(b - a) / across;
+                if !touched && s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0 {
+                    let place = find_place(&mut self.places, a.lerp(b, s));
+                    cuts.push((side, after, s, place));
+                    cuts.push((other, later, t, place));
+                }
+            }
+        }
+        cuts.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+        cuts.dedup_by_key(|(side, after, _, place)| (*side, *after, *place));
+        cuts
+    }
+
+    /// Flat triangles between every side of the outline and the places on it,
+    /// so that the next face finds the side in one piece.
+    fn seams(&self) -> Vec<[usize; 3]> {
+        let total = self.ends.len();
+        let number = |k: &usize| match self.numbers.get(*k) {
+            Some(number) => *number,
+            None => k + total - self.corners(),
+        };
+        let mut triangles = Vec::new();
+        for (side, (a, b)) in self.sides.iter().zip(&self.ends) {
+            let mut way = vec![*a];
+            way.extend(side.iter().map(number));
+            way.push(*b);
+            way.dedup();
+            let pairs = way[1..].windows(2);
+            triangles.extend(pairs.map(|pair| [*a, pair[1], pair[0]]));
+        }
+        triangles
+    }
+}
+
+/// The place at `q`, which is added if there is none yet.
+fn find_place(places: &mut Vec<DVec2>, q: DVec2) -> usize {
+    let same = places.iter().position(|p| p.distance(q) < SAME_PLACE);
+    same.unwrap_or_else(|| {
+        places.push(q);
+        places.len() - 1
+    })
+}
+
+type Segment = (
+    spade::handles::FixedVertexHandle,
+    spade::handles::FixedVertexHandle,
+);
+
+/// How often the outline runs around every face of the triangulation, by
+/// index. Clockwise counts less than zero.
+fn windings(cdt: &Cdt, segments: &[Segment]) -> Option<Vec<i32>> {
+    let mut lines: HashMap<Segment, i32> = HashMap::new();
+    for &(a, b) in segments {
+        *lines.entry((a, b)).or_default() += 1;
+        *lines.entry((b, a)).or_default() -= 1;
+    }
+    let mut turns = vec![None; cdt.num_all_faces()];
+    let mut open = vec![cdt.outer_face().fix()];
+    turns[open[0].index()] = Some(0);
+    let mut beside: HashMap<usize, Vec<_>> = HashMap::new();
+    for edge in cdt.directed_edges() {
+        let face = edge.face().fix().index();
+        beside.entry(face).or_default().push(edge);
+    }
+    while let Some(face) = open.pop() {
+        let here: i32 = turns[face.index()]?;
+        for edge in beside.get(&face.index()).into_iter().flatten() {
+            let line = lines.get(&(edge.from().fix(), edge.to().fix()));
+            if line.is_none() && edge.is_constraint_edge() {
+                return None;
+            }
+            // The left of a line is once more around than its right.
+            let next = edge.rev().face().fix();
+            let there = here - line.copied().unwrap_or(0);
+            match &mut turns[next.index()] {
+                Some(turns) if *turns != there => return None,
+                Some(_) => {}
+                turns => {
+                    *turns = Some(there);
+                    open.push(next);
+                }
+            }
+        }
+    }
+    turns.into_iter().collect()
+}
+
+/// Which faces of the triangulation, by index, lie left of the outline. They
+/// get a 1.
+fn fill(cdt: &Cdt, segments: &[Segment]) -> Option<Vec<i32>> {
+    let mut inside = vec![0; cdt.num_all_faces()];
     let mut open = Vec::new();
     for &(a, b) in segments {
         let face = cdt.get_edge_from_neighbors(a, b)?.face().as_inner()?.fix();
-        if !std::mem::replace(&mut inside[face.index()], true) {
+        if std::mem::replace(&mut inside[face.index()], 1) == 0 {
             open.push(face);
         }
     }
@@ -1480,7 +1762,7 @@ fn fill(
                 continue;
             }
             let next = edge.rev().face().as_inner()?.fix();
-            if !std::mem::replace(&mut inside[next.index()], true) {
+            if std::mem::replace(&mut inside[next.index()], 1) == 0 {
                 open.push(next);
             }
         }
@@ -1829,6 +2111,75 @@ mod tests {
             }
             let volume = 13.0_f64.powi(3) - 2.0 * PI * 9.0 * 13.0 + 16.0 * 9.0;
             check("touching bores", &block, 1400, volume);
+        }
+    }
+
+    #[test]
+    fn outlines_that_cross_themselves_keep_their_sides() {
+        let chart = Chart::Plane {
+            o: DVec3::ZERO,
+            x: DVec3::X,
+            y: DVec3::Y,
+            scale: 1.0,
+        };
+        // A square whose top comes down to its bottom side in one point.
+        let square = |middle: [(f64, f64); 2]| {
+            let [a, b] = middle;
+            vec![(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), a, b, (0.0, 3.0)]
+        };
+        let hole = vec![(3.0, 1.0), (3.0, 2.0), (4.5, 2.0), (4.5, 1.0)];
+        for (name, loops, area) in [
+            ("apart", vec![square([(2.0, 1.0), (1.9, 1.0)])], 7.9),
+            ("across", vec![square([(2.0, -0.01), (1.9, -0.01)])], 5.8295),
+            ("on it", vec![square([(2.0, 0.0), (1.9, 0.5)])], 6.35),
+            ("on a corner", vec![square([(4.0, 0.0), (2.0, 1.0)])], 5.0),
+            ("along it", vec![square([(3.0, 0.0), (1.0, 0.0)])], 3.0),
+            (
+                "there and back",
+                vec![square([(2.0, 3.0), (6.0, 3.0)])],
+                12.0,
+            ),
+            (
+                "over the side",
+                vec![square([(2.0, 3.0), (1.0, 3.0)]), hole],
+                10.5,
+            ),
+        ] {
+            let mut count = 0;
+            let outline: Vec<FlatLoop> = loops
+                .iter()
+                .map(|wire| {
+                    let first = count;
+                    count += wire.len();
+                    let points = wire.iter().map(|(x, y)| DVec2::new(*x, *y));
+                    points.zip(first..).collect()
+                })
+                .collect();
+            assert_eq!(
+                triangulate(&chart, &outline, false).is_some(),
+                name == "apart",
+                "{name}"
+            );
+            let region = triangulate(&chart, &outline, true).expect(name);
+            let mut points: Vec<DVec2> = outline.iter().flatten().map(|(q, _)| *q).collect();
+            points.extend(&region.inner);
+            let mut sides: HashMap<(usize, usize), i32> = HashMap::new();
+            let mut total = 0.0;
+            for t in &region.triangles {
+                let [a, b, c] = t.map(|k| points[k]);
+                total += (b - a).perp_dot(c - a) * 0.5;
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    *sides.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                }
+            }
+            for wire in &outline {
+                for k in 0..wire.len() {
+                    let (a, b) = (wire[k].1, wire[(k + 1) % wire.len()].1);
+                    *sides.entry((a.min(b), a.max(b))).or_default() -= if a < b { 1 } else { -1 };
+                }
+            }
+            assert!(sides.values().all(|count| *count == 0), "{name}: {sides:?}");
+            assert!((total - area).abs() < 1.0e-9, "{name}: {total}");
         }
     }
 

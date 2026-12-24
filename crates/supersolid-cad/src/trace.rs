@@ -8,16 +8,19 @@
 //! walls of holes, pins, countersinks and rounded corners are straight lines
 //! turned around an axis, on which the nearest point is a projection. Other
 //! surfaces keep the points they were asked to compare with.
-use crate::analytic::{CurveShape, arc_curve, line_curve, recognize_samples};
-use crate::geom::{dvec, dvec_v, point, vector};
+use crate::analytic::{
+    CurveShape, Shape, arc_curve, line_curve, recognize, recognize_curve, recognize_samples, settle,
+};
+use crate::geom::{Bounds, dvec, dvec_v, point, vector};
 use glam::{DVec2, DVec3};
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, OnceLock};
 use truck_modeling::{
-    BoundedCurve, Curve, Cut, D1, D2, IntersectionCurve, Invertible, Leader, ParameterDivision1D,
-    ParameterDivision2D, ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D,
-    Point3, PolylineCurve, SPHint1D, SPHint2D, SearchNearestParameter, SearchParameter, Solid,
-    Surface, Tolerance, Transform, Vector3, algo,
+    BoundedCurve, Curve, Cut, D1, D2, EdgeID, Face, IntersectionCurve, Invertible, Leader,
+    ParameterDivision1D, ParameterDivision2D, ParameterRange, ParametricCurve, ParametricSurface,
+    ParametricSurface3D, Point3, PolylineCurve, SPHint1D, SPHint2D, SearchNearestParameter,
+    SearchParameter, Solid, Surface, Tolerance, Transform, Vector3, Vertex, VertexID, algo,
 };
 
 /// How closely truck solves for points on two surfaces at once, with some
@@ -44,7 +47,7 @@ pub(crate) fn traceable(solid: &Solid) -> TraceSolid {
 /// cuts between flat, drilled and turned faces give those, and every later
 /// step is faster and more reliable with them. Edges stay shared.
 pub(crate) fn traced(solid: &TraceSolid) -> Solid {
-    solid.mapped(
+    let result = solid.mapped(
         |p| *p,
         |curve| match curve {
             TraceCurve::Given(curve) => curve.clone(),
@@ -59,7 +62,93 @@ pub(crate) fn traced(solid: &TraceSolid) -> Solid {
             }),
         },
         |surface| surface.surface.clone(),
-    )
+    );
+    sharpen(solid, &result);
+    result
+}
+
+/// Move the new corners of a result to where their faces meet exactly, with
+/// the lines and arcs that end there. truck takes any point less than a
+/// millionth of a millimetre away. The arcs through such points stray a
+/// little more, and the next cut then finds that they are not on their faces,
+/// which happens about every other time on parts of several metres.
+fn sharpen(solid: &TraceSolid, result: &Solid) {
+    let crossed = |edge: &truck_topology::Edge<Point3, TraceCurve>| {
+        matches!(edge.curve(), TraceCurve::Crossing(_))
+    };
+    let mut corners: HashMap<VertexID, (Vertex, Vec<usize>)> = HashMap::new();
+    let mut edges: HashMap<EdgeID, Vec<usize>> = HashMap::new();
+    // Both solids list their edges in the same order.
+    for (_, edge) in solid
+        .edge_iter()
+        .zip(result.edge_iter())
+        .filter(|(edge, _)| crossed(edge))
+    {
+        for vertex in [edge.absolute_front(), edge.absolute_back()] {
+            let entry = (vertex.clone(), Vec::new());
+            corners.entry(vertex.id()).or_insert(entry);
+        }
+        edges.entry(edge.id()).or_default();
+    }
+    let faces: Vec<Face> = result.face_iter().cloned().collect();
+    let mut bounds = Bounds::empty();
+    for (index, face) in faces.iter().enumerate() {
+        for edge in face.edge_iter() {
+            bounds.add(dvec(edge.front().point()));
+            if let Some(beside) = edges.get_mut(&edge.id()) {
+                beside.push(index);
+            }
+            if let Some((_, around)) = corners.get_mut(&edge.front().id()) {
+                around.push(index);
+            }
+        }
+    }
+    let size = bounds.diagonal();
+    let mut shapes: Vec<Option<Shape>> = vec![None; faces.len()];
+    let mut settled = |p: Point3, on: &[usize]| {
+        let on: Vec<(Shape, f64)> = on
+            .iter()
+            .map(|index| {
+                let shape = &mut shapes[*index];
+                (
+                    *shape.get_or_insert_with(|| recognize(&faces[*index].surface(), size)),
+                    0.0,
+                )
+            })
+            .collect();
+        let exact = settle(dvec(p), &on)?;
+        (exact.distance(dvec(p)) <= TRACED).then_some(exact)
+    };
+    let mut moved = HashSet::new();
+    for (id, (vertex, around)) in &corners {
+        if let Some(exact) = settled(vertex.point(), around) {
+            vertex.set_point(point(exact));
+            moved.insert(*id);
+        }
+    }
+    for edge in faces.iter().flat_map(Face::edge_iter) {
+        let ends = [edge.absolute_front(), edge.absolute_back()];
+        let beside = edges.remove(&edge.id());
+        if beside.is_none() && !ends.iter().any(|vertex| moved.contains(&vertex.id())) {
+            continue;
+        }
+        let [a, b] = ends.map(|vertex| dvec(vertex.point()));
+        let curve = edge.curve();
+        match curve {
+            Curve::Line(_) => edge.set_curve(line_curve(a, b)),
+            Curve::NurbsCurve(_) if a.distance(b) > TRACED => {
+                let (t0, t1) = curve.range_tuple();
+                let middle = curve.subs((t0 + t1) * 0.5);
+                let middle = beside
+                    .and_then(|beside| settled(middle, &beside))
+                    .unwrap_or(dvec(middle));
+                if let CurveShape::Arc(_) = recognize_curve(&curve, TRACED) {
+                    edge.set_curve(arc_curve(a, b, middle));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The line or circular arc a traced intersection is, if it is one.

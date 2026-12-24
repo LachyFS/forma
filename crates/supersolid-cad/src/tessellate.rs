@@ -16,6 +16,7 @@ use crate::facets::{Detail, Facets};
 use crate::protocol::{FaceInfo, SurfaceKind};
 use crate::units::{metres3, square_metres};
 use glam::{DVec3, Vec3};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use supersolid_core::{Mesh, TessellationQuality};
 
@@ -63,7 +64,7 @@ fn display_facets(body: &Body, detail: Detail) -> Result<Facets, KernelError> {
     let mut facets = Facets::new(body, detail)?;
     // Adding zero turns -0 into 0, which has other bits.
     facets.merge_points(|p| (metres3(p) + Vec3::ZERO).to_array().map(f32::to_bits));
-    collapse_slivers(&facets.points, &mut facets.triangles);
+    collapse_slivers(&mut facets);
     Ok(facets)
 }
 
@@ -236,90 +237,184 @@ fn group_faces(facets: &Facets) -> Result<Tessellation, KernelError> {
 /// sliver: its corners are on one line as far as single precision can tell.
 /// Twice what [`Mesh::validate`] refuses, which computes in single precision.
 const SLIVER: f64 = 2.0e-6;
+/// The shortest edge of a sliver, compared to its longest, that is an edge
+/// of its own and not the same point twice. Triangles across a shorter one
+/// are slivers whichever way they are split.
+const NEEDLE: f64 = 1.0e-5;
 
-/// Remove triangles whose corners lie on one line. Dropping such a triangle
-/// would leave a crack between the neighbour across its longest edge and the
-/// two across its short ones, so that neighbour is split at the third corner
-/// instead, even when it belongs to another face.
-fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(u32, [u32; 3])>) {
+/// The triangles on the left of directed edges. More than one can be there
+/// where parts of a surface that nearly touch were rounded onto each other.
+#[derive(Default)]
+struct Sides {
+    first: HashMap<(u32, u32), usize>,
+    more: HashMap<(u32, u32), Vec<usize>>,
+}
+
+impl Sides {
+    fn edges([a, b, c]: [u32; 3]) -> [(u32, u32); 3] {
+        [(a, b), (b, c), (c, a)]
+    }
+
+    fn add(&mut self, corners: [u32; 3], triangle: usize) {
+        for edge in Self::edges(corners) {
+            match self.first.entry(edge) {
+                Entry::Vacant(entry) => _ = entry.insert(triangle),
+                Entry::Occupied(_) => self.more.entry(edge).or_default().push(triangle),
+            }
+        }
+    }
+
+    fn remove(&mut self, corners: [u32; 3], triangle: usize) {
+        for edge in Self::edges(corners) {
+            let more = self.more.get_mut(&edge);
+            if self.first.get(&edge) != Some(&triangle) {
+                if let Some(more) = more {
+                    more.retain(|t| *t != triangle);
+                }
+            } else if let Some(next) = more.and_then(Vec::pop) {
+                self.first.insert(edge, next);
+            } else {
+                self.first.remove(&edge);
+            }
+        }
+    }
+
+    fn at(&self, edge: (u32, u32)) -> impl Iterator<Item = usize> {
+        let more = self.more.get(&edge).into_iter().flatten();
+        self.first.get(&edge).into_iter().chain(more).copied()
+    }
+
+    /// A triangle with these corners.
+    fn find(&self, corners: [u32; 3]) -> Option<usize> {
+        let [first, second, third] = Self::edges(corners);
+        self.at(first)
+            .find(|t| self.at(second).any(|u| u == *t) && self.at(third).any(|u| u == *t))
+    }
+}
+
+/// The corner opposite the longest edge of a triangle whose corners lie on
+/// one line, and the length of that edge.
+fn sliver(points: &[DVec3], corners: [u32; 3]) -> Option<(usize, f64)> {
+    let [a, b, c] = corners.map(|i| points[i as usize]);
+    let opposite = [
+        b.distance_squared(c),
+        c.distance_squared(a),
+        a.distance_squared(b),
+    ];
+    let apex = (0..3).max_by(|i, j| opposite[*i].total_cmp(&opposite[*j]))?;
+    let longest = opposite[apex];
+    ((b - a).cross(c - a).length() <= SLIVER * longest).then_some((apex, longest.sqrt()))
+}
+
+/// The two corners of a sliver that are as good as one point.
+fn needle(points: &[DVec3], corners: [u32; 3]) -> Option<[u32; 2]> {
+    let (apex, longest) = sliver(points, corners)?;
+    let [c, a, b] = [0, 1, 2].map(|k| corners[(apex + k) % 3]);
+    let length = |v: u32| points[c as usize].distance(points[v as usize]);
+    let near = if length(a) < length(b) { a } else { b };
+    (length(near) <= NEEDLE * longest).then_some([c.min(near), c.max(near)])
+}
+
+/// Remove triangles whose corners lie on one line without leaving a gap.
+fn collapse_slivers(facets: &mut Facets) {
     // Judge the positions that will be stored.
-    let stored: Vec<DVec3> = points.iter().map(|p| metres3(*p).as_dvec3()).collect();
-    // The corner opposite the longest edge of a sliver.
-    let sliver = |triangle: &[u32; 3]| -> Option<usize> {
-        let [a, b, c] = triangle.map(|i| stored[i as usize]);
-        let opposite = [
-            b.distance_squared(c),
-            c.distance_squared(a),
-            a.distance_squared(b),
-        ];
-        let apex = (0..3).max_by(|i, j| opposite[*i].total_cmp(&opposite[*j]))?;
-        ((b - a).cross(c - a).length() <= SLIVER * opposite[apex]).then_some(apex)
-    };
-    let mut pending: Vec<usize> = (0..triangles.len())
-        .filter(|&t| sliver(&triangles[t].1).is_some())
+    let stored: Vec<DVec3> = facets
+        .points
+        .iter()
+        .map(|p| metres3(*p).as_dvec3())
         .collect();
-    if pending.is_empty() {
+    let is_sliver = |(_, corners): &(u32, [u32; 3])| sliver(&stored, *corners).is_some();
+    if !facets.triangles.iter().any(is_sliver) {
         return;
     }
-    let mut across: HashMap<(u32, u32), usize> = HashMap::new();
-    for (t, (_, corners)) in triangles.iter().enumerate() {
-        for k in 0..3 {
-            across.insert((corners[k], corners[(k + 1) % 3]), t);
+    // Splitting slivers can make new needles.
+    const ROUNDS: usize = 8;
+    for round in 1..=ROUNDS {
+        let mut merged: Vec<u32> = (0..facets.points.len() as u32).collect();
+        let mut taken = vec![false; merged.len()];
+        for [keep, drop] in facets
+            .triangles
+            .iter()
+            .filter_map(|(_, corners)| needle(&stored, *corners))
+        {
+            // One at a time, so that a row of points stays where it is.
+            if !taken[keep as usize] && !taken[drop as usize] {
+                taken[keep as usize] = true;
+                taken[drop as usize] = true;
+                merged[drop as usize] = keep;
+            }
         }
+        if taken.contains(&true) {
+            facets.replace_points(&merged);
+        }
+        if !split_slivers(&stored, &mut facets.triangles, round == ROUNDS) {
+            break;
+        }
+    }
+    facets.count_open();
+}
+
+/// Split the triangles beside slivers. Dropping a sliver alone would leave a
+/// crack between the neighbour across its longest edge and the two across its
+/// short ones, so that neighbour is split at the third corner instead, even
+/// when it belongs to another face. Returns whether needles are left, unless
+/// this is the `last` time.
+fn split_slivers(points: &[DVec3], triangles: &mut Vec<(u32, [u32; 3])>, last: bool) -> bool {
+    let mut pending: Vec<usize> = (0..triangles.len())
+        .filter(|&t| sliver(points, triangles[t].1).is_some())
+        .collect();
+    if pending.is_empty() {
+        return false;
+    }
+    let mut needles = false;
+    let mut sides = Sides::default();
+    for (t, (_, corners)) in triangles.iter().enumerate() {
+        sides.add(*corners, t);
     }
     let mut removed = vec![false; triangles.len()];
     let mut budget = pending.len() * 8 + 64;
     while let Some(t) = pending.pop() {
-        if removed[t] {
-            continue;
-        }
         let corners = triangles[t].1;
-        let Some(apex) = sliver(&corners) else {
+        let Some((apex, _)) = sliver(points, corners).filter(|_| !removed[t]) else {
             continue;
         };
-        removed[t] = true;
-        let (c, a, b) = (
-            corners[apex],
-            corners[(apex + 1) % 3],
-            corners[(apex + 2) % 3],
-        );
-        for edge in [(a, b), (b, c), (c, a)] {
-            if across.get(&edge) == Some(&t) {
-                across.remove(&edge);
-            }
+        if !last && needle(points, corners).is_some() {
+            needles = true;
+            continue;
         }
-        let Some(&n) = across.get(&(b, a)).filter(|n| !removed[**n]) else {
+        let [c, a, b] = [0, 1, 2].map(|k| corners[(apex + k) % 3]);
+        removed[t] = true;
+        sides.remove(corners, t);
+        // The neighbour folded back onto the sliver cancels it.
+        if let Some(back) = sides.find([a, c, b]) {
+            removed[back] = true;
+            sides.remove(triangles[back].1, back);
+            continue;
+        }
+        let Some(n) = sides.at((b, a)).next().filter(|_| budget > 0) else {
             continue;
         };
+        budget -= 1;
         let (face, other) = triangles[n];
         let Some(d) = other.into_iter().find(|v| *v != a && *v != b) else {
             continue;
         };
         removed[n] = true;
-        for edge in [(b, a), (a, d), (d, b)] {
-            across.remove(&edge);
-        }
-        // The neighbour folded back onto the sliver cancels it.
-        if d == c {
-            continue;
-        }
-        if budget == 0 || across.contains_key(&(c, d)) || across.contains_key(&(d, c)) {
-            // Splitting would make a third face at c–d: keep the neighbour.
-            removed[n] = false;
-            for edge in [(b, a), (a, d), (d, b)] {
-                across.insert(edge, n);
-            }
-            continue;
-        }
-        budget -= 1;
+        sides.remove(other, n);
         for piece in [[c, a, d], [b, c, d]] {
+            // Where only three triangles meet at `a` or `b`, the third is the
+            // back of one piece. Both go, and the corner with them.
+            let [p, q, r] = piece;
+            if let Some(back) = sides.find([p, r, q]) {
+                removed[back] = true;
+                sides.remove(triangles[back].1, back);
+                continue;
+            }
             let index = triangles.len();
             triangles.push((face, piece));
             removed.push(false);
-            for k in 0..3 {
-                across.insert((piece[k], piece[(k + 1) % 3]), index);
-            }
-            if sliver(&piece).is_some() {
+            sides.add(piece, index);
+            if sliver(points, piece).is_some() {
                 pending.push(index);
             }
         }
@@ -331,6 +426,7 @@ fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(u32, [u32; 3])>) {
     });
     // Keep each face's triangles together.
     triangles.sort_by_key(|(face, _)| *face);
+    needles
 }
 
 /// Bake a body into an editable polygon mesh: hole-free planar faces become
@@ -487,6 +583,79 @@ mod tests {
             .flat_map(|(f, _)| f.iter().copied())
             .collect();
         assert!(cap_vertices.is_disjoint(&side_vertices));
+    }
+
+    /// A closed mesh of these triangles without its slivers.
+    fn collapsed(points: &[DVec3], triangles: impl IntoIterator<Item = [u32; 3]>) -> Facets {
+        let mut facets = Facets::default();
+        facets.points = points.to_vec();
+        facets.triangles = triangles.into_iter().map(|t| (0, t)).collect();
+        facets.count_open();
+        assert_eq!(facets.open, 0);
+        collapse_slivers(&mut facets);
+        facets.count_open();
+        assert_eq!(facets.open, 0);
+        let mut left = facets.triangles.iter();
+        assert!(left.all(|(_, t)| sliver(&facets.points, *t).is_none()));
+        facets
+    }
+
+    #[test]
+    fn slivers_leave_no_gap_where_few_triangles_meet() {
+        // The floor of a tetrahedron over `a`, `c` and `d` has a corner `b`
+        // next to `c`, where only three triangles meet. The sliver between
+        // `a`, `c` and `b` and the triangle behind it share both of their
+        // sides with the third.
+        for gap in [1.0e-5, 1.0e-3] {
+            let points = [
+                DVec3::ZERO,
+                DVec3::X * 10.0,
+                DVec3::Y * 10.0,
+                DVec3::Z * 10.0,
+                DVec3::X * (10.0 + gap),
+            ];
+            let [a, c, d, top, b] = [0, 1, 2, 3, 4];
+            let walls = [[a, c, top], [c, d, top], [d, a, top]];
+            for floor in [
+                [[c, a, b], [b, a, d], [c, b, d]],
+                // The same with the sliver at the front of the list or the back.
+                [[c, b, d], [b, a, d], [c, a, b]],
+            ] {
+                let facets = collapsed(&points, floor.into_iter().chain(walls));
+                assert_eq!(facets.triangles.len(), 4, "{:?}", facets.triangles);
+                assert!(facets.triangles.iter().all(|(_, t)| !t.contains(&b)));
+            }
+        }
+    }
+
+    #[test]
+    fn slivers_across_a_short_edge_go() {
+        // The edge from `a` to `b` of a tetrahedron is a strip as wide as the
+        // points `c` and `d` in its middle are apart. Its triangles are
+        // slivers whichever way it is divided.
+        for (gap, along) in [(4.0e-6, 0.0), (4.0e-6, 3.0e-6), (1.0e-6, 1.0e-3)] {
+            let points = [
+                DVec3::X * -40.0,
+                DVec3::X * 40.0,
+                DVec3::new(0.0, -gap, 0.0),
+                DVec3::new(along, 0.0, gap),
+                DVec3::new(0.0, 10.0, 30.0),
+                DVec3::new(0.0, 30.0, 10.0),
+            ];
+            let [a, b, c, d, up, back] = [0, 1, 2, 3, 4, 5];
+            let rest = [
+                [a, c, back],
+                [c, b, back],
+                [d, a, up],
+                [b, d, up],
+                [a, back, up],
+                [b, up, back],
+            ];
+            for strip in [[[c, a, d], [d, b, c]], [[c, a, b], [d, b, a]]] {
+                let facets = collapsed(&points, strip.into_iter().chain(rest));
+                assert!(facets.triangles.len() >= 4, "{:?}", facets.triangles);
+            }
+        }
     }
 
     #[test]
