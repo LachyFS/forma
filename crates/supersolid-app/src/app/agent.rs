@@ -545,13 +545,20 @@ impl Studio {
         if self.transform_drag.is_some() {
             bail!("The user is transforming objects; try again when they finish");
         }
+        if self.edit_in_progress() {
+            bail!("The user is in the middle of an edit; try again when they finish");
+        }
         if self.updates.restart_pending {
             bail!("Supersolid is restarting to install an update");
         }
         Ok(())
     }
 
-    fn agent_apply(&mut self, ops: &[Op], cx: &mut Context<Self>) -> Result<Vec<Outcome>> {
+    pub(crate) fn agent_apply(
+        &mut self,
+        ops: &[Op],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Outcome>> {
         self.ensure_idle_for_agent()?;
         let mut staged = self.scene.clone();
         let outcomes = ops::apply_batch(&mut staged, ops).map_err(anyhow::Error::from)?;

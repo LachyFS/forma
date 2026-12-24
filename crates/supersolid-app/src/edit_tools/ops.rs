@@ -365,7 +365,7 @@ impl Studio {
     }
 
     /// Whether a drag or tool is part way through changing the scene.
-    fn edit_in_progress(&self) -> bool {
+    pub(crate) fn edit_in_progress(&self) -> bool {
         self.transform_drag.is_some()
             || self.model.tool.is_some()
             || self.model.modifiers.width_drag.is_some()

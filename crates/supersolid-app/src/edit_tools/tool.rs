@@ -933,10 +933,17 @@ impl Studio {
 
     /// Re-run the running tool from the scene before it.
     pub(crate) fn rerun_tool(&mut self, cx: &mut Context<Self>) {
+        let Some(object) = self.model.tool.as_ref().map(|tool| tool.object) else {
+            return;
+        };
+        if self.scene.object_mesh(object).is_none() {
+            // The object is gone, and with it what the tool was for.
+            self.cancel_model_tool(cx);
+            return;
+        }
         let Some(tool) = self.model.tool.as_mut() else {
             return;
         };
-        let object = tool.object;
         let Some(base) = tool.before.object_mesh(object) else {
             return;
         };
@@ -1096,7 +1103,10 @@ impl Studio {
                 tool.params.slide = 0.;
                 self.model.tool = Some(tool);
                 self.rerun_tool(cx);
-                tool = self.model.tool.take().unwrap();
+                let Some(done) = self.model.tool.take() else {
+                    return;
+                };
+                tool = done;
             }
         }
         if tool.kind == ToolKind::Knife && !tool.applied {
@@ -1108,7 +1118,10 @@ impl Studio {
             }
             self.model.tool = Some(tool);
             self.rerun_tool(cx);
-            tool = self.model.tool.take().unwrap();
+            let Some(done) = self.model.tool.take() else {
+                return;
+            };
+            tool = done;
         }
         if let Some(error) = tool.error.clone().filter(|_| !tool.applied) {
             self.model.tool = Some(tool);
@@ -1166,12 +1179,11 @@ impl Studio {
         {
             self.active_field = None;
         }
-        if tool.applied {
-            if let Some(before) = tool.before.object_mesh(tool.object).cloned()
-                && let Some(mesh) = self.scene.object_mesh_mut(tool.object)
-            {
-                *mesh = before;
-            }
+        if tool.applied
+            && let Some(before) = tool.before.object_mesh(tool.object).cloned()
+            && let Some(mesh) = self.scene.object_mesh_mut(tool.object)
+        {
+            *mesh = before;
             self.edit_mode = tool.mode_before;
             self.set_components(tool.selection_before);
             self.invalidate(true, cx);

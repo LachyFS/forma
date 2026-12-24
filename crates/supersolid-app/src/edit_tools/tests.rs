@@ -563,6 +563,57 @@ fn a_press_in_the_uv_editor_ends_the_running_tool(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn agents_wait_for_the_running_tool(cx: &mut TestAppContext) {
+    use supersolid_core::ops::{Op, RemoveOp, RenameOp};
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        let (id, before) = live_bevel(s, w, cx);
+        let remove = Op::Remove(RemoveOp {
+            target: format!("#{id}"),
+            children: false,
+        });
+        let rename = Op::Rename(RenameOp {
+            target: format!("#{id}"),
+            name: "Renamed".into(),
+        });
+        for op in [&remove, &rename] {
+            let error = s.agent_apply(std::slice::from_ref(op), cx).unwrap_err();
+            assert!(error.to_string().contains("try again"), "{error}");
+        }
+        s.mouse_move(&moved(Vec2::new(480., 390.)), w, cx);
+        s.mouse_move(&moved(Vec2::new(300., 300.)), w, cx);
+        model(s, ModelCommand::ToolDone, w, cx);
+        let bevelled = s.scene.clone();
+        s.agent_apply(std::slice::from_ref(&rename), cx).unwrap();
+        s.execute(Command::Undo, w, cx);
+        assert!(s.scene == bevelled, "undo takes back the agent's edit");
+        s.execute(Command::Undo, w, cx);
+        assert!(s.scene == before, "then the bevel");
+
+        s.execute(Command::SetEditMode(EditMode::Object), w, cx);
+        model(s, ModelCommand::AddBevelModifier, w, cx);
+        s.agent_apply(std::slice::from_ref(&rename), cx)
+            .unwrap_err();
+        model(s, ModelCommand::ToolCancel, w, cx);
+        s.agent_apply(std::slice::from_ref(&remove), cx).unwrap();
+        assert!(s.scene.object(id).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_tool_ends_with_its_object(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        let (id, _) = live_bevel(s, w, cx);
+        s.scene.remove(id);
+        s.model_mouse_move(Vec2::new(480., 390.), cx);
+        s.model_mouse_move(Vec2::new(200., 300.), cx);
+        assert!(s.model.tool.is_none());
+        assert!(s.scene.object(id).is_none());
+    });
+}
+
+#[gpui::test]
 fn undo_while_a_tool_runs_takes_back_only_the_tool(cx: &mut TestAppContext) {
     let window = studio(cx);
     with(window, cx, |s, w, cx| {
