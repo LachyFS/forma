@@ -1020,13 +1020,20 @@ impl Studio {
         let Some(world) = self.scene.world_transform(id) else {
             return;
         };
-        if !self.panels.is_scrubbing() {
-            self.history.checkpoint(&self.scene);
-        }
+        // A scrub records its own undo step when it ends.
+        let before = (!self.panels.is_scrubbing()).then(|| self.scene.clone());
         let Some(mesh) = self.scene.object_mesh_mut(id) else {
             return;
         };
-        mesh.transform_vertices(&vertices, world, glam::Mat4::from_translation(delta));
+        let operation = glam::Mat4::from_translation(delta);
+        if let Err(error) = mesh.try_transform_vertices(&vertices, world, operation) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(before) = before {
+            self.history.checkpoint_owned(before);
+        }
         self.dirty = true;
         self.status = format!(
             "Moved {} · median {} {} m",
