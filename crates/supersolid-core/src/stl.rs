@@ -1,5 +1,7 @@
 //! Bounded STL exchange. Facet winding is authoritative; stored facet normals
 //! and vendor-specific binary attributes never override editable geometry.
+//! Triangles without area are left out and counted: tessellators write them,
+//! and one of them should not cost the file.
 use crate::mesh::Triangulation;
 use crate::scene::MAX_FILE_BYTES;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
@@ -7,7 +9,6 @@ use crate::scene::{atomic_write, read_limited};
 use crate::{Mesh, Scene, Vec3};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeSet, HashMap};
-#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::path::Path;
 
 const HEADER_BYTES: usize = 84;
@@ -22,14 +23,41 @@ fn check_units(metres_per_unit: f32) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn read(path: &Path, metres_per_unit: f32) -> Result<Mesh> {
-    check_units(metres_per_unit)?;
-    parse(&read_limited(path)?, metres_per_unit)
+impl Scene {
+    /// [`Scene::import_stl`], with a line for everything in the file that
+    /// could not be used.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn import_stl_with_notes(
+        &mut self,
+        path: &Path,
+        metres_per_unit: f32,
+    ) -> Result<(u64, Vec<String>)> {
+        self.check_import_capacity()?;
+        check_units(metres_per_unit)?;
+        let (mesh, notes) = parse(&read_limited(path)?, metres_per_unit)?;
+        Ok((self.insert_imported_mesh(path, mesh)?, notes))
+    }
+
+    /// [`Scene::import_stl_bytes`], with a line for everything in the file
+    /// that could not be used.
+    pub fn import_stl_bytes_with_notes(
+        &mut self,
+        file_name: &str,
+        bytes: &[u8],
+        metres_per_unit: f32,
+    ) -> Result<(u64, Vec<String>)> {
+        self.check_import_capacity()?;
+        let (mesh, notes) = parse(bytes, metres_per_unit)?;
+        Ok((
+            self.insert_imported_mesh(Path::new(file_name), mesh)?,
+            notes,
+        ))
+    }
 }
 
 /// Parse ASCII or binary STL from memory, with the same limits as a file.
-pub(crate) fn parse(bytes: &[u8], metres_per_unit: f32) -> Result<Mesh> {
+/// Returns the mesh and a line for what was left out of it.
+fn parse(bytes: &[u8], metres_per_unit: f32) -> Result<(Mesh, Vec<String>)> {
     check_units(metres_per_unit)?;
     ensure!(
         bytes.len() as u64 <= MAX_FILE_BYTES,
@@ -59,8 +87,21 @@ pub(crate) fn parse(bytes: &[u8], metres_per_unit: f32) -> Result<Mesh> {
     } else {
         binary_length_error(count)?;
     }
+    let skipped = builder.skipped;
+    ensure!(
+        skipped == 0 || !builder.mesh.faces.is_empty(),
+        "No triangle of this STL covers any area; check the unit it is read in"
+    );
     builder.mesh.validate().context("Invalid STL geometry")?;
-    Ok(builder.mesh)
+    let notes = if skipped > 0 {
+        vec![format!(
+            "Left out {skipped} triangle{} without area",
+            if skipped == 1 { "" } else { "s" }
+        )]
+    } else {
+        Vec::new()
+    };
+    Ok((builder.mesh, notes))
 }
 
 fn binary_length_error(count: Option<usize>) -> Result<()> {
@@ -90,9 +131,11 @@ fn read_binary(bytes: &[u8], count: usize, builder: &mut MeshBuilder) -> Result<
         let values: [f32; 12] = std::array::from_fn(|i| {
             f32::from_le_bytes(facet[i * 4..i * 4 + 4].try_into().unwrap())
         });
+        // The normal (the first three) is not used, and is NaN on triangles
+        // without area.
         ensure!(
-            values.iter().all(|value| value.is_finite()),
-            "STL triangle {} has a non-finite coordinate or normal",
+            values[3..].iter().all(|value| value.is_finite()),
+            "STL triangle {} has a non-finite coordinate",
             index + 1
         );
         let points = std::array::from_fn(|i| {
@@ -140,7 +183,7 @@ fn read_ascii(text: &str, builder: &mut MeshBuilder) -> Result<()> {
             );
             let line = tokens.line;
             tokens.expect("normal")?;
-            tokens.vector()?;
+            tokens.skip_vector()?;
             tokens.expect("outer")?;
             tokens.expect("loop")?;
             let mut points = [Vec3::ZERO; 3];
@@ -162,6 +205,8 @@ struct MeshBuilder {
     mesh: Mesh,
     vertices: HashMap<[u32; 3], u32>,
     metres_per_unit: f64,
+    /// Triangles left out because they have no area.
+    skipped: usize,
 }
 
 impl MeshBuilder {
@@ -170,6 +215,7 @@ impl MeshBuilder {
             mesh: Mesh::default(),
             vertices: HashMap::new(),
             metres_per_unit: f64::from(metres_per_unit),
+            skipped: 0,
         }
     }
 
@@ -190,10 +236,11 @@ impl MeshBuilder {
             "STL coordinates exceed the mesh range after unit conversion"
         );
         let [a, b, c] = points;
-        ensure!(
-            (b - a).cross(c - a).length_squared() > 1.0e-20,
-            "STL triangle is degenerate or too small after unit conversion"
-        );
+        // The same limit as `Mesh::validate`.
+        if (b - a).cross(c - a).length_squared() <= 1.0e-20 {
+            self.skipped += 1;
+            return Ok(());
+        }
         let mut face = Vec::with_capacity(3);
         for point in points {
             let key = point.to_array().map(f32::to_bits);
@@ -253,6 +300,17 @@ impl<'a> AsciiTokens<'a> {
             "ASCII STL line {}: expected {expected}, found {found}",
             self.line
         );
+        Ok(())
+    }
+
+    /// Step over three numbers that are not used.
+    fn skip_vector(&mut self) -> Result<()> {
+        for _ in 0..3 {
+            let token = self
+                .next()
+                .context("ASCII STL ends in an incomplete vector")?;
+            ensure!(token.len() <= 128, "ASCII STL numeric token is too long");
+        }
         Ok(())
     }
 

@@ -1952,12 +1952,12 @@ impl Studio {
                 // What to select, what to frame, and what the import skipped.
                 let (selected, framed, notes) = match format.unwrap() {
                     MeshImport::Obj => {
-                        let id = scene.import_obj(&source)?;
-                        (vec![id], vec![id], Vec::new())
+                        let (id, notes) = scene.import_obj_with_notes(&source)?;
+                        (vec![id], vec![id], notes)
                     }
                     MeshImport::Stl(unit) => {
-                        let id = scene.import_stl(&source, unit.metres())?;
-                        (vec![id], vec![id], Vec::new())
+                        let (id, notes) = scene.import_stl_with_notes(&source, unit.metres())?;
+                        (vec![id], vec![id], notes)
                     }
                     MeshImport::Gltf => {
                         let report = scene.import_gltf(&source)?;
