@@ -143,6 +143,11 @@ pub(crate) struct AnimState {
 }
 
 impl AnimState {
+    /// Keep the timeline up from now on, unless the user hid it.
+    pub(crate) fn keep_timeline(&mut self) {
+        self.shown.get_or_insert(true);
+    }
+
     fn field_at(&self, position: Point<Pixels>) -> Option<Field> {
         self.fields
             .borrow()
@@ -654,7 +659,7 @@ impl Studio {
             channel_label(group),
             self.scene.animation.frame
         );
-        self.anim.shown.get_or_insert(true);
+        self.anim.keep_timeline();
         self.reevaluate(&before.animation, cx);
         true
     }

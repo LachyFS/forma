@@ -2927,6 +2927,9 @@ impl Studio {
             cx.notify();
             return;
         }
+        // The strip shows while there are keys. Gone with the last one, it
+        // would leave the next Delete to the viewport and the object there.
+        self.anim.keep_timeline();
         let before = self.scene.clone();
         let mut removed = 0;
         for key in std::mem::take(&mut self.anim.dock.selection) {
