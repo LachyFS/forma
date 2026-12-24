@@ -192,11 +192,20 @@ fn typed_angles_are_keyed_as_typed() {
 
 #[test]
 fn a_viewport_turn_is_keyed_about_its_axis_alone() {
-    for (typed, expected) in [("1 2 0", 120.), ("2 7 0", 270.), ("3 6 0", 360.)] {
+    // Negative scales mirror the object.
+    for (typed, expected, scale) in [
+        ("1 2 0", 120., Vec3::new(1., -1., 1.)),
+        ("1 2 0", 120., Vec3::new(1., 1., -1.)),
+        ("2 7 0", 270., Vec3::new(-1., -1., -1.)),
+        ("1 2 0", 120., Vec3::ONE),
+        ("2 7 0", 270., Vec3::ONE),
+        ("3 6 0", 360., Vec3::ONE),
+    ] {
         let (mut test, id) = animated_cube();
         test.update(|s, _, cx| {
             s.go_to_frame(1., cx);
-            s.key_field(Field::Rotation(1), cx);
+            s.scene.object_mut(id).unwrap().transform.scale = scale;
+            s.key_selection(cx);
             s.go_to_frame(24., cx);
         });
         let cube = test.at(Vec3::ZERO);
@@ -204,7 +213,37 @@ fn a_viewport_turn_is_keyed_about_its_axis_alone() {
         test.keys(&format!("r y {typed} enter i"));
         test.update(|s, _, _| {
             let keyed = keyed_at(s, id, ROTATION, 24.);
-            assert!(is_near(keyed, Vec3::Y * expected), "{typed}: {keyed:?}");
+            assert!(
+                is_near(keyed, Vec3::Y * expected),
+                "{typed} at {scale}: {keyed:?}"
+            );
+            assert_eq!(keyed_at(s, id, SCALE, 24.), Some(scale));
+        });
+    }
+}
+
+#[test]
+fn recording_a_scale_keys_the_scale_alone() {
+    let turned = Vec3::new(0., 120f32.to_radians(), 0.);
+    for (rotation, typed, scale) in [
+        (turned, "s 2", Vec3::splat(2.)),
+        (Vec3::ZERO, "s y - 1", Vec3::new(1., -1., 1.)),
+    ] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, cx| {
+            s.go_to_frame(12., cx);
+            s.scene.object_mut(id).unwrap().transform.rotation = rotation;
+        });
+        record(&mut test);
+        let cube = test.at(Vec3::ZERO);
+        hover(&mut test, cube);
+        test.keys(&format!("{typed} enter"));
+        assert_eq!(test.status(), "Recorded 3 keys at frame 12");
+        test.update(|s, _, _| {
+            assert_eq!(keyed_at(s, id, SCALE, 12.), Some(scale));
+            assert!(frames(s, id, ROTATION).is_empty());
+            let pose = s.scene.object(id).unwrap().transform;
+            assert_eq!((pose.rotation, pose.scale), (rotation, scale));
         });
     }
 }

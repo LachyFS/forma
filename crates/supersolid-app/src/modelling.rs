@@ -1,7 +1,6 @@
 //! Transactional modelling tools: preview from immutable input, commit once,
 //! and restore both geometry and selection when the operation is cancelled.
 use crate::app::{EditMode, Studio, Tool, TransformDrag};
-use crate::transform::{nearest_euler, turned_euler};
 use crate::viewport::{mouse_point, project};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use gpui::Context;
@@ -474,45 +473,39 @@ impl Studio {
             };
             let ids: std::collections::BTreeSet<_> = drag.objects.iter().map(|o| o.id).collect();
             for object in &drag.objects {
-                let world = drag.before.world_transform(object.id).unwrap();
-                let parent = world * object.transform.matrix().inverse();
-                let mut ancestor = object.parent;
-                while let Some(id) = ancestor.filter(|id| !ids.contains(id)) {
-                    ancestor = drag.before.object(id).and_then(|o| o.parent);
-                }
-                let carried = ancestor.is_some();
-                let to_local = parent.inverse();
-                let (scale, rotation, translation) =
-                    (to_local * operation * world).to_scale_rotation_translation();
-                if let Some(edited) = self.scene.object_mut(object.id) {
-                    // Values the tool does not change stay as they were: read
-                    // back from a matrix they would differ in the last digits,
-                    // and rotations in their angles too.
-                    edited.transform = if carried || unmoved {
-                        object.transform
-                    } else {
-                        let from = object.transform.rotation;
-                        match drag.tool {
-                            Tool::Move | Tool::Select => supersolid_core::Transform {
-                                translation,
-                                ..object.transform
-                            },
-                            Tool::Rotate => supersolid_core::Transform {
-                                translation,
-                                rotation: turned_euler(from, angle, |part| {
-                                    let turn =
-                                        Mat4::from_quat(Quat::from_axis_angle(rotation_axis, part));
-                                    (to_local * turn * world).to_scale_rotation_translation().1
-                                }),
-                                scale,
-                            },
-                            Tool::Scale => supersolid_core::Transform {
-                                translation,
-                                rotation: nearest_euler(rotation, from),
-                                scale,
-                            },
+                // A selected ancestor already carries this object along.
+                let mut ancestors = std::iter::successors(object.parent, |id| {
+                    drag.before.object(*id).and_then(|o| o.parent)
+                });
+                let transform = if unmoved || ancestors.any(|id| ids.contains(&id)) {
+                    object.transform
+                } else {
+                    let parent = object
+                        .parent
+                        .and_then(|id| drag.before.world_transform(id))
+                        .unwrap_or_default();
+                    match drag.tool {
+                        Tool::Rotate => crate::transform::turned_transform(
+                            object.transform,
+                            parent,
+                            operation,
+                            rotation_axis,
+                            angle,
+                        ),
+                        Tool::Scale => crate::transform::scaled_transform(
+                            object.transform,
+                            parent,
+                            operation,
+                            basis,
+                            scaling,
+                        ),
+                        Tool::Move | Tool::Select => {
+                            crate::transform::moved_transform(object.transform, parent, operation)
                         }
-                    };
+                    }
+                };
+                if let Some(edited) = self.scene.object_mut(object.id) {
+                    edited.transform = transform;
                 }
             }
         }
