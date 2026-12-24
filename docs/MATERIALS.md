@@ -332,8 +332,10 @@ The **Code** tab edits the selected material's WGSL surface body.
   right with their line and column (click one to jump to it), underlined in
   the code and marked in the gutter.
 - With **Live** on (the default) code that checks clean is applied at once.
-  Applies within two seconds of each other share one undo step. Turn Live off
-  to apply only with **Apply** (⌘Return / Ctrl+Return).
+  Applies within two seconds of each other share one undo step. Undo, Detach
+  or a graph edit made after the code was typed stands: the code then waits for
+  **Apply** or the next edit. Turn Live off to apply only with **Apply**
+  (⌘Return / Ctrl+Return).
 - Applying still compiles the full Preview and Rendered pipelines on a
   background executor before the material changes. A failed compile keeps
   the applied material and history unchanged and shows the compiler output.

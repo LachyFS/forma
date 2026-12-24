@@ -645,7 +645,9 @@ impl Studio {
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
         scene.validate()?;
+        self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_material_editor();
         self.history.checkpoint(&self.scene);
         self.scene = scene;
         self.restore_render_preferences();
@@ -732,6 +734,95 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_studio::{Fixture, matches_graph, two_cubes};
+    use gpui::TestAppContext;
+    use supersolid_core::shader_graph::Value;
+    use supersolid_core::{Primitive, ShaderKind};
+
+    fn handle(f: &mut Fixture) -> StudioHandle {
+        let window = f.cx.update(|window, _| window.window_handle());
+        StudioHandle::new(window.downcast().unwrap())
+    }
+
+    fn write(f: &mut Fixture, text: &str) {
+        f.update(|s, _, cx| {
+            let editor = s.shader_editor.clone().unwrap();
+            editor.update(cx, |editor, cx| editor.set_text(text, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_draft_never_reaches_the_scene_an_agent_opens(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        let studio = handle(&mut f);
+        for load in [true, false] {
+            f.show("code");
+            write(&mut f, "surface.roughness = ;");
+            let epoch = f.read(|s| s.project_epoch);
+            if load {
+                let bytes = two_cubes().0.to_bytes().unwrap();
+                f.cx.cx
+                    .update(|cx| studio.load_scene(cx, &bytes, Some("Other")))
+                    .unwrap();
+            } else {
+                f.cx.cx.update(|cx| studio.new_scene(cx, true)).unwrap();
+                f.update(|s, _, cx| {
+                    let cube = s.scene.add(Primitive::Cube);
+                    s.select_objects([cube].into_iter().collect(), Some(cube));
+                    cx.notify();
+                });
+            }
+            f.cx.run_until_parked();
+            f.update(|s, _, cx| {
+                assert!(!s.code_draft_pending(cx));
+                let text = &s.shader_editor.as_ref().unwrap().read(cx).text;
+                assert!(!text.starts_with("surface.roughness"));
+                assert_eq!(s.authoring().unwrap().shader, ShaderKind::Pbr);
+                // What still runs for the old project, such as a save, must
+                // not reach this one either.
+                assert_ne!(s.project_epoch, epoch);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn code_compiling_for_the_old_project_misses_the_scene_an_agent_loads(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        let studio = handle(&mut f);
+        let a = f.materials[0];
+        let (mut scene, _) = two_cubes();
+        scene.material_mut(a).unwrap().material.base_color = glam::Vec3::X;
+        let expected = scene.material(a).unwrap().material.clone();
+        let bytes = scene.to_bytes().unwrap();
+        f.show("code");
+        write(&mut f, "surface.roughness = 0.9;");
+        f.start(|s, _, cx| {
+            s.apply_code(true, cx);
+            assert!(s.shader_compiling);
+        });
+        f.cx.cx
+            .update(|cx| studio.load_scene(cx, &bytes, None))
+            .unwrap();
+        f.wait(400);
+        assert_eq!(f.material(a), expected);
+        assert!(!f.read(|s| s.shader_compiling));
+    }
+
+    #[gpui::test]
+    fn undo_leads_back_to_a_graph_whose_code_was_still_waiting(cx: &mut TestAppContext) {
+        let mut f = Fixture::new(cx);
+        let studio = handle(&mut f);
+        let a = f.materials[0];
+        let noise = f.add_graph(a);
+        f.set_scale(a, noise, 12.);
+        assert!(!matches_graph(&f.material(a)));
+        f.cx.cx.update(|cx| studio.new_scene(cx, true)).unwrap();
+        f.run(Command::Undo);
+        let material = f.material(a);
+        let node = material.graph.as_ref().unwrap().node(noise).unwrap();
+        assert_eq!(node.value("scale"), Some(Value::Float(12.)));
+        assert!(matches_graph(&material));
+    }
 
     #[test]
     fn the_agent_log_numbers_keeps_and_broadcasts_calls() {
