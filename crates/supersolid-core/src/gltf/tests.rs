@@ -1247,6 +1247,70 @@ fn stated_counts_are_held_against_what_a_mesh_can_use() {
 }
 
 #[test]
+fn primitives_that_share_a_vertex_buffer_read_it_once() {
+    // Some exporters write one vertex buffer for the whole model and split
+    // its triangles by material or by part.
+    let vertices = 2_500_000;
+    let parts = 110_u16;
+    let mut buffer = Buffer::default();
+    let triangles: Vec<usize> = (0..parts)
+        .map(|k| buffer.indices(&[3 * k, 3 * k + 1, 3 * k + 2]))
+        .collect();
+    let corners: Vec<f32> = (0..parts)
+        .flat_map(|k| {
+            let x = f32::from(k) * 2.0;
+            [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]
+        })
+        .collect();
+    let corners = buffer.floats(&corners, "VEC3", 3);
+    let places = buffer.indices(&(0..3 * parts).collect::<Vec<_>>());
+    // Zeros but for the corners used, so the file stays small. Each of
+    // these accessors has the view of the same number.
+    buffer.accessors.push(json!({
+        "componentType": 5126, "count": vertices, "type": "VEC3",
+        "sparse": {
+            "count": 3 * parts,
+            "indices": { "bufferView": places, "componentType": 5123 },
+            "values": { "bufferView": corners }
+        }
+    }));
+    let positions = buffer.accessors.len() - 1;
+    buffer
+        .accessors
+        .push(json!({ "componentType": 5126, "count": vertices, "type": "VEC2" }));
+    let uvs = buffer.accessors.len() - 1;
+    let primitive = |k: &usize| {
+        json!({
+            "attributes": { "POSITION": positions, "TEXCOORD_0": uvs }, "indices": k
+        })
+    };
+    // Half of the parts in a mesh of their own.
+    let (first, second) = triangles.split_at(usize::from(parts) / 2);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "First", "mesh": 0 }, { "name": "Second", "mesh": 1 }],
+        "meshes": [
+            { "primitives": first.iter().map(primitive).collect::<Vec<_>>() },
+            { "primitives": second.iter().map(primitive).collect::<Vec<_>>() }
+        ],
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("shared.gltf", &bytes).unwrap();
+    let faces = |name| {
+        let id = by_name(&scene, name).id;
+        scene.object_mesh(id).unwrap().faces.len()
+    };
+    assert_eq!(
+        faces("First") + faces("Second"),
+        usize::from(parts),
+        "{:?}",
+        report.notes
+    );
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[test]
 fn deep_hierarchies_import_without_recursion() {
     let count = 1_500;
     let nodes: Vec<Value> = (0..count)
@@ -1339,16 +1403,11 @@ fn objects_that_pop_in_from_zero_scale_import() {
     );
 }
 
-#[test]
-fn a_track_with_too_many_keys_costs_only_itself() {
-    let mut buffer = Buffer::default();
-    let (p, uv, i) = buffer.quad(0.0);
-    let long: Vec<f32> = (0..100_001).map(|k| k as f32 / 60.0).collect();
-    let times = buffer.floats(&long, "SCALAR", 1);
-    let values = buffer.floats(&vec![0.0; long.len() * 3], "VEC3", 3);
-    // Few enough keys, but each turn becomes many Euler keys.
+/// The times and rotations of a track with few enough keys, but whose turns
+/// each become many Euler keys: more than a curve holds.
+fn spinning(buffer: &mut Buffer) -> (usize, usize) {
     let count = 20_000;
-    let spin_times: Vec<f32> = (0..count).map(|k| k as f32 / 60.0).collect();
+    let times: Vec<f32> = (0..count).map(|k| k as f32 / 60.0).collect();
     let turns: Vec<f32> = (0..count)
         .flat_map(|k| {
             let axis = if k % 2 == 0 {
@@ -1359,8 +1418,20 @@ fn a_track_with_too_many_keys_costs_only_itself() {
             glam::Quat::from_axis_angle(axis.normalize(), 2.5).to_array()
         })
         .collect();
-    let spin_input = buffer.floats(&spin_times, "SCALAR", 1);
-    let spin_output = buffer.floats(&turns, "VEC4", 4);
+    (
+        buffer.floats(&times, "SCALAR", 1),
+        buffer.floats(&turns, "VEC4", 4),
+    )
+}
+
+#[test]
+fn a_track_with_too_many_keys_costs_only_itself() {
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let long: Vec<f32> = (0..100_001).map(|k| k as f32 / 60.0).collect();
+    let times = buffer.floats(&long, "SCALAR", 1);
+    let values = buffer.floats(&vec![0.0; long.len() * 3], "VEC3", 3);
+    let (spin_input, spin_output) = spinning(&mut buffer);
     let document = json!({
         "asset": { "version": "2.0" },
         "nodes": [{ "name": "Quad", "mesh": 0 }],
@@ -1392,6 +1463,35 @@ fn a_track_with_too_many_keys_costs_only_itself() {
             report.notes
         );
     }
+}
+
+#[test]
+fn tracks_that_are_refused_count_towards_the_limit() {
+    // Each refusal costs as much as the longest track that fits, and a small
+    // file can point thousands of nodes at one track.
+    let nodes = 90;
+    let mut buffer = Buffer::default();
+    let (input, output) = spinning(&mut buffer);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": vec![json!({}); nodes],
+        "animations": [{
+            "channels": (0..nodes)
+                .map(|n| json!({ "sampler": 0, "target": { "node": n, "path": "rotation" } }))
+                .collect::<Vec<_>>(),
+            "samplers": [{ "input": input, "output": output }]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("spin.gltf", &bytes).unwrap();
+    let noted = |text: &str| report.notes.iter().filter(|n| n.contains(text)).count();
+    let tried = noted("needs more than");
+    assert!((1..70).contains(&tried), "{tried} of {nodes} were tried");
+    assert_eq!(
+        noted("hold more keys than Supersolid imports"),
+        nodes - tried
+    );
 }
 
 /// Four pixels that all differ, so a flipped or misplaced image shows.

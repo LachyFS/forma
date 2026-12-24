@@ -533,6 +533,13 @@ impl<'a> Accessors<'a> {
         Ok((&buffer[view.byte_offset..end], view.byte_stride))
     }
 
+    /// How many elements a [`Accessors::read`] of accessor `index` decodes:
+    /// its stated count, or none when that is over `limit` and refused.
+    pub fn cost(&self, index: usize, limit: usize) -> usize {
+        let count = self.root.accessors.get(index).map_or(0, |a| a.count);
+        if count <= limit { count } else { 0 }
+    }
+
     /// Every element of accessor `index` as `count * components` numbers,
     /// with normalized integers mapped to their float values. `allowed`
     /// lists the accepted accessor types and `limit` is the most elements
