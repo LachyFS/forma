@@ -133,6 +133,8 @@ type FieldBounds = Rc<RefCell<Vec<(Field, Bounds<Pixels>)>>>;
 pub(crate) struct AnimState {
     /// The user's choice; `None` shows the timeline whenever the scene has keys.
     shown: Option<bool>,
+    /// The timeline stays up in this document though it may have no keys.
+    kept: bool,
     /// Auto keying: edits at the playhead add keys.
     pub autokey: bool,
     playback: Option<Playback>,
@@ -146,11 +148,6 @@ pub(crate) struct AnimState {
 }
 
 impl AnimState {
-    /// Keep the timeline up from now on, unless the user hid it.
-    pub(crate) fn keep_timeline(&mut self) {
-        self.shown.get_or_insert(true);
-    }
-
     fn field_at(&self, position: Point<Pixels>) -> Option<Field> {
         self.fields
             .borrow()
@@ -379,11 +376,11 @@ fn playback_frame(
 
 impl Studio {
     /// Whether the timeline strip shows: the user's choice, else whenever
-    /// the scene has keys.
+    /// the scene has keys or has had them.
     pub(crate) fn timeline_visible(&self) -> bool {
         self.anim
             .shown
-            .unwrap_or_else(|| self.scene.animation.has_keys())
+            .unwrap_or_else(|| self.anim.kept || self.scene.animation.has_keys())
     }
 
     pub(crate) fn is_playing(&self) -> bool {
@@ -411,6 +408,9 @@ impl Studio {
     /// Evaluate the curves that changed since `before` at the playhead.
     pub(crate) fn reevaluate(&mut self, before: &Animation, cx: &mut Context<Self>) {
         animation::apply_changed(&mut self.scene, before);
+        // A strip that went with its last key would leave the next Delete to
+        // the viewport under it, and the object there.
+        self.anim.kept |= before.has_keys() && !self.scene.animation.has_keys();
         self.invalidate(true, cx);
     }
 
@@ -424,6 +424,7 @@ impl Studio {
     pub(crate) fn reset_animation_state(&mut self) {
         self.stop_playback();
         self.anim.autokey = false;
+        self.anim.kept = false;
         self.anim.dock.forget_document();
     }
 
@@ -662,7 +663,7 @@ impl Studio {
             channel_label(group),
             self.scene.animation.frame
         );
-        self.anim.keep_timeline();
+        self.anim.kept = true;
         self.reevaluate(&before.animation, cx);
         true
     }

@@ -416,6 +416,56 @@ fn keys_over_the_strip_act_on_keys_however_many_are_pressed() {
     });
 }
 
+/// The strip shows while there are keys. Were it to close under the pointer
+/// with the last of them, the next Delete would remove the object.
+#[test]
+fn the_strip_outlives_its_last_key() {
+    for press in ["delete", "alt-i"] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, _| {
+            animation::delete_keys(&mut s.scene, id, &[], Some(1.));
+            s.anim.dock.select_frame(&s.scene, id, 24.);
+        });
+        let strip = over_strip(&mut test);
+        hover(&mut test, strip);
+        test.keys(press);
+        assert_eq!(test.status(), "Deleted 3 keys");
+        test.keys("delete");
+        test.update(|s, _, _| {
+            assert!(!s.scene.animation.has_keys());
+            assert!(s.timeline_visible(), "{press} closed the strip");
+            assert!(s.scene.object(id).is_some(), "Delete removed the object");
+        });
+    }
+    // The key diamond removes keys too.
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| {
+        animation::delete_keys(&mut s.scene, id, &[], Some(1.));
+        assert!(s.unkey_field(Field::Translation(0), cx));
+        assert!(!s.scene.animation.has_keys() && s.timeline_visible());
+    });
+}
+
+#[test]
+fn a_new_project_has_no_strip_left_from_deleted_keys() {
+    for frames in [vec![24.], vec![1., 24.]] {
+        let (mut test, id) = animated_cube();
+        let strip = over_strip(&mut test);
+        hover(&mut test, strip);
+        for frame in frames {
+            test.update(|s, _, _| s.anim.dock.select_frame(&s.scene, id, frame));
+            test.keys("delete");
+            assert_eq!(test.status(), "Deleted 3 keys");
+        }
+        test.update(|s, w, cx| {
+            s.dirty = false;
+            s.execute(Command::New, w, cx);
+            assert!(!s.scene.animation.has_keys());
+            assert!(!s.timeline_visible());
+        });
+    }
+}
+
 #[test]
 fn space_over_the_strip_plays_and_pauses() {
     let (mut test, _) = animated_cube();
