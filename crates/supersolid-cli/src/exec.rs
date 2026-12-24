@@ -73,8 +73,8 @@ pub struct ImportOp {
     pub unit: exchange::Unit,
 }
 
-/// Export visible geometry (or `selected` objects) to .obj, .stl, .step,
-/// .gltf or .glb.
+/// Export visible geometry (or `selected` objects) to .3mf, .stl, .step,
+/// .obj, .gltf or .glb. 3MF is always millimetres with Z up.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportOp {
