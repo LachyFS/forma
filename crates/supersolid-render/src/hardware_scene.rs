@@ -263,10 +263,7 @@ impl HardwareScene {
                 end * size
             );
             let spare = end / 4 + 4096;
-            self.room = (end + spare)
-                .min(limit / size)
-                .min(MOST_TRIANGLES - 1)
-                .max(1) as u32;
+            self.room = (end + spare).min(limit / size).clamp(1, MOST_TRIANGLES - 1) as u32;
             self.triangles = triangle_buffer(device, self.room);
         }
         for (id, first, room) in moves {
