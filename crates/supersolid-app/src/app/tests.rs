@@ -1141,9 +1141,15 @@ fn the_title_bar_has_window_buttons_where_the_system_draws_none(cx: &mut TestApp
     );
     window.update(cx, |_, _, cx| cx.notify()).unwrap();
     cx.run_until_parked();
-    for button in ["window-minimize", "window-maximize", "window-close"] {
-        let bounds = view.debug_bounds(button).expect(button);
-        assert!(bounds.right() <= px(1512.));
+    // Also in the smallest window: they never slide off the edge.
+    for width in [px(1512.), px(1000.)] {
+        view.simulate_resize(size(width, px(650.)));
+        let mut right = width;
+        for button in ["window-close", "window-maximize", "window-minimize"] {
+            let bounds = view.debug_bounds(button).expect(button);
+            assert_eq!(bounds.right(), right, "{button}");
+            right = bounds.left();
+        }
     }
 }
 

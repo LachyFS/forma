@@ -272,14 +272,15 @@ pub(super) fn titlebar(
     window: &Window,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
-    let width = f32::from(window.viewport_size().width);
-    let compact = width < 1240.;
+    let buttons = draws_window_buttons(window);
+    let taken = if buttons { 3. * WINDOW_BUTTON } else { 0. };
+    let compact = f32::from(window.viewport_size().width) - taken < 1240.;
     row()
         .h(px(TITLEBAR_HEIGHT))
         .flex_shrink_0()
         .px(px(SP_2))
         // The close button reaches the corner, where it is easiest to hit.
-        .when(draws_window_buttons(window), |d| d.pr(px(0.)))
+        .when(buttons, |d| d.pr(px(0.)))
         .bg(rgb(t.surface))
         .border_b_1()
         .border_color(rgb(t.hairline))
@@ -366,10 +367,9 @@ pub(super) fn titlebar(
                     cx,
                 ))
                 .child(div().w(px(SP_1)))
-                .child(export_controls(t, compact, s, cx))
-                .when(draws_window_buttons(window), |d| {
-                    d.child(window_buttons(t, window))
-                }),
+                .child(export_controls(t, compact, s, cx)),
         )
+        // Beside the flexible sides, which may overflow in a narrow window.
+        .when(buttons, |d| d.child(window_buttons(t, window)))
         .into_any_element()
 }
