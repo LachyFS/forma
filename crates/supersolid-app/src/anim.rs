@@ -409,7 +409,7 @@ impl Studio {
     pub(crate) fn execute_anim(
         &mut self,
         command: AnimCommand,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let frame = self.scene.animation.frame;
@@ -451,8 +451,17 @@ impl Studio {
                 cx.notify();
             }
             AnimCommand::InsertKey => self.key_selection(cx),
-            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), cx),
-            AnimCommand::ClearKeys => self.delete_selection_keys(None, cx),
+            AnimCommand::DeleteKey => match self.pointed_field(window) {
+                None => self.delete_selection_keys(None, Some(frame), cx),
+                Some(field) => match self.keyable_group(field) {
+                    Some(group) => self.delete_selection_keys(Some(group), Some(frame), cx),
+                    None => {
+                        self.status = "That value cannot be keyed".into();
+                        cx.notify();
+                    }
+                },
+            },
+            AnimCommand::ClearKeys => self.delete_selection_keys(None, None, cx),
             AnimCommand::Ease(preset) => {
                 let (interpolation, easing) = preset.interpolation();
                 self.retime_keys(
@@ -520,6 +529,12 @@ impl Studio {
     fn keyable_group(&self, field: Field) -> Option<&'static str> {
         field_group(field)
             .filter(|group| !group.starts_with("material.") || self.active_slot() == 0)
+    }
+
+    /// The inspector field under the pointer, if one is.
+    fn pointed_field(&self, window: &Window) -> Option<Field> {
+        let in_viewport = self.bounds.get().contains(&window.mouse_position());
+        self.anim.hovered_field.filter(|_| !in_viewport)
     }
 
     fn channels_of(&self, id: u64, key: &str) -> Vec<String> {
@@ -602,15 +617,17 @@ impl Studio {
         self.reevaluate(cx);
     }
 
-    /// Delete the selection's keys at `frame` (all keys with `None`), or the
-    /// hovered field's.
-    fn delete_selection_keys(&mut self, frame: Option<f32>, cx: &mut Context<Self>) {
-        let hovered = frame.and(self.anim.hovered_field).and_then(field_group);
+    /// Delete the selection's keys at `frame` (all keys with `None`), of the
+    /// channels in `group` or of every channel.
+    fn delete_selection_keys(
+        &mut self,
+        group: Option<&str>,
+        frame: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
         let ids = self.selected_ids();
         let before = self.scene.clone();
-        let keys: Vec<String> = hovered
-            .map(|group| vec![group.to_owned()])
-            .unwrap_or_default();
+        let keys: Vec<String> = group.map(str::to_owned).into_iter().collect();
         let removed: usize = ids
             .iter()
             .map(|id| animation::delete_keys(&mut self.scene, *id, &keys, frame))
@@ -788,8 +805,7 @@ impl Studio {
             "i" if mods.alt && self.edit_mode == EditMode::Object => Some(AnimCommand::DeleteKey),
             "i" if !mods.shift && self.edit_mode == EditMode::Object => {
                 // Over the viewport, I keys the selection's transform.
-                let in_viewport = self.bounds.get().contains(&window.mouse_position());
-                if let Some(field) = self.anim.hovered_field.filter(|_| !in_viewport) {
+                if let Some(field) = self.pointed_field(window) {
                     if !self.key_field(field, cx) {
                         self.status = "That value cannot be keyed".into();
                         cx.notify();

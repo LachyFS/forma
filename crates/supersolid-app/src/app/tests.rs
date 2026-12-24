@@ -856,6 +856,24 @@ fn a_project_opens_though_a_part_finished_meanwhile(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn an_edit_behind_the_open_dialog_is_kept(cx: &mut TestAppContext) {
+    let folder = Folder::new("open-dialog");
+    let path = folder.project("Other");
+    let window = studio(cx);
+    run(window, cx, Command::Open);
+    assert!(cx.did_prompt_for_paths());
+    run(window, cx, Command::Add(Primitive::Torus));
+    let edited = get(window, cx, |s| names(&s.scene));
+    cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    cx.run_until_parked();
+    get(window, cx, |s| {
+        assert!(s.status.starts_with("Open skipped"), "{}", s.status);
+        assert_eq!(names(&s.scene), edited);
+        assert!(s.dirty);
+    });
+}
+
 /// Select a mesh with every face chosen, in Face mode.
 fn edit_faces(window: Window, cx: &mut TestAppContext) -> u64 {
     run(window, cx, Command::Add(Primitive::Cube));
@@ -1418,6 +1436,7 @@ fn texture_fields_show_the_slot_they_edit(cx: &mut TestAppContext) {
     window
         .update(cx, |s, w, cx| {
             let id = s.selected.unwrap();
+            assert!(s.key_field(Field::Roughness, cx));
             let first = s.scene.material_slots(id)[0];
             s.scene
                 .material_mut(first)
@@ -1425,6 +1444,8 @@ fn texture_fields_show_the_slot_they_edit(cx: &mut TestAppContext) {
                 .material
                 .texture_scale
                 .x = 2.;
+            let field = Field::TextureScale(0);
+            assert!(s.field_keyable(field) && s.field_keyable(Field::Roughness));
             let material = supersolid_core::Material::default();
             let second = s.scene.create_material_data("Second", material).unwrap();
             if let supersolid_core::ObjectData::Mesh { materials, .. } =
@@ -1440,14 +1461,22 @@ fn texture_fields_show_the_slot_they_edit(cx: &mut TestAppContext) {
                 cx,
             );
             assert_eq!(s.active_material_id(), Some(second));
-            let field = Field::TextureScale(0);
             assert_eq!(s.field_numeric_value(field), Some(1.));
             // The first slot's value is a change here, not "unchanged".
             s.begin_field(field, w, cx);
             s.insert_field_text("2", cx);
             s.commit_field(cx);
             assert_eq!(s.active_material().unwrap().texture_scale.x, 2.);
-            assert!(!s.field_keyable(field), "keys belong to the first slot");
+            // Keys belong to the first slot.
+            for field in [field, Field::Roughness] {
+                assert!(!s.field_keyable(field), "{field:?}");
+                let keys = s.scene.animation.clone();
+                s.anim.hover_field(field, true);
+                let delete = crate::anim::AnimCommand::DeleteKey;
+                s.execute(Command::Anim(delete), w, cx);
+                assert_eq!(s.status, "That value cannot be keyed");
+                assert!(s.scene.animation == keys, "deleted the first slot's key");
+            }
         })
         .unwrap();
 }
