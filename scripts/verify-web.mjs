@@ -24,7 +24,11 @@
 //   8. a session that does not open is kept and offered as a download;
 //   9. a session that cannot be read is not written over;
 //  10. an agent and the user at once: a stroke in Sculpt mode holds off an
-//      agent's edit, and the undo tool reports the stroke it takes back.
+//      agent's edit and undo, and the undo tool reports the stroke it takes
+//      back;
+//  11. two tabs: turning the view in one leaves the newer session of the
+//      other alone, an edit keeps the other's work apart, and once that tab
+//      is closed its work is offered as a download.
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
 // DevTools protocol with Node's built-in WebSocket (Node 22 or later).
@@ -852,8 +856,23 @@ try {
       const after = await waitFor(() => evaluate("verifyFiles.first.text.includes('After the failed open')"));
       const second = await evaluate("verifyFiles.second.text");
       check("Save leaves another file of the same name alone", !!refused && after && second.includes("999"), { refused });
+      // Two exports of one name, to different folders.
+      await evaluate(`(() => {
+        verifyFiles.savePicker = globalThis.showSaveFilePicker;
+        globalThis.showSaveFilePicker = async () => verifyFiles[verifyFiles.next].handle;
+      })()`);
+      const exports = [];
+      for (const next of ["first", "second"]) {
+        await evaluate(`verifyFiles.next = "${next}"; verifyFiles.${next}.text = ""`);
+        await palette("Export Wavefront OBJ");
+        await waitFor(() => evaluate(`verifyFiles.${next}.text.includes("\\nf ")`));
+        exports.push(await waitFor(async () => /^OBJ exported/.test(await status()) && status()));
+      }
+      check("messages name a file without the app's own folders",
+        exports.every((text) => text === "OBJ exported · part.supersolid"), exports);
       await evaluate(`(() => {
         globalThis.showOpenFilePicker = verifyFiles.picker;
+        globalThis.showSaveFilePicker = verifyFiles.savePicker;
         supersolidFiles.download = true;
       })()`);
     });
@@ -992,12 +1011,16 @@ try {
         await mouse("mouseMoved", x + step * 4, y + step * 2);
         await sleep(16);
       }
-      const during = await direct("add", { kind: "cube", name: "Too early" }).then(() => null, (error) => String(error.message ?? error));
+      const refusal = (tool, input) => direct(tool, input).then(() => null, (error) => String(error.message ?? error));
+      const during = await refusal("add", { kind: "cube", name: "Too early" });
+      const undoDuring = await refusal("undo");
       await mouse("mouseReleased", x + 48, y + 24, false);
       const sculpted = await waitFor(async () => (await mesh()) !== round, 5000);
       await screenshot("sculpted");
       check("an agent's edit waits for the stroke in progress",
         /The user is sculpting/.test(during ?? "") && sculpted && !(await names()).includes("Too early"), during);
+      check("an agent's undo waits for the stroke in progress",
+        /The user is sculpting/.test(undoDuring ?? "") && sculpted, undoDuring);
       const undone = await direct("undo");
       check("undo reports the sculpt stroke it takes back", undone.changed === true && (await mesh()) === round, undone);
       const nothing = await direct("get_selection");
@@ -1009,6 +1032,49 @@ try {
       await sleep(500);
       check("a new scene ends Sculpt mode", (await mesh()) === fresh, { before: nothing?.mode });
       await screenshot("sculpt-ended");
+    });
+
+    // 11. Two tabs share the stored session.
+    await step(11, "tabs", async () => {
+      const has = (session, name) => session?.objects?.some((object) => object.name === name);
+      const storedWith = (name) => waitFor(async () => {
+        const now = await stored();
+        return has(now.scene, name) && now;
+      });
+      await direct("add", { kind: "cube", name: "In both tabs" });
+      await storedWith("In both tabs");
+      const tab = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
+      const link = new WebSocket(tab.webSocketDebuggerUrl);
+      await new Promise((open, fail) => { link.onopen = open; link.onerror = fail; });
+      const inTab = (expression) => new Promise((done) => {
+        link.onmessage = ({ data }) => done(JSON.parse(data).result?.result?.value);
+        link.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+      });
+      await waitFor(() => inTab("typeof window.supersolid?.callTool === 'function'"), 60_000);
+      await inTab(`window.supersolid.callTool("add", { kind: "sphere", name: "Only in the other tab" }).then(() => true)`);
+      const theirs = await storedWith("Only in the other tab");
+      check("a second tab restores the session and stores its own", has(theirs?.scene, "In both tabs"));
+
+      await direct("set_view", { view: "top" });
+      await sleep(3000);
+      const turned = await stored();
+      check("turning the view leaves the newer session of another tab alone",
+        !!theirs && turned.scene.saved === theirs.scene.saved, { keys: Object.keys(turned) });
+      await direct("add", { kind: "cube", name: "Only in this tab" });
+      const replaced = await storedWith("Only in this tab");
+      const apart = Object.entries(replaced ?? {}).find(([key]) => key.startsWith("tab-"));
+      check("an edit keeps the other tab's work apart", has(apart?.[1], "Only in the other tab"), { keys: Object.keys(replaced ?? {}) });
+
+      await fetch(`http://127.0.0.1:${port}/json/close/${tab.id}`);
+      await reload();
+      const files = await written();
+      await sleep(1000);
+      await screenshot("other-tab");
+      await key("Tab", "Tab", 9);
+      await key("Enter", "Enter", 13);
+      const copied = await waitFor(async () => (await written()) > files && download("(other tab).supersolid"));
+      check("the work of a closed tab is offered as a file",
+        !!copied && readFileSync(join(downloads, copied), "utf8").includes("Only in the other tab"), copied);
     });
   }
 

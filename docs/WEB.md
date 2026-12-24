@@ -66,7 +66,10 @@ It checks, with a screenshot at each step and a JSON report:
 8. a session that does not open is kept and offered as a download;
 9. a session that cannot be read is not written over;
 10. an agent and the user at once: a sculpt stroke holds off an agent's
-    edit, and the undo tool reports the stroke it takes back.
+    edit and undo, and the undo tool reports the stroke it takes back;
+11. two tabs: turning the view in one leaves the newer session of the other
+    alone, an edit keeps the other's work apart, and once that tab is closed
+    its work is offered as a download.
 
 `--steps 7,8` runs only those after startup.
 
