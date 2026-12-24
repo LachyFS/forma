@@ -19,6 +19,8 @@ truck-polymesh = "=0.6.0"
 truck-shapeops = { version = "=0.4.0", default-features = false }
 truck-meshalgo = { version = "=0.4.0", default-features = false, features = ["tessellation", "analyzers"] }
 truck-stepio = "=0.3.0"
+# Delaunay triangulation of flattened faces; truck-meshalgo uses the same.
+spade = "2.15"
 
 [[bin]]
 # Test and development host for the worker protocol. The app runs the same

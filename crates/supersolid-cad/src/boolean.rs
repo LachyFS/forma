@@ -1,9 +1,11 @@
 //! Booleans with the robustness layer truck-shapeops 0.4 needs in practice.
 //!
 //! Measured hazards and the guard for each:
-//! * coplanar or flush faces make truck return `None` → retry with a finer
-//!   tracing tolerance, then with the tool inflated by a tiny overshoot so
+//! * coplanar or flush faces make truck return `None` → retry with finer
+//!   tracing tolerances, then with the tool inflated by a tiny overshoot so
 //!   no faces coincide;
+//! * surfaces that touch in a point fail unless a seam is there → retry with
+//!   round bodies turned about their own axis;
 //! * disjoint operands give an empty subtraction → bounding-box pre-check;
 //! * a tool strictly inside a solid panics ("shell is not oriented and
 //!   closed") → mesh-level containment test, building the void directly;
@@ -12,12 +14,15 @@
 //! * transforms of boolean results can loop forever → intersection curves
 //!   are baked into B-splines on a deep copy before any transform.
 use crate::KernelError;
+use crate::analytic::{Shape, recognize};
 use crate::body::{Body, Geometry, guard};
 use crate::geom::{Bounds, TriMesh, matrix_d};
+use crate::trace::{crossing, exact_curve, traceable, traced};
+use crate::units::length_token;
 use glam::{DMat4, DVec3};
+use std::f64::consts::PI;
 use truck_modeling::{
-    BSplineCurve, BoundedCurve, Curve, KnotVec, ParameterDivision1D, ParametricCurve, Solid,
-    builder,
+    BSplineCurve, BoundedCurve, Curve, Face, KnotVec, ParameterDivision1D, Solid, Wire, builder,
 };
 use truck_topology::shell::ShellCondition;
 
@@ -118,23 +123,19 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         return separated(a, b, solid_a, solid_b, op, min_radius);
     }
     // Intersection tracing tolerance: fine enough for the smallest curvature,
-    // never below truck's hard 1e-6 limit.
-    let mut base = size * 0.01;
+    // never below truck's hard 1e-6 limit. Finer meshes find crossings that
+    // are close together and hardly cost more, because the points on them are
+    // solved for by formulas.
+    let mut base = size * 3.0e-3;
     if min_radius.is_finite() {
-        base = base.min(min_radius * 0.2);
+        base = base.min(min_radius * 0.06);
     }
-    let base = base.clamp((size * 1.0e-4).max(2.0e-6), size * 0.05);
+    let base = base.clamp((size * 3.0e-5).max(2.0e-6), size * 0.015);
     let probes = Probes::new(&mesh_a, &mesh_b, op, size);
-    let check = |result: &Solid| {
-        sane(
-            result,
-            op,
-            volume_a,
-            volume_b,
-            check_tolerance,
-            min_radius,
-            &probes,
-        )
+    // The result as a body, which keeps the mesh it was checked with.
+    let checked = |result: Solid| {
+        let body = Body::solid(result, min_radius);
+        sane(&body, op, volume_a, volume_b, check_tolerance, &probes).map(|()| body)
     };
 
     // Nested bounds: truck panics or silently returns an operand unchanged
@@ -146,21 +147,42 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         return Ok(body);
     }
     let mut last_error = None;
-    for (attempt, tolerance) in [base, base * 0.3].into_iter().enumerate() {
-        match run(solid_a, solid_b, op, tolerance) {
-            Ok(Some(result)) => match check(&result) {
-                Ok(()) => return Ok(Body::solid(result, min_radius)),
-                Err(error) => last_error = Some(error),
-            },
-            Ok(None) => {}
-            Err(error) => last_error = Some(error),
+    let mut attempt = |a: &Solid, b: &Solid, tolerance: f64| match run(a, b, op, tolerance) {
+        Ok(Some(result)) => checked(result)
+            .map_err(|error| last_error = Some(error))
+            .ok(),
+        Ok(None) => None,
+        Err(error) => {
+            last_error = Some(error);
+            None
         }
-        if attempt == 0 && !nested {
+    };
+    for (index, scale) in [1.0, 0.3, 0.1].into_iter().enumerate() {
+        if let Some(body) = attempt(solid_a, solid_b, base * scale) {
+            return Ok(body);
+        }
+        if index == 0 && !nested {
             // A tool that never touches the other surface makes truck panic or
             // return nothing; classify it from the meshes instead.
             if let Some(body) =
                 containment(a, b, solid_a, solid_b, &mesh_a, &mesh_b, op, min_radius)?
             {
+                return Ok(body);
+            }
+        }
+    }
+    // Bores of one size that cross touch each other in two points, and truck
+    // only finds its way through those along seams of one of the two. Turning
+    // a round body moves its seams and changes nothing else.
+    for angle in [PI * 0.25, PI * 0.1] {
+        let (turned_a, turned_b) = (turned_about_itself(a, angle), turned_about_itself(b, angle));
+        let (round_a, round_b) = match (&turned_a, &turned_b) {
+            (_, Some(b)) => (solid_a, b.as_solid()),
+            (Some(a), None) => (a.as_solid().unwrap_or(solid_a), Some(solid_b)),
+            (None, None) => break,
+        };
+        for scale in [1.0, 0.3] {
+            if let Some(body) = attempt(round_a, round_b.unwrap_or(solid_b), base * scale) {
                 return Ok(body);
             }
         }
@@ -176,23 +198,16 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         let Ok(tool) = safe_transform(solid_b, inflate, check_tolerance) else {
             continue;
         };
-        match run(solid_a, &tool, op, base * scale) {
-            Ok(Some(result)) => match check(&result) {
-                Ok(()) => {
-                    // Surfaces moved by up to half the growth of the diagonal.
-                    let moved = (factor - 1.0) * bounds_b.diagonal() * 0.5;
-                    note(format!(
-                        "result approximated: the {} tool was enlarged by {} so touching \
-                         faces would separate",
-                        op.verb().to_lowercase(),
-                        format_length(moved)
-                    ));
-                    return Ok(Body::solid(result, min_radius));
-                }
-                Err(error) => last_error = Some(error),
-            },
-            Ok(None) => {}
-            Err(error) => last_error = Some(error),
+        if let Some(body) = attempt(solid_a, &tool, base * scale) {
+            // Surfaces moved by up to half the growth of the diagonal.
+            let moved = (factor - 1.0) * bounds_b.diagonal() * 0.5;
+            note(format!(
+                "result approximated: the {} tool was enlarged by {} so touching faces \
+                 would separate",
+                op.verb().to_lowercase(),
+                length_token(moved)
+            ));
+            return Ok(body);
         }
     }
     let detail = last_error
@@ -206,6 +221,34 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         "Faces that touch exactly or meet tangentially are hard for the kernel · \
          Move one body slightly so faces clearly overlap or clearly separate",
     ))
+}
+
+/// A body that is round about one axis, turned about that axis. `None` for
+/// any other body.
+fn turned_about_itself(body: &Body, angle: f64) -> Option<Body> {
+    let size = body.size();
+    let shapes: Vec<Shape> = body
+        .as_solid()?
+        .face_iter()
+        .map(|face| recognize(&face.surface(), size))
+        .collect();
+    let (o, a) = shapes.iter().find_map(|shape| match *shape {
+        Shape::Cylinder { o, a, .. } | Shape::Torus { o, a, .. } => Some((o, a)),
+        Shape::Cone { apex, a, .. } => Some((apex, a)),
+        _ => None,
+    })?;
+    let on_axis = |p: DVec3| (p - o).reject_from(a).length() <= size * 1.0e-7;
+    let along = |n: DVec3| n.cross(a).length() <= 1.0e-7;
+    let round = shapes.iter().all(|shape| match *shape {
+        Shape::Plane { n, .. } => along(n),
+        Shape::Cylinder { o, a, .. } | Shape::Torus { o, a, .. } => along(a) && on_axis(o),
+        Shape::Cone { apex, a, .. } => along(a) && on_axis(apex),
+        Shape::Sphere { c, .. } => on_axis(c),
+        Shape::Free => false,
+    });
+    let turn =
+        DMat4::from_translation(o) * DMat4::from_axis_angle(a, angle) * DMat4::from_translation(-o);
+    round.then(|| transform_body(body, turn).ok()).flatten()
 }
 
 thread_local! {
@@ -224,34 +267,23 @@ pub(crate) fn take_notes() -> Vec<String> {
     NOTES.with(|notes| std::mem::take(&mut *notes.borrow_mut()))
 }
 
-fn format_length(metres: f64) -> String {
-    if metres >= 0.01 {
-        format!("{:.1} cm", metres * 100.0)
-    } else if metres >= 1.0e-4 {
-        format!("{:.2} mm", metres * 1.0e3)
-    } else {
-        format!("{:.1} µm", metres * 1.0e6)
-    }
-}
-
 fn run(a: &Solid, b: &Solid, op: BoolOp, tolerance: f64) -> Result<Option<Solid>, KernelError> {
     let tolerance = tolerance.max(2.0e-6);
     guard(|| {
-        Ok(match op {
-            BoolOp::Union => truck_shapeops::or(a, b, tolerance),
-            BoolOp::Intersect => truck_shapeops::and(a, b, tolerance),
+        let (a, mut b) = (traceable(a), traceable(b));
+        let result = match op {
+            BoolOp::Union => truck_shapeops::or(&a, &b, tolerance),
+            BoolOp::Intersect => truck_shapeops::and(&a, &b, tolerance),
             BoolOp::Subtract => {
-                // A − B = A ∩ ¬B. `not` flips orientation flags on the clone's
-                // face handles only; the caller's solid is untouched.
-                let mut inverse = b.clone();
-                inverse.not();
-                truck_shapeops::and(a, &inverse, tolerance)
+                // A − B = A ∩ ¬B
+                b.not();
+                truck_shapeops::and(&a, &b, tolerance)
             }
-        })
+        };
+        Ok(result.as_ref().map(traced))
     })
 }
 
-/// Reject results that are empty, open or have implausible volumes.
 /// Points whose membership in a correct result is known in advance: just
 /// inside the tool's surface (and inside the target), and for intersections
 /// just inside the target but outside the tool. They catch results truck
@@ -363,16 +395,16 @@ fn hollow_face(mesh: &TriMesh, region: &Bounds) -> Option<u32> {
         })
 }
 
+/// Reject results that are empty, open or have implausible volumes.
 fn sane(
-    result: &Solid,
+    body: &Body,
     op: BoolOp,
     volume_a: f64,
     volume_b: f64,
     tolerance: f64,
-    min_radius: f64,
     probes: &Probes,
 ) -> Result<(), KernelError> {
-    let shells = result.boundaries();
+    let shells = body.as_solid().map_or(&[][..], |solid| solid.boundaries());
     if shells.iter().all(|shell| shell.is_empty()) {
         return Err(KernelError::new("the result was empty", ""));
     }
@@ -382,7 +414,18 @@ fn sane(
     {
         return Err(KernelError::new("the result was not a closed solid", ""));
     }
-    let body = Body::solid(result.clone(), min_radius);
+    // Debug builds of truck refuse these faces, release builds make them.
+    let simple = |face: &Face| face.absolute_boundaries().iter().all(Wire::is_simple);
+    if !shells
+        .iter()
+        .flat_map(|shell| shell.face_iter())
+        .all(simple)
+    {
+        return Err(KernelError::new(
+            "an outline of the result touched itself",
+            "",
+        ));
+    }
     let mesh = body.trimesh(tolerance)?;
     let volume = mesh.volume();
     // Every face must have material just behind it and none just in front:
@@ -413,7 +456,7 @@ fn sane(
     };
     if !plausible || !volume.is_finite() {
         return Err(KernelError::new(
-            format!("the result volume {volume:.6} was inconsistent"),
+            "the volume of the result was not plausible",
             "",
         ));
     }
@@ -519,34 +562,31 @@ pub(crate) fn safe_transform(
     guard(|| Ok(builder::transformed(&copy, matrix_d(matrix))))
 }
 
-/// Replace `Curve::IntersectionCurve` edges with degree-1 B-splines through
-/// points sampled on the exact intersection within `tolerance`. Several
-/// truck paths (sweeps, transforms, STEP export) mishandle intersection
-/// curves. Edges are shared, so faces on both sides update together; call
-/// this on a deep copy. Returns (converted, failed).
+/// Replace `Curve::IntersectionCurve` edges with lines and circles where they
+/// are that, and otherwise with degree-1 B-splines through points sampled on
+/// the exact intersection within `tolerance`. Several truck paths (sweeps,
+/// transforms, STEP export) mishandle intersection curves. Edges are shared,
+/// so faces on both sides update together; call this on a deep copy. Returns
+/// (converted, failed).
 pub(crate) fn bake_intersection_curves(
     solid: &Solid,
     tolerance: f64,
 ) -> Result<(usize, usize), KernelError> {
     guard(|| {
+        let (mut done, mut failed) = (0, 0);
         let mut seen = std::collections::HashSet::new();
-        let (mut converted, mut failed) = (0, 0);
         for edge in solid.edge_iter() {
+            let Curve::IntersectionCurve(curve) = edge.curve() else {
+                continue;
+            };
             if !seen.insert(edge.id()) {
                 continue;
             }
-            let curve = edge.curve();
-            if !matches!(curve, Curve::IntersectionCurve(_)) {
-                continue;
-            }
-            // Plane–plane and plane–cylinder intersections are exact lines
-            // and circles: keep them exact rather than approximated.
-            if let Some(exact) = exact_curve(&curve, tolerance * 1.0e-3) {
-                edge.set_curve(exact);
-                converted += 1;
-                continue;
-            }
             let baked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let curve = crossing(&curve);
+                if let Some(exact) = exact_curve(&curve) {
+                    return Some(exact);
+                }
                 let range = curve.range_tuple();
                 let (parameters, points) = curve.parameter_division(range, tolerance.max(2.0e-6));
                 if points.len() < 2 {
@@ -555,64 +595,20 @@ pub(crate) fn bake_intersection_curves(
                 let mut knots = Vec::with_capacity(parameters.len() + 2);
                 knots.push(parameters[0]);
                 knots.extend_from_slice(&parameters);
-                knots.push(*parameters.last().unwrap());
-                BSplineCurve::try_new(KnotVec::from(knots), points).ok()
+                knots.push(*parameters.last()?);
+                let curve = BSplineCurve::try_new(KnotVec::from(knots), points).ok()?;
+                Some(Curve::BSplineCurve(curve))
             }));
             match baked {
                 Ok(Some(curve)) => {
-                    edge.set_curve(Curve::BSplineCurve(curve));
-                    converted += 1;
+                    edge.set_curve(curve);
+                    done += 1;
                 }
                 _ => failed += 1,
             }
         }
-        Ok((converted, failed))
+        Ok((done, failed))
     })
-}
-
-/// An exact line or circular arc matching `curve` within `tolerance`.
-fn exact_curve(curve: &Curve, tolerance: f64) -> Option<Curve> {
-    use crate::geom::{dvec, point};
-    let (t0, t1) = curve.range_tuple();
-    let samples: Vec<DVec3> = (0..=16)
-        .map(|k| dvec(curve.subs(t0 + (t1 - t0) * k as f64 / 16.0)))
-        .collect();
-    let (start, middle, end) = (samples[0], samples[8], samples[16]);
-    if !samples.iter().all(|p| p.is_finite()) || start.distance(end) <= tolerance {
-        return None;
-    }
-    let chord = (end - start).normalize();
-    let off_line = |p: &DVec3| {
-        let d = *p - start;
-        (d - chord * d.dot(chord)).length()
-    };
-    if samples.iter().all(|p| off_line(p) <= tolerance) {
-        return Some(Curve::Line(truck_modeling::Line(point(start), point(end))));
-    }
-    // Circle through start, middle and end.
-    let (a, b) = (start - middle, end - middle);
-    let normal = a.cross(b);
-    if normal.length_squared() <= 0.0 {
-        return None;
-    }
-    // Circumcenter relative to `middle`.
-    let center = middle
-        + (normal.cross(a) * b.length_squared() + b.cross(normal) * a.length_squared())
-            / (2.0 * normal.length_squared());
-    let radius = center.distance(start);
-    let unit = normal.normalize();
-    let on_circle = samples.iter().all(|p| {
-        (p.distance(center) - radius).abs() <= tolerance && unit.dot(*p - center).abs() <= tolerance
-    });
-    if !on_circle {
-        return None;
-    }
-    let edge = builder::circle_arc(
-        &builder::vertex(point(start)),
-        &builder::vertex(point(end)),
-        point(middle),
-    );
-    Some(edge.curve())
 }
 
 /// Whether a solid contains intersection curves (results of booleans).
@@ -653,16 +649,10 @@ pub(crate) fn transform_body(body: &Body, matrix: DMat4) -> Result<Body, KernelE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::primitive;
-    use glam::Vec3;
-    use std::f64::consts::PI;
-    use supersolid_core::PrimitiveShape;
+    use crate::body::{box_body, cylinder_body};
 
-    fn cube(size: f32) -> Body {
-        primitive(&PrimitiveShape::Box {
-            size: Vec3::splat(size),
-        })
-        .unwrap()
+    fn cube(size: f64) -> Body {
+        box_body(DVec3::splat(size)).unwrap()
     }
 
     fn moved(body: &Body, offset: DVec3) -> Body {
@@ -673,16 +663,13 @@ mod tests {
         body.volume(body.tolerance(5.0e-4, 0.1)).unwrap()
     }
 
-    fn cylinder(radius: f32, height: f32) -> Body {
-        primitive(&PrimitiveShape::Cylinder { radius, height }).unwrap()
+    fn cylinder(radius: f64, height: f64) -> Body {
+        cylinder_body(radius, height).unwrap()
     }
 
     #[test]
     fn booleans_match_expected_volumes() {
-        let base = primitive(&PrimitiveShape::Box {
-            size: Vec3::new(2.0, 1.0, 2.0),
-        })
-        .unwrap();
+        let base = box_body(DVec3::new(2.0, 1.0, 2.0)).unwrap();
         let tool = cylinder(0.5, 2.0);
         let cut = boolean(&base, &tool, BoolOp::Subtract).unwrap();
         let expected = 4.0 - PI * 0.25;
@@ -724,10 +711,7 @@ mod tests {
         let error = boolean(&inner, &base, BoolOp::Subtract).unwrap_err();
         assert!(error.message.contains("whole body"), "{error}");
         // Flush caps: a through-hole exactly as tall as the plate.
-        let plate = primitive(&PrimitiveShape::Box {
-            size: Vec3::new(2.0, 0.5, 2.0),
-        })
-        .unwrap();
+        let plate = box_body(DVec3::new(2.0, 0.5, 2.0)).unwrap();
         let flush = cylinder(0.4, 0.5);
         let drilled = boolean(&plate, &flush, BoolOp::Subtract).unwrap();
         let expected = 2.0 - PI * 0.16 * 0.5;
@@ -748,6 +732,43 @@ mod tests {
             Ok(body) => assert!((volume(&body) - 9.0).abs() < 0.05, "{}", volume(&body)),
             Err(error) => assert!(error.message.contains("Join failed"), "{error}"),
         }
+    }
+
+    #[test]
+    fn crossing_bores_of_one_size_cut_exactly() {
+        for k in [1.0, 1000.0] {
+            let bore = |turn: DMat4| transform_body(&cylinder(0.3 * k, 2.0 * k), turn).unwrap();
+            let quarter = PI * 0.5;
+            let (across, along) = (
+                DMat4::from_rotation_z(quarter),
+                DMat4::from_rotation_x(quarter),
+            );
+            take_notes();
+            for first in [0.0, 0.1, 0.25] {
+                let mut block = cube(1.3 * k);
+                let spin = DMat4::from_rotation_y(PI * first);
+                for tool in [bore(across * spin), bore(along)] {
+                    block = boolean(&block, &tool, BoolOp::Subtract).unwrap();
+                }
+                // Two cylinders share 16/3 r³.
+                let expected = 1.3_f64.powi(3) - 2.0 * PI * 0.09 * 1.3 + 16.0 / 3.0 * 0.027;
+                let found = volume(&block) / k.powi(3);
+                assert!((found - expected).abs() < 1.0e-3, "{found} {expected}");
+                assert_eq!(take_notes(), Vec::<String>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn only_round_bodies_turn_about_themselves() {
+        let turned = |body: &Body| turned_about_itself(body, 0.3).is_some();
+        let tube = boolean(&cylinder(2.0, 3.0), &cylinder(1.0, 9.0), BoolOp::Subtract).unwrap();
+        assert!(turned(&tube));
+        assert!(!turned(&cube(1.0)));
+        let drilled = boolean(&cube(3.0), &cylinder(1.0, 9.0), BoolOp::Subtract).unwrap();
+        assert!(!turned(&drilled));
+        let beside = moved(&cylinder(0.3, 9.0), DVec3::X);
+        assert!(!turned(&boolean(&tube, &beside, BoolOp::Subtract).unwrap()));
     }
 
     #[test]
@@ -788,9 +809,9 @@ mod tests {
             crate::polyhedron::build_solid(&crate::polyhedron::from_mesh(&mesh).unwrap()).unwrap();
         let dense = body.trimesh(body.tolerance(3.0e-3, 0.35)).unwrap();
         assert!(dense.triangles.len() > 35_000);
-        let tool = cube(1.0).trimesh(0.01).unwrap();
+        let tool = cube(1000.0).trimesh(10.0).unwrap();
         let started = std::time::Instant::now();
-        let probes = Probes::new(&dense, &tool, BoolOp::Subtract, 3.0);
+        let probes = Probes::new(&dense, &tool, BoolOp::Subtract, 3000.0);
         let everywhere = dense.bounds();
         assert!(hollow_face(&dense, &everywhere).is_none());
         let _ = probes.errors(&dense);
@@ -806,7 +827,18 @@ mod tests {
     #[test]
     fn transformed_boolean_results_stay_valid() {
         let cut = boolean(&cube(2.0), &cylinder(0.5, 3.0), BoolOp::Subtract).unwrap();
-        assert!(has_intersection_curves(cut.as_solid().unwrap()));
+        // Around a hole in a flat face the traced edges are circles.
+        assert!(!has_intersection_curves(cut.as_solid().unwrap()));
+        let crossed = {
+            let turn = DMat4::from_rotation_z(PI * 0.5);
+            let bore = transform_body(&cylinder(0.3, 3.0), turn).unwrap();
+            boolean(&cylinder(0.5, 2.0), &bore, BoolOp::Subtract).unwrap()
+        };
+        assert!(has_intersection_curves(crossed.as_solid().unwrap()));
+        let aside =
+            transform_body(&crossed, DMat4::from_translation(DVec3::new(3.0, 0.0, 0.0))).unwrap();
+        assert!(!has_intersection_curves(aside.as_solid().unwrap()));
+        assert!((volume(&aside) - volume(&crossed)).abs() < 0.001);
         let moved =
             transform_body(&cut, DMat4::from_translation(DVec3::new(0.0, 5.0, 0.0))).unwrap();
         assert!(!has_intersection_curves(moved.as_solid().unwrap()));

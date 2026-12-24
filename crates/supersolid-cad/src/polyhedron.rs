@@ -7,7 +7,8 @@
 use crate::KernelError;
 use crate::body::{Body, face_normal, guard};
 use crate::geom::{dvec, newell, point, project_onto_planes};
-use glam::DVec3;
+use crate::units::{length_token, mm3};
+use glam::{DVec3, Vec3};
 use std::collections::{BTreeMap, HashMap};
 use supersolid_core::Mesh;
 use truck_modeling::{
@@ -224,7 +225,7 @@ pub(crate) fn move_face(
         changed.push(v);
     }
     // Reject moves that collapse or invert geometry.
-    for (f, loops) in moved.faces.iter().enumerate() {
+    for loops in &moved.faces {
         let before = newell(&loops[0].iter().map(|&i| poly.points[i]).collect::<Vec<_>>());
         let after = newell(
             &loops[0]
@@ -234,7 +235,10 @@ pub(crate) fn move_face(
         );
         if after.length() < size * size * 1.0e-12 || before.dot(after) <= 0.0 {
             return Err(KernelError::new(
-                format!("Push/pull of {distance:.4} m would collapse a neighbouring face ({f})"),
+                format!(
+                    "Push/pull of {} would collapse a neighbouring face",
+                    length_token(distance)
+                ),
                 "Use a smaller distance, or cut through with a sketch extrusion instead",
             ));
         }
@@ -247,7 +251,10 @@ pub(crate) fn move_face(
                 );
                 if new.length() < size * 1.0e-9 || old.dot(new) <= 0.0 {
                     return Err(KernelError::new(
-                        format!("Push/pull of {distance:.4} m passes through other geometry"),
+                        format!(
+                            "Push/pull of {} passes through other geometry",
+                            length_token(distance)
+                        ),
                         "Use a smaller distance",
                     ));
                 }
@@ -264,10 +271,15 @@ pub(crate) fn move_face(
     Ok(moved)
 }
 
-/// Convert a closed, manifold polygon mesh into a polyhedron: planar polygons
-/// become faces (coplanar neighbours merge into one face, possibly with
-/// holes) and non-planar polygons are triangulated. Shared vertices are
-/// snapped onto all of their face planes so faces are exactly planar.
+/// Most a face's vertices may leave its plane, in millimetres. truck refuses
+/// planar faces thicker than its absolute tolerance of 1e-6.
+const FLAT: f64 = 4.0e-7;
+
+/// Convert a closed, manifold polygon mesh (in metres) into a polyhedron in
+/// millimetres: planar polygons become faces (coplanar neighbours merge into
+/// one face, possibly with holes) and non-planar polygons are triangulated.
+/// Shared vertices are snapped onto all of their face planes so faces are
+/// exactly planar; faces whose vertices cannot be are triangulated too.
 pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Polyhedron, KernelError> {
     crate::convert::check_closed_manifold(mesh).map_err(|message| {
         KernelError::new(
@@ -275,7 +287,7 @@ pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Polyhedron, KernelError> {
             "Close holes and remove non-manifold edges before converting",
         )
     })?;
-    let points: Vec<DVec3> = mesh.positions.iter().map(|p| p.as_dvec3()).collect();
+    let points: Vec<DVec3> = mesh.positions.iter().map(|p| mm3(*p)).collect();
     let mut size_box = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
     for p in &points {
         size_box = (size_box.0.min(*p), size_box.1.max(*p));
@@ -347,6 +359,8 @@ pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Polyhedron, KernelError> {
     }
     let mut faces: Vec<Vec<Vec<usize>>> = Vec::new();
     let mut face_planes: Vec<(DVec3, f64)> = Vec::new();
+    // The polygons each face was made from.
+    let mut sources: Vec<Vec<usize>> = Vec::new();
     for members in groups.values() {
         let merged = if members.len() == 1 {
             None
@@ -357,11 +371,13 @@ pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Polyhedron, KernelError> {
             Some(loops) => {
                 face_planes.push(group_plane(&polygons, members, &points));
                 faces.push(loops);
+                sources.push(members.clone());
             }
             None => {
                 for &p in members {
                     face_planes.push(planes[p]);
                     faces.push(vec![polygons[p].clone()]);
+                    sources.push(vec![p]);
                 }
             }
         }
@@ -387,9 +403,41 @@ pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Polyhedron, KernelError> {
             snapped[v] = p;
         }
     }
+    let flat = |loops: &[Vec<usize>]| {
+        let outer: Vec<DVec3> = loops[0].iter().map(|&i| snapped[i]).collect();
+        let normal = newell(&outer).normalize_or_zero();
+        (loops.len() == 1 && outer.len() == 3)
+            || loops
+                .iter()
+                .flatten()
+                .all(|&i| normal.dot(snapped[i] - outer[0]).abs() <= FLAT)
+    };
+    let mut flattened = Vec::with_capacity(faces.len());
+    for (loops, members) in faces.into_iter().zip(&sources) {
+        if flat(&loops) {
+            flattened.push(loops);
+            continue;
+        }
+        // More planes meet at a vertex than one point can lie on exactly.
+        for &p in members {
+            let polygon = vec![polygons[p].clone()];
+            if flat(&polygon) {
+                flattened.push(polygon);
+                continue;
+            }
+            let loop_points: Vec<Vec3> = polygons[p].iter().map(|&i| mesh.positions[i]).collect();
+            let corners = (0..polygons[p].len() as u32).collect();
+            let single = Mesh::new(loop_points, vec![corners]);
+            for (triangle, _) in single.triangles_with_faces() {
+                flattened.push(vec![
+                    triangle.iter().map(|&k| polygons[p][k as usize]).collect(),
+                ]);
+            }
+        }
+    }
     let mut poly = Polyhedron {
         points: snapped,
-        faces,
+        faces: flattened,
     };
     if poly.volume() < 0.0 {
         // Inside-out mesh: flip every loop rather than refuse it.
@@ -484,10 +532,10 @@ mod tests {
     fn meshes_become_solids_with_merged_coplanar_faces() {
         let poly = from_mesh(&Mesh::primitive(Primitive::Cube)).unwrap();
         assert_eq!(poly.faces.len(), 6);
-        assert!((poly.volume() - 8.0).abs() < 1.0e-9);
+        assert!((poly.volume() - 8.0e9).abs() < 1.0);
         let body = build_solid(&poly).unwrap();
-        let volume = body.volume(0.01).unwrap();
-        assert!((volume - 8.0).abs() < 1.0e-6, "{volume}");
+        let volume = body.volume(10.0).unwrap();
+        assert!((volume - 8.0e9).abs() < 1.0e3, "{volume}");
     }
 
     #[test]
@@ -511,19 +559,19 @@ mod tests {
         let top = (0..poly.faces.len())
             .find(|&f| poly.face_plane(f).0.y > 0.9)
             .unwrap();
-        let pulled = move_face(&poly, top, 0.5).unwrap();
-        assert!((pulled.volume() - 10.0).abs() < 1.0e-9);
-        let pushed = move_face(&poly, top, -1.5).unwrap();
-        assert!((pushed.volume() - 2.0).abs() < 1.0e-9);
+        let pulled = move_face(&poly, top, 500.0).unwrap();
+        assert!((pulled.volume() - 10.0e9).abs() < 1.0);
+        let pushed = move_face(&poly, top, -1500.0).unwrap();
+        assert!((pushed.volume() - 2.0e9).abs() < 1.0);
         assert!(
-            move_face(&poly, top, -2.5).is_err(),
+            move_face(&poly, top, -2500.0).is_err(),
             "pushing through the bottom"
         );
         let body = build_solid(&pulled).unwrap();
-        assert!((body.volume(0.01).unwrap() - 10.0).abs() < 1.0e-6);
+        assert!((body.volume(10.0).unwrap() - 10.0e9).abs() < 1.0e3);
         // Round trip through truck.
-        let back = extract(body.as_solid().unwrap(), 1.0e-9).unwrap();
+        let back = extract(body.as_solid().unwrap(), 1.0e-6).unwrap();
         assert_eq!(back.faces.len(), 6);
-        assert!((back.volume() - 10.0).abs() < 1.0e-9);
+        assert!((back.volume() - 10.0e9).abs() < 1.0);
     }
 }

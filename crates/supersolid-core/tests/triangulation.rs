@@ -113,3 +113,48 @@ fn validation_checks_each_face_after_reusing_larger_buffers() {
         );
     }
 }
+
+#[test]
+fn small_faces_are_judged_by_their_own_size() {
+    let polygon = |points: &[Vec3]| {
+        Mesh::new(
+            points.to_vec(),
+            vec![(0..points.len() as u32).collect::<Vec<_>>()],
+        )
+    };
+    // A facet of a 0.2 mm fillet, and a square a tenth of a millimetre wide.
+    let facet = polygon(&[
+        Vec3::ZERO,
+        Vec3::new(2.0e-5, 0.0, 0.0),
+        Vec3::new(0.0, 2.6e-5, 1.0e-6),
+    ]);
+    facet.validate().unwrap();
+    assert_eq!(facet.triangles().len(), 1);
+    let square = polygon(&[
+        Vec3::ZERO,
+        Vec3::new(1.0e-4, 0.0, 0.0),
+        Vec3::new(1.0e-4, 1.0e-4, 0.0),
+        Vec3::new(0.0, 1.0e-4, 0.0),
+    ]);
+    square.validate().unwrap();
+    assert_eq!(square.triangles().len(), 2);
+    // Needles that older versions stored keep loading.
+    polygon(&[
+        Vec3::ZERO,
+        Vec3::new(100.0, 0.0, 0.0),
+        Vec3::new(50.0, 1.0e-5, 0.0),
+    ])
+    .validate()
+    .unwrap();
+    // Corners on one line are refused at any size.
+    for size in [1.0e-4, 1.0] {
+        let error = polygon(&[
+            Vec3::ZERO,
+            Vec3::X * size,
+            Vec3::new(size * 0.5, size * 1.0e-11, 0.0),
+        ])
+        .validate()
+        .unwrap_err();
+        assert!(error.to_string().contains("zero area"), "{error}");
+    }
+}

@@ -15,11 +15,18 @@
 //! [truck]: https://github.com/ricosjp/truck
 #![forbid(unsafe_code)]
 
+// Blends, holes and shells are built on `analytic` and `brep`, which provide
+// for all of them.
+#[allow(dead_code)]
+mod analytic;
 pub mod backend;
 mod body;
 mod boolean;
+#[allow(dead_code)]
+mod brep;
 mod connect;
 mod convert;
+mod facets;
 mod features;
 mod geom;
 pub mod host;
@@ -28,6 +35,8 @@ pub mod protocol;
 pub mod regions;
 mod step;
 mod tessellate;
+mod trace;
+mod units;
 pub mod worker;
 
 pub use backend::{CadBackend, InProcessHost, default_backend};

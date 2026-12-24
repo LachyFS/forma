@@ -165,3 +165,114 @@ fn regeneration_timings() {
     );
     regen("imported STEP body", &imported, &mut cache);
 }
+
+/// A plate in millimetres with a grid of 4 mm through holes, one sketch.
+fn drilled_plate(size: Vec3, centers: &[Vec2], scale: f32) -> PartData {
+    let mut part = PartData::new(1, "Plate");
+    part.push_feature(
+        "Plate",
+        FeatureKind::Primitive(PrimitiveFeature {
+            shape: PrimitiveShape::Box { size: size * scale },
+            placement: Placement {
+                origin: Vec3::Y * (size.y * 0.5 * scale),
+                rotation: Vec3::ZERO,
+            },
+            operation: FeatureOperation::Join,
+        }),
+    );
+    let mut sketch = Sketch::new(SketchPlane::ground());
+    sketch.plane.origin = Vec3::Y * (size.y * scale);
+    sketch.entities = centers
+        .iter()
+        .map(|&center| {
+            SketchCurve::Circle {
+                center: center * scale,
+                radius: 2.0 * scale,
+            }
+            .into()
+        })
+        .collect();
+    part.push_feature(
+        "Holes",
+        FeatureKind::Extrude(ExtrudeFeature {
+            sketch,
+            profiles: Vec::new(),
+            distance: size.y * scale,
+            extent: ExtrudeExtent::OneSide,
+            flip: true,
+            operation: FeatureOperation::Cut,
+            on: None,
+        }),
+    );
+    part
+}
+
+/// Regeneration of ordinary parts from scratch, best of three runs. Set
+/// `SCALE` to metres per plate unit (0.001 makes millimetre plates) and `ONLY`
+/// to part of a name to run those parts alone, once.
+#[test]
+#[ignore = "timing report"]
+fn everyday_part_timings() {
+    let scale = std::env::var("SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0e-3_f32);
+    let four: Vec<Vec2> = [(-15.0, -10.0), (15.0, -10.0), (-15.0, 10.0), (15.0, 10.0)]
+        .map(|(x, y)| Vec2::new(x, y))
+        .to_vec();
+    let thirty: Vec<Vec2> = (0..30)
+        .map(|i| Vec2::new(-45.0 + 10.0 * (i / 3) as f32, -12.0 + 12.0 * (i % 3) as f32))
+        .collect();
+    let only = std::env::var("ONLY").ok();
+    let mut bracket = studio::bracket();
+    bracket.id = 3;
+    for (label, part, runs) in [
+        (
+            "plate 40x5x30, 4 holes",
+            drilled_plate(Vec3::new(40.0, 5.0, 30.0), &four, scale),
+            3,
+        ),
+        ("bracket", bracket, 3),
+        (
+            "plate 100x5x40, 30 holes",
+            drilled_plate(Vec3::new(100.0, 5.0, 40.0), &thirty, scale),
+            1,
+        ),
+    ] {
+        let runs = match &only {
+            Some(only) if !label.contains(only.as_str()) => continue,
+            Some(_) => 1,
+            None => runs,
+        };
+        let best = (0..runs)
+            .map(|_| {
+                regenerate(
+                    &RegenRequest {
+                        part_id: 1,
+                        part: part.clone(),
+                        skip: Vec::new(),
+                    },
+                    &mut RegenCache::default(),
+                    &mut |_| {},
+                )
+            })
+            .min_by(|a, b| a.stats.total_ms.total_cmp(&b.stats.total_ms))
+            .unwrap();
+        println!(
+            "{label:<26} total {:>8.1} ms, evaluate {:>8.1}, tessellate {:>7.1}, faces {:>3}, groups {:>3}, triangles {:>6}, issues {:?}",
+            best.stats.total_ms,
+            best.stats.evaluate_ms,
+            best.stats.tessellate_ms,
+            best.stats.brep_faces,
+            best.faces.len(),
+            best.stats.triangles,
+            best.issues
+                .iter()
+                .map(|issue| (
+                    issue.warning,
+                    issue.message.chars().take(90).collect::<String>()
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+}

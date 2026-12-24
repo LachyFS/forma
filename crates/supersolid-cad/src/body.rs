@@ -6,17 +6,22 @@
 //! oriented before sweeping, hole winding is normalized, rotation axes are
 //! unit length, and transforms are applied only to freshly built solids that
 //! contain no intersection curves.
+//!
+//! Lengths are millimetres; functions taking `supersolid_core` types convert
+//! them from metres (see [`crate::units`]).
 use crate::KernelError;
+use crate::brep;
+use crate::facets::{Detail, Facets};
 use crate::geom::{Bounds, TriMesh, dvec, point, vector};
+use crate::units::{Frame, mm, mm2, mm3};
 use glam::{DVec2, DVec3, Vec2};
 use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, Mutex, PoisonError};
 use supersolid_core::{PrimitiveShape, ProfileLoop, Sketch, SketchCurve, SketchPlane};
-use truck_meshalgo::tessellation::{MeshableShape, RobustMeshableShape};
 use truck_modeling::{
-    BoundedCurve, Edge, Face, InnerSpace, Invertible, ParametricCurve, ParametricSurface3D, Point3,
-    Rad, Shell, Solid, Surface, Vector3, Vertex, Wire, builder,
+    BoundedCurve, Edge, Face, InnerSpace, ParametricCurve, ParametricSurface3D, Point3, Rad, Shell,
+    Solid, Surface, Vector3, Vertex, Wire, builder,
 };
-use truck_polymesh::PolygonMesh;
 
 /// Shells read from STEP files use truck-stepio's own curve and surface types.
 pub(crate) type StepShell = truck_topology::Shell<
@@ -33,13 +38,20 @@ pub(crate) enum Geometry {
     Step(Vec<StepShell>),
 }
 
-/// A part body plus construction metadata that guides tolerances.
+/// A tolerance and the mesh made with it.
+type Meshed = (f64, Arc<TriMesh>);
+
+/// A part body in millimetres, plus construction metadata that guides
+/// tolerances.
 #[derive(Clone, Debug)]
 pub(crate) struct Body {
     pub geometry: Geometry,
     /// Smallest radius of curvature introduced by construction (arcs,
     /// cylinders, revolved profiles), or infinity for straight geometry.
     pub min_radius: f64,
+    /// The last mesh of this geometry and its tolerance. Every step of a part
+    /// checks its result with the mesh the next step starts from.
+    mesh: Arc<Mutex<Option<Meshed>>>,
 }
 
 impl Body {
@@ -47,6 +59,15 @@ impl Body {
         Self {
             geometry: Geometry::Solid(solid),
             min_radius,
+            mesh: Arc::default(),
+        }
+    }
+
+    pub fn step(shells: Vec<StepShell>, min_radius: f64) -> Self {
+        Self {
+            geometry: Geometry::Step(shells),
+            min_radius,
+            mesh: Arc::default(),
         }
     }
 
@@ -106,107 +127,29 @@ impl Body {
         tolerance.clamp((size * 2.0e-5).max(2.0e-6), (size * 0.02).max(2.0e-6))
     }
 
-    /// Oriented triangles of every face, with the face index per triangle.
-    pub fn trimesh(&self, tolerance: f64) -> Result<TriMesh, KernelError> {
-        let faces = self.face_meshes(tolerance)?;
-        let mut mesh = TriMesh::default();
-        for (index, poly) in faces.into_iter().enumerate() {
-            let Some(poly) = poly else { continue };
-            let offset = mesh.positions.len() as u32;
-            mesh.positions
-                .extend(poly.positions().iter().map(|p| dvec(*p)));
-            for triangle in poly.faces().triangle_iter() {
-                mesh.triangles.push(triangle.map(|v| offset + v.pos as u32));
-                mesh.faces.push(index as u32);
-            }
+    /// Oriented triangles of every face within `tolerance` of it, with the
+    /// face index per triangle.
+    pub fn trimesh(&self, tolerance: f64) -> Result<Arc<TriMesh>, KernelError> {
+        let last = || self.mesh.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, mesh)) = last().as_ref().filter(|(t, _)| *t == tolerance) {
+            return Ok(mesh.clone());
         }
-        if mesh.triangles.is_empty() {
+        let facets = Facets::new(self, Detail::within(tolerance))?;
+        if facets.triangles.is_empty() {
             return Err(KernelError::new(
                 "The body could not be tessellated",
                 "Try a coarser tessellation quality or simplify the last feature",
             ));
         }
+        let mesh = Arc::new(facets.trimesh());
+        *last() = Some((tolerance, mesh.clone()));
         Ok(mesh)
-    }
-
-    /// One outward-oriented polygon mesh per B-rep face, in face order.
-    /// Faces whose tessellation failed are `None`.
-    pub fn face_meshes(&self, tolerance: f64) -> Result<Vec<Option<PolygonMesh>>, KernelError> {
-        let tolerance = tolerance.max(2.0e-6);
-        let attempt = |robust: bool| -> Result<Vec<Option<PolygonMesh>>, KernelError> {
-            guard(|| match &self.geometry {
-                Geometry::Solid(solid) => {
-                    let meshed = if robust {
-                        solid.robust_triangulation(tolerance)
-                    } else {
-                        solid.triangulation(tolerance)
-                    };
-                    Ok(meshed
-                        .face_iter()
-                        .map(|face| oriented(face.surface(), face.orientation()))
-                        .collect())
-                }
-                Geometry::Step(shells) => Ok(shells
-                    .iter()
-                    .flat_map(|shell| {
-                        let meshed = shell.robust_triangulation(tolerance);
-                        meshed
-                            .face_iter()
-                            .map(|face| oriented(face.surface(), face.orientation()))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()),
-            })
-        };
-        let first = attempt(false);
-        match first {
-            Ok(faces) if faces.iter().all(Option::is_some) => Ok(faces),
-            _ => {
-                // Edges approximating intersection curves (after baking) and
-                // imported geometry need the slower nearest-point search.
-                let robust = attempt(true)?;
-                Ok(robust)
-            }
-        }
     }
 
     /// Signed volume from a tessellation; positive for an outward solid.
     pub fn volume(&self, tolerance: f64) -> Result<f64, KernelError> {
         Ok(self.trimesh(tolerance)?.volume())
     }
-}
-
-fn oriented(surface: Option<PolygonMesh>, orientation: bool) -> Option<PolygonMesh> {
-    let mut poly = surface?;
-    if !orientation {
-        poly.invert();
-    }
-    // Tessellating surfaces that touch a rotation axis yields NaN normals;
-    // positions are what Supersolid consumes, so drop broken normals instead.
-    if poly
-        .normals()
-        .iter()
-        .any(|n| !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite())
-    {
-        let positions = poly.positions().clone();
-        let faces: Vec<Vec<usize>> = poly
-            .faces()
-            .face_iter()
-            .map(|face| face.iter().map(|v| v.pos).collect())
-            .collect();
-        poly = PolygonMesh::new(
-            truck_polymesh::StandardAttributes {
-                positions,
-                ..Default::default()
-            },
-            truck_polymesh::Faces::from_iter(faces),
-        );
-    }
-    (poly
-        .positions()
-        .iter()
-        .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()))
-    .then_some(poly)
 }
 
 /// Run kernel code, turning panics into errors. truck reports many failures
@@ -228,8 +171,11 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, KernelError>) -> Result<T, 
     }
 }
 
-/// Make a solid outward facing by its tessellated volume.
-pub(crate) fn orient_outward(mut solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
+/// Turn a freshly built solid into a body: facing outward, with the flat ends
+/// that truck makes from sectors meeting on an axis merged into single faces
+/// that later features can cut through, and with surfaces that are quick to
+/// search (see [`brep::standardize`]).
+pub(crate) fn finish(mut solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
     let body = Body::solid(solid.clone(), min_radius);
     let tolerance = body.tolerance(4.0e-3, 0.4);
     let volume = body.volume(tolerance)?;
@@ -242,7 +188,21 @@ pub(crate) fn orient_outward(mut solid: Solid, min_radius: f64) -> Result<Body, 
     if volume < 0.0 {
         solid.not();
     }
-    Ok(Body::solid(solid, min_radius))
+    let body = Body::solid(solid, min_radius);
+    let flat = |face: &Face| matches!(face.surface(), Surface::Plane(_));
+    if body
+        .as_solid()
+        .is_none_or(|solid| solid.face_iter().all(flat))
+    {
+        return Ok(body);
+    }
+    let size = body.size();
+    let mut shells = brep::open(&body, tolerance)?;
+    for shell in &mut shells {
+        brep::merge_flat_faces(shell, size);
+        brep::standardize(shell, size);
+    }
+    brep::close(shells, min_radius)
 }
 
 // ---------------------------------------------------------------------------
@@ -252,69 +212,85 @@ pub(crate) fn orient_outward(mut solid: Solid, min_radius: f64) -> Result<Body, 
 /// A parametric primitive centered on the origin with its axis along +Y.
 pub(crate) fn primitive(shape: &PrimitiveShape) -> Result<Body, KernelError> {
     match *shape {
-        PrimitiveShape::Box { size } => {
-            let s = size.as_dvec3();
-            let face = rectangle_face(-s * 0.5, s)?;
-            let solid = extrude_face(&face, Vector3::new(0.0, s.y, 0.0));
-            orient_outward(solid, f64::INFINITY)
-        }
-        PrimitiveShape::Cylinder { radius, height } => {
-            let (r, h) = (f64::from(radius), f64::from(height));
-            let circle = circle_wire(DVec3::new(0.0, -h * 0.5, 0.0), DVec3::Y, DVec3::X, r);
-            let face = attach(&[circle])?;
-            let solid = extrude_face(&face, Vector3::new(0.0, h, 0.0));
-            orient_outward(solid, r)
-        }
-        PrimitiveShape::Sphere { radius } => {
-            let r = f64::from(radius);
-            let north = builder::vertex(Point3::new(0.0, r, 0.0));
-            let south = builder::vertex(Point3::new(0.0, -r, 0.0));
-            let arc = builder::circle_arc(&north, &south, Point3::new(r, 0.0, 0.0));
-            let shell = builder::cone(&Wire::from(vec![arc]), Vector3::unit_y(), Rad(TAU));
-            orient_outward(Solid::new(vec![shell]), r)
-        }
+        PrimitiveShape::Box { size } => box_body(mm3(size)),
+        PrimitiveShape::Cylinder { radius, height } => cylinder_body(mm(radius), mm(height)),
+        PrimitiveShape::Sphere { radius } => sphere_body(mm(radius)),
         PrimitiveShape::Cone {
             bottom_radius,
             top_radius,
             height,
-        } => {
-            let (rb, rt, h) = (
-                f64::from(bottom_radius),
-                f64::from(top_radius),
-                f64::from(height),
-            );
-            let apex = builder::vertex(Point3::new(0.0, h * 0.5, 0.0));
-            let bottom_center = builder::vertex(Point3::new(0.0, -h * 0.5, 0.0));
-            let bottom_rim = builder::vertex(Point3::new(rb, -h * 0.5, 0.0));
-            let mut edges = Vec::new();
-            if rt > 1.0e-9 {
-                let top_rim = builder::vertex(Point3::new(rt, h * 0.5, 0.0));
-                edges.push(builder::line(&apex, &top_rim));
-                edges.push(builder::line(&top_rim, &bottom_rim));
-            } else {
-                edges.push(builder::line(&apex, &bottom_rim));
-            }
-            edges.push(builder::line(&bottom_rim, &bottom_center));
-            let shell = builder::cone(&Wire::from(edges), Vector3::unit_y(), Rad(TAU));
-            let tightest = if rt > 1.0e-9 { rt.min(rb) } else { rb * 0.25 };
-            orient_outward(Solid::new(vec![shell]), tightest)
-        }
+        } => cone_body(mm(bottom_radius), mm(top_radius), mm(height)),
         PrimitiveShape::Torus {
             major_radius,
             minor_radius,
-        } => {
-            let (big, small) = (f64::from(major_radius), f64::from(minor_radius));
-            let circle = circle_wire(DVec3::new(big, 0.0, 0.0), DVec3::Z, DVec3::X, small);
-            let face = attach(&[circle])?;
-            let solid = builder::rsweep(
-                &face,
-                Point3::new(0.0, 0.0, 0.0),
-                Vector3::unit_y(),
-                Rad(TAU),
-            );
-            orient_outward(solid, small)
-        }
+        } => torus_body(mm(major_radius), mm(minor_radius)),
     }
+}
+
+/// A box centered on the origin.
+pub(crate) fn box_body(size: DVec3) -> Result<Body, KernelError> {
+    let face = rectangle_face(-size * 0.5, size)?;
+    let solid = extrude_face(&face, Vector3::new(0.0, size.y, 0.0));
+    finish(solid, f64::INFINITY)
+}
+
+/// A cylinder centered on the origin along Y.
+pub(crate) fn cylinder_body(radius: f64, height: f64) -> Result<Body, KernelError> {
+    let base = DVec3::new(0.0, -height * 0.5, 0.0);
+    let start = DVec3::new(SEAM_TURN.cos(), 0.0, SEAM_TURN.sin());
+    let face = attach(&[circle_wire(base, DVec3::Y, start, radius)])?;
+    let solid = extrude_face(&face, Vector3::new(0.0, height, 0.0));
+    finish(solid, radius)
+}
+
+/// A sphere centered on the origin with its poles on Y.
+pub(crate) fn sphere_body(radius: f64) -> Result<Body, KernelError> {
+    let north = builder::vertex(Point3::new(0.0, radius, 0.0));
+    let south = builder::vertex(Point3::new(0.0, -radius, 0.0));
+    let arc = builder::circle_arc(&north, &south, Point3::new(radius, 0.0, 0.0));
+    let shell = builder::cone(&Wire::from(vec![arc]), Vector3::unit_y(), Rad(TAU));
+    finish(Solid::new(vec![shell]), radius)
+}
+
+/// A cone or frustum centered on the origin along Y. A `top` radius of zero
+/// gives a pointed cone.
+pub(crate) fn cone_body(bottom: f64, top: f64, height: f64) -> Result<Body, KernelError> {
+    let pointed = top <= bottom.max(height) * 1.0e-6;
+    let apex = builder::vertex(Point3::new(0.0, height * 0.5, 0.0));
+    let bottom_center = builder::vertex(Point3::new(0.0, -height * 0.5, 0.0));
+    let rim = |radius: f64, y: f64| {
+        let (sin, cos) = SEAM_TURN.sin_cos();
+        builder::vertex(Point3::new(radius * cos, y, radius * sin))
+    };
+    let bottom_rim = rim(bottom, -height * 0.5);
+    let mut edges = Vec::new();
+    if pointed {
+        edges.push(builder::line(&apex, &bottom_rim));
+    } else {
+        let top_rim = rim(top, height * 0.5);
+        edges.push(builder::line(&apex, &top_rim));
+        edges.push(builder::line(&top_rim, &bottom_rim));
+    }
+    edges.push(builder::line(&bottom_rim, &bottom_center));
+    let shell = builder::cone(&Wire::from(edges), Vector3::unit_y(), Rad(TAU));
+    let tightest = if pointed {
+        bottom * 0.25
+    } else {
+        top.min(bottom)
+    };
+    finish(Solid::new(vec![shell]), tightest)
+}
+
+/// A torus centered on the origin around Y.
+pub(crate) fn torus_body(major: f64, minor: f64) -> Result<Body, KernelError> {
+    let circle = circle_wire(DVec3::new(major, 0.0, 0.0), DVec3::Z, DVec3::X, minor);
+    let solid = builder::rsweep(
+        &attach(&[circle])?,
+        Point3::new(0.0, 0.0, 0.0),
+        Vector3::unit_y(),
+        Rad(TAU),
+    );
+    finish(solid, minor)
 }
 
 /// Axis-aligned box face at `min.y`, spanning `size.x` by `size.z`.
@@ -343,6 +319,11 @@ fn attach(wires: &[Wire]) -> Result<Face, KernelError> {
         )
     })
 }
+
+/// Where round faces start, as a turn from the axes of what they are drawn
+/// on. Most parts are symmetric about those, and truck struggles where a seam
+/// lies in a plane of symmetry: cuts end or cross there.
+const SEAM_TURN: f64 = PI * 0.1;
 
 /// A full circle of two half arcs around `center` in the plane normal to
 /// `axis`, starting along `reference`.
@@ -506,35 +487,31 @@ fn loop_wire(
     profile_loop: &ProfileLoop,
     min_radius: &mut f64,
 ) -> Result<Wire, KernelError> {
-    let origin = plane.origin.as_dvec3();
-    let (ax, ay) = (plane.x_axis.as_dvec3(), plane.y_axis.as_dvec3());
-    let to_world = |p: DVec2| origin + ax * p.x + ay * p.y;
+    let frame = Frame::new(plane);
     // Split curves into pieces of at most ~half a turn, as (start, transit, end)
     // in sketch space, where `transit` is None for straight lines.
     let mut pieces: Vec<(DVec2, Option<DVec2>, DVec2)> = Vec::new();
     for segment in &profile_loop.segments {
         match *segment {
-            SketchCurve::Line { start, end } => {
-                pieces.push((start.as_dvec2(), None, end.as_dvec2()))
-            }
+            SketchCurve::Line { start, end } => pieces.push((mm2(start), None, mm2(end))),
             SketchCurve::Arc {
                 center,
                 radius,
                 start_angle,
                 sweep,
             } => {
-                *min_radius = min_radius.min(f64::from(radius));
+                *min_radius = min_radius.min(mm(radius));
                 arc_pieces(
-                    center.as_dvec2(),
-                    f64::from(radius),
+                    mm2(center),
+                    mm(radius),
                     f64::from(start_angle),
                     f64::from(sweep),
                     &mut pieces,
                 );
             }
             SketchCurve::Circle { center, radius } => {
-                *min_radius = min_radius.min(f64::from(radius));
-                arc_pieces(center.as_dvec2(), f64::from(radius), 0.0, TAU, &mut pieces);
+                *min_radius = min_radius.min(mm(radius));
+                arc_pieces(mm2(center), mm(radius), SEAM_TURN, TAU, &mut pieces);
             }
         }
     }
@@ -544,7 +521,7 @@ fn loop_wire(
     // Consecutive pieces share vertices; the loop closes on the first one.
     let vertices: Vec<Vertex> = pieces
         .iter()
-        .map(|(start, _, _)| builder::vertex(point(to_world(*start))))
+        .map(|(start, _, _)| builder::vertex(point(frame.at(*start))))
         .collect();
     let mut edges = Vec::with_capacity(pieces.len());
     for (i, (_, transit, _)) in pieces.iter().enumerate() {
@@ -554,7 +531,7 @@ fn loop_wire(
         }
         edges.push(match transit {
             None => builder::line(a, b),
-            Some(transit) => builder::circle_arc(a, b, point(to_world(*transit))),
+            Some(transit) => builder::circle_arc(a, b, point(frame.at(*transit))),
         });
     }
     if edges.is_empty() {
@@ -584,20 +561,21 @@ fn arc_pieces(
 // ---------------------------------------------------------------------------
 
 /// Extrude every profile between offsets `start` and `end` along the plane
-/// normal. Profiles never overlap, so their solids are combined as lumps.
+/// normal, in millimetres. Profiles never overlap, so their solids are
+/// combined as lumps.
 pub(crate) fn extrude_profiles(
     plane: &SketchPlane,
     profiles: &[supersolid_core::Profile],
     start: f64,
     end: f64,
 ) -> Result<Body, KernelError> {
-    if (end - start).abs() < f64::from(supersolid_core::MIN_PART_LENGTH) {
+    if (end - start).abs() < mm(supersolid_core::MIN_PART_LENGTH) {
         return Err(KernelError::new(
             "The extrusion has zero length",
             "Enter a nonzero distance",
         ));
     }
-    let normal = plane.normal().as_dvec3().normalize();
+    let normal = Frame::new(plane).normal;
     let mut shells = Vec::new();
     let mut min_radius = f64::INFINITY;
     for profile in profiles {
@@ -609,7 +587,7 @@ pub(crate) fn extrude_profiles(
             face = builder::translated(&face, vector(normal * start));
         }
         let solid = extrude_face(&face, vector(normal * (end - start)));
-        let body = orient_outward(solid, wires.min_radius)?;
+        let body = finish(solid, wires.min_radius)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }
@@ -625,16 +603,15 @@ pub(crate) fn revolve_profiles(
     axis_direction: Vec2,
     angle: f64,
 ) -> Result<Body, KernelError> {
-    let origin2 = axis_origin.as_dvec2();
+    let frame = Frame::new(plane);
+    let origin2 = mm2(axis_origin);
     let direction2 = axis_direction.as_dvec2().normalize();
     let side = |p: DVec2| direction2.perp_dot(p - origin2);
-    let world = |p: DVec2| {
-        plane.origin.as_dvec3() + plane.x_axis.as_dvec3() * p.x + plane.y_axis.as_dvec3() * p.y
-    };
-    let axis = (plane.x_axis.as_dvec3() * direction2.x + plane.y_axis.as_dvec3() * direction2.y)
-        .normalize();
-    let origin = world(origin2);
+    let axis = (frame.x * direction2.x + frame.y * direction2.y).normalize();
+    let origin = frame.at(origin2);
     let full = angle.abs() >= TAU - 1.0e-6;
+    // Single precision turns can fall just short and would leave a hairline gap.
+    let angle = if full { TAU.copysign(angle) } else { angle };
     let mut shells = Vec::new();
     let mut min_radius = f64::INFINITY;
     for profile in profiles {
@@ -642,7 +619,7 @@ pub(crate) fn revolve_profiles(
             .outer
             .polygon(profile_tolerance(profile))
             .iter()
-            .map(|p| p.as_dvec2())
+            .map(|p| mm2(*p))
             .collect();
         let size = polygon
             .iter()
@@ -684,7 +661,7 @@ pub(crate) fn revolve_profiles(
             let face = profile_face(&wires)?;
             builder::rsweep(&face, point(origin), vector(axis), Rad(angle))
         };
-        let body = orient_outward(solid, min_radius)?;
+        let body = finish(solid, min_radius)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }
@@ -756,8 +733,9 @@ mod tests {
     use super::*;
     use supersolid_core::{SketchCurve, SketchEntity};
 
+    /// Cubic metres, as the shapes are given in metres.
     fn volume(body: &Body) -> f64 {
-        body.volume(body.tolerance(3.0e-4, 0.05)).unwrap()
+        body.volume(body.tolerance(3.0e-4, 0.05)).unwrap() / crate::units::KERNEL_PER_METRE.powi(3)
     }
 
     #[test]
@@ -854,7 +832,7 @@ mod tests {
         );
         let profiles = sketch_profiles(&sketch, &[]).unwrap();
         assert_eq!(profiles.len(), 1);
-        let body = extrude_profiles(&sketch.plane, &profiles, 0.0, 0.5).unwrap();
+        let body = extrude_profiles(&sketch.plane, &profiles, 0.0, 500.0).unwrap();
         let expected = (12.0 - PI * 0.25 - PI * 0.16) * 0.5;
         let v = volume(&body);
         assert!(
@@ -862,12 +840,12 @@ mod tests {
             "volume {v} expected {expected}"
         );
         // Ground plane normal is +Y: the solid sits above y = 0.
-        let bounds = body.trimesh(0.01).unwrap().bounds();
-        assert!(bounds.min.y > -1.0e-6 && (bounds.max.y - 0.5).abs() < 1.0e-6);
+        let bounds = body.trimesh(10.0).unwrap().bounds();
+        assert!(bounds.min.y > -1.0e-6 && (bounds.max.y - 500.0).abs() < 1.0e-6);
         // Symmetric extents straddle the plane.
-        let body = extrude_profiles(&sketch.plane, &profiles, -0.25, 0.25).unwrap();
-        let bounds = body.trimesh(0.01).unwrap().bounds();
-        assert!((bounds.min.y + 0.25).abs() < 1.0e-6 && (bounds.max.y - 0.25).abs() < 1.0e-6);
+        let body = extrude_profiles(&sketch.plane, &profiles, -250.0, 250.0).unwrap();
+        let bounds = body.trimesh(10.0).unwrap().bounds();
+        assert!((bounds.min.y + 250.0).abs() < 1.0e-6 && (bounds.max.y - 250.0).abs() < 1.0e-6);
     }
 
     #[test]

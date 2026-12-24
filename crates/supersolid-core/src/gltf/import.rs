@@ -898,7 +898,11 @@ impl Importer<'_> {
                 if welded[0] == welded[1]
                     || welded[1] == welded[2]
                     || welded[0] == welded[2]
-                    || crate::mesh::polygon_normal(&positions, &welded).length_squared() <= 1.0e-20
+                    || !crate::mesh::spans_area(
+                        &positions,
+                        &welded,
+                        crate::mesh::polygon_normal(&positions, &welded),
+                    )
                 {
                     degenerate += 1;
                     continue;

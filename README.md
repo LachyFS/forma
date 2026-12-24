@@ -624,8 +624,9 @@ Honestly, as of this release:
   them to a mesh and back to a part (they become faceted).
 - Parts converted from curved meshes keep one flat face per polygon, so
   booleans on dense meshes are slow.
-- Boolean-heavy parts take about 0.5–2 s to regenerate from scratch; edits to
-  the last feature reuse everything before it.
+- Parts with many booleans take a few tenths of a second to regenerate from
+  scratch (a plate with 30 holes about 0.3 s); edits to the last feature reuse
+  everything before it.
 
 ## Render modes
 

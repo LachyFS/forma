@@ -125,7 +125,11 @@ impl Mesh {
         // Zero-area faces left by the weld.
         for (index, face) in faces.iter().enumerate() {
             if keep[index]
-                && crate::mesh::polygon_normal(&self.positions, face).length_squared() <= 1.0e-20
+                && !crate::mesh::spans_area(
+                    &self.positions,
+                    face,
+                    crate::mesh::polygon_normal(&self.positions, face),
+                )
             {
                 keep[index] = false;
             }

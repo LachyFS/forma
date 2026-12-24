@@ -5,17 +5,23 @@
 //! history still regenerates (as in a CAD timeline). Bodies after each
 //! feature are memoized by a hash of the feature prefix, so editing the last
 //! feature re-evaluates only that feature.
+//!
+//! Features store metres and bodies are millimetres: every stored length is
+//! converted here or in the function it is passed to (see [`crate::units`]).
+//! Hashes cover the stored features, so they do not depend on kernel units.
 use crate::KernelError;
 use crate::body::{
-    Body, Geometry, extrude_face, extrude_profiles, guard, orient_outward, primitive,
-    revolve_profiles, sketch_profiles,
+    Body, Geometry, extrude_face, extrude_profiles, finish, guard, primitive, revolve_profiles,
+    sketch_profiles,
 };
 use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
 use crate::connect;
+use crate::facets::{Detail, Facets};
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
 use crate::tessellate::tessellate;
+use crate::units::{self, Frame, length_token, mm, mm2, mm3};
 use glam::DVec3;
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
@@ -308,12 +314,12 @@ fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError>
     match &feature.kind {
         FeatureKind::Primitive(primitive_feature) => {
             let shape = primitive(&primitive_feature.shape)?;
-            let placed = transform_body(&shape, primitive_feature.placement.matrix().as_dmat4())?;
+            let placed = transform_body(&shape, units::placement(&primitive_feature.placement))?;
             apply(body, placed, primitive_feature.operation)
         }
         FeatureKind::Extrude(extrude) => {
             let profiles = sketch_profiles(&extrude.sketch, &extrude.profiles)?;
-            let mut distance = f64::from(extrude.distance);
+            let mut distance = mm(extrude.distance);
             if extrude.flip {
                 distance = -distance;
             }
@@ -321,7 +327,7 @@ fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError>
                 ExtrudeExtent::OneSide => (0.0, distance),
                 ExtrudeExtent::Symmetric => (-distance.abs() * 0.5, distance.abs() * 0.5),
                 ExtrudeExtent::TwoSides { back_distance } => {
-                    let back = f64::from(back_distance);
+                    let back = mm(back_distance);
                     let sign = if extrude.flip { -1.0 } else { 1.0 };
                     (-back * sign, distance)
                 }
@@ -357,7 +363,7 @@ fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError>
             let mut current = body.cloned();
             for tool in &combine.tools {
                 let tool_body = evaluate_history(&tool.features)?;
-                let placed = transform_body(&tool_body, tool.transform.as_dmat4())?;
+                let placed = transform_body(&tool_body, units::transform(tool.transform))?;
                 current = Some(apply(current.as_ref(), placed, combine.operation)?);
             }
             current.ok_or_else(|| KernelError::new("Combine produced nothing", ""))
@@ -412,10 +418,9 @@ fn extend_flush_caps(
     };
     let size = body.size().max((end - start).abs());
     let sliver = size * 1.0e-4;
-    let normal = plane.normal().as_dvec3().normalize();
-    let origin = plane.origin.as_dvec3();
-    let (x, y) = (plane.x_axis.as_dvec3(), plane.y_axis.as_dvec3());
-    // Points spread over the profiles (in sketch coordinates).
+    let frame = Frame::new(plane);
+    let normal = frame.normal;
+    // Points spread over the profiles (in stored sketch coordinates).
     let mut samples: Vec<glam::Vec2> = Vec::new();
     for profile in profiles {
         samples.extend(crate::regions::interior_point(profile));
@@ -440,7 +445,7 @@ fn extend_flush_caps(
     let flush_tolerance = sliver * 0.25;
     let flush = |offset: f64| {
         // Some body triangle lies (nearly) in the cap's plane.
-        let level = normal.dot(origin) + offset;
+        let level = normal.dot(frame.origin) + offset;
         (0..mesh.triangles.len()).any(|i| {
             let [a, b, c] = mesh.triangle(i);
             [a, b, c]
@@ -450,10 +455,7 @@ fn extend_flush_caps(
     };
     let beyond_is = |offset: f64, outward: f64| {
         samples.iter().all(|p| {
-            let point = origin
-                + x * f64::from(p.x)
-                + y * f64::from(p.y)
-                + normal * (offset + outward * sliver * 0.6);
+            let point = frame.at(mm2(*p)) + normal * (offset + outward * sliver * 0.6);
             mesh.contains(point) == want_inside
         })
     };
@@ -504,10 +506,10 @@ fn apply(
                 ),
                 body.min_radius.min(tool.min_radius),
             )),
-            (Geometry::Step(a), Geometry::Step(b)) => Ok(Body {
-                geometry: Geometry::Step(a.iter().cloned().chain(b).collect()),
-                min_radius: body.min_radius.min(tool.min_radius),
-            }),
+            (Geometry::Step(a), Geometry::Step(b)) => Ok(Body::step(
+                a.iter().cloned().chain(b).collect(),
+                body.min_radius.min(tool.min_radius),
+            )),
             _ => Err(KernelError::new(
                 "STEP bodies and modelled bodies cannot share a part yet",
                 "Keep the STEP import in its own part",
@@ -528,7 +530,7 @@ pub(crate) fn resolve_face(
     reference: &FaceRef,
     size: f64,
 ) -> Result<u32, KernelError> {
-    let target = reference.point.as_dvec3();
+    let target = mm3(reference.point);
     let normal = reference.normal.as_dvec3().normalize_or_zero();
     let mut best: Option<(f64, u32)> = None;
     for (index, &face) in mesh.faces.iter().enumerate() {
@@ -572,13 +574,13 @@ fn push_pull_face(body: &Body, feature: &PushPullFeature) -> Result<Body, Kernel
             "Convert the STEP part to a mesh and back to a part first",
         ));
     };
-    let distance = f64::from(feature.distance);
+    let distance = mm(feature.distance);
     let size = body.size();
     let tolerance = body.tolerance(1.0e-3, 0.2);
     let mesh = body.trimesh(tolerance)?;
     let face = resolve_face(&mesh, &feature.face, size)?;
     let normal = mesh
-        .face_distance(face, feature.face.point.as_dvec3())
+        .face_distance(face, mm3(feature.face.point))
         .map(|(_, n)| n)
         .unwrap_or(feature.face.normal.as_dvec3());
     if !face_is_planar(&mesh, face, normal) {
@@ -616,7 +618,7 @@ fn push_pull_face(body: &Body, feature: &PushPullFeature) -> Result<Body, Kernel
         vector(normal * if distance > 0.0 { -overlap } else { overlap }),
     );
     let sweep = normal * (distance + overlap * distance.signum());
-    let tool = orient_outward(extrude_face(&start, vector(sweep)), body.min_radius)?;
+    let tool = finish(extrude_face(&start, vector(sweep)), body.min_radius)?;
     let op = if distance > 0.0 {
         BoolOp::Union
     } else {
@@ -711,7 +713,10 @@ fn prism_push_pull(
     let new_height = top - base + distance;
     if new_height <= size * 1.0e-6 {
         return Some(Err(KernelError::new(
-            format!("push/pull of {distance:.4} m would remove the whole body"),
+            format!(
+                "push/pull of {} would remove the whole body",
+                length_token(distance)
+            ),
             "Use a smaller distance",
         )));
     }
@@ -724,11 +729,11 @@ fn prism_push_pull(
             .cloned()
             .ok_or_else(|| KernelError::new("the base face disappeared", ""))?;
         let solid = extrude_face(&cap, vector(normal * new_height));
-        let rebuilt = orient_outward(solid, body.min_radius)?;
+        let rebuilt = finish(solid, body.min_radius)?;
         // Swept approximations of intersection curves occasionally defeat
         // truck's tessellator; prefer the general path over a hole in the part.
-        let faces = rebuilt.face_meshes(rebuilt.tolerance(4.0e-3, 0.4))?;
-        if faces.iter().any(Option::is_none) {
+        let detail = Detail::within(rebuilt.tolerance(4.0e-3, 0.4));
+        if Facets::new(&rebuilt, detail)?.missing > 0 {
             return Err(KernelError::new(
                 "the re-extruded body did not tessellate",
                 "",
@@ -759,7 +764,7 @@ fn chamfer_edges(body: &Body, feature: &ChamferFeature) -> Result<Body, KernelEr
     let size = body.size();
     let tolerance = body.tolerance(1.0e-3, 0.2);
     let mesh = body.trimesh(tolerance)?;
-    let distance = f64::from(feature.distance);
+    let distance = mm(feature.distance);
     // Build every wedge from the original body first; cutting one edge
     // changes the neighbours of the next.
     let wedges = feature
@@ -814,7 +819,7 @@ fn chamfer_wedge(
     distance: f64,
     size: f64,
 ) -> Result<Body, KernelError> {
-    let (ra, rb) = (reference.start.as_dvec3(), reference.end.as_dvec3());
+    let (ra, rb) = (mm3(reference.start), mm3(reference.end));
     let near = size * 1.0e-5;
     let edge = solid
         .edge_iter()
@@ -917,7 +922,7 @@ fn chamfer_wedge(
     let face = builder::try_attach_plane(&[wire])
         .map_err(|_| KernelError::new("could not build the chamfer wedge", ""))?;
     let solid = extrude_face(&face, vector(e * (length + margin * 2.0)));
-    orient_outward(solid, f64::INFINITY)
+    finish(solid, f64::INFINITY)
 }
 
 #[cfg(test)]
@@ -953,13 +958,14 @@ mod tests {
         )
     }
 
+    /// Volume in cubic metres, the units the parts are given in.
     fn volume_of(part: &PartData) -> f64 {
         let mut cache = RegenCache::default();
         let mut stats = RegenStats::default();
         let (body, issues) = evaluate_part(part.id, part, &[], &mut cache, &mut |_| {}, &mut stats);
         assert!(issues.is_empty(), "{issues:?}");
         let body = body.unwrap();
-        body.volume(body.tolerance(3.0e-4, 0.05)).unwrap()
+        body.volume(body.tolerance(3.0e-4, 0.05)).unwrap() / units::KERNEL_PER_METRE.powi(3)
     }
 
     #[test]
@@ -1268,7 +1274,7 @@ mod tests {
             panic!("{:?}", result.issues);
         };
         assert!(issue.warning && issue.feature == boss, "{issue:?}");
-        assert!(issue.message.contains("enlarged by") && issue.message.contains("mm"));
+        assert!(issue.message.contains("enlarged by {len:0.0"));
         assert!(
             crate::boolean::take_notes().is_empty(),
             "notes are consumed"

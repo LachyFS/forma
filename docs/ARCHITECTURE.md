@@ -244,8 +244,17 @@ stamp check requests regeneration when needed.
 
 truck is pinned to its crates.io releases (`truck-modeling`/`-topology`/
 `-polymesh` 0.6.0, `-shapeops` 0.4.0, `-meshalgo` 0.4.0 vendored without its
-`vtk` default, `-stepio` 0.3.0). It works in cgmath `f64`; conversion to glam
-happens at the crate boundary. Features evaluate in order against the body
+`vtk` default and with a lighter division of faces, `-stepio` 0.3.0). It works
+in cgmath `f64`; conversion to glam happens at the crate boundary.
+
+Documents store metres and the kernel works in millimetres. truck compares
+lengths against an absolute 1e-6, so a 2 mm hole fails in metres and is far
+from that limit in millimetres. `units.rs` converts sketches, features,
+references and meshes where they are read and results where they leave; feature
+hashes are taken from the unscaled document. Lengths in messages are written
+as `{len:0.0123}`, in metres, for the app to show in the document's unit.
+
+Features evaluate in order against the body
 built so far. A failing feature becomes a `FeatureIssue` (which feature, why,
 what to try) and is skipped, so the rest of the history still regenerates.
 Bodies after each feature are memoized per part by a hash chain over the
@@ -261,6 +270,18 @@ before sweeping, profiles touching a revolve axis use `builder::cone` so poles
 close without degenerate faces, and every new solid is oriented outward by its
 tessellated volume.
 
+`analytic.rs` recovers the exact plane, cylinder, cone, sphere or torus behind
+any truck surface, and the line or arc behind a curve, and makes surfaces back
+from them. `brep.rs` opens a solid as indexed lists of vertices, edges and
+faces, for features that change a body locally, and closes it again with
+checks. Round faces start 18° from the axes of what they are drawn on, because
+truck struggles where a seam lies in a plane of symmetry.
+
+truck traces a cut by asking both surfaces for the parameters nearest to a
+point, thousands of times per face. `trace.rs` hands it surfaces that answer
+with formulas for planes and turned lines, which is most of what parts are made
+of, and curves that never fail to answer.
+
 truck's booleans need a guard layer, measured during the dependency audit:
 
 - **Tolerance** for intersection tracing scales with part size and the
@@ -273,8 +294,10 @@ truck's booleans need a guard layer, measured during the dependency audit:
   extended by a sliver only where probes prove it changes nothing (empty space
   beyond a cut's cap, material beyond a join's), so pockets, through cuts and
   bosses sketched on faces are exact.
-- **Retries**: a finer tracing tolerance, then the tool inflated by a tiny
-  overshoot about its centre so coplanar or flush faces separate. That result
+- **Retries**: finer tracing tolerances, then a round body turned about its
+  own axis, which moves its seams and nothing else (bores of one size that
+  cross touch in two points, and truck only gets past those along a seam), and
+  last the tool inflated by a tiny overshoot about its centre so coplanar or flush faces separate. That result
   is approximate, so the feature gets a `warning` issue stating how far the
   tool was enlarged.
 - **Validation** of every result: closed shells, plausible volume, probe
@@ -310,8 +333,9 @@ by baking: hole-free planar faces become single n-gons, curved faces stay
 triangles, and vertices are welded so polygon tools see one connected surface.
 
 STEP export bakes intersection curves (truck-stepio 0.3 writes raw boolean
-results that do not read back), converts metres to truck's millimetres, applies
-object world transforms and writes a fixed header timestamp, so output is
+results that do not read back), applies object world transforms, gives revolved
+faces the sense their surface has when read back (truck writes the opposite one),
+and writes a fixed header timestamp, so output is
 deterministic. Import reads the length unit from the parsed unit entities (the
 unit `GLOBAL_UNIT_ASSIGNED_CONTEXT` assigns, with `SI_UNIT` prefixes and
 `CONVERSION_BASED_UNIT` factors evaluated — never from names in the file),
@@ -322,13 +346,19 @@ but cannot take part in booleans yet.
 ### Tessellation and display
 
 Each B-rep face is tessellated with a chord tolerance relative to the part's
-size, tightened by its smallest construction radius so a facet turns at most
-6–22° depending on `TessellationQuality`, within a 1.5 million triangle budget.
-Faces keep separate vertices, so the renderer's normal smoothing (which averages
-over shared vertices) gives crisp creases between B-rep faces and smooth shading
-within curved ones. Neighbouring faces whose exact surface normals agree within
-about 2° along their shared edge — such as the patches truck uses for a
-cylinder side — share a face group and welded vertices, hiding the seam.
+size, and each curve and face by its own radius so a facet turns at most 6–22°
+depending on `TessellationQuality`, within a 1.5 million triangle budget. Edges
+are divided once for both faces beside them, so meshes are closed by
+construction. `facets.rs` lays each face flat and triangulates its outline: a
+cylinder wall has two triangles per step and no rows along it. truck's own
+tessellator handles imported STEP shells and the outlines this cannot lay flat.
+
+B-rep faces on one analytic surface, such as the patches truck uses for a
+cylinder side, share a face group and vertices, hiding the seam. Groups that
+meet at a crease keep separate vertices, so the renderer's normal smoothing
+(which averages over shared vertices) gives a crisp edge there. Groups that run
+into each other within about 2°, such as a rounded corner and the flat side
+beside it, stay separate faces to pick but share vertices.
 
 `Mesh::groups` (optional, one entry per polygon, omitted from older files)
 carries the face group. Picking a polygon resolves to its group;
