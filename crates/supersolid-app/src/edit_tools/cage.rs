@@ -109,16 +109,15 @@ pub(crate) fn has_viewport_modifiers(scene: &Scene, object: u64) -> bool {
 
 /// Split the line from `a` to `b` where occluders hide it, by sampling: each
 /// piece as the stretch between two fractions of the line, and whether the
-/// camera sees it.
+/// camera sees it. `in_view` tests one point.
 fn clip_line(
-    camera: supersolid_core::Camera,
-    query: &supersolid_core::SurfaceQuery,
+    in_view: impl Fn(Vec3) -> bool,
     a: Vec3,
     b: Vec3,
     mut piece: impl FnMut([f32; 2], bool),
 ) {
     let step = 1. / EDGE_SAMPLES as f32;
-    let seen = |i: usize| visible_in_query(camera, query, a.lerp(b, i as f32 * step));
+    let seen = |i: usize| in_view(a.lerp(b, i as f32 * step));
     let (mut start, mut state) = (0., seen(0));
     for i in 1..=EDGE_SAMPLES {
         let next = seen(i);
@@ -137,7 +136,7 @@ fn clip_line(
 /// that meet at it.
 fn dot_visible(
     camera: supersolid_core::Camera,
-    query: &supersolid_core::SurfaceQuery,
+    in_view: impl Fn(Vec3) -> bool,
     point: Vec3,
     pixel: f32,
 ) -> bool {
@@ -151,7 +150,7 @@ fn dot_visible(
     } else {
         ((camera.position() - point).normalize_or_zero(), depth)
     };
-    visible_in_query(camera, query, point + toward * (reach * pixel * 0.5))
+    in_view(point + toward * (reach * pixel * 0.5))
 }
 
 /// The typical distance between `points` on screen: the side of the square
@@ -173,10 +172,11 @@ pub(super) fn screen_spacing(points: impl Iterator<Item = Point<Pixels>>) -> f32
 
 /// What the camera sees of `cage`, whose adjacency is `topology`: the wire
 /// when `wire` is set, the dots for `mode` where they are not too dense to
-/// draw, and the marked edges.
+/// draw, and the marked edges. `in_view` tests one point, and is not called
+/// when there is nothing to test.
 pub(crate) fn visible_cage(
     camera: supersolid_core::Camera,
-    query: &supersolid_core::SurfaceQuery,
+    in_view: &dyn Fn(Vec3) -> bool,
     cage: &MeshInstance,
     topology: &MeshTopology,
     mode: EditMode,
@@ -189,12 +189,10 @@ pub(crate) fn visible_cage(
     let matrix = camera.projection_matrix(aspect) * camera.view_matrix();
     let pixel = (camera.fov_y * 0.5).tan() * 2. / height;
     let count = cage.mesh.positions.len();
-    let world: Vec<Vec3> = cage
-        .mesh
-        .positions
-        .iter()
-        .map(|p| cage.world_transform.transform_point3(*p))
-        .collect();
+    let world = |i: u32| {
+        cage.world_transform
+            .transform_point3(cage.mesh.positions[i as usize])
+    };
     // Only vertices some face uses: stray points are not handles.
     let used = |i: u32| !topology.vertex_edges(i).is_empty();
     // Spacing as it will be once drawn, estimated before spending a ray on
@@ -202,12 +200,8 @@ pub(crate) fn visible_cage(
     let spacing = |points: &mut dyn Iterator<Item = Vec3>| {
         screen_spacing(points.filter_map(|p| project(p, matrix, bounds))) * std::f32::consts::SQRT_2
     };
-    let vertex_spacing = if wire || mode == EditMode::Edge {
-        spacing(
-            &mut (0..count as u32)
-                .filter(|&i| used(i))
-                .map(|i| world[i as usize]),
-        )
+    let vertex_spacing = if wire || (mode == EditMode::Edge && count <= DOT_LIMIT) {
+        spacing(&mut (0..count as u32).filter(|&i| used(i)).map(world))
     } else {
         f32::MAX
     };
@@ -220,13 +214,9 @@ pub(crate) fn visible_cage(
             if visible.unclipped {
                 visible.pieces.push(([a, b], [0., 1.], true));
             } else {
-                clip_line(
-                    camera,
-                    query,
-                    world[a as usize],
-                    world[b as usize],
-                    |stretch, seen| visible.pieces.push(([a, b], stretch, seen)),
-                );
+                clip_line(in_view, world(a), world(b), |stretch, seen| {
+                    visible.pieces.push(([a, b], stretch, seen))
+                });
             }
         }
     }
@@ -237,7 +227,7 @@ pub(crate) fn visible_cage(
     };
     if dots && count <= DOT_LIMIT {
         visible.vertices = (0..count as u32)
-            .filter(|&i| used(i) && dot_visible(camera, query, world[i as usize], pixel))
+            .filter(|&i| used(i) && dot_visible(camera, in_view, world(i), pixel))
             .collect();
     }
     if mode == EditMode::Face && cage.mesh.faces.len() <= DOT_LIMIT {
@@ -245,11 +235,11 @@ pub(crate) fn visible_cage(
             .mesh
             .faces
             .iter()
-            .map(|face| face_center(face, |i| world[i as usize]))
+            .map(|face| face_center(face, world))
             .collect();
         if spacing(&mut centers.iter().flatten().copied()) >= FACE_DOT_SPACING {
             visible.faces = (0..centers.len())
-                .filter(|&f| centers[f].is_some_and(|p| dot_visible(camera, query, p, pixel)))
+                .filter(|&f| centers[f].is_some_and(|p| dot_visible(camera, in_view, p, pixel)))
                 .collect();
         }
     }
@@ -259,11 +249,7 @@ pub(crate) fn visible_cage(
             .filter(|[a, b]| {
                 (*a as usize) < count
                     && (*b as usize) < count
-                    && visible_in_query(
-                        camera,
-                        query,
-                        world[*a as usize].lerp(world[*b as usize], 0.5),
-                    )
+                    && in_view(world(*a).lerp(world(*b), 0.5))
             })
             .copied()
             .collect()
@@ -456,6 +442,12 @@ impl Studio {
                 .is_some_and(|id| has_viewport_modifiers(&self.scene, id))
     }
 
+    /// Whether nothing hides `point` from the camera. The first call after an
+    /// edit builds the scene's ray query.
+    fn in_view(&self, point: Vec3) -> bool {
+        visible_in_query(self.scene.camera, self.visibility_query(), point)
+    }
+
     fn view_key(&self, object: u64) -> ViewKey {
         ViewKey {
             revision: self.scene_revision,
@@ -503,7 +495,7 @@ impl Studio {
             Some(visible) => visible,
             None => Rc::new(visible_cage(
                 self.scene.camera,
-                self.visibility_query(),
+                &|point| self.in_view(point),
                 &cage,
                 &*self.cage_topology()?,
                 self.edit_mode,
@@ -566,12 +558,16 @@ impl Studio {
         {
             return clipped.clone();
         }
-        let query = self.visibility_query();
         let mut clipped = [Vec::new(), Vec::new()];
         for &[a, b] in lines {
-            clip_line(self.scene.camera, query, a, b, |stretch, seen| {
-                clipped[usize::from(!seen)].push(stretch.map(|t| a.lerp(b, t)));
-            });
+            clip_line(
+                |point| self.in_view(point),
+                a,
+                b,
+                |stretch, seen| {
+                    clipped[usize::from(!seen)].push(stretch.map(|t| a.lerp(b, t)));
+                },
+            );
         }
         let clipped = Rc::new(clipped);
         *cache = Some((key, clipped.clone()));
@@ -605,12 +601,7 @@ impl Studio {
             let wa = (matrix * a.extend(1.)).w;
             let wb = (matrix * b.extend(1.)).w;
             let world_t = t * wa / ((1. - t) * wb + t * wa).max(1e-9);
-            visible_in_query(
-                self.scene.camera,
-                self.visibility_query(),
-                a.lerp(b, world_t),
-            )
-            .then_some((edge, world_t))
+            self.in_view(a.lerp(b, world_t)).then_some((edge, world_t))
         })
     }
 
@@ -625,7 +616,7 @@ impl Studio {
             let world = cage
                 .world_transform
                 .transform_point3(cage.mesh.positions[i as usize]);
-            visible_in_query(self.scene.camera, self.visibility_query(), world)
+            self.in_view(world)
         })
     }
 
@@ -680,9 +671,10 @@ mod tests {
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1000.), gpui::px(800.)),
         );
+        let query = supersolid_core::SurfaceQuery::new(scene);
         visible_cage(
             scene.camera,
-            &supersolid_core::SurfaceQuery::new(scene),
+            &|point| visible_in_query(scene.camera, &query, point),
             &cage,
             &MeshTopology::new(cage.mesh),
             mode,

@@ -828,6 +828,10 @@ fn a_drag_keeps_the_dots_that_were_in_view(cx: &mut TestAppContext) {
         s.finish_transform(false, cx);
         shown(s);
         assert!(s.surface_query.get().is_some());
+        // Without dots to test, an edit costs no ray query.
+        edit(s, grid(150), EditMode::Edge, w, cx);
+        assert!(s.cage_wire().unwrap().vertices.is_empty());
+        assert!(s.surface_query.get().is_none());
         // Repaints with nothing changed reuse everything.
         let (first, second) = (s.cage_wire().unwrap(), s.cage_wire().unwrap());
         assert!(std::rc::Rc::ptr_eq(&first, &second));
