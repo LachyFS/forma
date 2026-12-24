@@ -1,5 +1,7 @@
 //! Pure input math for modal modelling tools, independent of window dispatch.
-use glam::{Vec2, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
+use supersolid_core::Transform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
@@ -52,6 +54,9 @@ pub struct PointerMotion {
     pub previous: Vec2,
     pub effective: Vec2,
     pub angle: f32,
+    /// `start` is only where the pointer was last seen; the next move says
+    /// where it really is and becomes the start.
+    unplaced: bool,
 }
 
 impl PointerMotion {
@@ -61,9 +66,22 @@ impl PointerMotion {
             previous: start,
             effective: start,
             angle: 0.,
+            unplaced: false,
+        }
+    }
+    /// Motion begun while the pointer was away from the viewport, for example
+    /// over a panel: the way back does not count.
+    pub fn unplaced(last_seen: Vec2) -> Self {
+        Self {
+            unplaced: true,
+            ..Self::new(last_seen)
         }
     }
     pub fn update(&mut self, pointer: Vec2, pivot: Vec2, precise: bool) {
+        if self.unplaced && pointer != self.previous {
+            *self = Self::new(pointer);
+            return;
+        }
         let previous = self.effective - pivot;
         self.effective += (pointer - self.previous) * if precise { 0.1 } else { 1. };
         self.previous = pointer;
@@ -80,6 +98,114 @@ impl PointerMotion {
             let current = self.effective - pivot;
             current.length() / initial.length() * if current.dot(initial) < 0. { -1. } else { 1. }
         }
+    }
+}
+
+/// `transform` after `operation` (world space) on an object whose parent has
+/// the world matrix `parent`. Only the fields the operation changes are
+/// rewritten: a move keeps the rotation and scale as they were typed, a turn
+/// keeps the scale, and scaling along an axis the object is not aligned with
+/// keeps the rotation, because the shear that would really cause cannot be
+/// stored.
+pub fn moved_transform(transform: Transform, parent: Mat4, operation: Mat4) -> Transform {
+    let origin = parent.transform_point3(transform.translation);
+    let travel = operation.transform_point3(origin) - origin;
+    Transform {
+        translation: transform.translation + parent.inverse().transform_vector3(travel),
+        ..transform
+    }
+}
+
+/// [`moved_transform`] for a rotation by `turn` about a world-space pivot.
+pub fn turned_transform(
+    transform: Transform,
+    parent: Mat4,
+    operation: Mat4,
+    turn: Quat,
+) -> Transform {
+    let axes = parent_axes(parent);
+    let local = axes.transpose() * Mat3::from_quat(turn) * axes;
+    Transform {
+        rotation: nearest_euler(
+            Quat::from_mat3(&local).normalize() * rotation_quat(transform.rotation),
+            transform.rotation,
+        ),
+        ..moved_transform(transform, parent, operation)
+    }
+}
+
+/// [`moved_transform`] for scaling by `factors` along the columns of `basis`
+/// (orthonormal, world space).
+pub fn scaled_transform(
+    transform: Transform,
+    parent: Mat4,
+    operation: Mat4,
+    basis: Mat3,
+    factors: Vec3,
+) -> Transform {
+    let along = |diagonal: Vec3| basis * Mat3::from_diagonal(diagonal) * basis.transpose();
+    let axes = parent_axes(parent);
+    let linear = Mat3::from_mat4(parent);
+    let rotation = Mat3::from_quat(rotation_quat(transform.rotation));
+    // Mirroring is exact: it flips the signs of local axes and turns the
+    // object to its mirrored pose. Of the sign choices that amount to the
+    // same pose, take the one that turns it least.
+    let mirror = axes.transpose() * along(factors.signum()) * axes;
+    let mirrored = mirror * rotation;
+    let facing = Vec3::from_array(std::array::from_fn(|i| {
+        mirrored.col(i).dot(rotation.col(i))
+    }));
+    let mut signs = Vec3::from_array(std::array::from_fn(
+        |i| if facing[i] < 0. { -1. } else { 1. },
+    ));
+    if (signs.element_product() < 0.) != (mirror.determinant() < 0.) {
+        let weakest = facing.abs().min_position();
+        signs[weakest] = -signs[weakest];
+    }
+    let turned = mirrored * Mat3::from_diagonal(signs);
+    let stretch = linear.inverse() * along(factors.abs()) * linear;
+    let stretched: [f32; 3] = std::array::from_fn(|i| (stretch * turned.col(i)).length());
+    Transform {
+        rotation: nearest_euler(Quat::from_mat3(&turned).normalize(), transform.rotation),
+        scale: transform.scale * signs * Vec3::from_array(stretched),
+        ..moved_transform(transform, parent, operation)
+    }
+}
+
+fn rotation_quat(euler: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::XYZ, euler.x, euler.y, euler.z)
+}
+
+/// The directions of a parent's axes in world space, without its scale.
+fn parent_axes(parent: Mat4) -> Mat3 {
+    let linear = Mat3::from_mat4(parent);
+    Mat3::from_cols(
+        linear.x_axis.normalize_or_zero(),
+        linear.y_axis.normalize_or_zero(),
+        linear.z_axis.normalize_or_zero(),
+    )
+}
+
+/// XYZ Euler angles of `rotation` closest to `previous`, which is returned
+/// unchanged when it already is that rotation. The middle angle glam returns
+/// never passes 90 degrees, so 120 would otherwise come back as (180, 60,
+/// 180) and tumble between animation keys.
+fn nearest_euler(rotation: Quat, previous: Vec3) -> Vec3 {
+    // The angle between two rotations; exact for small ones, unlike acos.
+    let apart = (rotation * rotation_quat(previous).inverse())
+        .xyz()
+        .length();
+    if apart < 1e-6 {
+        return previous;
+    }
+    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    let near = |angles: Vec3| angles + ((previous - angles) / TAU).round() * TAU;
+    let first = near(Vec3::new(x, y, z));
+    let second = near(Vec3::new(x + PI, PI - y, z + PI));
+    if first.distance_squared(previous) <= second.distance_squared(previous) {
+        first
+    } else {
+        second
     }
 }
 
@@ -458,6 +584,134 @@ mod tests {
         assert!(!c.plane);
         assert_eq!(c.orientation, Orientation::Global);
     }
+    #[test]
+    fn motion_begun_elsewhere_starts_at_the_first_move() {
+        let mut p = PointerMotion::unplaced(Vec2::new(1200., 0.));
+        // A key pressed before any move refreshes with the same position.
+        p.update(Vec2::new(1200., 0.), Vec2::ZERO, false);
+        p.update(Vec2::new(900., 40.), Vec2::ZERO, false);
+        assert_eq!(p.effective - p.start, Vec2::ZERO);
+        p.update(Vec2::new(890., 40.), Vec2::ZERO, false);
+        assert_eq!(p.effective - p.start, Vec2::new(-10., 0.));
+    }
+
+    fn close(a: Mat4, b: Mat4) -> bool {
+        a.abs_diff_eq(b, 1e-4)
+    }
+
+    fn degrees(x: f32, y: f32, z: f32) -> Vec3 {
+        Vec3::new(x, y, z) * PI / 180.
+    }
+
+    #[test]
+    fn a_move_or_turn_matches_the_operation_under_a_parent() {
+        let object = Transform {
+            translation: Vec3::new(1., 2., 3.),
+            rotation: degrees(20., 120., -30.),
+            scale: Vec3::new(1., -2., 0.5),
+        };
+        let parent = Transform {
+            translation: Vec3::new(-4., 0., 1.),
+            rotation: degrees(10., 50., 70.),
+            scale: Vec3::splat(-3.),
+        }
+        .matrix();
+        let shift = Mat4::from_translation(Vec3::new(5., -1., 2.));
+        let after = moved_transform(object, parent, shift);
+        assert_eq!(
+            (after.rotation, after.scale),
+            (object.rotation, object.scale)
+        );
+        assert!(close(
+            parent * after.matrix(),
+            shift * parent * object.matrix()
+        ));
+
+        let turn = Quat::from_axis_angle(Vec3::new(1., 2., 3.).normalize(), 0.7);
+        let pivot = Mat4::from_translation(Vec3::new(2., 2., 0.));
+        let operation = pivot * Mat4::from_quat(turn) * pivot.inverse();
+        let after = turned_transform(object, parent, operation, turn);
+        assert_eq!(after.scale, object.scale);
+        assert!(close(
+            parent * after.matrix(),
+            operation * parent * object.matrix()
+        ));
+    }
+
+    #[test]
+    fn a_turn_keeps_the_angles_nearest_the_old_ones() {
+        let object = Transform {
+            rotation: degrees(0., 120., 0.),
+            ..Default::default()
+        };
+        let turn = |axis: Vec3, angle: f32| {
+            let turn = Quat::from_axis_angle(axis, angle.to_radians());
+            turned_transform(object, Mat4::IDENTITY, Mat4::from_quat(turn), turn).rotation
+        };
+        assert!(turn(Vec3::Y, 10.).distance(degrees(0., 130., 0.)) < 1e-5);
+        assert!(turn(Vec3::Y, 80.).distance(degrees(0., 200., 0.)) < 1e-5);
+        assert_eq!(turn(Vec3::Y, 0.), object.rotation);
+    }
+
+    fn scaled(object: Transform, basis: Mat3, factors: Vec3) -> (Transform, Mat4) {
+        let operation = Mat4::from_mat3(basis * Mat3::from_diagonal(factors) * basis.transpose());
+        (
+            scaled_transform(object, Mat4::IDENTITY, operation, basis, factors),
+            operation,
+        )
+    }
+
+    #[test]
+    fn scaling_keeps_the_rotation_and_does_not_drift() {
+        let object = Transform {
+            translation: Vec3::new(1., 0., 0.),
+            rotation: degrees(0., 45., 0.),
+            scale: Vec3::new(1., 2., 1.),
+        };
+        let along = 2.5_f32.sqrt();
+        let (once, _) = scaled(object, Mat3::IDENTITY, Vec3::new(2., 1., 1.));
+        assert_eq!(once.rotation, object.rotation);
+        assert!(once.scale.distance(Vec3::new(along, 2., along)) < 1e-5);
+        assert_eq!(once.translation, Vec3::new(2., 0., 0.));
+        // Along its own axis the result is exact.
+        let own = Mat3::from_quat(rotation_quat(object.rotation));
+        let (after, operation) = scaled(object, own, Vec3::new(3., 1., 1.));
+        assert_eq!(after.rotation, object.rotation);
+        assert!(close(after.matrix(), operation * object.matrix()));
+    }
+
+    #[test]
+    fn a_negative_factor_mirrors_exactly() {
+        let straight = Transform::default();
+        let (after, _) = scaled(straight, Mat3::IDENTITY, Vec3::new(1., -1., 1.));
+        assert_eq!(after.scale, Vec3::new(1., -1., 1.));
+        assert_eq!(after.rotation, Vec3::ZERO);
+        let (after, _) = scaled(straight, Mat3::IDENTITY, Vec3::splat(-2.));
+        assert_eq!(
+            (after.scale, after.rotation),
+            (Vec3::splat(-2.), Vec3::ZERO)
+        );
+        for y in [30., 45., 80., 120.] {
+            let object = Transform {
+                rotation: degrees(15., y, 0.),
+                scale: Vec3::new(1., 2., 3.),
+                ..Default::default()
+            };
+            for factors in [
+                Vec3::new(-1., 1., 1.),
+                Vec3::new(1., 1., -1.),
+                Vec3::new(1., -1., -1.),
+                Vec3::splat(-1.),
+            ] {
+                let (after, operation) = scaled(object, Mat3::IDENTITY, factors);
+                assert!(
+                    close(after.matrix(), operation * object.matrix()),
+                    "{y} {factors}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn precision_motion_is_continuous_and_rotation_tracks_pivot() {
         let mut p = PointerMotion::new(Vec2::new(100., 0.));
