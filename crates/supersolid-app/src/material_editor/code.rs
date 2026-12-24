@@ -612,7 +612,7 @@ impl Studio {
     }
 
     /// Put every `@ui` parameter back to its default, as one undo step.
-    fn reset_params(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset_params(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.authoring_material() else {
             return;
         };
@@ -623,6 +623,7 @@ impl Studio {
         {
             return;
         }
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         if let Some(data) = self.scene.material_mut(id) {
             data.material.custom_params.clear();

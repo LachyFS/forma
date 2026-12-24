@@ -284,6 +284,27 @@ fn a_command_ends_the_running_tool_before_it_edits(cx: &mut TestAppContext) {
     });
 }
 
+/// A command that adds an object records its own undo step. The previewed mesh
+/// must not be in it.
+#[gpui::test]
+fn adding_an_object_ends_the_running_tool_first(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        let id = edit(s, cube(), EditMode::Edge, w, cx);
+        let before = s.scene.clone();
+        select(s, [MeshElement::Edge([0, 1])]);
+        model(s, ModelCommand::Tool(ToolKind::Bevel), w, cx);
+        assert!(s.scene != before, "the bevel previews");
+        s.execute(Command::Add(Primitive::Cube), w, cx);
+        assert!(s.model.tool.is_none());
+        assert_eq!(s.scene.objects.len(), 2, "{}", s.status);
+        assert_eq!(mesh(s, id), before.object_mesh(id).unwrap());
+        s.execute(Command::Undo, w, cx);
+        assert!(s.scene == before, "the preview became an undo step");
+        assert!(!s.history.can_undo());
+    });
+}
+
 #[gpui::test]
 fn values_and_toggles_outside_the_tool_end_it_first(cx: &mut TestAppContext) {
     let window = studio(cx);
@@ -497,7 +518,7 @@ fn sculpt_draw_and_cad_tools_end_the_running_tool(cx: &mut TestAppContext) {
 #[gpui::test]
 fn edits_in_other_panels_end_the_running_tool(cx: &mut TestAppContext) {
     type Edit = fn(&mut Studio, &mut Context<Studio>);
-    let edits: [(&str, Edit); 7] = [
+    let edits: [(&str, Edit); 8] = [
         ("shader graph", |s, cx| {
             let id = s.active_material_id().unwrap();
             s.edit_graph(id, true, cx, |_, material| material.base_metalness = 0.7);
@@ -527,6 +548,7 @@ fn edits_in_other_panels_end_the_running_tool(cx: &mut TestAppContext) {
             assert!(s.dock_clipboard_key("v", cx));
         }),
         ("new material", |s, cx| s.new_slot_material(false, cx)),
+        ("shader parameter reset", |s, cx| s.reset_params(cx)),
     ];
     let window = studio(cx);
     for (name, change) in edits {
@@ -537,6 +559,10 @@ fn edits_in_other_panels_end_the_running_tool(cx: &mut TestAppContext) {
                 s.scene.animation.frame += 5.;
                 assert!(s.key_field(Field::Translation(0), cx));
             }
+            // A shader parameter away from its default, for the reset.
+            let material = s.active_material_id().unwrap();
+            let material = &mut s.scene.material_mut(material).unwrap().material;
+            material.custom_params.insert("gain".into(), vec![0.5]);
             s.execute(Command::SetEditMode(EditMode::Edge), w, cx);
             select(s, [MeshElement::Edge([0, 1])]);
             s.history = Default::default();
