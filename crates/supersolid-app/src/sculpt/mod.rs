@@ -651,7 +651,7 @@ impl Studio {
             minimum.distance(maximum) * 0.5,
             aspect,
         );
-        self.status = "Sculpt object focused".into();
+        self.status = "Selection framed".into();
         self.invalidate(false, cx);
     }
 
