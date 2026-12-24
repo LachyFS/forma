@@ -243,7 +243,9 @@ impl Studio {
                     .world_transform(original.id)
                     .unwrap()
                     .to_scale_rotation_translation()
-                    .1,
+                    .1
+                    // Not quite a rotation under a sheared parent.
+                    .normalize(),
             ),
             objects: self
                 .selected_ids()

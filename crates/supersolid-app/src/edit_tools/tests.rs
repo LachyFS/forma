@@ -550,6 +550,44 @@ fn scaling_along_a_global_axis_does_not_turn_the_object(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn scaling_inside_a_sheared_group_keeps_proportions(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        let id = edit(s, cube(), EditMode::Object, w, cx);
+        let group = s.scene.add_empty("Group").unwrap();
+        s.scene.object_mut(group).unwrap().transform.scale = Vec3::new(3., 1., 1.);
+        let turned = s.scene.add_empty("Turned").unwrap();
+        s.scene.object_mut(turned).unwrap().transform.rotation.y = 45_f32.to_radians();
+        s.scene.set_parent(turned, Some(group), false).unwrap();
+        s.scene.set_parent(id, Some(turned), false).unwrap();
+        s.select_objects([id].into(), Some(id));
+        for (angle, axis, typed, expected) in [
+            (0_f32, None, "1.01", Vec3::splat(1.01)),
+            (40., None, "1.01", Vec3::splat(1.01)),
+            (40., None, "2", Vec3::splat(2.)),
+            (40., None, "-1", Vec3::splat(-1.)),
+            (0., Some(1), "1.01", Vec3::new(1., 1.01, 1.)),
+            (40., Some(1), "1.01", Vec3::new(1., 1.01, 1.)),
+        ] {
+            let rotation = Vec3::new(0., angle.to_radians(), 0.);
+            let object = s.scene.object_mut(id).unwrap();
+            object.transform = supersolid_core::Transform {
+                rotation,
+                ..Default::default()
+            };
+            typed_transform(s, Tool::Scale, axis, typed, cx);
+            let after = s.scene.object(id).unwrap().transform;
+            assert!(
+                after.scale.distance(expected) < 1e-5,
+                "{typed} at {angle}: {}",
+                after.scale
+            );
+            assert_eq!(after.rotation, rotation);
+        }
+    });
+}
+
+#[gpui::test]
 fn a_merge_that_changes_nothing_leaves_history_alone(cx: &mut TestAppContext) {
     let window = studio(cx);
     with(window, cx, |s, w, cx| {

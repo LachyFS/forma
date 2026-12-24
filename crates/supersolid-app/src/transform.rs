@@ -146,6 +146,13 @@ pub fn scaled_transform(
     basis: Mat3,
     factors: Vec3,
 ) -> Transform {
+    if factors == Vec3::splat(factors.x) {
+        // The same in every direction, so no parent can turn or shear it.
+        return Transform {
+            scale: transform.scale * factors.x,
+            ..moved_transform(transform, parent, operation)
+        };
+    }
     let along = |diagonal: Vec3| basis * Mat3::from_diagonal(diagonal) * basis.transpose();
     let axes = parent_axes(parent);
     let linear = Mat3::from_mat4(parent);
@@ -153,7 +160,11 @@ pub fn scaled_transform(
     // Mirroring is exact: it flips the signs of local axes and turns the
     // object to its mirrored pose. Of the sign choices that amount to the
     // same pose, take the one that turns it least.
-    let mirror = axes.transpose() * along(factors.signum()) * axes;
+    let mirror = if factors.min_element() < 0. {
+        axes.transpose() * along(factors.signum()) * axes
+    } else {
+        Mat3::IDENTITY
+    };
     let mirrored = mirror * rotation;
     let facing = Vec3::from_array(std::array::from_fn(|i| {
         mirrored.col(i).dot(rotation.col(i))
@@ -183,14 +194,35 @@ fn rotation_quat(euler: Vec3) -> Quat {
     Quat::from_euler(EulerRot::XYZ, euler.x, euler.y, euler.z)
 }
 
-/// The directions of a parent's axes in world space, without its scale.
+/// The directions of a parent's axes in world space, without its scale, at
+/// right angles to each other. The world matrix of a turned object inside an
+/// unevenly scaled one is sheared and has no such axes; this is then the
+/// rotation closest to it.
 fn parent_axes(parent: Mat4) -> Mat3 {
     let linear = Mat3::from_mat4(parent);
-    Mat3::from_cols(
+    let columns = Mat3::from_cols(
         linear.x_axis.normalize_or_zero(),
         linear.y_axis.normalize_or_zero(),
         linear.z_axis.normalize_or_zero(),
-    )
+    );
+    let square = columns.transpose() * columns;
+    if square.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
+        return columns;
+    }
+    // Newton's iteration for the orthogonal part of a polar decomposition.
+    let mut axes = linear.as_dmat3();
+    for _ in 0..64 {
+        let next = (axes + axes.inverse().transpose()) * 0.5;
+        if !next.is_finite() {
+            return columns;
+        }
+        let settled = next.abs_diff_eq(axes, 1e-12);
+        axes = next;
+        if settled {
+            break;
+        }
+    }
+    axes.as_mat3()
 }
 
 pub fn snap(value: f32, increment: f32) -> f32 {
@@ -703,6 +735,49 @@ mod tests {
         let (after, operation) = scaled(object, own, Vec3::new(3., 1., 1.));
         assert_eq!(after.rotation, object.rotation);
         assert!(close(after.matrix(), operation * object.matrix()));
+    }
+
+    #[test]
+    fn a_sheared_parent_does_not_change_proportions() {
+        // Turned inside an unevenly scaled group.
+        let parent =
+            Mat4::from_scale(Vec3::new(3., 1., 1.)) * Mat4::from_rotation_y(45_f32.to_radians());
+        let apply = |object: Transform, basis: Mat3, factors: Vec3| {
+            let along = basis * Mat3::from_diagonal(factors) * basis.transpose();
+            scaled_transform(object, parent, Mat4::from_mat3(along), basis, factors)
+        };
+        let turned = Mat3::from_rotation_y(0.3);
+        for y in [0., 40., 130.] {
+            let object = Transform {
+                rotation: degrees(10., y, 0.),
+                scale: Vec3::new(1., -2., 3.),
+                ..Default::default()
+            };
+            for basis in [Mat3::IDENTITY, turned] {
+                for factor in [1.01, 2., -1., -3.] {
+                    let after = apply(object, basis, Vec3::splat(factor));
+                    assert_eq!(after.scale, object.scale * factor);
+                    assert_eq!(after.rotation, object.rotation);
+                }
+            }
+        }
+        // The group does not touch Y, so neither does scaling along it.
+        let upright = Transform {
+            rotation: degrees(0., 40., 0.),
+            ..Default::default()
+        };
+        let after = apply(upright, Mat3::IDENTITY, Vec3::new(1., 1.01, 1.));
+        assert!(after.scale.distance(Vec3::new(1., 1.01, 1.)) < 1e-5);
+        assert_eq!(after.rotation, upright.rotation);
+        let after = apply(upright, Mat3::IDENTITY, Vec3::new(1., -1., 1.));
+        assert!(after.scale.distance(Vec3::new(1., -1., 1.)) < 1e-5);
+        assert!(after.rotation.distance(upright.rotation) < 1e-5);
+        // A turn of nothing leaves it alone, and the axes stay a rotation.
+        let after = turned_transform(upright, parent, Mat4::IDENTITY, Vec3::X, 0.);
+        assert!(after.rotation.distance(upright.rotation) < 1e-5);
+        let axes = parent_axes(parent);
+        assert!((axes.transpose() * axes).abs_diff_eq(Mat3::IDENTITY, 1e-6));
+        assert!(axes.abs_diff_eq(Mat3::from_rotation_y(45_f32.to_radians()), 1e-6));
     }
 
     #[test]
