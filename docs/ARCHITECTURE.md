@@ -134,7 +134,9 @@ drawn on. They name curves, and points of curves, by `SketchId`, one id space
 per sketch that never reuses an id. The curves stay the authoritative geometry,
 so profiles, the kernel, picking and export do not read relations, and a part's
 content stamp covers only the plane and the curves: constraining a sketch or
-moving a dimension label never regenerates a part. Sketches saved before ids
+moving a dimension label never regenerates a part. Holes are the exception,
+because they are drilled at a sketch's points, so their stamp counts the point
+positions too. Sketches saved before ids
 existed load without them and save unchanged; `Sketch::adopt` assigns ids and
 turns corners that merely matched into `Coincident` constraints when such a
 sketch is first edited. References to missing curves are dropped on load, with
@@ -180,6 +182,29 @@ their own nested histories and a part-space transform), `PushPull` (a persistent
 embedded STEP document). A feature can record the object it came from in
 `source`. No kernel types appear in `supersolid-core`.
 
+`part/kinds.rs` adds `Fillet`, `Shell`, `Hole`, `Pattern`, `Mirror` and `Plane`,
+and two extents for extrusions, `ThroughAll` and `ToPlane`. These are the file
+format and its rules only. The kernel does not build them yet: `connect.rs` in
+`supersolid-cad` answers each with a plain error, the rest of the part still
+builds, and nothing in the editor creates them.
+
+Features refer to each other by id. A `PlaneRef` is the flat end of an extrusion
+(`Cap`), the flat side one line of its sketch made (`Side`), any flat `Face`
+found by a point on it, or a `Plane` feature. Extrusions, revolves and holes
+carry one in `on` when their sketch follows something in the part. Patterns and
+mirrors list the features they repeat. A reference to a feature that is gone is
+an issue at regeneration, never a load error. Whoever copies features into
+another history must keep these pointing at the right ones: `renumber_features`
+assigns new ids and moves the references with them, and `remap_feature_ids`
+moves references alone.
+
+`FeatureField` (`part/fields.rs`) names every number a feature holds, with
+`value` and `set` in the units people type: metres, degrees and plain counts.
+`FieldKey` is its name in a file, such as `radius` or `spacing.0`, and must
+never change. `Feature::expressions` maps those keys to formulas. The number in
+the feature stays authoritative and formulas are left out of the stamp, so a
+part opens and regenerates without evaluating anything.
+
 Kernel face and edge ids do not survive edits, so references are geometric:
 a `FaceRef` is a point on the face and its outward normal, resolved at
 regeneration to the face with a matching normal that lies nearest in its own
@@ -200,7 +225,11 @@ recursively through combine tools — never names or sources), the rollback
 marker and tessellation quality, so renaming or relinking never forces a
 regeneration. `evaluated` records which stamp produced the cache and the
 feature issues it reported; issues flagged `warning` mean the feature applied
-approximately rather than failed. A regeneration that produces nothing (worker
+approximately rather than failed. It also records the `KERNEL_VERSION` that
+built it. A result with issues from an older kernel does not count as evaluated,
+so a feature that failed is tried again once a newer kernel might build it, and
+a result without issues is kept. Raise the version whenever the kernel learns to
+build something it used to refuse. A regeneration that produces nothing (worker
 failure, or a tessellation the scene rejects) is recorded only in the
 session-only `failed` field: it stops resubmission, keeps the older cache, is
 never saved, and reopening the file retries. Editing helpers restamp; loading
@@ -307,6 +336,19 @@ polygons of one group; the renderer uses the same rule for `edge_bits`, so
 Wireframe, edit overlays and selection highlights show B-rep edges, never
 tessellation diagonals. Ungrouped meshes keep exactly their previous edges, and
 the geometry-preparation oracle checks both.
+
+`MeshAttributes::corner_normals` can hold the exact surface normal at each face
+corner, packed into two 16-bit numbers. It belongs to one tessellation, so every
+polygon edit and conversion drops it, and a mesh without it derives its normals
+as before. Nothing writes or draws these yet.
+
+The protocol also has room for what editing needs to know about a result:
+`FaceInfo::shape` (the exact surface), `RegenResult::edges` (each edge with the
+faces it joins, whether it is convex, concave or tangent, and points along it),
+`planes` (where each plane feature ended up) and `limits` (the largest value a
+feature could take). `Request::Measure` asks for volume, area and centre of mass.
+All are optional in the JSON. The worker leaves the first four empty and answers
+the last with an error until the kernel supplies them.
 
 ### Worker process
 
@@ -634,6 +676,11 @@ Detailed BSDF, estimator, BVH and display behavior lives in the
 ## Documents and undo
 
 The `.supersolid` format is versioned JSON with `format`, `version` and `scene` fields.
+Version 5 adds the document's `units`, its named `parameters`, a `section` view
+and the feature kinds and fields described under [CAD parts](#cad-parts).
+Version-4 files open unchanged and keep their stamps, so only parts that had
+issues regenerate. A file without `units` was made in metres and stays that way.
+A document that uses none of this saves the same scene as before.
 Version 4 adds CAD part data blocks (`parts`) and part objects; version-3 files
 migrate by gaining an empty part list, and files from a newer Supersolid are refused
 with a clear message. Version 3 stores shader settings, custom code and embedded texture images alongside
@@ -655,7 +702,9 @@ an estimated 256 MiB geometry budget. Shared mesh data is counted once per scene
 rather than once per object instance. At least one transaction is retained even
 if its single scene exceeds that budget. A new edit clears the redo branch. This
 is a straightforward initial transaction model; large-scene editing would
-benefit from operation-level history and copy-on-write data blocks.
+benefit from operation-level history and copy-on-write data blocks. The section
+view is saved with a document but is not an edit: undo and redo keep whichever
+one is showing.
 
 OBJ is a geometry interchange path, not a project format. Import handles polygon
 faces, positive/negative indices, common `v/vt/vn` syntax and line continuations;
@@ -725,6 +774,12 @@ goes out:
   uses and names the members of a loop.
 - `params` holds the named parameters of a document. A formula that stops
   working keeps its last good value and reports why.
+- `Scene::evaluate_parameters` applies them: parameters first, then the formulas
+  of sketch dimensions and features. It returns what failed and why, the parts
+  whose stamp moved and the sketches whose dimensions changed. A value the
+  feature refuses, such as a negative radius, is reported and the old one stays.
+  It updates dimensions but does not move curves, and it does not reach sketches
+  embedded in features. The editor does not call it yet.
 
 ## Current performance boundaries
 
