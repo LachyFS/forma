@@ -48,7 +48,7 @@ use supersolid_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, MaskEdit, SculptMesh, faces_for_voxel_size,
     voxel_size_for_faces,
 };
-use supersolid_core::{Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
+use supersolid_core::{EvalMode, Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
 use supersolid_render::{Backend, LiveMesh, Matcap, RenderMode};
 
 pub(crate) use input::{Adjust, Hover, Stroke};
@@ -516,12 +516,25 @@ impl Studio {
         }
     }
 
-    /// Whether other objects draw the sculpted mesh too. The live view moves
-    /// only the session's object, so they need a new snapshot of the scene.
-    fn sculpted_mesh_is_shared(&self) -> bool {
-        self.sculpt_object()
-            .and_then(|id| self.scene.object(id)?.mesh_id())
-            .is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
+    /// Whether the sculpted mesh shows in other objects too: they share it, or
+    /// a modifier such as Boolean or Geometry Nodes reads it. The live view
+    /// moves only the session's object, so they need a new snapshot of the
+    /// scene.
+    fn sculpt_shapes_other_objects(&self) -> bool {
+        let Some(id) = self.sculpt_object() else {
+            return false;
+        };
+        let mesh = self.scene.object(id).and_then(|object| object.mesh_id());
+        let reads = |other: u64| {
+            let modifiers = self.scene.object_modifiers(other).unwrap_or_default();
+            modifiers
+                .iter()
+                .any(|m| m.is_active(EvalMode::Viewport) && m.referenced_meshes().contains(&id))
+        };
+        // An object that reads it through another one needs that other one to
+        // read it first.
+        mesh.is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
+            || self.scene.objects.iter().any(|object| reads(object.id))
     }
 
     /// Rebuild the session after the scene mesh changed shape or topology
@@ -968,7 +981,7 @@ impl Studio {
                 }
             }
         }
-        if !live || self.sculpted_mesh_is_shared() {
+        if !live || self.sculpt_shapes_other_objects() {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
         }
@@ -1038,7 +1051,7 @@ impl Studio {
                 if live {
                     self.sync_sculpt_view(cx);
                 }
-                if !live || self.sculpted_mesh_is_shared() {
+                if !live || self.sculpt_shapes_other_objects() {
                     self.invalidate(true, cx);
                 }
             }
