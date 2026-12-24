@@ -21,7 +21,7 @@ if [[ -L "$bundle" ]]; then
     printf 'Refusing symlinked bundle output: %s\n' "$bundle" >&2
     exit 1
 fi
-mkdir -p -- "$bundle/bin" "$bundle/share/applications" "$bundle/share/icons/hicolor/64x64/apps" "$bundle/share/icons/hicolor/scalable/apps"
+mkdir -p -- "$bundle/bin" "$bundle/share/applications" "$bundle/share/mime/packages" "$bundle/share/icons/hicolor/64x64/apps" "$bundle/share/icons/hicolor/scalable/apps"
 install -m 755 "$output/supersolid" "$bundle/bin/supersolid"
 python3 scripts/setup-denoiser.py --output-dir "$bundle/bin/oidn"
 install -m 644 README.md "$bundle/README.md"
@@ -37,6 +37,20 @@ Exec=supersolid %f
 Icon=supersolid
 Terminal=false
 Categories=Graphics;3DGraphics;
+MimeType=application/x-supersolid;model/step;model/stl;model/obj;model/gltf-binary;model/gltf+json;
 DESKTOP
+# Without a type of its own a project is plain JSON to a file manager.
+cat > "$bundle/share/mime/packages/supersolid.xml" <<'MIME'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-supersolid">
+    <comment>Supersolid project</comment>
+    <sub-class-of type="application/json"/>
+    <glob pattern="*.supersolid"/>
+    <glob pattern="*.forma"/>
+    <glob pattern="*.mallow"/>
+  </mime-type>
+</mime-info>
+MIME
 tar -C "$output" -czf "$bundle.tar.gz" "$(basename -- "$bundle")"
 printf 'Bundle: %s.tar.gz\nRun: %s/bin/supersolid\n' "$bundle" "$bundle"
