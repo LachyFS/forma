@@ -306,17 +306,13 @@ fn dial_knob() -> PartData {
 
 #[test]
 fn a_desk_dial_regenerates_at_its_real_size() {
-    for (part, brep_faces) in [(dial_body(), 35), (dial_knob(), 68)] {
+    for (part, faces) in [(dial_body(), 52), (dial_knob(), 68)] {
         let result = regen(&part);
         println!(
-            "{}: {} faces, {} groups, {} triangles, {:.0} ms",
-            part.name,
-            result.stats.brep_faces,
-            result.faces.len(),
-            result.stats.triangles,
-            result.stats.total_ms
+            "{}: {} B-rep faces, {} triangles, {:.0} ms",
+            part.name, result.stats.brep_faces, result.stats.triangles, result.stats.total_ms
         );
+        assert_eq!(result.faces.len(), faces, "{}", part.name);
         closed(&result);
-        let _ = brep_faces;
     }
 }

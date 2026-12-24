@@ -94,9 +94,14 @@ impl Facets {
         }
     }
 
-    /// The normal of a face at one of its points, out of the material.
+    /// The normal of a face at one of its points, out of the material. The
+    /// tip of a cone has none.
     pub fn normal(&self, face: u32, vertex: u32) -> Option<DVec3> {
-        match self.shapes[face as usize].distance(self.points[vertex as usize]) {
+        let (shape, p) = (self.shapes[face as usize], self.points[vertex as usize]);
+        if matches!(shape, Shape::Cone { apex, .. } if apex.distance(p) < 1.0e-6) {
+            return None;
+        }
+        match shape.distance(p) {
             Some((_, normal)) => Some(normal),
             None => self.normals.get(&(face, vertex)).copied(),
         }
@@ -138,10 +143,17 @@ impl Facets {
         let shapes = brep::face_shapes(shell, size);
         let base = self.points.len() as u32;
         self.points.extend(shell.vertices.iter().map(|p| dvec(*p)));
+        // A line and an arc can make a whole loop. It needs a third point.
+        let mut least = vec![1; shell.edges.len()];
+        for wire in shell.faces.iter().flat_map(|face| &face.boundaries) {
+            if wire.len() < 3 {
+                wire.iter().for_each(|used| least[used.index] = 2);
+            }
+        }
         let mut edges: Vec<Vec<u32>> = Vec::with_capacity(shell.edges.len());
-        for (edge, faces) in shell.edges.iter().zip(brep::edge_faces(shell)) {
+        for ((edge, faces), least) in shell.edges.iter().zip(brep::edge_faces(shell)).zip(least) {
             let beside: Vec<Shape> = faces.iter().map(|(face, _)| shapes[*face]).collect();
-            let Some(inner) = divide(&edge.curve, &beside, detail, size) else {
+            let Some(inner) = divide(&edge.curve, &beside, detail, size, least) else {
                 return false;
             };
             let mut line = Vec::with_capacity(inner.len() + 2);
@@ -190,6 +202,9 @@ impl Facets {
         loops: &[Vec<u32>],
         detail: Detail,
     ) -> bool {
+        if loops.iter().any(|wire| wire.len() < 3) {
+            return false;
+        }
         let shape = self.shapes[index as usize];
         let Some(chart) = Chart::new(shape, surface, orientation, loops, &self.points, detail)
         else {
@@ -244,27 +259,35 @@ impl Facets {
 }
 
 /// Points along a curve between its ends, or `None` if it cannot be followed.
-fn divide(curve: &Curve, beside: &[Shape], detail: Detail, size: f64) -> Option<Vec<DVec3>> {
+/// Bent curves are divided into at least `least` parts, which is 1 or 2.
+fn divide(
+    curve: &Curve,
+    beside: &[Shape],
+    detail: Detail,
+    size: f64,
+    least: usize,
+) -> Option<Vec<DVec3>> {
+    let thin = |samples: &[(f64, DVec3)]| {
+        let mut kept = thin(samples, beside, detail);
+        if kept.is_empty() && least > 1 && samples.len() > 2 {
+            kept.push(samples[samples.len() / 2]);
+        }
+        kept
+    };
     if let Curve::IntersectionCurve(crossing) = curve {
         // Lines and circles were replaced when the boolean was made. The
-        // guide follows this curve closely, so divide that and then find the
-        // exact points, each of which is a costly search.
+        // guide only passes near this curve, so look at its exact points.
+        let exact = crate::trace::crossing(crossing);
         let guide = crossing.leader();
-        let (t0, t1) = guide.range_tuple();
-        let samples: Vec<(f64, DVec3)> = guide_parameters(guide, (t0, t1))
+        let samples: Vec<(f64, DVec3)> = guide_parameters(guide)
             .into_iter()
-            .map(|t| (t, dvec(guide.subs(t))))
+            .map(|t| match exact.search_triple(t) {
+                Some((p, _, _)) => (t, dvec(p)),
+                None => (t, dvec(guide.subs(t))),
+            })
             .collect();
-        return Some(
-            thin(&samples, beside, detail)
-                .into_iter()
-                .map(|(t, near)| {
-                    crossing
-                        .search_triple(t)
-                        .map_or(near, |(exact, _, _)| dvec(exact))
-                })
-                .collect(),
-        );
+        samples.iter().all(|(_, p)| p.is_finite()).then_some(())?;
+        return Some(thin(&samples).into_iter().map(|(_, p)| p).collect());
     }
     let (t0, t1) = curve.range_tuple();
     let at = |s: f64| dvec(curve.subs(t0 + (t1 - t0) * s));
@@ -281,9 +304,8 @@ fn divide(curve: &Curve, beside: &[Shape], detail: Detail, size: f64) -> Option<
                 end if end > angle(at(0.5)) => end,
                 _ => TAU,
             };
-            let count = (sweep / detail.step(circle.radius) - 1.0e-6)
-                .ceil()
-                .max(1.0) as usize;
+            let count = (sweep / detail.step(circle.radius) - 1.0e-6).ceil() as usize;
+            let count = count.max(least);
             Some(
                 (1..count)
                     .map(|k| {
@@ -299,12 +321,7 @@ fn divide(curve: &Curve, beside: &[Shape], detail: Detail, size: f64) -> Option<
                 .map(|t| (t, dvec(curve.subs(t))))
                 .collect();
             samples.iter().all(|(_, p)| p.is_finite()).then_some(())?;
-            Some(
-                thin(&samples, beside, detail)
-                    .into_iter()
-                    .map(|(_, p)| p)
-                    .collect(),
-            )
+            Some(thin(&samples).into_iter().map(|(_, p)| p).collect())
         }
     }
 }
@@ -328,11 +345,14 @@ fn parameters(curve: &Curve, range: (f64, f64)) -> Vec<f64> {
     }
 }
 
-fn guide_parameters(guide: &truck_modeling::Leader, range: (f64, f64)) -> Vec<f64> {
-    match guide {
-        truck_modeling::Leader::Polyline(line) if line.len() > 2 => even(range, line.len() - 1),
-        _ => even(range, 128),
-    }
+/// The same for the guide of an intersection, whose corners were solved for
+/// and are the best places.
+fn guide_parameters(guide: &truck_modeling::Leader) -> Vec<f64> {
+    let parts = match guide {
+        truck_modeling::Leader::Polyline(line) => (line.len() - 1).max(1),
+        _ => 1,
+    };
+    even(guide.range_tuple(), parts * 128_usize.div_ceil(parts))
 }
 
 /// The fewest samples, without the two ends, that stay within `detail`: the
@@ -1191,5 +1211,177 @@ impl Welder {
         points.push(p);
         self.cells.entry([x, y, z]).or_default().push(index);
         index
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::{box_body, cone_body, cylinder_body, sphere_body, torus_body};
+    use crate::boolean::{BoolOp, boolean, transform_body};
+    use glam::DMat4;
+    use std::f64::consts::PI;
+
+    /// What the display uses at medium quality for a part of this size.
+    fn medium(body: &Body) -> Detail {
+        Detail {
+            chord: body.size() * 8.0e-4,
+            angle: 7.5_f64.to_radians(),
+        }
+    }
+
+    fn facets(body: &Body, detail: Detail) -> Facets {
+        let facets = Facets::new(body, detail).unwrap();
+        assert_eq!(facets.missing, 0);
+        // Every side of a triangle has exactly one neighbour.
+        let mut sides = HashMap::new();
+        for (_, corners) in &facets.triangles {
+            for k in 0..3 {
+                *sides.entry((corners[k], corners[(k + 1) % 3])).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), count) in &sides {
+            assert!(*count == 1 && sides.contains_key(&(*b, *a)), "an open edge");
+        }
+        facets
+    }
+
+    /// The body is closed, no larger than `most` triangles at medium quality,
+    /// follows its surfaces, and has the right volume when divided finely.
+    fn check(name: &str, body: &Body, most: usize, volume: f64) {
+        let detail = medium(body);
+        let coarse = facets(body, detail);
+        let count = coarse.triangles.len();
+        assert!(count <= most, "{name}: {count} triangles");
+        for (face, corners) in &coarse.triangles {
+            let shape = coarse.shapes[*face as usize];
+            let [a, b, c] = corners.map(|v| coarse.points[v as usize]);
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            for (corner, vertex) in [a, b, c].iter().zip(corners) {
+                let (d, _) = shape.distance(*corner).unwrap();
+                assert!(d.abs() < 1.0e-5, "{name}: a corner is {d} off its surface");
+                // Facets lean at most a few steps away from the surface.
+                let Some(n) = coarse.normal(*face, *vertex) else {
+                    continue;
+                };
+                let slack = if normal == DVec3::ZERO { 2.0 } else { 0.0 };
+                assert!(
+                    normal.dot(n) + slack > 0.86,
+                    "{name}: a facet faces {normal}, its surface {n}"
+                );
+            }
+            for p in [(a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5] {
+                let (d, _) = shape.distance(p).unwrap();
+                assert!(d.abs() < detail.chord * 4.0, "{name}: {d} off its surface");
+            }
+        }
+        let fine = facets(
+            body,
+            Detail {
+                chord: body.size() * 1.0e-4,
+                angle: 0.03,
+            },
+        );
+        let found = fine.trimesh().volume();
+        assert!(
+            (found - volume).abs() < volume * 5.0e-4,
+            "{name}: volume {found}, expected {volume}"
+        );
+        println!(
+            "{name}: {count} triangles, volume {:+.1e}",
+            found / volume - 1.0
+        );
+    }
+
+    #[test]
+    fn meshes_are_light_closed_and_exact() {
+        let bore = |r: f64, h: f64, at: DVec3| {
+            transform_body(&cylinder_body(r, h).unwrap(), DMat4::from_translation(at)).unwrap()
+        };
+        check(
+            "cylinder",
+            &cylinder_body(10.0, 20.0).unwrap(),
+            220,
+            PI * 2000.0,
+        );
+        check(
+            "long pin",
+            &cylinder_body(0.5, 100.0).unwrap(),
+            200,
+            PI * 25.0,
+        );
+        check(
+            "cone",
+            &cone_body(10.0, 4.0, 12.0).unwrap(),
+            220,
+            PI * 4.0 * 156.0,
+        );
+        check(
+            "pointed cone",
+            &cone_body(10.0, 0.0, 20.0).unwrap(),
+            160,
+            PI * 2000.0 / 3.0,
+        );
+        check(
+            "sphere",
+            &sphere_body(10.0).unwrap(),
+            3000,
+            PI * 4000.0 / 3.0,
+        );
+        check(
+            "torus",
+            &torus_body(20.0, 5.0).unwrap(),
+            6000,
+            2.0 * PI * PI * 500.0,
+        );
+        let mut plate = box_body(DVec3::new(40.0, 5.0, 30.0)).unwrap();
+        for (x, z) in [(-15.0, -10.0), (15.0, -10.0), (-15.0, 10.0), (15.0, 10.0)] {
+            let tool = bore(2.0, 9.0, DVec3::new(x, 0.0, z));
+            plate = boolean(&plate, &tool, BoolOp::Subtract).unwrap();
+        }
+        check("drilled plate", &plate, 1000, 6000.0 - 80.0 * PI);
+        // A bore across a cylinder: what it removes is an integral.
+        let cross = transform_body(
+            &cylinder_body(3.0, 40.0).unwrap(),
+            DMat4::from_rotation_z(PI * 0.5),
+        )
+        .unwrap();
+        let tube = boolean(
+            &cylinder_body(10.0, 20.0).unwrap(),
+            &cross,
+            BoolOp::Subtract,
+        )
+        .unwrap();
+        let steps = 20_000;
+        let removed: f64 = (0..steps)
+            .map(|i| {
+                let x = 3.0 * (PI * 0.5 * (i as f64 + 0.5) / steps as f64).sin();
+                (100.0 - x * x).sqrt() * (9.0 - x * x)
+            })
+            .sum::<f64>()
+            * 8.0
+            * PI
+            * 0.5
+            / steps as f64;
+        check("cross bore", &tube, 1400, PI * 2000.0 - removed);
+    }
+
+    #[test]
+    fn stretched_shapes_are_followed_by_their_parameters() {
+        let stretch = DMat4::from_scale(DVec3::new(1.0, 1.0, 1.5));
+        for (body, volume) in [
+            (cylinder_body(10.0, 20.0).unwrap(), PI * 3000.0),
+            (torus_body(20.0, 5.0).unwrap(), 3.0 * PI * PI * 500.0),
+        ] {
+            let body = transform_body(&body, stretch).unwrap();
+            let light = facets(&body, medium(&body));
+            assert!(light.triangles.len() < 9000, "{}", light.triangles.len());
+            let fine = Detail {
+                chord: 0.004,
+                angle: 0.05,
+            };
+            let found = facets(&body, fine).trimesh().volume();
+            assert!((found - volume).abs() < volume * 1.0e-3, "{found} {volume}");
+        }
     }
 }

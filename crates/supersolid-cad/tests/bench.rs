@@ -206,7 +206,8 @@ fn drilled_plate(size: Vec3, centers: &[Vec2], scale: f32) -> PartData {
 }
 
 /// Regeneration of ordinary parts from scratch, best of three runs. Set
-/// `SCALE` to metres per plate unit (0.001 makes millimetre plates).
+/// `SCALE` to metres per plate unit (0.001 makes millimetre plates) and `ONLY`
+/// to part of a name to run those parts alone, once.
 #[test]
 #[ignore = "timing report"]
 fn everyday_part_timings() {
@@ -220,6 +221,7 @@ fn everyday_part_timings() {
     let thirty: Vec<Vec2> = (0..30)
         .map(|i| Vec2::new(-45.0 + 10.0 * (i / 3) as f32, -12.0 + 12.0 * (i % 3) as f32))
         .collect();
+    let only = std::env::var("ONLY").ok();
     let mut bracket = studio::bracket();
     bracket.id = 3;
     for (label, part, runs) in [
@@ -235,6 +237,11 @@ fn everyday_part_timings() {
             1,
         ),
     ] {
+        let runs = match &only {
+            Some(only) if !label.contains(only.as_str()) => continue,
+            Some(_) => 1,
+            None => runs,
+        };
         let best = (0..runs)
             .map(|_| {
                 regenerate(
