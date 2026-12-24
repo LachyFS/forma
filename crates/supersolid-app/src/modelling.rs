@@ -466,15 +466,18 @@ impl Studio {
                 }
             }
         } else {
+            // A whole turn ends where it began but is still a turn to key.
+            let unmoved = match drag.tool {
+                Tool::Rotate => angle.abs() < 1e-7,
+                _ => operation.abs_diff_eq(Mat4::IDENTITY, 1e-7),
+            };
             let ids: std::collections::BTreeSet<_> = drag.objects.iter().map(|o| o.id).collect();
             for object in &drag.objects {
                 // A selected ancestor already carries this object along.
                 let mut ancestors = std::iter::successors(object.parent, |id| {
                     drag.before.object(*id).and_then(|o| o.parent)
                 });
-                let transform = if ancestors.any(|id| ids.contains(&id))
-                    || operation.abs_diff_eq(Mat4::IDENTITY, 1e-7)
-                {
+                let transform = if unmoved || ancestors.any(|id| ids.contains(&id)) {
                     object.transform
                 } else {
                     let parent = object
@@ -486,7 +489,8 @@ impl Studio {
                             object.transform,
                             parent,
                             operation,
-                            Quat::from_axis_angle(rotation_axis, angle),
+                            rotation_axis,
+                            angle,
                         ),
                         Tool::Scale => crate::transform::scaled_transform(
                             object.transform,

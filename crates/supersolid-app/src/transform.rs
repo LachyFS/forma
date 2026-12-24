@@ -116,20 +116,23 @@ pub fn moved_transform(transform: Transform, parent: Mat4, operation: Mat4) -> T
     }
 }
 
-/// [`moved_transform`] for a rotation by `turn` about a world-space pivot.
+/// [`moved_transform`] for turning by `angle` about `axis` (world space)
+/// through a pivot. Turns past half way round keep their direction.
 pub fn turned_transform(
     transform: Transform,
     parent: Mat4,
     operation: Mat4,
-    turn: Quat,
+    axis: Vec3,
+    angle: f32,
 ) -> Transform {
     let axes = parent_axes(parent);
-    let local = axes.transpose() * Mat3::from_quat(turn) * axes;
+    let start = rotation_quat(transform.rotation);
+    let at = |angle: f32| {
+        let turn = Mat3::from_quat(Quat::from_axis_angle(axis, angle));
+        Quat::from_mat3(&(axes.transpose() * turn * axes)).normalize() * start
+    };
     Transform {
-        rotation: nearest_euler(
-            Quat::from_mat3(&local).normalize() * rotation_quat(transform.rotation),
-            transform.rotation,
-        ),
+        rotation: turned_euler(transform.rotation, angle, at),
         ..moved_transform(transform, parent, operation)
     }
 }
@@ -166,7 +169,11 @@ pub fn scaled_transform(
     let stretch = linear.inverse() * along(factors.abs()) * linear;
     let stretched: [f32; 3] = std::array::from_fn(|i| (stretch * turned.col(i)).length());
     Transform {
-        rotation: nearest_euler(Quat::from_mat3(&turned).normalize(), transform.rotation),
+        rotation: if turned.abs_diff_eq(rotation, 1e-6) {
+            transform.rotation
+        } else {
+            nearest_euler(Quat::from_mat3(&turned).normalize(), transform.rotation)
+        },
         scale: transform.scale * signs * Vec3::from_array(stretched),
         ..moved_transform(transform, parent, operation)
     }
@@ -186,31 +193,44 @@ fn parent_axes(parent: Mat4) -> Mat3 {
     )
 }
 
-/// XYZ Euler angles of `rotation` closest to `previous`, which is returned
-/// unchanged when it already is that rotation. The middle angle glam returns
-/// never passes 90 degrees, so 120 would otherwise come back as (180, 60,
-/// 180) and tumble between animation keys.
-fn nearest_euler(rotation: Quat, previous: Vec3) -> Vec3 {
-    // The angle between two rotations; exact for small ones, unlike acos.
-    let apart = (rotation * rotation_quat(previous).inverse())
-        .xyz()
-        .length();
-    if apart < 1e-6 {
-        return previous;
-    }
+pub fn snap(value: f32, increment: f32) -> f32 {
+    (value / increment).round() * increment
+}
+
+/// The XYZ angles of `rotation` closest to the angles `near`. A quaternion
+/// decomposes into Y within a quarter turn only, so 120 degrees about Y comes
+/// back as (180, 60, 180): the same pose, but keys on it would tumble through
+/// all three axes.
+pub(crate) fn nearest_euler(rotation: Quat, near: Vec3) -> Vec3 {
     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
-    let near = |angles: Vec3| angles + ((previous - angles) / TAU).round() * TAU;
-    let first = near(Vec3::new(x, y, z));
-    let second = near(Vec3::new(x + PI, PI - y, z + PI));
-    if first.distance_squared(previous) <= second.distance_squared(previous) {
-        first
+    // With Y at a quarter turn X and Z turn about one axis and only their
+    // combination is defined: leave Z where it was.
+    let (x, z) = if y.cos().abs() < 1.0e-4 {
+        (x + y.signum() * (z - near.z), near.z)
     } else {
-        second
+        (x, z)
+    };
+    let unwrap = |angles: Vec3| angles + ((near - angles) / TAU).round() * TAU;
+    let direct = unwrap(Vec3::new(x, y, z));
+    let flipped = unwrap(Vec3::new(x + PI, PI - y, z + PI));
+    if flipped.distance_squared(near) < direct.distance_squared(near) {
+        flipped
+    } else {
+        direct
     }
 }
 
-pub fn snap(value: f32, increment: f32) -> f32 {
-    (value / increment).round() * increment
+/// The XYZ angles reached by turning through `angle` from the angles `from`,
+/// where `at` gives the rotation part of the way through. Following the turn
+/// in steps keeps its direction and its whole turns, which the final rotation
+/// alone cannot tell.
+pub(crate) fn turned_euler(from: Vec3, angle: f32, at: impl Fn(f32) -> Quat) -> Vec3 {
+    // Under a quarter turn a step, so the nearest angles are never ambiguous.
+    // The limit bounds the work of a typed angle of many turns.
+    let steps = (angle.abs() / (PI / 5.)).ceil().clamp(1., 1024.) as u32;
+    (1..=steps).fold(from, |near, step| {
+        nearest_euler(at(angle * (step as f32 / steps as f32)), near)
+    })
 }
 
 /// Numeric input accepts unit suffixes without treating them as tool shortcuts.
@@ -627,10 +647,10 @@ mod tests {
             shift * parent * object.matrix()
         ));
 
-        let turn = Quat::from_axis_angle(Vec3::new(1., 2., 3.).normalize(), 0.7);
+        let axis = Vec3::new(1., 2., 3.).normalize();
         let pivot = Mat4::from_translation(Vec3::new(2., 2., 0.));
-        let operation = pivot * Mat4::from_quat(turn) * pivot.inverse();
-        let after = turned_transform(object, parent, operation, turn);
+        let operation = pivot * Mat4::from_axis_angle(axis, 0.7) * pivot.inverse();
+        let after = turned_transform(object, parent, operation, axis, 0.7);
         assert_eq!(after.scale, object.scale);
         assert!(close(
             parent * after.matrix(),
@@ -639,18 +659,23 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_keeps_the_angles_nearest_the_old_ones() {
+    fn a_turn_changes_only_its_own_angle() {
         let object = Transform {
             rotation: degrees(0., 120., 0.),
             ..Default::default()
         };
-        let turn = |axis: Vec3, angle: f32| {
-            let turn = Quat::from_axis_angle(axis, angle.to_radians());
-            turned_transform(object, Mat4::IDENTITY, Mat4::from_quat(turn), turn).rotation
-        };
-        assert!(turn(Vec3::Y, 10.).distance(degrees(0., 130., 0.)) < 1e-5);
-        assert!(turn(Vec3::Y, 80.).distance(degrees(0., 200., 0.)) < 1e-5);
-        assert_eq!(turn(Vec3::Y, 0.), object.rotation);
+        for angle in [10_f32, 80., -300., 720.] {
+            let turn = angle.to_radians();
+            let after = turned_transform(
+                object,
+                Mat4::IDENTITY,
+                Mat4::from_rotation_y(turn),
+                Vec3::Y,
+                turn,
+            );
+            let expected = degrees(0., 120. + angle, 0.);
+            assert!(after.rotation.distance(expected) < 1e-3, "{angle}");
+        }
     }
 
     fn scaled(object: Transform, basis: Mat3, factors: Vec3) -> (Transform, Mat4) {
