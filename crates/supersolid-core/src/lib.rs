@@ -53,6 +53,7 @@ mod select_ops;
 mod selection;
 pub mod shader_code;
 pub mod shader_graph;
+mod shared_mesh;
 mod sketch;
 mod smooth;
 mod spin;
@@ -98,6 +99,7 @@ pub use select_ops::{
     ShortestPathOptions, SimilarCompare, SimilarKind,
 };
 pub use selection::{MeshSelection, SelectMode};
+pub use shared_mesh::SharedMesh;
 pub use sketch::constraints::{
     ConstraintKind, CurveRef, DimensionKind, FaceSupport, FixedTarget, MAX_SKETCH_CONSTRAINTS,
     MAX_SKETCH_DIMENSIONS, PointRef, Projection, ProjectionSource, SketchConstraint,
@@ -109,7 +111,7 @@ pub use sketch::{
 };
 pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
-pub use surface_query::SurfaceQuery;
+pub use surface_query::{InstanceTree, MeshTree, SurfaceQuery, TreeHit};
 pub use threemf::{ThreeMfExport, ThreeMfOptions};
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use units::{LengthUnit, Units};

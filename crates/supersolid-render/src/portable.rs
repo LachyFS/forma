@@ -27,6 +27,7 @@ use crate::{
     environment::EnvironmentKey,
     gpu_denoise::{self, FilmBindings, GpuDenoiser},
     gpu_timer::{GpuTimer, TIMER_BYTES},
+    hardware_scene::HardwareScene,
     lights::{EmissiveGeometry, EnvironmentLight, light_table},
     live::{LiveMesh, Patch, Tracking, screen_region},
     live_gpu::Patcher,
@@ -35,7 +36,7 @@ use crate::{
         specialized_wgsl_source, validate_language,
     },
     portable_preview::PreviewResources,
-    render_data::{Uniforms, geometry_hash},
+    render_data::{MaterialKey, Uniforms, geometry_hash_with},
 };
 
 #[derive(Clone)]
@@ -45,6 +46,9 @@ pub(crate) struct Frame {
     /// Empty when the frame is presented in place (`texture`).
     pub rgba: Arc<[u8]>,
     pub texture: Option<FrameTexture>,
+    /// The frame as a surface the macOS compositor samples (`surface.rs`).
+    #[cfg(target_os = "macos")]
+    pub surface: Option<crate::surface::Surface>,
     pub samples: u32,
     pub elapsed_ms: f64,
     /// GPU time of the frame's sample passes, where timestamps are supported.
@@ -54,6 +58,8 @@ pub(crate) struct Frame {
     /// GPU time of the fast viewport denoiser, when it ran and is measured.
     pub denoise_ms: Option<f64>,
     pub shader_error: Option<String>,
+    /// The last picture again: nothing it shows had changed.
+    pub reused: bool,
 }
 
 /// The film texture of a frame presented in place, with what reading it
@@ -116,10 +122,15 @@ struct GpuGeometry {
     triangles: wgpu::Buffer,
     accel: SceneAccel,
     emissive: EmissiveGeometry,
+    counts: [u32; 3],
+}
+
+/// The scene's materials, uploaded only when one of them changes.
+struct GpuMaterials {
+    key: u64,
     materials: wgpu::Buffer,
     texture_pixels: wgpu::Buffer,
     texture_levels: wgpu::Buffer,
-    counts: [u32; 3],
 }
 
 pub(crate) struct Renderer {
@@ -151,6 +162,8 @@ pub(crate) struct Renderer {
     timer: Option<GpuTimer>,
     denoiser: GpuDenoiser,
     geometry: Option<GpuGeometry>,
+    material_key: MaterialKey,
+    materials: Option<GpuMaterials>,
     geometry_hash: Option<u64>,
     checked_revision: Option<u64>,
     film: Option<Film>,
@@ -170,6 +183,9 @@ pub(crate) struct Renderer {
     partial_dirty: bool,
     /// Keep frames in the film texture for a compositor on this device.
     present_in_place: bool,
+    /// Copy each frame into a surface for the macOS compositor.
+    #[cfg(target_os = "macos")]
+    surfaces: Option<crate::surface::Surfaces>,
 }
 
 /// Most Rendered samples one submission carries (`render_batch_async`).
@@ -297,6 +313,8 @@ impl Renderer {
             timer,
             denoiser,
             geometry: None,
+            material_key: MaterialKey::default(),
+            materials: None,
             geometry_hash: None,
             checked_revision: None,
             film: None,
@@ -311,7 +329,25 @@ impl Renderer {
             partial_base: None,
             partial_dirty: false,
             present_in_place,
+            #[cfg(target_os = "macos")]
+            surfaces: None,
         })
+    }
+
+    /// From the next frame on, frames are surfaces for the macOS compositor
+    /// (`Frame::surface`) and are no longer read back.
+    #[cfg(target_os = "macos")]
+    pub fn present_to_surfaces(&mut self) -> Result<()> {
+        let surfaces = checked_gpu(&self.device, "Initialize presentation", || {
+            Ok(crate::surface::Surfaces::new(&self.device))
+        })?;
+        if surfaces.is_some() {
+            self.surfaces = surfaces;
+            self.present_in_place = true;
+            self.film = None;
+            self.frame = None;
+        }
+        Ok(())
     }
 
     /// Draw `live`'s vertices for its object instead of the scene's, patching
@@ -608,9 +644,55 @@ impl Renderer {
                 self.compiled_key = key;
             }
             let pass = settings.mode.pass();
-            let hash = geometry_hash(scene, pass);
-            if self.geometry_hash != Some(hash) {
-                let traversal = self.active_traversal();
+            let key = self.material_key.update(scene);
+            if self.materials.as_ref().map(|m| m.key) != Some(key) {
+                let materials = MaterialResources::from_scene(scene);
+                self.materials = Some(checked_gpu(&self.device, "Upload materials", || {
+                    Ok(GpuMaterials {
+                        key,
+                        materials: upload(
+                            &self.device,
+                            &materials.openpbr,
+                            "Supersolid materials",
+                        )?,
+                        texture_pixels: upload(
+                            &self.device,
+                            &materials.pixels,
+                            "Supersolid texture pixels",
+                        )?,
+                        texture_levels: upload(
+                            &self.device,
+                            &materials.levels,
+                            "Supersolid texture levels",
+                        )?,
+                    })
+                })?);
+            }
+            let hash = geometry_hash_with(scene, pass, key);
+            let traversal = self.active_traversal();
+            if self.geometry_hash != Some(hash) && traversal == Traversal::Hardware {
+                self.tracking = None;
+                let mut hardware = match self.geometry.take().map(|geometry| geometry.accel) {
+                    Some(SceneAccel::Hardware(scene)) => scene,
+                    _ => Box::new(HardwareScene::new(&self.device)),
+                };
+                // It changes in place: after an error nothing is left of it.
+                self.geometry_hash = None;
+                let updated = checked_gpu(&self.device, "Upload scene geometry", || {
+                    hardware.update(&self.device, &self.queue, scene, pass)
+                })?;
+                self.geometry = Some(GpuGeometry {
+                    triangles: hardware.triangles().clone(),
+                    accel: SceneAccel::Hardware(hardware),
+                    emissive: updated.emissive,
+                    counts: [
+                        updated.triangles,
+                        u32::from(updated.triangles > 0),
+                        updated.lights,
+                    ],
+                });
+                self.geometry_hash = Some(hash);
+            } else if self.geometry_hash != Some(hash) {
                 self.tracking = None;
                 let (geometry, wide) = match &self.live {
                     // The live object's triangles, tracked for patching.
@@ -630,16 +712,11 @@ impl Renderer {
                     }
                     None => traversal.prepare(scene, pass),
                 };
-                let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
-                    let (accel, nodes) = SceneAccel::new(
-                        &self.device,
-                        &self.queue,
-                        traversal,
-                        &geometry,
-                        wide.as_ref(),
-                        |words, label| upload(&self.device, words, label),
-                    )?;
+                    let (accel, nodes) =
+                        SceneAccel::new(&geometry, wide.as_ref(), |words, label| {
+                            upload(&self.device, words, label)
+                        })?;
                     Ok(GpuGeometry {
                         triangles: upload(
                             &self.device,
@@ -647,22 +724,7 @@ impl Renderer {
                             "Supersolid triangles",
                         )?,
                         accel,
-                        emissive: EmissiveGeometry::new(&geometry.triangles, &geometry.lights),
-                        materials: upload(
-                            &self.device,
-                            &materials.openpbr,
-                            "Supersolid materials",
-                        )?,
-                        texture_pixels: upload(
-                            &self.device,
-                            &materials.pixels,
-                            "Supersolid texture pixels",
-                        )?,
-                        texture_levels: upload(
-                            &self.device,
-                            &materials.levels,
-                            "Supersolid texture levels",
-                        )?,
+                        emissive: EmissiveGeometry::new(&geometry.triangles),
                         counts: [
                             geometry.triangles.len() as u32,
                             nodes,
@@ -814,7 +876,9 @@ impl Renderer {
         let refresh = self.samples >= limit;
         if refresh {
             if self.overlay_selection == Some(uniforms.settings[2]) {
-                return self.frame.clone().context("Missing completed frame");
+                let mut frame = self.frame.clone().context("Missing completed frame")?;
+                frame.reused = true;
+                return Ok(frame);
             }
             uniforms.settings[3] = 1.0;
         }
@@ -867,6 +931,7 @@ impl Renderer {
                 }
             }
         }
+        let materials = self.materials.as_ref().context("Missing materials")?;
         let film = self.film.as_ref().context("Missing GPU film")?;
         let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
         let environment_view = match &render_environment {
@@ -880,6 +945,11 @@ impl Renderer {
             None => &self.no_environment,
         };
         let mut patcher = self.patcher.take();
+        #[cfg(target_os = "macos")]
+        let surface = match &mut self.surfaces {
+            Some(surfaces) => Some(surfaces.acquire(&self.device, width, height)?),
+            None => None,
+        };
         // Handles to the active kernels; the denoiser borrows `self` mutably.
         let (bindings, render_pipeline, preview_pipeline) = {
             let kernels = self.kernels();
@@ -950,15 +1020,15 @@ impl Renderer {
                         },
                         wgpu::BindGroupEntry {
                             binding: 6,
-                            resource: geometry.materials.as_entire_binding(),
+                            resource: materials.materials.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 7,
-                            resource: geometry.texture_pixels.as_entire_binding(),
+                            resource: materials.texture_pixels.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 8,
-                            resource: geometry.texture_levels.as_entire_binding(),
+                            resource: materials.texture_levels.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 9,
@@ -1040,6 +1110,12 @@ impl Renderer {
                     );
                     commands.push(encoder.finish());
                 }
+                #[cfg(target_os = "macos")]
+                if let (Some(surfaces), Some((_, target))) = (&self.surfaces, &surface) {
+                    let mut encoder = encoder("Supersolid presentation");
+                    surfaces.encode(&self.device, &mut encoder, &film.view, target);
+                    commands.push(encoder.finish());
+                }
                 let mut encoder = encoder("Supersolid frame readback");
                 if !film.present_in_place {
                     copy_film(&mut encoder, &film.rgba, &film.readback, film.stride);
@@ -1097,12 +1173,15 @@ impl Renderer {
             height,
             rgba: pixels.into(),
             texture,
+            #[cfg(target_os = "macos")]
+            surface: surface.map(|(surface, _)| surface),
             samples: self.samples,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             gpu_ms,
             gpu_denoised: denoise,
             denoise_ms,
             shader_error: self.shader_error.clone(),
+            reused: false,
         };
         self.frame = Some(frame.clone());
         Ok(frame)

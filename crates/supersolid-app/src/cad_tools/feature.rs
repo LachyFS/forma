@@ -577,6 +577,9 @@ impl Studio {
         if drag.moved && *drag.before != self.scene {
             self.history.checkpoint(&drag.before);
             self.dirty = true;
+            if self.cad.held {
+                self.sync_parts();
+            }
             self.status = "Value updated · Regenerating…".into();
         } else {
             self.status = "Drag the arrow to change the value".into();

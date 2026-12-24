@@ -159,6 +159,8 @@ pub struct Frame {
     /// Adaptive sampling found the film's noise below
     /// `PathTracingSettings::noise_threshold`: more samples are not needed.
     pub converged: bool,
+    /// The renderer's last picture again: nothing it shows had changed since.
+    pub reused: bool,
 }
 
 impl Frame {
@@ -174,12 +176,15 @@ impl Frame {
                 height: input.height,
                 rgba: rgba.into(),
                 texture: None,
+                #[cfg(target_os = "macos")]
+                surface: None,
                 samples: input.samples,
                 elapsed_ms,
                 gpu_ms: None,
                 gpu_denoised: false,
                 denoise_ms: None,
                 shader_error: input.shader_error.clone(),
+                reused: false,
             }),
             samples: input.samples,
             elapsed_ms,
@@ -188,6 +193,7 @@ impl Frame {
             denoised: true,
             denoise_device: Some(device),
             converged: false,
+            reused: false,
         }
     }
 
@@ -265,11 +271,13 @@ impl Frame {
         }
     }
 
+    /// The frame as a pixel buffer GPUI can composite without a copy: always
+    /// from native Metal, from wgpu after [`Renderer::present_to_surfaces`].
     #[cfg(target_os = "macos")]
     pub fn native_surface(&self) -> Option<&core_video::pixel_buffer::CVPixelBuffer> {
         match &self.storage {
             FrameStorage::Native(frame) => Some(&frame.surface),
-            FrameStorage::Rgba(_) => None,
+            FrameStorage::Rgba(frame) => frame.surface.as_ref().map(|surface| &surface.0),
         }
     }
 
@@ -278,6 +286,12 @@ impl Frame {
         match (&self.storage, &other.storage) {
             #[cfg(target_os = "macos")]
             (FrameStorage::Native(a), FrameStorage::Native(b)) => a.surface == b.surface,
+            #[cfg(target_os = "macos")]
+            (FrameStorage::Rgba(a), FrameStorage::Rgba(b))
+                if a.surface.is_some() || b.surface.is_some() =>
+            {
+                matches!((&a.surface, &b.surface), (Some(a), Some(b)) if a.0 == b.0)
+            }
             (FrameStorage::Rgba(a), FrameStorage::Rgba(b)) => match (&a.texture, &b.texture) {
                 (Some(a), Some(b)) => a.texture == b.texture,
                 (None, None) => Arc::ptr_eq(&a.rgba, &b.rgba),
@@ -439,6 +453,18 @@ impl Renderer {
         }
     }
 
+    /// Hand frames to the macOS compositor as pixel buffers
+    /// ([`Frame::native_surface`]) instead of reading them back. Frames then
+    /// have no [`Frame::rgba`], and `export_image` cannot save them: exports
+    /// use a renderer of their own.
+    #[cfg(target_os = "macos")]
+    pub fn present_to_surfaces(&mut self) -> Result<()> {
+        match &mut self.implementation {
+            Implementation::Native(_) => Ok(()),
+            Implementation::Portable(renderer) => renderer.present_to_surfaces(),
+        }
+    }
+
     pub fn supports_live_mesh(&self) -> bool {
         match &self.implementation {
             #[cfg(target_os = "macos")]
@@ -523,19 +549,21 @@ impl Renderer {
                     .await?,
             ),
         };
-        let (samples, elapsed_ms, gpu_ms, shader_error) = match &storage {
+        let (samples, elapsed_ms, gpu_ms, shader_error, reused) = match &storage {
             #[cfg(target_os = "macos")]
             FrameStorage::Native(frame) => (
                 frame.samples,
                 frame.elapsed_ms,
                 None,
                 frame.shader_error.clone(),
+                frame.reused,
             ),
             FrameStorage::Rgba(frame) => (
                 frame.samples,
                 frame.elapsed_ms,
                 frame.gpu_ms,
                 frame.shader_error.clone(),
+                frame.reused,
             ),
         };
         let mut frame = Frame {
@@ -547,6 +575,7 @@ impl Renderer {
             denoised: false,
             denoise_device: None,
             converged: false,
+            reused,
         };
         frame.converged = self.adaptive_sampling(settings, samples).await?;
         self.last_frame = Some(frame.clone());

@@ -93,3 +93,7 @@ truck-meshalgo = { path = "vendor/truck-meshalgo" }
 # images backed by application textures (frames never leave the GPU), and
 # text rasterization options. See vendor/gpui_renderer_wgpu/SUPERSOLID-PATCH.md.
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# crates.io gpui_platform_apple 0.3.0 that also draws BGRA surfaces, so the
+# macOS viewport is presented without a readback, an upload or a detour
+# through YCbCr. See vendor/gpui_platform_apple/SUPERSOLID-PATCH.md.
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }

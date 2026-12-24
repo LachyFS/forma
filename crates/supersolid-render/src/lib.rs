@@ -13,11 +13,13 @@ mod bvh;
 mod custom_check;
 pub use custom_check::{ShaderDiagnostic, check_custom_wgsl};
 mod denoise;
+mod edge_table;
 pub use denoise::{DenoiseInput, Denoiser};
 pub use supersolid_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
 mod gpu_denoise;
 mod gpu_timer;
+mod hardware_scene;
 mod lights;
 mod live;
 pub use live::LiveMesh;
@@ -34,6 +36,8 @@ mod portable_preview;
 #[cfg(target_os = "macos")]
 mod preview;
 mod render_data;
+#[cfg(target_os = "macos")]
+mod surface;
 mod view_transform;
 mod wide_bvh;
 

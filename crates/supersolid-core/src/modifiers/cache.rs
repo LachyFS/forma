@@ -160,7 +160,7 @@ mod tests {
 
     fn evaluation(primitive: Primitive) -> StackEvaluation {
         StackEvaluation {
-            mesh: Mesh::primitive(primitive),
+            mesh: Mesh::primitive(primitive).into(),
             issues: Vec::new(),
         }
     }

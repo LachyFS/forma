@@ -46,6 +46,8 @@ pub struct Frame {
     pub samples: u32,
     pub elapsed_ms: f64,
     pub shader_error: Option<String>,
+    /// The last picture again: nothing it shows had changed.
+    pub reused: bool,
 }
 
 // SAFETY: A published pixel buffer is immutable, GPU writes have completed, and
@@ -425,7 +427,9 @@ impl Renderer {
         let refresh = self.samples >= limit;
         if refresh {
             if self.overlay_selection == Some(uniforms.settings[2]) {
-                return self.frame.clone().context("Missing completed frame");
+                let mut frame = self.frame.clone().context("Missing completed frame")?;
+                frame.reused = true;
+                return Ok(frame);
             }
             uniforms.settings[3] = 1.0;
         }
@@ -559,6 +563,7 @@ impl Renderer {
             surface,
             samples: self.samples,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            reused: false,
         };
         self.frame = Some(frame.clone());
         Ok(frame)

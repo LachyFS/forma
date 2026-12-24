@@ -1,4 +1,6 @@
 //! A latest-request mailbox keeps input responsive when rendering is slower than input.
+use crate::frame_pacing::Flight;
+use crate::part_preview::Snapshot;
 use gpui::RenderImage;
 use std::{
     collections::VecDeque,
@@ -10,7 +12,7 @@ use std::{
 };
 use supersolid_core::{Camera, Scene, World};
 use supersolid_render::{
-    Backend, DenoiseInput, DenoiseQuality, Denoiser, Frame, RenderSettings, Renderer,
+    Backend, DenoiseInput, DenoiseQuality, Denoiser, Frame, RenderMode, RenderSettings, Renderer,
 };
 
 /// GPU drivers tear down their own threads at process exit. A render thread
@@ -20,11 +22,10 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Request {
-    pub scene: Arc<Scene>,
+    pub scene: Arc<Snapshot>,
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
-    pub revision: u64,
     pub generation: u64,
     /// The mesh being sculpted, drawn in place of the scene's copy.
     pub live: Option<Arc<supersolid_render::LiveMesh>>,
@@ -36,9 +37,13 @@ struct Inbox {
     stop: bool,
 }
 
+/// A finished frame: the generation it shows, and its image where GPUI
+/// cannot composite the frame itself.
+pub type PresentedFrame = (u64, Frame, Option<Arc<RenderImage>>);
+
 #[derive(Default)]
 pub struct Output {
-    pub frame: Option<(u64, Frame, Option<Arc<RenderImage>>)>,
+    pub frame: Option<PresentedFrame>,
     pub device: Option<String>,
     pub denoised: Option<(u64, Frame, Arc<RenderImage>)>,
     pub denoise_error: Option<(u64, String)>,
@@ -53,6 +58,31 @@ pub struct Output {
 struct OutputMailbox {
     value: Arc<Mutex<Output>>,
     wake: async_channel::Sender<()>,
+    /// Signalled with every publication, for a draw that waits for a frame.
+    published: Arc<Condvar>,
+    schedule: Arc<Mutex<Schedule>>,
+}
+
+/// What the viewport thread is rendering and how long that should take.
+#[derive(Default)]
+struct Schedule {
+    flight: Flight,
+    /// The last frame's kind (mode and size) and the time it took. A kind
+    /// not rendered yet is expected to be quick: the wait is short anyway.
+    typical: Option<((RenderMode, u32, u32), Duration)>,
+}
+
+impl Schedule {
+    fn expected(&self, kind: (RenderMode, u32, u32)) -> Duration {
+        match self.typical {
+            Some((last, took)) if last == kind => took,
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+fn kind(settings: &RenderSettings) -> (RenderMode, u32, u32) {
+    (settings.mode, settings.width, settings.height)
 }
 
 impl OutputMailbox {
@@ -62,6 +92,8 @@ impl OutputMailbox {
             Self {
                 value: Arc::new(Mutex::new(Output::default())),
                 wake,
+                published: Default::default(),
+                schedule: Default::default(),
             },
             receiver,
         )
@@ -69,6 +101,7 @@ impl OutputMailbox {
 
     fn publish(&self, update: impl FnOnce(&mut Output)) {
         update(&mut self.value.lock().unwrap());
+        self.published.notify_all();
         // Never block the render thread on presentation. A full channel already
         // guarantees the UI will drain the latest output; a closed one means quit.
         let _ = self.wake.try_send(());
@@ -76,6 +109,65 @@ impl OutputMailbox {
 
     fn take(&self) -> Output {
         std::mem::take(&mut *self.value.lock().unwrap())
+    }
+
+    /// The UI asked for a frame.
+    fn requested(&self, generation: u64, settings: &RenderSettings) {
+        let mut schedule = self.schedule.lock().unwrap();
+        let now = Instant::now();
+        let free = match schedule.flight.running {
+            Some((_, done)) => done.max(now),
+            None => now,
+        };
+        let done = free + schedule.expected(kind(settings));
+        schedule.flight.waiting = Some((generation, done));
+    }
+
+    /// The worker began a frame.
+    fn started(&self, generation: u64, settings: &RenderSettings) {
+        let mut schedule = self.schedule.lock().unwrap();
+        let done = Instant::now() + schedule.expected(kind(settings));
+        schedule.flight.running = Some((generation, done));
+        if schedule
+            .flight
+            .waiting
+            .is_some_and(|(waiting, _)| waiting <= generation)
+        {
+            schedule.flight.waiting = None;
+        }
+    }
+
+    /// The worker finished it, successfully or not, in `took`.
+    fn finished(&self, settings: &RenderSettings, took: Duration) {
+        let mut schedule = self.schedule.lock().unwrap();
+        schedule.flight.running = None;
+        schedule.typical = Some((kind(settings), took));
+    }
+
+    /// Waits until `deadline` at most for a frame newer than `shown`, and
+    /// only for one that should be done by then. Takes it.
+    fn wait_frame(&self, shown: u64, deadline: Instant) -> Option<PresentedFrame> {
+        let wanted = self
+            .schedule
+            .lock()
+            .unwrap()
+            .flight
+            .worth_waiting_for(shown, deadline);
+        let mut output = self.value.lock().unwrap();
+        while let Some(wanted) = wanted
+            && output
+                .frame
+                .as_ref()
+                .is_none_or(|(done, ..)| *done < wanted)
+            && output.render_error.is_none()
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            output = self.published.wait_timeout(output, left).unwrap().0;
+        }
+        output.frame.take_if(|(done, ..)| *done > shown)
     }
 }
 
@@ -107,6 +199,12 @@ impl RenderWorker {
                         return;
                     }
                 };
+                // GPUI composites the renderer's own memory. Without that a
+                // frame is read back and uploaded again, which still works.
+                #[cfg(target_os = "macos")]
+                if let Err(error) = renderer.present_to_surfaces() {
+                    eprintln!("Presenting through the CPU: {error:#}");
+                }
                 worker_output.publish(|output| {
                     output.device = Some(format!(
                         "{} · {}",
@@ -115,7 +213,7 @@ impl RenderWorker {
                     ));
                 });
                 let mut active: Option<Request> = None;
-                let mut active_snapshot: Option<Arc<Scene>> = None;
+                let mut active_snapshot: Option<Arc<Snapshot>> = None;
                 let mut scene: Option<Scene> = None;
                 let mut complete = true;
                 let mut last_denoise_sample = 0;
@@ -136,7 +234,7 @@ impl RenderWorker {
                             .as_ref()
                             .is_none_or(|old| !Arc::ptr_eq(old, &request.scene))
                         {
-                            scene = Some((*request.scene).clone());
+                            scene = Some(request.scene.drawn());
                             active_snapshot = Some(request.scene.clone());
                         }
                         if let Some(scene) = &mut scene {
@@ -156,8 +254,10 @@ impl RenderWorker {
                     settings.gpu_denoise = settings.denoise.viewport
                         && settings.denoise.fast_preview
                         && worker_denoise.delivered.load(Ordering::Acquire) != request.generation;
+                    worker_output.started(request.generation, &settings);
+                    let started = Instant::now();
                     let rendered = renderer
-                        .render(scene.as_ref().unwrap(), &settings, request.revision)
+                        .render(scene.as_ref().unwrap(), &settings, request.scene.revision)
                         .and_then(|frame| {
                             // GPUI's portable image path uses BGRA. Prepare it on the
                             // worker so megapixel channel conversion never blocks input.
@@ -167,6 +267,7 @@ impl RenderWorker {
                                 .transpose()?;
                             Ok((frame, image))
                         });
+                    worker_output.finished(&settings, started.elapsed());
                     match rendered {
                         Ok((frame, image)) => {
                             complete = !request.settings.mode.progressive()
@@ -240,7 +341,14 @@ impl RenderWorker {
         self.output.take()
     }
 
+    /// A frame newer than generation `shown`, if there is one or there should
+    /// be by `deadline`; waits for it no longer than that.
+    pub fn wait_frame(&self, shown: u64, deadline: Instant) -> Option<PresentedFrame> {
+        self.output.wait_frame(shown, deadline)
+    }
+
     pub fn request(&self, request: Request) {
+        self.output.requested(request.generation, &request.settings);
         self.denoise.set_generation(request.generation);
         let (lock, wake) = &*self.input;
         lock.lock().unwrap().request = Some(request);
@@ -266,12 +374,13 @@ impl RenderWorker {
             .name("supersolid-image-export".into())
             .spawn(move || {
                 let result = (|| -> anyhow::Result<()> {
-                    let mut scene = (*request.scene).clone();
+                    let mut scene = request.scene.drawn();
                     scene.camera = request.camera;
                     scene.world = request.world.clone();
                     let mut renderer = Renderer::with_backend(backend)?;
                     loop {
-                        let frame = renderer.render(&scene, &request.settings, request.revision)?;
+                        let frame =
+                            renderer.render(&scene, &request.settings, request.scene.revision)?;
                         if !request.settings.mode.progressive()
                             || frame.samples >= request.settings.max_samples
                             || frame.converged

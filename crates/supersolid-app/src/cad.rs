@@ -7,6 +7,7 @@
 //! `Scene::set_part_tessellation`, which ignores stamps that no longer match.
 //! Nothing here blocks the UI thread: the kernel runs in `supersolid --cad-worker`.
 use crate::app::{Command, EditMode, Studio};
+use crate::part_preview::PartPreviews;
 use crate::ui::format::plural;
 use glam::{Mat4, Vec3};
 use gpui::{Context, PathPromptOptions};
@@ -19,7 +20,7 @@ use supersolid_core::units::show_lengths;
 use supersolid_core::{
     CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation,
     HoleExtent, Mesh, ObjectData, PartData, Placement, PlaneDef, PrimitiveFeature, PrimitiveShape,
-    Scene, ToolBody, Units,
+    Scene, SharedMesh, ToolBody, Units,
 };
 
 /// Parametric primitives offered as new parts.
@@ -83,10 +84,33 @@ enum Pending {
     },
 }
 
+/// A host event as the editor receives it: the mesh of a result comes
+/// validated and indexed, which takes too long for the UI thread.
+struct CadEvent {
+    event: HostEvent,
+    mesh: Option<SharedMesh>,
+}
+
+impl CadEvent {
+    fn new(mut event: HostEvent) -> Self {
+        let mesh = match &mut event {
+            HostEvent::Regenerated(result) => result.mesh.take().map(SharedMesh::new),
+            _ => None,
+        };
+        // An invalid mesh is refused, with its reason, where it is installed.
+        if let Some(mesh) = &mesh
+            && mesh.validate().is_ok()
+        {
+            mesh.tree();
+        }
+        Self { event, mesh }
+    }
+}
+
 /// Editor-side CAD state. The worker starts on first use.
 pub(crate) struct CadState {
     host: Option<Box<dyn CadBackend>>,
-    events: async_channel::Sender<HostEvent>,
+    events: async_channel::Sender<CadEvent>,
     /// Stamp requested per part, so unchanged parts are not resubmitted.
     requested: HashMap<u64, u64>,
     pending: HashMap<u64, Pending>,
@@ -94,6 +118,11 @@ pub(crate) struct CadState {
     /// Face groups of each part's latest tessellation, for face picking.
     pub(crate) faces: HashMap<u64, Vec<FaceInfo>>,
     pub(crate) last_stats: Option<(u64, RegenStats)>,
+    /// What parts look like until their results arrive.
+    pub(crate) previews: PartPreviews,
+    /// Parts changed by a drag that previews follow: the kernel is asked
+    /// once the drag rests, not on every move.
+    pub(crate) held: bool,
     /// Parts whose regeneration is running or queued.
     pub(crate) busy: usize,
     /// Show the next regeneration's outcome in the status line.
@@ -102,7 +131,7 @@ pub(crate) struct CadState {
 
 impl CadState {
     pub(crate) fn new(cx: &mut Context<Studio>) -> Self {
-        let (events, receiver) = async_channel::unbounded::<HostEvent>();
+        let (events, receiver) = async_channel::unbounded::<CadEvent>();
         cx.spawn(async move |this, cx| {
             while let Ok(event) = receiver.recv().await {
                 if this.update(cx, |s, cx| s.receive_cad(event, cx)).is_err() {
@@ -119,6 +148,8 @@ impl CadState {
             next_ticket: 0,
             faces: HashMap::new(),
             last_stats: None,
+            previews: PartPreviews::default(),
+            held: false,
             busy: 0,
             announce: false,
         }
@@ -131,7 +162,7 @@ impl CadState {
             let events = self.events.clone();
             self.host = Some(
                 supersolid_cad::default_backend(move |event| {
-                    let _ = events.try_send(event);
+                    let _ = events.try_send(CadEvent::new(event));
                 })
                 .map_err(|error| {
                     format!("Could not locate Supersolid to start the CAD worker: {error}")
@@ -150,6 +181,7 @@ impl CadState {
     /// Regenerate a candidate part for display under a preview job id (see
     /// `cad_tools::preview_job`); results come back through `receive_cad`.
     pub(crate) fn submit_preview(&mut self, job: u64, part: PartData) -> Result<(), String> {
+        self.previews.sent(job, part.clone());
         self.host()?.regenerate(job, part);
         Ok(())
     }
@@ -693,6 +725,7 @@ impl Studio {
 
     /// Request regeneration of every part whose tessellation is stale.
     pub(crate) fn sync_parts(&mut self) {
+        self.cad.held = false;
         let stale: Vec<(u64, u64)> = self
             .scene
             .parts
@@ -705,7 +738,23 @@ impl Studio {
             return;
         }
         for (id, stamp) in stale {
-            let part = self.scene.part(id).unwrap().clone();
+            let part = self.scene.part(id).unwrap();
+            // Until now the document showed an earlier version exactly.
+            if let Some((mesh, before)) = exact_version(&self.scene_snapshot.scene, id) {
+                self.cad.previews.start_from(before, mesh);
+            }
+            // The kernel cannot stop an evaluation once it began. Asked on
+            // every move, it would be busy with an old value when the drag
+            // ends.
+            if self.view_held()
+                && self.pacing.is_moving()
+                && self.cad.previews.bent(id, part).is_some()
+            {
+                self.cad.held = true;
+                continue;
+            }
+            let part = part.clone();
+            self.cad.previews.sent(id, part.clone());
             match self.cad.host() {
                 Ok(host) => {
                     host.regenerate(id, part);
@@ -720,12 +769,18 @@ impl Studio {
         self.cad.busy = self.cad.requested.len();
     }
 
-    fn receive_cad(&mut self, event: HostEvent, cx: &mut Context<Self>) {
+    fn receive_cad(&mut self, CadEvent { event, mesh }: CadEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::Started { .. } => {}
             HostEvent::Regenerated(result) if crate::cad_tools::is_preview_job(result.part_id) => {
+                let whole = result.issues.iter().all(|issue| issue.warning);
+                self.cad.previews.received(
+                    result.part_id,
+                    result.stamp,
+                    mesh.clone().filter(|_| whole),
+                );
                 let outcome = crate::cad_tools::PreviewOutcome {
-                    mesh: result.mesh,
+                    mesh,
                     issues: result.issues,
                     failed: false,
                 };
@@ -736,6 +791,7 @@ impl Studio {
                 stamp,
                 issue,
             } if crate::cad_tools::is_preview_job(part_id) => {
+                self.cad.previews.received(part_id, stamp, None);
                 let outcome = crate::cad_tools::PreviewOutcome {
                     mesh: None,
                     issues: vec![issue],
@@ -747,6 +803,12 @@ impl Studio {
                 if self.cad.requested.get(&result.part_id) == Some(&result.stamp) {
                     self.cad.requested.remove(&result.part_id);
                 }
+                let whole = result.issues.iter().all(|issue| issue.warning);
+                self.cad.previews.received(
+                    result.part_id,
+                    result.stamp,
+                    mesh.clone().filter(|_| whole),
+                );
                 let name = self
                     .scene
                     .part(result.part_id)
@@ -757,7 +819,7 @@ impl Studio {
                     &mut self.scene,
                     result.part_id,
                     result.stamp,
-                    result.mesh,
+                    mesh,
                     result.issues,
                 ) {
                     Ok(true) => {
@@ -779,7 +841,17 @@ impl Studio {
                         self.cad.announce = false;
                         self.invalidate(true, cx);
                     }
-                    Ok(false) => {}
+                    // The part has changed since. The document waits for the
+                    // version it asks for; the view goes on from this one.
+                    Ok(false) => {
+                        if self
+                            .scene
+                            .part(result.part_id)
+                            .is_some_and(PartData::is_pending)
+                        {
+                            self.refresh_view(cx);
+                        }
+                    }
                     Err(issue) => {
                         self.status = format!("{name}: {} · {}", issue.message, issue.suggestion)
                     }
@@ -793,6 +865,7 @@ impl Studio {
                 if self.cad.requested.get(&part_id) == Some(&stamp) {
                     self.cad.requested.remove(&part_id);
                 }
+                self.cad.previews.received(part_id, stamp, None);
                 if self
                     .scene
                     .mark_part_failed(part_id, stamp, vec![issue.clone()])
@@ -802,6 +875,7 @@ impl Studio {
                         "{} · {} · Showing the previous result",
                         issue.message, issue.suggestion
                     );
+                    self.refresh_view(cx);
                 }
             }
             HostEvent::WorkerRestarted { reason } => {
@@ -937,6 +1011,26 @@ fn kernel_failure(what: &str, error: &str, units: Units) -> String {
     format!("{what}: {}", show_lengths(error, units))
 }
 
+/// The part's document mesh and the version it shows, when that is exact.
+pub(crate) fn exact_version(scene: &Scene, id: u64) -> Option<(&SharedMesh, &PartData)> {
+    let part = scene.part(id).filter(|part| part.is_evaluated())?;
+    let evaluated = part.evaluated.as_ref()?;
+    // A mesh without the features that failed is no start for a preview.
+    if !evaluated.issues.iter().all(|issue| issue.warning) {
+        return None;
+    }
+    Some((&scene.mesh(part_mesh(scene, id)?)?.mesh, part))
+}
+
+/// The mesh the objects of a part share.
+pub(crate) fn part_mesh(scene: &Scene, part: u64) -> Option<u64> {
+    scene
+        .objects
+        .iter()
+        .filter(|object| object.part_id() == Some(part))
+        .find_map(|object| object.mesh_id())
+}
+
 /// Install a regeneration result. A tessellation the scene rejects (over
 /// the scene's geometry budget, say) marks the part failed instead of
 /// leaving it "regenerating" and resubmitting on every change. Returns
@@ -945,11 +1039,11 @@ pub(crate) fn install_regeneration(
     scene: &mut Scene,
     part_id: u64,
     stamp: u64,
-    mesh: Option<Mesh>,
+    mesh: Option<SharedMesh>,
     issues: Vec<supersolid_core::FeatureIssue>,
 ) -> Result<bool, supersolid_core::FeatureIssue> {
     scene
-        .set_part_tessellation(part_id, stamp, mesh, issues)
+        .set_shared_part_tessellation(part_id, stamp, mesh, issues)
         .map_err(|error| {
             let issue = supersolid_core::FeatureIssue {
                 feature: 0,
@@ -1307,7 +1401,8 @@ mod tests {
         let stamp = scene.part(part_id).unwrap().stamp;
         let broken = Mesh::new(vec![Vec3::ZERO], vec![vec![0, 1, 2]]);
         let issue =
-            install_regeneration(&mut scene, part_id, stamp, Some(broken), Vec::new()).unwrap_err();
+            install_regeneration(&mut scene, part_id, stamp, Some(broken.into()), Vec::new())
+                .unwrap_err();
         assert!(issue.message.contains("not accepted"), "{}", issue.message);
         let part = scene.part(part_id).unwrap();
         assert!(part.regeneration_failed() && !part.is_pending());

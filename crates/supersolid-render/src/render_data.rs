@@ -5,8 +5,9 @@ use glam::Vec3;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
-use supersolid_core::{Pass, Scene};
+use supersolid_core::{MaterialData, Pass, Scene, TextureImage};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -193,24 +194,78 @@ fn with_w(mut v: [f32; 4], w: f32) -> [f32; 4] {
     v
 }
 
+type Textures = [Option<Arc<TextureImage>>; 5];
+
+/// Numbers the scene's materials: the same number means they are the same as
+/// before. Texture pixels are compared by allocation, which the copies held
+/// here keep from being used again, so an edit elsewhere reads no pixels.
+#[derive(Default)]
+pub(crate) struct MaterialKey {
+    number: u64,
+    seen: Vec<(u64, Textures)>,
+}
+
+impl MaterialKey {
+    pub fn update(&mut self, scene: &Scene) -> u64 {
+        let now = || {
+            scene.materials.iter().map(|data| {
+                let mut hasher = DefaultHasher::new();
+                hash_parameters(data, &mut hasher);
+                (hasher.finish(), &data.material.textures)
+            })
+        };
+        let same = |a: &Textures, b: &Textures| {
+            a.iter().zip(b).all(|pair| match pair {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            })
+        };
+        if self.number == 0
+            || self.seen.len() != scene.materials.len()
+            || !(self.seen.iter())
+                .zip(now())
+                .all(|((old, a), (new, b))| *old == new && same(a, b))
+        {
+            self.number += 1;
+            self.seen = now().map(|(hash, t)| (hash, t.clone())).collect();
+        }
+        self.number
+    }
+}
+
+fn hash_parameters(data: &MaterialData, hasher: &mut DefaultHasher) {
+    let m = &data.material;
+    data.id.hash(hasher);
+    m.shader.hash(hasher);
+    m.mapping.hash(hasher);
+    m.custom_code.hash(hasher);
+    m.custom_language.hash(hasher);
+    // Every uploaded scalar and color, including all OpenPBR lobes.
+    bytemuck::bytes_of(&crate::material::openpbr_parameters(m)).hash(hasher);
+}
+
+/// Names what the scene's geometry and materials look like. Only native Metal
+/// needs the materials by content: see [`MaterialKey`].
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn geometry_hash(scene: &Scene, pass: Pass) -> u64 {
     let mut hasher = DefaultHasher::new();
+    for data in &scene.materials {
+        hash_parameters(data, &mut hasher);
+        data.material.textures.hash(&mut hasher);
+    }
+    geometry_hash_with(scene, pass, hasher.finish())
+}
+
+/// [`geometry_hash`] for materials that are already named by `materials`.
+pub(crate) fn geometry_hash_with(scene: &Scene, pass: Pass, materials: u64) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    materials.hash(&mut hasher);
     scene.collections.len().hash(&mut hasher);
     for collection in &scene.collections {
         collection.id.hash(&mut hasher);
         collection.parent.hash(&mut hasher);
         collection.visible.hash(&mut hasher);
-    }
-    for data in &scene.materials {
-        let m = &data.material;
-        data.id.hash(&mut hasher);
-        m.shader.hash(&mut hasher);
-        m.mapping.hash(&mut hasher);
-        m.custom_code.hash(&mut hasher);
-        m.custom_language.hash(&mut hasher);
-        m.textures.hash(&mut hasher);
-        // Every uploaded scalar and color, including all OpenPBR lobes.
-        bytemuck::bytes_of(&crate::material::openpbr_parameters(m)).hash(&mut hasher);
     }
     scene.objects.len().hash(&mut hasher);
     for object in &scene.objects {
@@ -227,24 +282,10 @@ pub(crate) fn geometry_hash(scene: &Scene, pass: Pass) -> u64 {
         let Some(instance) = scene.mesh_instance(object.id) else {
             continue;
         };
-        for p in &instance.mesh.positions {
-            for n in p.to_array() {
-                n.to_bits().hash(&mut hasher);
-            }
-        }
-        instance.mesh.faces.hash(&mut hasher);
-        // Triangles take their material from their face's slot.
-        instance.mesh.attributes.material_indices.hash(&mut hasher);
-        // Triangles carry the active UV map's corner coordinates.
-        if let Some(map) = instance.mesh.active_uv_map() {
-            for corners in &map.uvs {
-                corners.len().hash(&mut hasher);
-                for uv in corners {
-                    uv.x.to_bits().hash(&mut hasher);
-                    uv.y.to_bits().hash(&mut hasher);
-                }
-            }
-        }
+        // The mesh by identity rather than content: its vertices, faces, UVs
+        // and slots cannot change without a new id, so an edit elsewhere in
+        // a large scene hashes no vertices.
+        instance.shared.id().hash(&mut hasher);
         for n in instance.world_transform.to_cols_array() {
             n.to_bits().hash(&mut hasher);
         }

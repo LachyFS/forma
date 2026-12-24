@@ -53,7 +53,7 @@ pub use weld::{WeldMode, WeldModifier};
 pub use wireframe::WireframeModifier;
 
 use crate::geometry_nodes::GeometryNodesModifier;
-use crate::{FxHasher, Mesh};
+use crate::{FxHasher, Mesh, SharedMesh};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
@@ -146,7 +146,7 @@ pub struct ModifierIssue {
 /// modifier that succeeded, and the modifiers that failed.
 #[derive(Clone, Debug, Default)]
 pub struct StackEvaluation {
-    pub mesh: Mesh,
+    pub mesh: SharedMesh,
     pub issues: Vec<ModifierIssue>,
 }
 
@@ -465,7 +465,7 @@ pub fn evaluate_modifier_stack(
             message: format!("The base mesh is invalid: {error:#}"),
         });
         return StackEvaluation {
-            mesh: base.clone(),
+            mesh: base.clone().into(),
             issues,
         };
     }
@@ -485,7 +485,7 @@ pub fn evaluate_modifier_stack(
         }
     }
     StackEvaluation {
-        mesh: current.unwrap_or_else(|| base.clone()),
+        mesh: current.unwrap_or_else(|| base.clone()).into(),
         issues,
     }
 }
@@ -544,6 +544,10 @@ pub fn mesh_fingerprint(mesh: &Mesh) -> u64 {
     hasher.write_usize(attributes.material_indices.len());
     for &slot in &attributes.material_indices {
         hasher.write_u32(slot);
+    }
+    hasher.write_usize(attributes.corner_normals.len());
+    for &[x, y] in &attributes.corner_normals {
+        hasher.write_u32(u32::from(x as u16) | (u32::from(y as u16) << 16));
     }
     hasher.finish()
 }

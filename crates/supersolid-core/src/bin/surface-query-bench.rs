@@ -6,14 +6,14 @@
     allow(dead_code, unused_imports)
 )]
 use std::{hint::black_box, path::Path, time::Instant};
-use supersolid_core::{Primitive, Ray, Scene, SurfaceQuery, Vec2, Vec3};
+use supersolid_core::{Primitive, Ray, Scene, SharedMesh, SurfaceQuery, Vec2, Vec3};
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 fn main() {}
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn main() {
-    println!("samples=31 warmup=5; build includes destruction; queries reuse one index");
+    println!("samples=31 warmup=5; builds include destruction; queries reuse one index");
     let v8 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/scenes/v8-engine.supersolid");
     for (name, scene) in [
         ("default", Scene::default()),
@@ -35,7 +35,22 @@ fn main() {
             scene.objects.len(),
             rays.len()
         );
-        measure("build", || {
+        // Every mesh indexed from scratch, as after loading or editing all of
+        // them, then the query rebuilt after an edit that changed no mesh.
+        measure_with(
+            "first build",
+            || {
+                let mut fresh = scene.clone();
+                for data in &mut fresh.meshes {
+                    data.mesh = SharedMesh::new((*data.mesh).clone());
+                }
+                fresh
+            },
+            |fresh| {
+                black_box(SurfaceQuery::new(black_box(&fresh)));
+            },
+        );
+        measure("rebuild", || {
             black_box(SurfaceQuery::new(black_box(&scene)));
         });
         measure("queries", || {
@@ -49,14 +64,19 @@ fn main() {
 }
 
 fn measure(name: &str, mut operation: impl FnMut()) {
-    for _ in 0..5 {
-        operation();
-    }
+    measure_with(name, || (), |()| operation());
+}
+
+/// Times `operation` on what `prepare` makes, without timing `prepare`.
+fn measure_with<T>(name: &str, mut prepare: impl FnMut() -> T, mut operation: impl FnMut(T)) {
     let mut timings = Vec::with_capacity(31);
-    for _ in 0..31 {
+    for round in 0..36 {
+        let input = prepare();
         let start = Instant::now();
-        operation();
-        timings.push(start.elapsed().as_secs_f64() * 1000.0);
+        operation(input);
+        if round >= 5 {
+            timings.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     timings.sort_by(f64::total_cmp);
     println!(

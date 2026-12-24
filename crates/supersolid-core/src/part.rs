@@ -1144,6 +1144,100 @@ impl Serialize for KindGeometry<'_> {
     }
 }
 
+/// Equal when both would be written, and so stamped, alike. Drag previews
+/// compare features on every pointer move, so this writes neither.
+impl PartialEq for FeatureGeometry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+            && self.0.suppressed == other.0.suppressed
+            && KindGeometry(&self.0.kind) == KindGeometry(&other.0.kind)
+    }
+}
+
+impl PartialEq for SketchGeometry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.plane == other.0.plane && self.0.same_curves(other.0)
+    }
+}
+
+impl PartialEq for KindGeometry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            // Taken apart for the same reason as in `serialize` above.
+            (FeatureKind::Extrude(a), FeatureKind::Extrude(b)) => {
+                let ExtrudeFeature {
+                    sketch,
+                    profiles,
+                    distance,
+                    extent,
+                    flip,
+                    operation,
+                    on,
+                } = a;
+                (distance, extent, flip) == (&b.distance, &b.extent, &b.flip)
+                    && (operation, on) == (&b.operation, &b.on)
+                    && *profiles == b.profiles
+                    && SketchGeometry(sketch) == SketchGeometry(&b.sketch)
+            }
+            (FeatureKind::Revolve(a), FeatureKind::Revolve(b)) => {
+                let RevolveFeature {
+                    sketch,
+                    profiles,
+                    axis_origin,
+                    axis_direction,
+                    angle,
+                    operation,
+                    on,
+                    axis_entity: _,
+                } = a;
+                (axis_origin, axis_direction, angle)
+                    == (&b.axis_origin, &b.axis_direction, &b.angle)
+                    && (operation, on) == (&b.operation, &b.on)
+                    && *profiles == b.profiles
+                    && SketchGeometry(sketch) == SketchGeometry(&b.sketch)
+            }
+            (FeatureKind::Hole(a), FeatureKind::Hole(b)) => {
+                let HoleFeature {
+                    on,
+                    positions,
+                    diameter,
+                    style,
+                    extent,
+                    flip,
+                } = a;
+                (on, diameter, style, extent, flip)
+                    == (&b.on, &b.diameter, &b.style, &b.extent, &b.flip)
+                    && match (positions, &b.positions) {
+                        (
+                            HolePositions::Sketch { sketch, points },
+                            HolePositions::Sketch {
+                                sketch: other,
+                                points: picked,
+                            },
+                        ) => {
+                            points == picked
+                                && SketchGeometry(sketch) == SketchGeometry(other)
+                                && (sketch.points.iter().map(|point| point.at))
+                                    .eq(other.points.iter().map(|point| point.at))
+                        }
+                        (a, b) => a == b,
+                    }
+            }
+            (FeatureKind::Combine(a), FeatureKind::Combine(b)) => {
+                a.operation == b.operation
+                    && a.tools.len() == b.tools.len()
+                    && a.tools.iter().zip(&b.tools).all(|(a, b)| {
+                        a.transform == b.transform
+                            && a.features.len() == b.features.len()
+                            && (a.features.iter().zip(&b.features))
+                                .all(|(a, b)| FeatureGeometry(a) == FeatureGeometry(b))
+                    })
+            }
+            (a, b) => a == b,
+        }
+    }
+}
+
 impl Serialize for ToolGeometry<'_> {
     fn serialize<S: serde::Serializer>(
         &self,

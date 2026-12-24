@@ -54,6 +54,18 @@ impl LaunchOptions {
                     }
                     harness = Some(Harness::Capture { output, scenarios });
                 }
+                // A developer tool, left out of --help; see docs/PERFORMANCE.md.
+                "--latency-bench" => {
+                    let output = args
+                        .next()
+                        .context("--latency-bench requires an output file")?
+                        .into();
+                    let mut filter = Vec::new();
+                    while args.peek().is_some_and(|arg| !arg.starts_with('-')) {
+                        filter.push(args.next().unwrap());
+                    }
+                    harness = Some(Harness::Latency { output, filter });
+                }
                 "--help" | "-h" => help = true,
                 "--open" => {
                     project = Some(
@@ -165,6 +177,21 @@ mod tests {
             }
         );
         assert!(options(&["--ui-capture"], None).is_err());
+    }
+
+    #[test]
+    fn latency_bench_takes_a_file_and_optional_filters() {
+        assert_eq!(
+            options(&["--latency-bench", "out.json", "orbit"], None)
+                .unwrap()
+                .harness
+                .unwrap(),
+            Harness::Latency {
+                output: "out.json".into(),
+                filter: vec!["orbit".into()],
+            }
+        );
+        assert!(options(&["--latency-bench"], None).is_err());
     }
 
     #[test]

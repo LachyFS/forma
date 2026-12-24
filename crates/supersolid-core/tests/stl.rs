@@ -214,7 +214,7 @@ fn import_capacity_failures_preserve_ids_and_data_blocks() {
         .map(|id| MeshData {
             id,
             name: format!("Mesh {id}"),
-            mesh: Mesh::primitive(Primitive::Plane),
+            mesh: Mesh::primitive(Primitive::Plane).into(),
         })
         .collect();
     meshes.next_id = 10_002;
@@ -265,7 +265,7 @@ fn import_total_geometry_limit_is_checked_before_scene_mutation() {
         scene.meshes.push(MeshData {
             id: index as u64 + 2,
             name: format!("Mesh {index}"),
-            mesh,
+            mesh: mesh.into(),
         });
     }
     scene.next_id = 5;

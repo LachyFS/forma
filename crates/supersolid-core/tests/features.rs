@@ -4,12 +4,13 @@ use glam::{Vec2, Vec3};
 use std::collections::BTreeMap;
 use supersolid_core::{
     CapEnd, ChamferFeature, CombineFeature, EdgeRef, Expression, ExtrudeExtent, ExtrudeFeature,
-    FaceRef, Feature, FeatureField, FeatureIssue, FeatureKind, FeatureOperation, FieldKey,
-    FilletFeature, HoleExtent, HoleFeature, HolePositions, HoleStyle, HoleTip, KERNEL_VERSION,
-    MISSING_FEATURE, Mat4, MirrorFeature, PartData, PartEvaluation, PatternAxis, PatternFeature,
-    PatternLayout, Placement, PlaneDef, PlaneFeature, PlaneRef, PrimitiveFeature, PrimitiveShape,
-    RepeatTarget, RevolveFeature, ShellFeature, Sketch, SketchCurve, SketchDimension, SketchId,
-    SketchPlane, SketchPoint, ToolBody, Units, fields, remap_feature_ids, renumber_features,
+    FaceRef, Feature, FeatureField, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
+    FieldKey, FilletFeature, HoleExtent, HoleFeature, HolePositions, HoleStyle, HoleTip,
+    KERNEL_VERSION, MISSING_FEATURE, Mat4, MirrorFeature, PartData, PartEvaluation, PatternAxis,
+    PatternFeature, PatternLayout, Placement, PlaneDef, PlaneFeature, PlaneRef, PrimitiveFeature,
+    PrimitiveShape, RepeatTarget, RevolveFeature, ShellFeature, Sketch, SketchCurve,
+    SketchDimension, SketchId, SketchPlane, SketchPoint, ToolBody, Units, fields,
+    remap_feature_ids, renumber_features,
 };
 
 fn face() -> FaceRef {
@@ -672,6 +673,129 @@ fn planes_count_toward_the_stamp_and_formulas_and_axis_lines_do_not() {
         Expression::new("lean", Units::new_document()),
     );
     assert_eq!(driven.content_hash(), plain.stamp);
+}
+
+/// Drag previews compare features without stamping them, and have to agree.
+#[test]
+fn features_compare_equal_exactly_when_they_stamp_alike() {
+    type Edit = fn(&mut FeatureKind);
+    fn revolve(kind: &mut FeatureKind) -> &mut RevolveFeature {
+        let FeatureKind::Revolve(revolve) = kind else {
+            unreachable!()
+        };
+        revolve
+    }
+    fn extruded(kind: &mut FeatureKind) -> &mut ExtrudeFeature {
+        let FeatureKind::Extrude(extrude) = kind else {
+            unreachable!()
+        };
+        extrude
+    }
+    fn drilled(kind: &mut FeatureKind) -> &mut HoleFeature {
+        let FeatureKind::Hole(hole) = kind else {
+            unreachable!()
+        };
+        hole
+    }
+    // What any sketch can change: an id, a point, a curve, its plane.
+    let sketched: [Edit; 6] = [
+        |_| {},
+        |kind| {
+            let sketch = kind.sketch_mut().unwrap();
+            sketch.entities[0].id = sketch.allocate_id();
+        },
+        |kind| kind.sketch_mut().unwrap().points[0].at.x += 0.001,
+        |kind| kind.sketch_mut().unwrap().entities[1].construction = true,
+        |kind| kind.sketch_mut().unwrap().entities.truncate(2),
+        |kind| kind.sketch_mut().unwrap().plane.origin.y = 0.01,
+    ];
+    let turned = FeatureKind::Revolve(RevolveFeature {
+        sketch: drawing(),
+        profiles: Vec::new(),
+        axis_origin: Vec2::ZERO,
+        axis_direction: Vec2::X,
+        angle: 1.0,
+        operation: FeatureOperation::Join,
+        on: None,
+        axis_entity: None,
+    });
+    let cases: [(FeatureKind, Vec<Edit>); 4] = [
+        (
+            extrude(ExtrudeExtent::OneSide, None),
+            vec![
+                |kind| extruded(kind).profiles.push(Vec2::ZERO),
+                |kind| extruded(kind).distance = 0.006,
+                |kind| extruded(kind).extent = ExtrudeExtent::Symmetric,
+                |kind| extruded(kind).flip = true,
+                |kind| extruded(kind).operation = FeatureOperation::Cut,
+                |kind| extruded(kind).on = Some(PlaneRef::Face { face: face() }),
+            ],
+        ),
+        (
+            turned,
+            vec![
+                |kind| revolve(kind).profiles.push(Vec2::ZERO),
+                |kind| revolve(kind).axis_origin.y = 0.01,
+                |kind| revolve(kind).axis_direction = Vec2::Y,
+                |kind| revolve(kind).angle = 2.0,
+                |kind| revolve(kind).operation = FeatureOperation::Cut,
+                |kind| revolve(kind).on = Some(PlaneRef::Face { face: face() }),
+                |kind| revolve(kind).axis_entity = Some(SketchId(3)),
+            ],
+        ),
+        (
+            FeatureKind::Hole(drawn_hole()),
+            vec![
+                |kind| drilled(kind).on = Some(PlaneRef::Face { face: face() }),
+                |kind| drilled(kind).positions = hole().positions,
+                |kind| drilled(kind).diameter = 0.003,
+                |kind| drilled(kind).style = HoleStyle::Simple,
+                |kind| drilled(kind).extent = HoleExtent::Through,
+                |kind| drilled(kind).flip = !drilled(kind).flip,
+            ],
+        ),
+        (FeatureKind::Fillet(fillet()), Vec::new()),
+    ];
+    let mut alike = 0;
+    for (kind, edits) in cases {
+        let mut versions = vec![kind.clone()];
+        let sketch_edits = if kind.sketch().is_some() {
+            &sketched[..]
+        } else {
+            &sketched[..1]
+        };
+        for edit in sketch_edits.iter().chain(&edits) {
+            let mut kind = kind.clone();
+            edit(&mut kind);
+            versions.push(kind);
+        }
+        for a in &versions {
+            for b in &versions {
+                // On their own, and inside the tool of a combine.
+                let nested = |kind: &FeatureKind| {
+                    FeatureKind::Combine(CombineFeature {
+                        operation: FeatureOperation::Join,
+                        tools: vec![ToolBody {
+                            name: "Tool".into(),
+                            transform: Mat4::IDENTITY,
+                            features: vec![Feature::new(1, "Step", kind.clone())],
+                        }],
+                    })
+                };
+                for (a, b) in [(a.clone(), b.clone()), (nested(a), nested(b))] {
+                    let same = part([a.clone()]).stamp == part([b.clone()]).stamp;
+                    let (a, b) = (Feature::new(1, "One", a), Feature::new(1, "Two", b));
+                    assert_eq!(
+                        FeatureGeometry(&a) == FeatureGeometry(&b),
+                        same,
+                        "{a:?}\n{b:?}"
+                    );
+                    alike += usize::from(same && a.kind != b.kind);
+                }
+            }
+        }
+    }
+    assert!(alike > 0, "some differ only in what stamps leave out");
 }
 
 /// Failures of an old kernel are tried again. Results without problems are

@@ -1,8 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use supersolid_core::{Mesh, Pass, Scene};
+use supersolid_core::{Material, Mesh, MeshInstance, Pass, Scene, SharedMesh};
+
+use crate::edge_table::{EdgeTable, NO_EDGE, polygon_sides};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]
@@ -124,11 +126,9 @@ pub(crate) struct TrackedObject {
 fn vec4(v: Vec3) -> [f32; 4] {
     [v.x, v.y, v.z, 0.0]
 }
-fn edge_key(a: u32, b: u32) -> (u32, u32) {
-    (a.min(b), a.max(b))
-}
 
 /// Attributes that depend only on mesh coordinates, shared by linked objects.
+#[derive(Debug, PartialEq)]
 struct MeshTriangle {
     vertices: [u32; 3],
     normals: [Vec3; 3],
@@ -173,7 +173,13 @@ const COPLANAR_COS: f32 = 0.99995;
 /// B-rep edges of a part, minus seams between coplanar faces and T-junctions. Tangent
 /// boundaries (fillets, cylinder seams) keep their lines, since tessellated
 /// neighbours across them still differ by the chord angle.
-fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+fn brep_feature_edges(mesh: &Mesh, topology: &Topology) -> Vec<bool> {
+    let Topology {
+        table,
+        sides,
+        displayed,
+        ..
+    } = topology;
     // Part tessellations keep each B-rep face's vertices apart (so edges
     // shade sharp), so count edge uses by position, not by index: a real
     // B-rep edge is met by two faces at an angle, a seam between coplanar
@@ -188,41 +194,36 @@ fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32,
         let p = mesh.positions[index as usize] / step;
         (p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)
     };
-    let at = |(a, b): (u32, u32)| {
-        let (a, b) = (cell(a), cell(b));
-        if a <= b { (a, b) } else { (b, a) }
-    };
-    // position key -> (first side's normal, uses, bent)
+    // Displayed edges at the same place are one line of the solid.
     type Cell = (i64, i64, i64);
-    let mut sides: std::collections::HashMap<(Cell, Cell), (Vec3, u32, bool)> =
-        std::collections::HashMap::with_capacity(edges.len());
-    for (index, face) in mesh.faces.iter().enumerate() {
-        let mut normal = None;
-        for (&a, &b) in face
-            .iter()
-            .zip(face.iter().cycle().skip(1))
-            .take(face.len())
-        {
-            let key = edge_key(a, b);
-            if a == b || !edges.contains(&key) {
-                continue;
-            }
-            let n = *normal.get_or_insert_with(|| mesh.face_normal(index));
-            sides
-                .entry(at(key))
-                .and_modify(|(first, uses, bent)| {
-                    *uses += 1;
-                    *bent |= first.dot(n) < COPLANAR_COS;
-                })
-                .or_insert((n, 1, false));
+    let mut lines: HashMap<(Cell, Cell), usize> = HashMap::new();
+    let mut line_of = vec![usize::MAX; table.len()];
+    for (edge, (a, b)) in table.iter() {
+        if displayed[edge] {
+            let (a, b) = (cell(a), cell(b));
+            let count = lines.len();
+            line_of[edge] = *lines
+                .entry(if a <= b { (a, b) } else { (b, a) })
+                .or_insert(count);
         }
     }
-    edges
-        .iter()
-        .copied()
-        .filter(|key| {
-            sides
-                .get(&at(*key))
+    // (first side's normal, uses, bent)
+    let mut met = vec![(Vec3::ZERO, 0u32, false); lines.len()];
+    for (face, edge) in polygon_sides(mesh, sides) {
+        let line = line_of.get(edge as usize).copied().unwrap_or(usize::MAX);
+        if let Some((first, uses, bent)) = met.get_mut(line) {
+            let normal = mesh.face_normal(face);
+            if *uses == 0 {
+                *first = normal;
+            }
+            *uses += 1;
+            *bent |= first.dot(normal) < COPLANAR_COS;
+        }
+    }
+    line_of
+        .into_iter()
+        .map(|line| {
+            met.get(line)
                 .is_some_and(|(_, uses, bent)| *uses > 1 && *bent)
         })
         .collect()
@@ -232,45 +233,148 @@ fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32,
 /// B-rep edge, including tangent fillet boundaries. Meshes outline creases and
 /// open boundaries, so a smooth sphere shows no wire while a cube shows its 12
 /// edges.
-fn feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+fn feature_edges(mesh: &Mesh, topology: &Topology) -> Vec<bool> {
     if mesh.has_groups() {
-        return brep_feature_edges(mesh, edges);
+        return brep_feature_edges(mesh, topology);
     }
-    let mut normals: std::collections::HashMap<(u32, u32), (Vec3, u32, bool)> =
-        std::collections::HashMap::with_capacity(edges.len());
-    for (index, face) in mesh.faces.iter().enumerate() {
-        let normal = mesh.face_normal(index);
-        for (&a, &b) in face
-            .iter()
-            .zip(face.iter().cycle().skip(1))
-            .take(face.len())
-        {
-            if a == b {
-                continue;
+    let mut met = vec![(Vec3::ZERO, 0u32, false); topology.table.len()];
+    let mut current = (usize::MAX, Vec3::ZERO);
+    for (face, edge) in polygon_sides(mesh, &topology.sides) {
+        if current.0 != face {
+            current = (face, mesh.face_normal(face));
+        }
+        let normal = current.1;
+        if let Some((first, uses, crease)) = met.get_mut(edge as usize) {
+            if *uses == 0 {
+                *first = normal;
+            } else {
+                *crease |= first.dot(normal) < FEATURE_CREASE_COS;
             }
-            normals
-                .entry(edge_key(a, b))
-                .and_modify(|(first, uses, crease)| {
-                    *uses += 1;
-                    *crease |= first.dot(normal) < FEATURE_CREASE_COS;
-                })
-                .or_insert((normal, 1, false));
+            *uses += 1;
         }
     }
-    normals
-        .into_iter()
-        .filter(|(_, (_, uses, crease))| *uses == 1 || *crease)
-        .map(|(key, _)| key)
+    met.into_iter()
+        .map(|(_, uses, crease)| uses == 1 || crease)
         .collect()
 }
 
-struct MeshGeometry {
+/// A mesh's polygons cut into triangles, as [`Mesh::triangles_with_faces`]
+/// returns them.
+type Cut = Vec<([u32; 3], usize)>;
+
+/// What follows from which vertices the polygons join, wherever those are. A
+/// drag that bends a mesh, or moves some of its vertices, keeps all of it.
+struct Topology {
+    /// The mesh this describes, kept to recognise another with the same
+    /// polygons.
+    source: Option<SharedMesh>,
+    vertices: usize,
+    triangles: Vec<[u32; 3]>,
+    /// The polygon each triangle is part of.
+    polygons: Vec<usize>,
+    table: EdgeTable,
+    /// [`EdgeTable::sides`] and [`EdgeTable::displayed`].
+    sides: Vec<u32>,
+    displayed: Vec<bool>,
+    /// The edge opposite each corner of the triangles.
+    opposite: Vec<[u32; 3]>,
+    /// Where each vertex's triangle corners start among all of them, and each
+    /// corner's place there: in the order of the triangles.
+    corners: Vec<usize>,
+    places: Vec<[u32; 3]>,
+}
+
+impl Topology {
+    fn new(mesh: &Mesh, triangles: Cut, source: Option<SharedMesh>) -> Self {
+        let (triangles, polygons): (Vec<[u32; 3]>, Vec<usize>) = triangles.into_iter().unzip();
+        let table = EdgeTable::new(mesh);
+        let sides = table.sides(mesh);
+        let displayed = table.displayed(mesh, &sides);
+        // A diagonal of a triangulated polygon is no edge at all.
+        let edge = |a, b| table.find(a, b).map_or(NO_EDGE, |edge| edge as u32);
+        let opposite = triangles
+            .iter()
+            .map(|&[a, b, c]| [edge(b, c), edge(c, a), edge(a, b)])
+            .collect();
+        let vertices = mesh.positions.len();
+        let mut corners = vec![0usize; vertices + 1];
+        for &vertex in triangles.iter().flatten() {
+            corners[vertex as usize + 1] += 1;
+        }
+        for i in 1..corners.len() {
+            corners[i] += corners[i - 1];
+        }
+        let mut next = corners.clone();
+        let places = triangles
+            .iter()
+            .map(|triangle| {
+                triangle.map(|vertex| {
+                    let place = &mut next[vertex as usize];
+                    *place += 1;
+                    *place as u32 - 1
+                })
+            })
+            .collect();
+        Self {
+            source,
+            vertices,
+            triangles,
+            polygons,
+            table,
+            sides,
+            displayed,
+            opposite,
+            corners,
+            places,
+        }
+    }
+
+    /// Whether `mesh`, cut into `triangles`, is the source in another shape.
+    /// A polygon of four or more sides can be cut another way once it bends.
+    fn describes(&self, mesh: &Mesh, triangles: &Cut) -> bool {
+        self.source.as_ref().is_some_and(|source| {
+            self.vertices == mesh.positions.len()
+                && self
+                    .triangles
+                    .iter()
+                    .eq(triangles.iter().map(|(corners, _)| corners))
+                && source.groups == mesh.groups
+                && source.faces == mesh.faces
+        })
+    }
+}
+
+pub(crate) struct MeshGeometry {
     generated: Vec<Vec3>,
     triangles: Vec<MeshTriangle>,
+    topology: Arc<Topology>,
 }
 
 impl MeshGeometry {
-    fn new(mesh: &Mesh) -> Self {
+    /// The mesh vertices at each triangle's corners.
+    pub fn corners(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
+        self.triangles.iter().map(|triangle| triangle.vertices)
+    }
+
+    pub fn new(mesh: &Mesh) -> Self {
+        let topology = Topology::new(mesh, mesh.triangles_with_faces(), None);
+        Self::with(mesh, Arc::new(topology))
+    }
+
+    /// The same as [`MeshGeometry::new`], sooner when `mesh` is a changed
+    /// version of the one `before` was made from.
+    pub fn after(mesh: &SharedMesh, before: Option<&Self>) -> Self {
+        let triangles = mesh.triangles_with_faces();
+        let topology = before
+            .map(|before| &before.topology)
+            .filter(|topology| topology.describes(mesh, &triangles))
+            .cloned();
+        let topology = topology
+            .unwrap_or_else(|| Arc::new(Topology::new(mesh, triangles, Some(mesh.clone()))));
+        Self::with(mesh, topology)
+    }
+
+    fn with(mesh: &Mesh, topology: Arc<Topology>) -> Self {
         let min = mesh
             .positions
             .iter()
@@ -283,50 +387,25 @@ impl MeshGeometry {
             .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         let span = (max - min).max(Vec3::splat(1e-6));
         let generated = mesh.positions.iter().map(|p| (*p - min) / span).collect();
-        let (indices, polygons): (Vec<[u32; 3]>, Vec<usize>) =
-            mesh.triangles_with_faces().into_iter().unzip();
         let uv_map = mesh.active_uv_map();
-        // Grouped meshes (CAD part tessellations) draw only edges between
-        // groups, never the diagonals inside a tessellated B-rep face.
-        let edges: HashSet<_> = if mesh.has_groups() {
-            mesh.display_edges()
-                .into_iter()
-                .map(|[a, b]| edge_key(a, b))
-                .collect()
-        } else {
-            mesh.faces
-                .iter()
-                .flat_map(|face| {
-                    face.iter()
-                        .zip(face.iter().cycle().skip(1))
-                        .take(face.len())
-                        .filter(|(a, b)| a != b)
-                        .map(|(&a, &b)| edge_key(a, b))
-                })
-                .collect()
-        };
-        let features = feature_edges(mesh, &edges);
+        let features = feature_edges(mesh, &topology);
         // Corners on a feature line, so a triangle that touches a line only at
         // a vertex still inks the join and curved lines do not bead.
-        let feature_vertices: HashSet<u32> = features.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let mut feature_vertices = vec![false; mesh.positions.len()];
+        for (_, (a, b)) in topology.table.iter().filter(|(edge, _)| features[*edge]) {
+            feature_vertices[a as usize] = true;
+            feature_vertices[b as usize] = true;
+        }
         // Classify creases and angle-weight in mesh space. Nonuniform object
         // scaling must not change smoothing groups or create sphere seams.
         // Incident corners are contiguous, in the original triangle order, so
         // the normal sums retain exactly the same floating-point arithmetic.
-        let mut offsets = vec![0usize; mesh.positions.len() + 1];
-        for face in &indices {
-            for &vertex in face {
-                offsets[vertex as usize + 1] += 1;
-            }
-        }
-        for i in 1..offsets.len() {
-            offsets[i] += offsets[i - 1];
-        }
-        let mut next = offsets[..mesh.positions.len()].to_vec();
-        let mut adjacent = vec![(Vec3::ZERO, 0.0); indices.len() * 3];
-        let face_normals: Vec<_> = indices
+        let mut adjacent = vec![(Vec3::ZERO, 0.0); topology.triangles.len() * 3];
+        let face_normals: Vec<_> = topology
+            .triangles
             .iter()
-            .map(|face| {
+            .zip(&topology.places)
+            .map(|(face, places)| {
                 let [a, b, c] = face.map(|index| mesh.positions[index as usize]);
                 let n = (b - a).cross(c - a).normalize_or_zero();
                 for corner in 0..3 {
@@ -336,21 +415,20 @@ impl MeshGeometry {
                     let e1 =
                         (mesh.positions[face[(corner + 2) % 3] as usize] - p).normalize_or_zero();
                     let angle = e0.dot(e1).clamp(-1.0, 1.0).acos();
-                    let slot = &mut next[face[corner] as usize];
-                    adjacent[*slot] = (n, angle);
-                    *slot += 1;
+                    adjacent[places[corner] as usize] = (n, angle);
                 }
                 n
             })
             .collect();
-        let mut triangles = Vec::with_capacity(indices.len());
-        for ((face, geometric), polygon) in indices.into_iter().zip(face_normals).zip(polygons) {
+        let mut triangles = Vec::with_capacity(topology.triangles.len());
+        for (index, geometric) in face_normals.into_iter().enumerate() {
             if geometric.length_squared() < 0.5 {
                 continue;
             }
+            let (face, polygon) = (topology.triangles[index], topology.polygons[index]);
             let normals = face.map(|index| {
                 let index = index as usize;
-                adjacent[offsets[index]..offsets[index + 1]]
+                adjacent[topology.corners[index]..topology.corners[index + 1]]
                     .iter()
                     .filter(|(normal, _)| normal.dot(geometric) > std::f32::consts::FRAC_1_SQRT_2)
                     .map(|(normal, angle)| *normal * *angle)
@@ -360,14 +438,12 @@ impl MeshGeometry {
             let mut edge_bits = 0u32;
             let mut feature_bits = 0u32;
             for corner in 0..3 {
-                let key = edge_key(face[(corner + 1) % 3], face[(corner + 2) % 3]);
-                if edges.contains(&key) {
-                    edge_bits |= 1 << corner;
+                let edge = topology.opposite[index][corner];
+                if edge != NO_EDGE {
+                    edge_bits |= u32::from(topology.displayed[edge as usize]) << corner;
+                    feature_bits |= u32::from(features[edge as usize]) << corner;
                 }
-                if features.contains(&key) {
-                    feature_bits |= 1 << corner;
-                }
-                if feature_vertices.contains(&face[corner]) {
+                if feature_vertices[face[corner] as usize] {
                     feature_bits |= 8 << corner;
                 }
             }
@@ -383,7 +459,136 @@ impl MeshGeometry {
         Self {
             generated,
             triangles,
+            topology,
         }
+    }
+}
+
+/// One object's triangles in world space, as the shaders read them.
+pub(crate) struct ObjectTriangles<'a> {
+    prepared: &'a MeshGeometry,
+    positions: Vec<Vec3>,
+    normal_transform: glam::Mat4,
+    /// Each slot's scene material index and material.
+    slots: Vec<(usize, &'a Material)>,
+    /// The sculpt mask rides in base_color.w, a byte per corner.
+    mask: Option<&'a [f32]>,
+    /// The object's place in the scene, from one.
+    number: f32,
+}
+
+/// Each slot's scene material index and material. Faces past the last slot
+/// draw with the last one. `mesh_instance` resolved the first slot, so the
+/// list is never empty.
+pub(crate) fn slot_materials<'a>(
+    scene: &'a Scene,
+    instance: &MeshInstance<'a>,
+) -> Vec<(usize, &'a Material)> {
+    let mut slots: Vec<(usize, &Material)> = instance
+        .object
+        .data
+        .material_ids()
+        .iter()
+        .map(|id| {
+            scene
+                .materials
+                .iter()
+                .position(|m| m.id == *id)
+                .map_or((0, instance.material), |index| {
+                    (index, &scene.materials[index].material)
+                })
+        })
+        .collect();
+    if slots.is_empty() {
+        slots.push((0, instance.material));
+    }
+    slots
+}
+
+impl<'a> ObjectTriangles<'a> {
+    pub fn new(
+        scene: &'a Scene,
+        object_index: usize,
+        instance: &MeshInstance<'a>,
+        prepared: &'a MeshGeometry,
+    ) -> Self {
+        let transform = instance.world_transform;
+        Self {
+            prepared,
+            positions: instance
+                .mesh
+                .positions
+                .iter()
+                .map(|p| transform.transform_point3(*p))
+                .collect(),
+            normal_transform: transform.inverse().transpose(),
+            slots: slot_materials(scene, instance),
+            mask: instance
+                .mesh
+                .weight_layer(supersolid_core::sculpt::MASK_LAYER)
+                .map(|layer| layer.weights.as_slice())
+                .filter(|weights| weights.len() == instance.mesh.positions.len()),
+            number: (object_index + 1) as f32,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.prepared.triangles.len()
+    }
+
+    pub fn get(&self, index: usize) -> Triangle {
+        let triangle = &self.prepared.triangles[index];
+        let generated = &self.prepared.generated;
+        let face = triangle.vertices;
+        let normals = triangle.normals.map(|normal| {
+            self.normal_transform
+                .transform_vector3(normal)
+                .normalize_or_zero()
+        });
+        let mask_at = |vertex: u32| {
+            self.mask
+                .map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0))
+        };
+        let (material_index, material) =
+            self.slots[(triangle.slot as usize).min(self.slots.len() - 1)];
+        let mut gpu = Triangle {
+            generated0: generated[face[0] as usize]
+                .extend(material_index as f32)
+                .to_array(),
+            // The spare lane carries the feature edge mask.
+            generated1: generated[face[1] as usize]
+                .extend(triangle.feature_bits as f32)
+                .to_array(),
+            generated2: vec4(generated[face[2] as usize]),
+            v0: vec4(self.positions[face[0] as usize]),
+            v1: vec4(self.positions[face[1] as usize]),
+            v2: vec4(self.positions[face[2] as usize]),
+            n0: vec4(normals[0]),
+            n1: vec4(normals[1]),
+            n2: vec4(normals[2]),
+            base_color: material
+                .base_color
+                .clamp(Vec3::ZERO, Vec3::ONE)
+                .extend(pack_mask(face.map(mask_at)))
+                .to_array(),
+            emission: material
+                .emission()
+                .max(Vec3::ZERO)
+                .extend(f32::from(
+                    material.shader == supersolid_core::ShaderKind::Custom,
+                ))
+                .to_array(),
+            params: [
+                material.resolved_metalness().clamp(0.0, 1.0),
+                material.specular_roughness.clamp(0.02, 1.0),
+                self.number,
+                triangle.edge_bits as f32,
+            ],
+        };
+        if let Some(uvs) = triangle.uvs {
+            gpu.set_uvs(uvs);
+        }
+        gpu
     }
 }
 
@@ -481,47 +686,11 @@ impl Geometry {
                 local = MeshGeometry::new(instance.mesh);
                 &local
             };
-            let transform = instance.world_transform;
-            let normal_transform = transform.inverse().transpose();
-            let positions: Vec<_> = instance
-                .mesh
-                .positions
-                .iter()
-                .map(|p| transform.transform_point3(*p))
-                .collect();
-            // Each slot's scene material index and material. Faces past the
-            // last slot draw with the last one. `mesh_instance` resolved the
-            // first slot, so the list is never empty.
-            let mut slot_materials: Vec<(usize, &supersolid_core::Material)> = object
-                .data
-                .material_ids()
-                .iter()
-                .map(|id| {
-                    scene
-                        .materials
-                        .iter()
-                        .position(|m| m.id == *id)
-                        .map_or((0, instance.material), |index| {
-                            (index, &scene.materials[index].material)
-                        })
-                })
-                .collect();
-            if slot_materials.is_empty() {
-                slot_materials.push((0, instance.material));
-            }
-            let last_slot = slot_materials.len() - 1;
-            // The sculpt mask rides in base_color.w, a byte per corner.
-            let mask = instance
-                .mesh
-                .weight_layer(supersolid_core::sculpt::MASK_LAYER)
-                .map(|layer| layer.weights.as_slice())
-                .filter(|weights| weights.len() == instance.mesh.positions.len());
-            let mask_at = |vertex: u32| mask.map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0));
             if track == Some(object.id) && std::ptr::eq(instance.mesh, instance.base_mesh) {
                 tracked = Some((
                     TrackedObject {
                         object: object.id,
-                        transform,
+                        transform: instance.world_transform,
                         vertex_count: instance.mesh.positions.len(),
                         slots: Vec::new(),
                         corners: prepared.triangles.iter().map(|t| t.vertices).collect(),
@@ -529,54 +698,8 @@ impl Geometry {
                     triangles.len(),
                 ));
             }
-            for triangle in &prepared.triangles {
-                let face = triangle.vertices;
-                let normals = triangle.normals.map(|normal| {
-                    normal_transform
-                        .transform_vector3(normal)
-                        .normalize_or_zero()
-                });
-                let (material_index, material) =
-                    slot_materials[(triangle.slot as usize).min(last_slot)];
-                let mut gpu = Triangle {
-                    generated0: prepared.generated[face[0] as usize]
-                        .extend(material_index as f32)
-                        .to_array(),
-                    // The spare lane carries the feature edge mask.
-                    generated1: prepared.generated[face[1] as usize]
-                        .extend(triangle.feature_bits as f32)
-                        .to_array(),
-                    generated2: vec4(prepared.generated[face[2] as usize]),
-                    v0: vec4(positions[face[0] as usize]),
-                    v1: vec4(positions[face[1] as usize]),
-                    v2: vec4(positions[face[2] as usize]),
-                    n0: vec4(normals[0]),
-                    n1: vec4(normals[1]),
-                    n2: vec4(normals[2]),
-                    base_color: material
-                        .base_color
-                        .clamp(Vec3::ZERO, Vec3::ONE)
-                        .extend(pack_mask(face.map(mask_at)))
-                        .to_array(),
-                    emission: material
-                        .emission()
-                        .max(Vec3::ZERO)
-                        .extend(f32::from(
-                            material.shader == supersolid_core::ShaderKind::Custom,
-                        ))
-                        .to_array(),
-                    params: [
-                        material.resolved_metalness().clamp(0.0, 1.0),
-                        material.specular_roughness.clamp(0.02, 1.0),
-                        (object_index + 1) as f32,
-                        triangle.edge_bits as f32,
-                    ],
-                };
-                if let Some(uvs) = triangle.uvs {
-                    gpu.set_uvs(uvs);
-                }
-                triangles.push(gpu);
-            }
+            let object = ObjectTriangles::new(scene, object_index, &instance, prepared);
+            triangles.extend((0..object.len()).map(|index| object.get(index)));
         }
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
@@ -739,6 +862,52 @@ mod tests {
     use super::*;
     use supersolid_core::Primitive;
 
+    /// A mesh that bends keeps its topology, and must look as it would had it
+    /// been prepared from nothing.
+    #[test]
+    fn a_changed_mesh_is_prepared_the_same_from_its_last_version() {
+        let mut quads = Mesh::primitive(supersolid_core::Primitive::Cylinder);
+        quads.subdivide();
+        quads.groups = (0..quads.faces.len())
+            .map(|face| u32::from(quads.face_normal(face).y > 0.5))
+            .collect();
+        quads.attributes = Default::default();
+        let mut triangles = quads.clone();
+        let cut = quads.triangles_with_faces();
+        triangles.groups = cut.iter().map(|(_, face)| quads.groups[*face]).collect();
+        triangles.faces = cut.iter().map(|(corners, _)| corners.to_vec()).collect();
+        // Whether the topology was kept.
+        let same = |mesh: Mesh, before: &MeshGeometry| {
+            let mesh = SharedMesh::new(mesh);
+            let after = MeshGeometry::after(&mesh, Some(before));
+            let new = MeshGeometry::new(&mesh);
+            assert!(!new.triangles.is_empty());
+            assert_eq!(after.triangles, new.triangles);
+            assert_eq!(after.generated, new.generated);
+            Arc::ptr_eq(&after.topology, &before.topology)
+        };
+        let bent = |mesh: &Mesh| {
+            let mut mesh = mesh.clone();
+            for position in mesh.positions.iter_mut().filter(|p| p.y > 0.0) {
+                *position = Vec3::new(position.x * 0.3, position.y + 2.0, position.z);
+            }
+            mesh
+        };
+        let first = MeshGeometry::after(&SharedMesh::new(triangles.clone()), None);
+        assert!(same(bent(&triangles), &first));
+        // Quads may be cut along the other diagonal now.
+        same(
+            bent(&quads),
+            &MeshGeometry::after(&SharedMesh::new(quads.clone()), None),
+        );
+        let mut regrouped = triangles.clone();
+        regrouped.groups.fill(0);
+        assert!(!same(regrouped, &first));
+        triangles.faces.pop();
+        triangles.groups.pop();
+        assert!(!same(triangles, &first));
+    }
+
     #[test]
     fn render_hidden_objects_leave_the_render_pass_only() {
         let mut scene = Scene::empty();
@@ -877,12 +1046,14 @@ mod tests {
             mesh.faces.push((base..base + face.len() as u32).collect());
             mesh.groups.push(group as u32);
         }
-        let edges: HashSet<_> = mesh
-            .display_edges()
-            .into_iter()
-            .map(|[a, b]| edge_key(a, b))
+        let topology = Topology::new(&mesh, mesh.triangles_with_faces(), None);
+        let drawn = brep_feature_edges(&mesh, &topology);
+        let features: Vec<_> = topology
+            .table
+            .iter()
+            .filter(|(edge, _)| drawn[*edge])
+            .map(|(_, key)| key)
             .collect();
-        let features = brep_feature_edges(&mesh, &edges);
         let seam_x = |key: &(u32, u32)| {
             [key.0, key.1]
                 .iter()
@@ -893,7 +1064,7 @@ mod tests {
             features.iter().all(|key| !seam_x(key)),
             "coplanar seam drawn"
         );
-        let drawn: HashSet<_> = features
+        let drawn: std::collections::HashSet<_> = features
             .iter()
             .map(|&(a, b)| {
                 let (p, q) = (mesh.positions[a as usize], mesh.positions[b as usize]);

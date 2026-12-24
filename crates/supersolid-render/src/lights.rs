@@ -121,35 +121,82 @@ pub(crate) struct EmissiveGeometry {
     pub radius: f32,
 }
 
-impl EmissiveGeometry {
-    pub fn new(triangles: &[Triangle], emissive: &[u32]) -> Self {
-        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-        for tri in triangles {
-            for v in [tri.v0, tri.v1, tri.v2] {
-                let p = Vec3::from_slice(&v);
-                min = min.min(p);
-                max = max.max(p);
+/// The emissive triangles and extent of a run of triangles.
+#[derive(Clone)]
+pub(crate) struct EmissivePart {
+    /// As [`EmissiveGeometry::triangles`], counted from the run's start.
+    pub triangles: Vec<(u32, f32, Vec3)>,
+    /// Triangles that emit, or may through custom code.
+    pub candidates: u32,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Default for EmissivePart {
+    fn default() -> Self {
+        Self {
+            triangles: Vec::new(),
+            candidates: 0,
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
+        }
+    }
+}
+
+impl EmissivePart {
+    pub fn new(triangles: &[Triangle]) -> Self {
+        let mut part = Self::default();
+        for (index, tri) in triangles.iter().enumerate() {
+            let [a, b, c] = [tri.v0, tri.v1, tri.v2].map(|v| Vec3::from_slice(&v));
+            part.min = part.min.min(a).min(b).min(c);
+            part.max = part.max.max(a).max(b).max(c);
+            if Vec3::from_slice(&tri.emission).max_element() <= 0.0 && tri.emission[3] <= 0.0 {
+                continue;
+            }
+            part.candidates += 1;
+            let power = triangle_power(tri);
+            if power > 0.0 && power.is_finite() {
+                part.triangles
+                    .push((index as u32, power, (a + b + c) / 3.0));
             }
         }
-        let (center, radius) = if triangles.is_empty() {
+        part
+    }
+
+    /// Adds `other`, whose run starts at triangle `first` of this one.
+    pub fn append(&mut self, first: u32, other: &Self) {
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+        self.candidates += other.candidates;
+        self.triangles.extend(
+            other
+                .triangles
+                .iter()
+                .map(|&(index, power, centroid)| (first + index, power, centroid)),
+        );
+    }
+}
+
+impl EmissiveGeometry {
+    pub fn new(triangles: &[Triangle]) -> Self {
+        Self::join([(0, &EmissivePart::new(triangles))])
+    }
+
+    /// The scene made of `parts`, each with its first triangle.
+    pub fn join<'a>(parts: impl IntoIterator<Item = (u32, &'a EmissivePart)>) -> Self {
+        let mut whole = EmissivePart::default();
+        for (first, part) in parts {
+            whole.append(first, part);
+        }
+        let (min, max) = (whole.min, whole.max);
+        // Nothing drawn leaves the bounds inside out.
+        let (center, radius) = if min.x > max.x {
             (Vec3::ZERO, 1.0)
         } else {
             (0.5 * (min + max), (0.5 * (max - min).length()).max(1.0))
         };
-        let triangles = emissive
-            .iter()
-            .filter_map(|&index| {
-                let tri = &triangles[index as usize];
-                let power = triangle_power(tri);
-                let centroid = (Vec3::from_slice(&tri.v0)
-                    + Vec3::from_slice(&tri.v1)
-                    + Vec3::from_slice(&tri.v2))
-                    / 3.0;
-                (power > 0.0 && power.is_finite()).then_some((index, power, centroid))
-            })
-            .collect();
         Self {
-            triangles,
+            triangles: whole.triangles,
             center,
             radius,
         }

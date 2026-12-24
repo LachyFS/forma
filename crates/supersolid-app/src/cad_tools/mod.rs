@@ -7,7 +7,7 @@
 //! the pointer moves), then hands one feature to the kernel worker. Extrude
 //! and Revolve stay open after a drag; on release their candidate feature is
 //! regenerated under a reserved worker job and composed into the renderer's
-//! snapshot only (`render_scene`), so the real result appears before
+//! snapshot only (`Studio::snapshot`), so the real result appears before
 //! committing while the document, saves and undo history never see it.
 //!
 //! Hooks other code calls:
@@ -35,7 +35,7 @@ pub(crate) mod smoke;
 pub(crate) use adjust::{AdjustParam, LastOperation};
 pub(crate) use edit::{ChamferTool, EditState};
 pub(crate) use hud::operation_icon as hud_operation_icon;
-pub(crate) use push_pull::PushPullTool;
+pub(crate) use push_pull::{PushPullTool, push_mesh_face};
 pub(crate) use sketch_tool::{Operation, Regions, SketchTool, SketchToolKind};
 
 use crate::app::{Command, EditMode, Studio};
@@ -106,7 +106,7 @@ pub(crate) fn is_preview_job(id: u64) -> bool {
 }
 
 /// A candidate feature the worker regenerates for display only. It lives in
-/// the tool, never in the document; `Studio::render_scene` composes it into
+/// the tool, never in the document; `Studio::snapshot` composes it into
 /// what the renderer draws.
 #[derive(Clone, Debug)]
 pub(crate) struct Preview {
@@ -121,7 +121,7 @@ pub(crate) struct Preview {
 /// What the worker returned for a preview.
 #[derive(Clone, Debug)]
 pub(crate) struct PreviewOutcome {
-    pub mesh: Option<supersolid_core::Mesh>,
+    pub mesh: Option<supersolid_core::SharedMesh>,
     pub issues: Vec<supersolid_core::FeatureIssue>,
     /// The regeneration failed outright (`issues` says why).
     pub failed: bool,
@@ -195,11 +195,26 @@ pub(crate) struct CadToolState {
     pub(crate) resolved_edges: RefCell<Option<ResolvedEdges>>,
     /// Pointer position of the last hover update, to skip redundant picks.
     last_hover: Option<Vec2>,
+    /// The candidate the viewport was last asked to draw (`follow_tool`).
+    pub(crate) followed: Option<String>,
 }
 
 impl CadToolState {
     pub(crate) fn active(&self) -> bool {
         self.tool.is_some()
+    }
+
+    /// Whether a tool changes its candidate with every pointer move.
+    pub(crate) fn is_dragging(&self) -> bool {
+        match &self.tool {
+            Some(Tool::Sketch(tool)) => tool.drag.as_ref().is_some_and(|d| d.started()),
+            Some(Tool::PushPull(tool)) => tool
+                .active
+                .as_ref()
+                .and_then(|active| active.drag)
+                .is_some_and(|drag| drag.started),
+            _ => false,
+        }
     }
 }
 
@@ -360,12 +375,13 @@ impl Studio {
             return;
         };
         self.cad_tool.preview_token += 1;
+        self.cad.previews.forget_candidates();
         // The document was never touched; only the renderer's snapshot
         // carries a kernel preview.
         if let Tool::Sketch(tool) = tool
             && tool.preview.is_some()
         {
-            self.invalidate(true, cx);
+            self.refresh_view(cx);
         }
         self.status = "Cancelled".into();
         cx.notify();
@@ -862,6 +878,7 @@ impl Studio {
         state.feature = Default::default();
         state.region_hover = None;
         state.preview_token += 1;
+        self.cad.previews.clear();
     }
 
     /// The hover picking hierarchy for this scene revision, covering

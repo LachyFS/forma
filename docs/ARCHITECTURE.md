@@ -836,8 +836,9 @@ resource use but are not tested interactive-performance guarantees.
 Wireframe and Rendered use software BVH traversal; Solid and Material Preview can
 share native Metal ray-tracing acceleration structures. Opaque preview scenes
 use a specialized pipeline without glass continuation state. wgpu modes pick a
-ray traversal per device (`accel.rs`): hardware ray queries over one triangle
-acceleration structure where the adapter has them, otherwise an eight-wide
+ray traversal per device (`accel.rs`): hardware ray queries where the adapter has
+them, over one acceleration structure per mesh and one over the objects
+(`hardware_scene.rs`), otherwise an eight-wide
 compressed BVH (`wide_bvh.rs`) collapsed from the binned-SAH binary BVH, which
 `SUPERSOLID_TRAVERSAL=binary` keeps as the reference. Every traversal returns
 the reference closest hit, so films match within noise. The wide BVH matches
@@ -851,12 +852,15 @@ hardware acceleration structure, which costs far more than a frame at a
 million triangles. The binary kernels compile on the first attach, and
 leaving Sculpt returns to the device's own traversal. Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
-run on background executors. Snapshot cloning, picking, subdivision and transform
-validation still run on the UI thread and can pause on large meshes. B-rep
+run on background executors. Scenes share their meshes, so snapshots and undo steps
+copy no vertices, and picking walks one tree per mesh that moves with its objects.
+Subdivision and edits of a large mesh's own vertices still run on the UI thread and
+can pause. [PERFORMANCE.md](PERFORMANCE.md) has the budgets, the path from input to
+screen and the latency bench. B-rep
 regeneration never runs on the UI thread: it happens in the CAD worker, where
 boolean-heavy parts take about 0.5–2 s from scratch and edits to the last
-feature reuse the memoized bodies before it; tool previews stay at frame rate
-because drags draw ghosts rather than calling the kernel. Generation
+feature reuse the memoized bodies before it; drags stay at frame rate because they
+draw the last exact solid bent into shape until the kernel answers. Generation
 and document-identity guards reject stale loads and preserve edits made during
 an asynchronous save. Material Preview produces deterministic IBL shading in one
 frame; its reflections use the environment and contact shading approximates

@@ -7,11 +7,11 @@
 //! rounding.
 use anyhow::{Context, Result, bail};
 use supersolid_core::{Pass, Scene};
-use wgpu::util::DeviceExt;
 
 use crate::{
     Traversal,
-    bvh::{Geometry, Triangle},
+    bvh::Geometry,
+    hardware_scene::HardwareScene,
     wide_bvh::{self, WideBvh},
 };
 
@@ -65,8 +65,8 @@ impl Traversal {
     pub(crate) fn experimental(self) -> wgpu::ExperimentalFeatures {
         match self {
             // SAFETY: wgpu's ray queries are experimental. The renderer uses
-            // only the documented subset: one opaque triangle BLAS, one
-            // instance, and queries initialized and proceeded before reading.
+            // only the documented subset: opaque triangle BLASes, one TLAS of
+            // their instances, and queries initialized and proceeded before reading.
             Self::Hardware => unsafe { wgpu::ExperimentalFeatures::enabled() },
             _ => wgpu::ExperimentalFeatures::disabled(),
         }
@@ -120,7 +120,7 @@ impl Traversal {
     pub(crate) fn prepare(self, scene: &Scene, pass: Pass) -> (Geometry, Option<WideBvh>) {
         match self {
             Self::Binary => (Geometry::from_scene_for(scene, pass), None),
-            Self::Hardware => (Geometry::unsorted(Geometry::collect_for(scene, pass)), None),
+            Self::Hardware => unreachable!("hardware scenes update in place"),
             Self::Auto | Self::Wide => {
                 let triangles = Geometry::collect_for(scene, pass);
                 let wide = wide_bvh::build(&triangles);
@@ -160,19 +160,14 @@ pub(crate) enum SceneAccel {
     /// The binary BVH's nodes, which live mesh patches refit.
     Binary(wgpu::Buffer),
     Wide(wgpu::Buffer),
-    Hardware {
-        tlas: wgpu::Tlas,
-        // Kept alive with the instance that references them.
-        _blas: wgpu::Blas,
-        _vertices: wgpu::Buffer,
-    },
+    Hardware(Box<HardwareScene>),
 }
 
 impl SceneAccel {
     pub fn resource(&self) -> wgpu::BindingResource<'_> {
         match self {
             Self::Binary(buffer) | Self::Wide(buffer) => buffer.as_entire_binding(),
-            Self::Hardware { tlas, .. } => tlas.as_binding(),
+            Self::Hardware(scene) => scene.tlas().as_binding(),
         }
     }
 
@@ -184,26 +179,19 @@ impl SceneAccel {
         }
     }
 
-    /// Upload or build the structure; returns it with the node count the
-    /// shaders read from `u.scene.y` (nonzero whenever there are triangles).
+    /// Uploads the structure of a software traversal; returns it with the
+    /// node count the shaders read from `u.scene.y`.
     pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        traversal: Traversal,
         geometry: &Geometry,
         wide: Option<&WideBvh>,
         upload: impl Fn(&[[u32; 4]], &str) -> Result<wgpu::Buffer>,
     ) -> Result<(Self, u32)> {
-        match (traversal, wide) {
-            (Traversal::Hardware, _) => {
-                let accel = hardware(device, queue, &geometry.triangles);
-                Ok((accel, u32::from(!geometry.triangles.is_empty())))
-            }
-            (_, Some(wide)) => Ok((
+        match wide {
+            Some(wide) => Ok((
                 Self::Wide(upload(&wide.words, "Supersolid wide BVH")?),
                 wide.node_count,
             )),
-            _ => Ok((
+            None => Ok((
                 Self::Binary(upload(
                     bytemuck::cast_slice(&geometry.nodes),
                     "Supersolid BVH",
@@ -211,80 +199,5 @@ impl SceneAccel {
                 geometry.nodes.len() as u32,
             )),
         }
-    }
-}
-
-/// One bottom-level structure of every triangle, already in world space,
-/// under one identity instance; built on the GPU before the first sample.
-fn hardware(device: &wgpu::Device, queue: &wgpu::Queue, triangles: &[Triangle]) -> SceneAccel {
-    // A structure needs geometry; an empty scene never traces (u.scene.x is 0).
-    let mut vertices: Vec<[f32; 4]> = triangles
-        .iter()
-        .flat_map(|t| [t.v0, t.v1, t.v2])
-        .map(|v| [v[0], v[1], v[2], 0.0])
-        .collect();
-    if vertices.is_empty() {
-        vertices = vec![[0.0; 4]; 3];
-    }
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Supersolid ray tracing vertices"),
-        contents: bytemuck::cast_slice(&vertices),
-        usage: wgpu::BufferUsages::BLAS_INPUT,
-    });
-    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-        vertex_format: wgpu::VertexFormat::Float32x3,
-        vertex_count: vertices.len() as u32,
-        index_format: None,
-        index_count: None,
-        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-    };
-    let blas = device.create_blas(
-        &wgpu::CreateBlasDescriptor {
-            label: Some("Supersolid scene triangles"),
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-        },
-        wgpu::BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![size.clone()],
-        },
-    );
-    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
-        label: Some("Supersolid scene"),
-        max_instances: 1,
-        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-    });
-    tlas[0] = Some(wgpu::TlasInstance::new(
-        &blas,
-        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        0,
-        0xff,
-        0,
-        wgpu::AccelerationStructureInstanceFlags::empty(),
-    ));
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Supersolid acceleration structure build"),
-    });
-    encoder.build_acceleration_structures(
-        [&wgpu::BlasBuildEntry {
-            blas: &blas,
-            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size: &size,
-                vertex_buffer: &vertex_buffer,
-                first_vertex: 0,
-                vertex_stride: 16,
-                index_buffer: None,
-                first_index: None,
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            }]),
-        }],
-        [&tlas],
-    );
-    queue.submit([encoder.finish()]);
-    SceneAccel::Hardware {
-        tlas,
-        _blas: blas,
-        _vertices: vertex_buffer,
     }
 }

@@ -377,6 +377,8 @@ cargo test --locked --release -p supersolid-render --lib geometry_preparation_be
 ```
 
 Local timing logs and medians are in `artifacts/performance-round2/final/`.
+[PERFORMANCE.md](PERFORMANCE.md) describes the latency bench, which measures whole
+interactions in the app.
 
 ## Mesh processing allocations (2026-10-15)
 

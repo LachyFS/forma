@@ -17,6 +17,7 @@
 //!
 //! Open Image Denoise does not exist in the browser; the raw path-traced
 //! film is shown. [`denoise`] is where a WebGPU denoiser plugs in.
+use crate::part_preview::Snapshot;
 use gpui::RenderImage;
 use gpui_renderer_wgpu::wgpu;
 use std::{
@@ -79,19 +80,21 @@ impl Presentation {
 
 #[derive(Clone)]
 pub struct Request {
-    pub scene: Arc<Scene>,
+    pub scene: Arc<Snapshot>,
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
-    pub revision: u64,
     pub generation: u64,
     /// The mesh being sculpted, drawn in place of the scene's copy.
     pub live: Option<Arc<supersolid_render::LiveMesh>>,
 }
 
+/// A finished frame: the generation it shows, and its image.
+pub type PresentedFrame = (u64, Frame, Option<Arc<RenderImage>>);
+
 #[derive(Default)]
 pub struct Output {
-    pub frame: Option<(u64, Frame, Option<Arc<RenderImage>>)>,
+    pub frame: Option<PresentedFrame>,
     pub device: Option<String>,
     pub denoised: Option<(u64, Frame, Arc<RenderImage>)>,
     pub denoise_error: Option<(u64, String)>,
@@ -154,6 +157,16 @@ impl RenderWorker {
         std::mem::take(&mut *self.output.value.borrow_mut())
     }
 
+    /// A page cannot block: only a frame that has already finished.
+    pub fn wait_frame(
+        &self,
+        shown: u64,
+        _deadline: crate::platform::Instant,
+    ) -> Option<PresentedFrame> {
+        let mut output = self.output.value.borrow_mut();
+        output.frame.take_if(|(done, ..)| *done > shown)
+    }
+
     pub fn request(&self, request: Request) {
         self.inbox.borrow_mut().request = Some(request);
         let _ = self.wake.try_send(());
@@ -179,13 +192,13 @@ impl RenderWorker {
         exports.set(exports.get() + 1);
         wasm_bindgen_futures::spawn_local(async move {
             let result = async {
-                let mut scene = (*request.scene).clone();
+                let mut scene = request.scene.drawn();
                 scene.camera = request.camera;
                 scene.world = request.world.clone();
                 let mut renderer = Renderer::with_backend_async(backend).await?;
                 let frame = loop {
                     let frame = renderer
-                        .render_async(&scene, &request.settings, request.revision)
+                        .render_async(&scene, &request.settings, request.scene.revision)
                         .await?;
                     if !request.settings.mode.progressive()
                         || frame.samples >= request.settings.max_samples
@@ -249,7 +262,7 @@ async fn run(
         ));
     });
     let mut active: Option<Request> = None;
-    let mut active_snapshot: Option<Arc<Scene>> = None;
+    let mut active_snapshot: Option<Arc<Snapshot>> = None;
     let mut scene: Option<Scene> = None;
     let mut complete = true;
     let mut denoise_reported = None;
@@ -274,7 +287,7 @@ async fn run(
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &request.scene))
             {
-                scene = Some((*request.scene).clone());
+                scene = Some(request.scene.drawn());
                 active_snapshot = Some(request.scene.clone());
             }
             if let Some(scene) = &mut scene {
@@ -292,7 +305,7 @@ async fn run(
         let mut settings = request.settings.clone();
         settings.gpu_denoise = settings.denoise.viewport && settings.denoise.fast_preview;
         let rendered = renderer
-            .render_async(scene.as_ref().unwrap(), &settings, request.revision)
+            .render_async(scene.as_ref().unwrap(), &settings, request.scene.revision)
             .await;
         let gpu_ms = started.elapsed().as_secs_f64() * 1000.;
         let rendered = rendered.and_then(|frame| {
