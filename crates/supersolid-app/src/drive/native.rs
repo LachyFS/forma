@@ -6,10 +6,10 @@ use gpui::Window;
 use objc2::{
     class, ffi, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+    runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Imp, Sel},
     sel,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::Cell,
@@ -77,6 +77,9 @@ const OTHER_UP: u32 = 26;
 const OTHER_DRAGGED: u32 = 27;
 const GESTURE: u32 = 29;
 
+/// As AppKit numbers it, for an event that has come back from GPUI.
+const KEY_DOWN: usize = 10;
+
 const FIELD_CLICKS: u32 = 1;
 const FIELD_WINDOW: u32 = 51;
 const FIELD_SCROLL_PHASE: u32 = 99;
@@ -112,6 +115,7 @@ thread_local! {
     static DRIVEN: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
     static CURSOR: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
     static PASTEBOARD: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
+    static INPUT: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
 }
 
 extern "C-unwind" fn always(_: &AnyObject, _: Sel) -> Bool {
@@ -140,6 +144,46 @@ extern "C-unwind" fn own_pasteboard(_: &AnyObject, _: Sel) -> *mut AnyObject {
 
 extern "C-unwind" fn keep_cursor(_: &AnyObject, _: Sel, _: NSRect, cursor: *mut AnyObject) {
     CURSOR.set(cursor);
+}
+
+extern "C-unwind" fn driven_input(_: &AnyObject, _: Sel) -> *mut AnyObject {
+    INPUT.get()
+}
+
+/// What the Mac's text input makes of a key for a plain Latin keyboard: it
+/// hands characters over as text and every other key as a command.
+extern "C-unwind" fn take_key(input: &AnyObject, _: Sel, event: *mut AnyObject) -> Bool {
+    // SAFETY: AppKit's text input gets events only, a key event has
+    // characters, and the client is GPUI's view, which implements both
+    // methods. It looks at the key itself and not at the command's name.
+    unsafe {
+        let kind: usize = msg_send![event, type];
+        if kind != KEY_DOWN {
+            return Bool::NO;
+        }
+        let view: *mut AnyObject = msg_send![input, client];
+        let characters: *mut NSString = msg_send![event, characters];
+        let text = characters
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if is_text(&text) {
+            let selection = NSRange::new(NSNotFound as usize, 0);
+            let _: () = msg_send![view, insertText: characters, replacementRange: selection];
+        } else {
+            let _: () = msg_send![view, doCommandBySelector: sel!(noop:)];
+        }
+    }
+    Bool::YES
+}
+
+/// AppKit gives keys such as the arrows and F1 characters of its own, from
+/// U+F700 on.
+fn is_text(characters: &str) -> bool {
+    !characters.is_empty()
+        && characters
+            .chars()
+            .all(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(&c))
 }
 
 /// Puts `method` in place of what `class` answers to `selector`.
@@ -262,8 +306,42 @@ impl Native {
                     c"@@:",
                 );
             }
+            self.take_input();
             let nobody: *mut AnyObject = std::ptr::null_mut();
             let _: () = msg_send![&*self.window, windowDidBecomeKey: nobody];
+        }
+    }
+
+    /// GPUI asks the Mac's text input about keys such as Escape and Delete.
+    /// That one serves the application in front, takes them from any other
+    /// and never gives them back, so ours answers instead.
+    ///
+    /// # Safety
+    /// Only on the main thread, as for everything of AppKit's.
+    unsafe fn take_input(&self) {
+        let Some(mut class) =
+            ClassBuilder::new(c"SupersolidDrivenInput", class!(NSTextInputContext))
+        else {
+            return;
+        };
+        // SAFETY: The signatures match the types, and the input stays alive
+        // for the rest of the process.
+        unsafe {
+            class.add_method(
+                sel!(handleEvent:),
+                take_key as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            let input: *mut AnyObject = msg_send![class.register(), alloc];
+            let input: *mut AnyObject = msg_send![input, initWithClient: &*self.view];
+            INPUT.set(input);
+            answer(
+                self.view.class(),
+                sel!(inputContext),
+                std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject, Imp>(
+                    driven_input,
+                ),
+                c"@@:",
+            );
         }
     }
 
@@ -734,5 +812,19 @@ impl Drop for Quartz {
     fn drop(&mut self) {
         // SAFETY: Created with one reference, given back here.
         unsafe { CFRelease(self.0.as_ptr().cast()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Escape and Delete never arrived while they were taken for text.
+    #[test]
+    fn keys_without_a_character_are_commands() {
+        assert!(is_text("a") && is_text("é") && is_text(" "));
+        for key in ["", "\u{1b}", "\u{7f}", "\r", "\t", "\u{f700}", "\u{f728}"] {
+            assert!(!is_text(key), "{key:?}");
+        }
     }
 }

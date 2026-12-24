@@ -31,6 +31,8 @@ only, for `wait`: whether the kernel, an animation or a file is still at work.
   text is typed key by key.
 - `drag` moves the pointer in steps at 120 Hz, each at another place between
   two refreshes. `press`, `move` and `release` make a drag of your own.
+- Keys are taken as a plain Latin keyboard gives them, in the layout of the
+  person at the Mac. An input method for another script plays no part.
 - Settings, themes and the last session of the person who uses the Mac are not
   read or changed. A driven run keeps its settings in `FOLDER/preferences`.
 

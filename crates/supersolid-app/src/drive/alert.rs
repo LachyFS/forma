@@ -81,6 +81,10 @@ impl Focusable for Alert {
 
 impl Render for Alert {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window behind a sheet gets no keys, even if it asks for them.
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
