@@ -130,6 +130,12 @@ fn tool_palette(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     } else {
         // Like the transform tools, these need something to act on.
         let empty = s.scene.objects.is_empty();
+        // What ⌘B does with a mesh. A part gets its hint about chamfers.
+        let bevel = if s.selected_mesh_object() {
+            Command::Model(crate::edit_tools::ModelCommand::AddBevelModifier)
+        } else {
+            Command::Bevel
+        };
         palette
             .child(step_back(
                 command_icon(
@@ -144,15 +150,7 @@ fn tool_palette(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
                 empty,
             ))
             .child(step_back(
-                command_icon(
-                    t,
-                    "rail-bevel",
-                    Icon::Bevel,
-                    Command::Bevel,
-                    false,
-                    TOOL,
-                    cx,
-                ),
+                command_icon(t, "rail-bevel", Icon::Bevel, bevel, false, TOOL, cx),
                 empty,
             ))
     };

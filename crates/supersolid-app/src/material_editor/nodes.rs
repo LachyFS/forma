@@ -4526,7 +4526,7 @@ fn search_popover<K: EditorKind>(
                         .child(if search.connect.is_some() {
                             "Connects the new link"
                         } else {
-                            "Return adds"
+                            crate::platform_shortcut("Return adds", "Enter adds")
                         }),
                 ),
         )

@@ -586,7 +586,10 @@ impl Studio {
         if matches!(key, "shift" | "control" | "alt" | "platform" | "function") {
             return false;
         }
-        self.status = "Finish the tool first · Return when done · Esc to cancel".into();
+        self.status = format!(
+            "Finish the tool first · {} when done · Esc cancels",
+            crate::return_key()
+        );
         true
     }
 

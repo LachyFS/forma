@@ -178,18 +178,18 @@ impl LightProp {
 
     pub(crate) fn hint(self) -> &'static str {
         match self {
-            LightProp::Power => "Power in watts · Enter apply · Esc cancel",
-            LightProp::Strength => "Sunlight in W/m² · Enter apply · Esc cancel",
+            LightProp::Power => crate::apply_hint!("Power in watts"),
+            LightProp::Strength => crate::apply_hint!("Sunlight in W/m²"),
             LightProp::Temperature => {
-                "Color temperature in kelvin: 2700 warm, 6500 daylight · Enter apply"
+                crate::apply_hint!("Color temperature in kelvin: 2700 warm, 6500 daylight")
             }
             LightProp::Radius | LightProp::Width | LightProp::Height => {
-                "Size · m / cm / mm / in / ft · Enter apply · Esc cancel"
+                crate::apply_hint!("Size · m / cm / mm / in / ft")
             }
             LightProp::SpotAngle | LightProp::SunAngle => {
-                "Angle · Degrees by default · Enter apply · Esc cancel"
+                crate::apply_hint!("Angle · Degrees by default")
             }
-            LightProp::SpotBlend => "Soft edge as a percentage of the cone · Enter apply",
+            LightProp::SpotBlend => crate::apply_hint!("Soft edge as a percentage of the cone"),
         }
     }
 }

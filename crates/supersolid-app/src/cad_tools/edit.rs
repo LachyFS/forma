@@ -947,8 +947,9 @@ impl Studio {
             error: None,
         })));
         self.status = format!(
-            "Chamfer {count} edge{} · Move the pointer or type a distance · Click or Return when done · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Chamfer {count} edge{} · Move the pointer or type a distance · Click or {} when done · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -987,8 +988,9 @@ impl Studio {
                 if let Some(distance) = distance {
                     tool.distance = distance;
                     self.status = format!(
-                        "Chamfer {} · Release to keep · Return or Done to apply",
-                        crate::sketch::overlay::format_length(distance)
+                        "Chamfer {} · Release to keep · {} or Done applies",
+                        crate::sketch::overlay::format_length(distance),
+                        crate::return_key()
                     );
                 }
             }
@@ -1016,8 +1018,9 @@ impl Studio {
         if let Some(Tool::Chamfer(tool)) = self.cad_tool.tool.as_mut() {
             tool.distance = distance;
             self.status = format!(
-                "Chamfer {} · Click or Return when done · Type an exact value",
-                crate::sketch::overlay::format_length(distance)
+                "Chamfer {} · Click or {} when done · Type an exact value",
+                crate::sketch::overlay::format_length(distance),
+                crate::return_key()
             );
         }
         cx.notify();
@@ -1090,8 +1093,9 @@ impl Studio {
         }
         let distance = tool.distance;
         self.status = format!(
-            "Chamfer {} · Drag the arrow or type a distance · Return or Done to apply",
-            crate::sketch::overlay::format_length(distance)
+            "Chamfer {} · Drag the arrow or type a distance · {} or Done applies",
+            crate::sketch::overlay::format_length(distance),
+            crate::return_key()
         );
         cx.notify();
     }

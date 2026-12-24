@@ -134,11 +134,11 @@ pub(crate) fn command_info(command: Command) -> CommandInfo {
         Command::Subdivide => {
             explained("Subdivide", "Smooth the mesh with one Catmull–Clark level")
         }
-        Command::Bevel => CommandInfo {
-            label: "Bevel edges",
-            shortcut: Some(platform_shortcut("⌘ B", "Ctrl+B")),
-            detail: Some("Bevel every edge of a closed convex mesh at once"),
-        },
+        // ⌘B adds the Bevel modifier in Object mode.
+        Command::Bevel => explained(
+            "Bevel edges",
+            "Bevel every edge of a closed convex mesh at once",
+        ),
         Command::Triangulate => explained(
             "Triangulate",
             "Split the selected faces, or whole objects, into triangles",
@@ -678,6 +678,7 @@ pub(crate) fn command_keywords(command: Command) -> &'static str {
         Command::ToggleTheme => "appearance dark light preferences",
         Command::ToggleHelp => "help keys hotkeys reference",
         Command::ExportImage => "render screenshot png jpeg jpg",
+        Command::FrameSelected => "focus zoom fit",
         Command::ToggleProjection => "ortho",
         Command::SetMode(_) => "shading",
         Command::Prop(command) => command.keywords(),

@@ -131,6 +131,15 @@ fn labelled(command: ModelCommand, label: &'static str) -> MenuItem {
     }
 }
 
+/// `item` showing its number in the menu instead of a shortcut that starts
+/// with opening this menu.
+fn numbered(mut item: MenuItem) -> MenuItem {
+    if let MenuItem::Action { shortcut, .. } = &mut item {
+        *shortcut = None;
+    }
+    item
+}
+
 fn danger(item: MenuItem) -> MenuItem {
     match item {
         MenuItem::Action {
@@ -225,7 +234,7 @@ pub(crate) fn items(studio: &Studio, menu: &MenuState) -> Vec<MenuItem> {
         ],
         EditMenu::Uv => vec![
             MenuItem::Heading("Unwrap"),
-            labelled(M::Unwrap(false), "Unwrap · angle based"),
+            numbered(labelled(M::Unwrap(false), "Unwrap · angle based")),
             labelled(M::Unwrap(true), "Unwrap · conformal"),
             action(M::Project(Projection::Smart)),
             MenuItem::Heading("Project"),

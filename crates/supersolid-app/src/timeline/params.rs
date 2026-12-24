@@ -86,10 +86,10 @@ impl FeatureField {
     /// Status-line help while the field is being typed into.
     pub fn entry_hint(self) -> &'static str {
         match self.unit() {
-            Unit::Text => "Feature name · Enter apply · Esc cancel",
-            Unit::Length => "Length · m / cm / mm / in / ft · Enter apply · Esc cancel",
+            Unit::Text => crate::apply_hint!("Feature name"),
+            Unit::Length => crate::apply_hint!("Length · m / cm / mm / in / ft"),
             Unit::Angle => {
-                "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel"
+                crate::apply_hint!("Angle · Degrees by default, or use deg / rad")
             }
         }
     }

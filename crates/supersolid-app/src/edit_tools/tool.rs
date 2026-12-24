@@ -63,7 +63,10 @@ impl ToolKind {
             Self::Knife => model_info("Knife")
                 .key("K")
                 .palette("Knife cut")
-                .detail("Click points across faces, Return cuts"),
+                .detail(keys(
+                    "Click points across faces, Return cuts",
+                    "Click points across faces, Enter cuts",
+                )),
             Self::Bevel => model_info("Bevel")
                 .key(keys("⌘ B", "Ctrl+B"))
                 .palette("Bevel edges or vertices")
@@ -926,9 +929,10 @@ impl Studio {
                         .into();
             }
             ToolKind::Knife => {
-                self.status =
-                    "Knife · Click points across faces · C angle snap · Return cuts · Esc cancels"
-                        .into();
+                self.status = format!(
+                    "Knife · Click points across faces · C angle snap · {} cuts · Esc cancels",
+                    crate::return_key()
+                );
             }
             _ => {
                 self.rerun_tool(cx);
@@ -943,8 +947,9 @@ impl Studio {
                     return;
                 }
                 self.status = format!(
-                    "{} · Move to adjust · Tab for exact values · Click or Return applies",
-                    kind.label()
+                    "{} · Move to adjust · Tab for exact values · Click or {} applies",
+                    kind.label(),
+                    crate::return_key()
                 );
             }
         }
@@ -1146,7 +1151,7 @@ impl Studio {
         if tool.kind == ToolKind::Knife && !tool.applied {
             if tool.points.len() < 2 {
                 self.model.tool = Some(tool);
-                self.status = "Click at least two points, then Return to cut".into();
+                self.status = format!("Click at least two points · {} cuts", crate::return_key());
                 cx.notify();
                 return;
             }
@@ -1402,11 +1407,7 @@ impl Studio {
                     {
                         tool.points.push(point);
                     }
-                    let count = tool.points.len();
-                    self.status = format!(
-                        "Knife · {count} point{} · Return cuts · ⌫ removes the last",
-                        if count == 1 { "" } else { "s" }
-                    );
+                    self.status = knife_status(tool.points.len());
                 }
                 cx.notify();
             }
@@ -1530,6 +1531,14 @@ impl Studio {
             _ => {}
         }
     }
+}
+
+fn knife_status(points: usize) -> String {
+    format!(
+        "Knife · {} · {} cuts · ⌫ removes the last",
+        crate::ui::format::plural(points, "point", "points"),
+        crate::return_key()
+    )
 }
 
 /// Select mode a tool's result is shown in.

@@ -1424,8 +1424,9 @@ impl Studio {
             bevel.width = width;
         }
         self.status = format!(
-            "Bevel width {} · wheel for segments · click or Return to apply",
-            crate::sketch::overlay::format_length(width)
+            "Bevel width {} · wheel for segments · click or {} applies",
+            crate::sketch::overlay::format_length(width),
+            crate::return_key()
         );
         self.invalidate(true, cx);
     }

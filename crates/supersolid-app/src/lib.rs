@@ -427,6 +427,22 @@ pub(crate) fn platform_shortcut(mac: &'static str, other: &'static str) -> &'sta
     }
 }
 
+/// The key that applies a value, named as on the platform's keyboards.
+pub(crate) fn return_key() -> &'static str {
+    platform_shortcut("Return", "Enter")
+}
+
+/// How to end typing or adjusting a value, after what it is.
+macro_rules! apply_hint {
+    ($what:literal) => {
+        crate::platform_shortcut(
+            concat!($what, " · Return applies · Esc cancels"),
+            concat!($what, " · Enter applies · Esc cancels"),
+        )
+    };
+}
+pub(crate) use apply_hint;
+
 pub(crate) fn command_modifier(modifiers: gpui::Modifiers) -> bool {
     if platform::mac_shortcuts() {
         modifiers.platform

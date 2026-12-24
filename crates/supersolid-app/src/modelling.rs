@@ -56,7 +56,8 @@ impl Studio {
             }
         }
         self.status = format!(
-            "{tool:?} · Move pointer or type a distance · Ctrl snap · Enter confirm · Esc cancel"
+            "{tool:?} · Move pointer or type a distance · Ctrl snap · {} applies · Esc cancels",
+            crate::return_key()
         );
         cx.notify();
     }
@@ -173,7 +174,7 @@ impl Studio {
                 *self.scene.object_mesh_mut(drag.original.id).unwrap() = mesh;
                 drag.changed = amount.abs() >= 1e-6;
                 self.status = format!(
-                    "{tool:?} · {amount:.3} m · {} · Enter confirm · Esc cancel",
+                    "{tool:?} · {amount:.3} m · {} · {enter} applies · Esc cancels",
                     if tool == MeshTool::Bevel {
                         "All edges".into()
                     } else if tool == MeshTool::Inset {
@@ -182,7 +183,8 @@ impl Studio {
                         "Normal".into()
                     } else {
                         drag.constraint.label()
-                    }
+                    },
+                    enter = crate::return_key()
                 );
                 self.invalidate(true, cx);
             }
@@ -264,7 +266,10 @@ impl Studio {
             history_before: None,
             error: None,
         });
-        self.status = format!("{tool:?} · X / Y / Z to constrain · Type a value · Return to apply");
+        self.status = format!(
+            "{tool:?} · X / Y / Z to constrain · Type a value · {} applies",
+            crate::return_key()
+        );
         cx.notify();
     }
 
@@ -508,7 +513,7 @@ impl Studio {
             Tool::Select => String::new(),
         };
         self.status = format!(
-            "{:?} · {} · {}{} · Enter confirm · Esc cancel",
+            "{:?} · {} · {}{} · {enter} applies · Esc cancels",
             drag.tool,
             drag.constraint.label(),
             if drag.numeric.is_empty() {
@@ -516,7 +521,8 @@ impl Studio {
             } else {
                 drag.numeric.clone()
             },
-            if snapping { " · Snap" } else { "" }
+            if snapping { " · Snap" } else { "" },
+            enter = crate::return_key()
         );
         self.invalidate(true, cx);
     }

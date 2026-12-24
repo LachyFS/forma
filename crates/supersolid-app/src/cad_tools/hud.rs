@@ -163,7 +163,10 @@ fn live_value(t: Colors, text: String, typing: bool, invalid: bool) -> gpui::Sta
         .tooltip(tip_detail(
             t,
             "Live value",
-            "Type a number or expression such as 25mm or (2+3)*10cm · Return applies",
+            format!(
+                "Type a number or expression such as 25mm or (2+3)*10cm · {} applies",
+                crate::return_key()
+            ),
             None,
         ))
 }

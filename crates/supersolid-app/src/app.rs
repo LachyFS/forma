@@ -1268,8 +1268,7 @@ impl Studio {
                         drag.selection_object_before = Some(id);
                         drag.objects_before = objects_before;
                         drag.changed = true;
-                        self.status =
-                            "Duplicate · Move the copy · Enter confirm · Esc cancel".into();
+                        self.status = crate::apply_hint!("Duplicate · Move the copy").into();
                         self.invalidate(true, cx);
                     } else if self.scene != before {
                         // Objects without a mesh (sketches) duplicate in place.
@@ -1311,10 +1310,10 @@ impl Studio {
                     let size = self.bounds.get().size;
                     let aspect = f32::from(size.width) / f32::from(size.height).max(1.);
                     self.scene.camera.frame_in_viewport(center, radius, aspect);
-                    self.status = "Selection focused".into();
+                    self.status = "Selection framed".into();
                     self.invalidate(false, cx);
                 } else {
-                    self.status = "Select an object or face to focus".into();
+                    self.status = "Select an object or face to frame".into();
                 }
             }
             Command::FrameAll => {
@@ -1339,7 +1338,7 @@ impl Studio {
                         minimum.distance(maximum) * 0.5,
                         aspect,
                     );
-                    self.status = "All visible geometry focused".into();
+                    self.status = "All visible geometry framed".into();
                     self.invalidate(false, cx);
                 } else {
                     self.status = "No visible geometry to frame".into();
@@ -2572,15 +2571,20 @@ impl Studio {
         self.field_replace = true;
         self.panels.reveal_field(field);
         self.status = match field {
-            Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
-            Field::Name => "Object name · Enter apply · Esc cancel",
+            Field::Translation(_) => crate::apply_hint!("Local position · m / cm / mm / in / ft"),
+            Field::Dimensions(_) => crate::apply_hint!(
+                "Local dimensions · Parent transform excluded · m / cm / mm / in / ft"
+            ),
+            Field::Rotation(_) | Field::PreviewRotation => {
+                crate::apply_hint!("Angle · Degrees by default, or use deg / rad")
+            }
+            Field::Name => crate::apply_hint!("Object name"),
             Field::Feature(field) => field.entry_hint(),
             Field::Prop(prop) => prop.hint(),
             Field::Sculpt(field) => field.hint(),
-            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
-        }.into();
+            _ => crate::apply_hint!("Arithmetic supported: (2+3)/4"),
+        }
+        .into();
         cx.notify();
     }
 
@@ -3685,11 +3689,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         // Mesh
         ("Extrude face region", "E", Command::Extrude),
         ("Inset face region", "I", Command::Inset),
-        (
-            "Bevel convex mesh edges",
-            platform_shortcut("⌘ B", "Ctrl+B"),
-            Command::Bevel,
-        ),
+        ("Bevel convex mesh edges", "", Command::Bevel),
         ("Subdivide mesh", "", Command::Subdivide),
         ("Triangulate faces", "", Command::Triangulate),
         ("Flip face normals", "", Command::FlipNormals),
@@ -3796,7 +3796,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             Command::ToggleFastDenoise,
         ),
         // View
-        ("Frame selected", "F", Command::FrameSelected),
+        ("Frame selection", "F", Command::FrameSelected),
         ("Frame all visible geometry", "Home", Command::FrameAll),
         ("Perspective view", "0", Command::ViewPerspective),
         (

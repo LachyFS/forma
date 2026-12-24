@@ -465,7 +465,7 @@ impl Studio {
             camera_restore,
             analysis: RefCell::new(None),
         });
-        self.status = format!("Draw · {label} · Return to finish");
+        self.status = format!("Draw · {label} · {} finishes", crate::return_key());
         // The ground grid change renders through the GPU frame.
         self.invalidate(false, cx);
     }

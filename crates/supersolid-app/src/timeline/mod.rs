@@ -1172,7 +1172,8 @@ impl Studio {
         self.enter_draw(DrawTarget::Object(sketch), cx);
         if self.is_drawing() {
             self.status = format!(
-                "Editing {name}'s sketch · {part_name} follows each change · Return to finish"
+                "Editing {name}'s sketch · {part_name} follows each change · {} finishes",
+                crate::return_key()
             );
         }
     }

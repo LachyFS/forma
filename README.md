@@ -799,7 +799,7 @@ The in-app command panel opens with
 | Orbit | Two-finger trackpad drag, middle/right drag, `Option` + left drag, or `Option` + wheel |
 | Pan | `Shift` + two-finger drag, `Shift` + middle/right drag, or `Shift` + wheel |
 | Zoom | Pinch, mouse wheel, `Ctrl` + middle drag, or `Ctrl` / `⌘` + two-finger drag |
-| Focus selection | Backtick (`` ` ``), `.` / numpad decimal, or `F`; focuses the entire selection |
+| Frame selection | Backtick (`` ` ``), `.` / numpad decimal, or `F`; frames the entire selection |
 | Frame all visible geometry | `Home` |
 | Shading pie | `Z`; hold and flick, or tap then select |
 | New sketch / edit sketch / finish | `D` / select a sketch then `Return` (or double-click it) / `Return`; see [Draw mode](#draw-mode) for its tools |
@@ -816,7 +816,7 @@ The in-app command panel opens with
 | Apply / cancel transform | Click or `Return` / `Esc` or right click |
 | Fine pointer movement | Hold `Shift` during a transform |
 | Extrude / inset region | `E` / `I`, move the pointer or type a distance, then confirm |
-| Bevel all edges | `⌘B` in Object mode; enter a width, then confirm; requires a closed convex mesh |
+| Bevel modifier / bevel edges | `⌘B` in Object mode / with edges, faces or vertices selected in Edit mode; move the pointer or type a width, then apply |
 | Triangulate / flip / recalculate normals | Geometry panel or command panel; triangulate and flip use the selected face region or objects |
 | Apply scale / rotation and scale / center origin | Transform panel or command panel, in Object mode |
 | Selection measurements | `Shift+M`; world dimensions and selected edge lengths in metres |

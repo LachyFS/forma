@@ -369,9 +369,15 @@ impl Studio {
             start,
         });
         self.status = if strength {
-            "Strength · Move to set · Click or Return to keep · Esc to cancel"
+            crate::platform_shortcut(
+                "Strength · Move to set · Click or Return applies · Esc cancels",
+                "Strength · Move to set · Click or Enter applies · Esc cancels",
+            )
         } else {
-            "Radius · Move to set · Click or Return to keep · Esc to cancel"
+            crate::platform_shortcut(
+                "Radius · Move to set · Click or Return applies · Esc cancels",
+                "Radius · Move to set · Click or Enter applies · Esc cancels",
+            )
         }
         .into();
         cx.notify();

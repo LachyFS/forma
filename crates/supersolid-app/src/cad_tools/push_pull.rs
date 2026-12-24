@@ -267,8 +267,9 @@ impl Studio {
         };
         self.cad_tool.tool = Some(Tool::PushPull(Box::new(tool)));
         self.status = format!(
-            "Push/Pull {count} face{} · Move the pointer or type a distance · Click or Return when done · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Push/Pull {count} face{} · Move the pointer or type a distance · Click or {} when done · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -319,8 +320,9 @@ impl Studio {
             from_selection: true,
         })));
         self.status = format!(
-            "Push/Pull {count} face{} · Drag the arrow · Type a distance and press Return · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Push/Pull {count} face{} · Drag the arrow · Type a distance and press {} · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -651,7 +653,10 @@ impl Studio {
         if dragged && active.distance.abs() >= MIN_DISTANCE {
             self.commit_push_pull(cx);
         } else if !dragged {
-            self.status = "Push/Pull · Type a distance and press Return, or drag the arrow".into();
+            self.status = format!(
+                "Push/Pull · Type a distance and press {}, or drag the arrow",
+                crate::return_key()
+            );
         }
         cx.notify();
     }

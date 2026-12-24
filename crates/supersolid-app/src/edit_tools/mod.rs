@@ -1175,7 +1175,7 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::ToggleConnected => model_info("Proportional connected only").key(keys("⌥ O", "Alt+O")),
         M::SetFalloff(falloff) => model_info(falloff.label()),
         M::Unwrap(false) => model_info("Unwrap")
-            .key("U")
+            .key("U then 1")
             .palette("Unwrap (angle based)")
             .detail("Flatten along seams with low stretch"),
         M::Unwrap(true) => model_info("Unwrap conformal").palette("Unwrap (conformal, LSCM)"),

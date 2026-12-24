@@ -570,8 +570,9 @@ impl Studio {
             self.status = match dimensions.get(session.numeric.active) {
                 Some(dimension) if !numeric.is_empty() => {
                     format!(
-                        "{} {numeric} · Return to apply · Tab next value",
-                        dimension.label()
+                        "{} {numeric} · {} applies · Tab next value",
+                        dimension.label(),
+                        crate::return_key()
                     )
                 }
                 _ => hint,
@@ -1362,7 +1363,7 @@ impl Studio {
             .object(id)
             .map(|o| o.name.clone())
             .unwrap_or_default();
-        self.status = format!("{name} · Double-click or Return to edit");
+        self.status = format!("{name} · Double-click or {} to edit", crate::return_key());
         self.invalidate(false, cx);
         true
     }
