@@ -3,7 +3,9 @@
 //! Timings are observations, not pass/fail thresholds.
 use std::{hint::black_box, time::Instant};
 use supersolid_core::modifiers::{SubdivisionModifier, SubdivisionType};
-use supersolid_core::{Mesh, Modifier, ModifierKind, Vec2, Vec3, evaluate_modifiers};
+use supersolid_core::{
+    Mesh, Modifier, ModifierKind, Primitive, Scene, Vec2, Vec3, evaluate_modifiers,
+};
 
 fn main() {
     let samples = std::env::args()
@@ -46,6 +48,18 @@ fn main() {
         "validate 10k-face input: {:.3} ms",
         start.elapsed().as_secs_f64() * 1000.0
     );
+    // Reading a finished evaluation, as every inspector field and picking ray
+    // does. The dev profile checks the kept hash each time; release does not.
+    let mut scene = Scene::empty();
+    let object = scene.add(Primitive::Cube);
+    *scene.object_mesh_mut(object).unwrap() = uv_torus(700, 700);
+    let mirror = Modifier::new(ModifierKind::Mirror(Default::default()));
+    scene.add_modifier(object, mirror).unwrap();
+    measure("16 cached reads, 490k-face base mesh", samples, || {
+        for _ in 0..16 {
+            black_box(scene.mesh_instance(object).unwrap());
+        }
+    });
 }
 
 fn measure(name: &str, samples: usize, mut operation: impl FnMut()) {
