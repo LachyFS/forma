@@ -27,6 +27,7 @@ use crate::{
     environment::EnvironmentKey,
     gpu_denoise::{self, FilmBindings, GpuDenoiser},
     gpu_timer::{GpuTimer, TIMER_BYTES},
+    hardware_scene::HardwareScene,
     lights::{EmissiveGeometry, EnvironmentLight, light_table},
     live::{LiveMesh, Patch, Tracking, screen_region},
     live_gpu::Patcher,
@@ -35,7 +36,7 @@ use crate::{
         specialized_wgsl_source, validate_language,
     },
     portable_preview::PreviewResources,
-    render_data::{Uniforms, geometry_hash},
+    render_data::{MaterialKey, Uniforms, geometry_hash_with},
 };
 
 #[derive(Clone)]
@@ -119,10 +120,15 @@ struct GpuGeometry {
     triangles: wgpu::Buffer,
     accel: SceneAccel,
     emissive: EmissiveGeometry,
+    counts: [u32; 3],
+}
+
+/// The scene's materials, uploaded only when one of them changes.
+struct GpuMaterials {
+    key: u64,
     materials: wgpu::Buffer,
     texture_pixels: wgpu::Buffer,
     texture_levels: wgpu::Buffer,
-    counts: [u32; 3],
 }
 
 pub(crate) struct Renderer {
@@ -154,6 +160,8 @@ pub(crate) struct Renderer {
     timer: Option<GpuTimer>,
     denoiser: GpuDenoiser,
     geometry: Option<GpuGeometry>,
+    material_key: MaterialKey,
+    materials: Option<GpuMaterials>,
     geometry_hash: Option<u64>,
     checked_revision: Option<u64>,
     film: Option<Film>,
@@ -303,6 +311,8 @@ impl Renderer {
             timer,
             denoiser,
             geometry: None,
+            material_key: MaterialKey::default(),
+            materials: None,
             geometry_hash: None,
             checked_revision: None,
             film: None,
@@ -632,9 +642,55 @@ impl Renderer {
                 self.compiled_key = key;
             }
             let pass = settings.mode.pass();
-            let hash = geometry_hash(scene, pass);
-            if self.geometry_hash != Some(hash) {
-                let traversal = self.active_traversal();
+            let key = self.material_key.update(scene);
+            if self.materials.as_ref().map(|m| m.key) != Some(key) {
+                let materials = MaterialResources::from_scene(scene);
+                self.materials = Some(checked_gpu(&self.device, "Upload materials", || {
+                    Ok(GpuMaterials {
+                        key,
+                        materials: upload(
+                            &self.device,
+                            &materials.openpbr,
+                            "Supersolid materials",
+                        )?,
+                        texture_pixels: upload(
+                            &self.device,
+                            &materials.pixels,
+                            "Supersolid texture pixels",
+                        )?,
+                        texture_levels: upload(
+                            &self.device,
+                            &materials.levels,
+                            "Supersolid texture levels",
+                        )?,
+                    })
+                })?);
+            }
+            let hash = geometry_hash_with(scene, pass, key);
+            let traversal = self.active_traversal();
+            if self.geometry_hash != Some(hash) && traversal == Traversal::Hardware {
+                self.tracking = None;
+                let mut hardware = match self.geometry.take().map(|geometry| geometry.accel) {
+                    Some(SceneAccel::Hardware(scene)) => scene,
+                    _ => Box::new(HardwareScene::new(&self.device)),
+                };
+                // It changes in place: after an error nothing is left of it.
+                self.geometry_hash = None;
+                let updated = checked_gpu(&self.device, "Upload scene geometry", || {
+                    hardware.update(&self.device, &self.queue, scene, pass)
+                })?;
+                self.geometry = Some(GpuGeometry {
+                    triangles: hardware.triangles().clone(),
+                    accel: SceneAccel::Hardware(hardware),
+                    emissive: updated.emissive,
+                    counts: [
+                        updated.triangles,
+                        u32::from(updated.triangles > 0),
+                        updated.lights,
+                    ],
+                });
+                self.geometry_hash = Some(hash);
+            } else if self.geometry_hash != Some(hash) {
                 self.tracking = None;
                 let (geometry, wide) = match &self.live {
                     // The live object's triangles, tracked for patching.
@@ -654,16 +710,11 @@ impl Renderer {
                     }
                     None => traversal.prepare(scene, pass),
                 };
-                let materials = MaterialResources::from_scene(scene);
                 let replacement = checked_gpu(&self.device, "Upload scene geometry", || {
-                    let (accel, nodes) = SceneAccel::new(
-                        &self.device,
-                        &self.queue,
-                        traversal,
-                        &geometry,
-                        wide.as_ref(),
-                        |words, label| upload(&self.device, words, label),
-                    )?;
+                    let (accel, nodes) =
+                        SceneAccel::new(&geometry, wide.as_ref(), |words, label| {
+                            upload(&self.device, words, label)
+                        })?;
                     Ok(GpuGeometry {
                         triangles: upload(
                             &self.device,
@@ -671,22 +722,7 @@ impl Renderer {
                             "Supersolid triangles",
                         )?,
                         accel,
-                        emissive: EmissiveGeometry::new(&geometry.triangles, &geometry.lights),
-                        materials: upload(
-                            &self.device,
-                            &materials.openpbr,
-                            "Supersolid materials",
-                        )?,
-                        texture_pixels: upload(
-                            &self.device,
-                            &materials.pixels,
-                            "Supersolid texture pixels",
-                        )?,
-                        texture_levels: upload(
-                            &self.device,
-                            &materials.levels,
-                            "Supersolid texture levels",
-                        )?,
+                        emissive: EmissiveGeometry::new(&geometry.triangles),
                         counts: [
                             geometry.triangles.len() as u32,
                             nodes,
@@ -891,6 +927,7 @@ impl Renderer {
                 }
             }
         }
+        let materials = self.materials.as_ref().context("Missing materials")?;
         let film = self.film.as_ref().context("Missing GPU film")?;
         let light_buffer = &self.light_table.as_ref().context("Missing light table")?.1;
         let environment_view = match &render_environment {
@@ -979,15 +1016,15 @@ impl Renderer {
                         },
                         wgpu::BindGroupEntry {
                             binding: 6,
-                            resource: geometry.materials.as_entire_binding(),
+                            resource: materials.materials.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 7,
-                            resource: geometry.texture_pixels.as_entire_binding(),
+                            resource: materials.texture_pixels.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 8,
-                            resource: geometry.texture_levels.as_entire_binding(),
+                            resource: materials.texture_levels.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 9,

@@ -4,9 +4,10 @@
 // `enable wgpu_ray_query;`, which the renderer prepends. Concatenated after
 // shader.wgsl in place of traverse_binary.wgsl.
 //
-// Binding 2 is one instance of one bottom-level structure holding every
-// scene triangle in world space, in the order of `triangles`, so a hit's
-// primitive index addresses its shading data.
+// Binding 2 has an instance per object, of its mesh's structure. `triangles`
+// holds each object's triangles in world space from the index its instance
+// carries as custom data, in the order of the mesh's structure
+// (hardware_scene.rs).
 @group(0) @binding(2) var scene_tlas: acceleration_structure;
 
 fn trace_scene(ray: Ray, limit: f32, any_hit: bool, selected_only: bool) -> Hit {
@@ -20,13 +21,13 @@ fn trace_scene(ray: Ray, limit: f32, any_hit: bool, selected_only: bool) -> Hit 
     // Only selection rays see candidates: they keep the selected object's.
     while rayQueryProceed(&query) {
         let candidate = rayQueryGetCandidateIntersection(&query);
-        if abs(triangles[candidate.primitive_index].params.z - u.settings.z) < 0.25 {
+        if abs(triangles[candidate.instance_custom_data + candidate.primitive_index].params.z - u.settings.z) < 0.25 {
             rayQueryConfirmIntersection(&query);
         }
     }
     let found = rayQueryGetCommittedIntersection(&query);
     if found.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
-        hit = Hit(found.t, found.barycentrics, found.primitive_index);
+        hit = Hit(found.t, found.barycentrics, found.instance_custom_data + found.primitive_index);
     }
     return hit;
 }

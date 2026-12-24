@@ -18,6 +18,7 @@ pub use supersolid_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
 mod gpu_denoise;
 mod gpu_timer;
+mod hardware_scene;
 mod lights;
 mod live;
 pub use live::LiveMesh;

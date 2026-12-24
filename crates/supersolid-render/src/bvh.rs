@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use supersolid_core::{Mesh, Pass, Scene};
+use supersolid_core::{Material, Mesh, MeshInstance, Pass, Scene};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]
@@ -264,13 +264,18 @@ fn feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)
         .collect()
 }
 
-struct MeshGeometry {
+pub(crate) struct MeshGeometry {
     generated: Vec<Vec3>,
     triangles: Vec<MeshTriangle>,
 }
 
 impl MeshGeometry {
-    fn new(mesh: &Mesh) -> Self {
+    /// The mesh vertices at each triangle's corners.
+    pub fn corners(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
+        self.triangles.iter().map(|triangle| triangle.vertices)
+    }
+
+    pub fn new(mesh: &Mesh) -> Self {
         let min = mesh
             .positions
             .iter()
@@ -387,6 +392,134 @@ impl MeshGeometry {
     }
 }
 
+/// One object's triangles in world space, as the shaders read them.
+pub(crate) struct ObjectTriangles<'a> {
+    prepared: &'a MeshGeometry,
+    positions: Vec<Vec3>,
+    normal_transform: glam::Mat4,
+    /// Each slot's scene material index and material.
+    slots: Vec<(usize, &'a Material)>,
+    /// The sculpt mask rides in base_color.w, a byte per corner.
+    mask: Option<&'a [f32]>,
+    /// The object's place in the scene, from one.
+    number: f32,
+}
+
+/// Each slot's scene material index and material. Faces past the last slot
+/// draw with the last one. `mesh_instance` resolved the first slot, so the
+/// list is never empty.
+pub(crate) fn slot_materials<'a>(
+    scene: &'a Scene,
+    instance: &MeshInstance<'a>,
+) -> Vec<(usize, &'a Material)> {
+    let mut slots: Vec<(usize, &Material)> = instance
+        .object
+        .data
+        .material_ids()
+        .iter()
+        .map(|id| {
+            scene
+                .materials
+                .iter()
+                .position(|m| m.id == *id)
+                .map_or((0, instance.material), |index| {
+                    (index, &scene.materials[index].material)
+                })
+        })
+        .collect();
+    if slots.is_empty() {
+        slots.push((0, instance.material));
+    }
+    slots
+}
+
+impl<'a> ObjectTriangles<'a> {
+    pub fn new(
+        scene: &'a Scene,
+        object_index: usize,
+        instance: &MeshInstance<'a>,
+        prepared: &'a MeshGeometry,
+    ) -> Self {
+        let transform = instance.world_transform;
+        Self {
+            prepared,
+            positions: instance
+                .mesh
+                .positions
+                .iter()
+                .map(|p| transform.transform_point3(*p))
+                .collect(),
+            normal_transform: transform.inverse().transpose(),
+            slots: slot_materials(scene, instance),
+            mask: instance
+                .mesh
+                .weight_layer(supersolid_core::sculpt::MASK_LAYER)
+                .map(|layer| layer.weights.as_slice())
+                .filter(|weights| weights.len() == instance.mesh.positions.len()),
+            number: (object_index + 1) as f32,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.prepared.triangles.len()
+    }
+
+    pub fn get(&self, index: usize) -> Triangle {
+        let triangle = &self.prepared.triangles[index];
+        let generated = &self.prepared.generated;
+        let face = triangle.vertices;
+        let normals = triangle.normals.map(|normal| {
+            self.normal_transform
+                .transform_vector3(normal)
+                .normalize_or_zero()
+        });
+        let mask_at = |vertex: u32| {
+            self.mask
+                .map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0))
+        };
+        let (material_index, material) =
+            self.slots[(triangle.slot as usize).min(self.slots.len() - 1)];
+        let mut gpu = Triangle {
+            generated0: generated[face[0] as usize]
+                .extend(material_index as f32)
+                .to_array(),
+            // The spare lane carries the feature edge mask.
+            generated1: generated[face[1] as usize]
+                .extend(triangle.feature_bits as f32)
+                .to_array(),
+            generated2: vec4(generated[face[2] as usize]),
+            v0: vec4(self.positions[face[0] as usize]),
+            v1: vec4(self.positions[face[1] as usize]),
+            v2: vec4(self.positions[face[2] as usize]),
+            n0: vec4(normals[0]),
+            n1: vec4(normals[1]),
+            n2: vec4(normals[2]),
+            base_color: material
+                .base_color
+                .clamp(Vec3::ZERO, Vec3::ONE)
+                .extend(pack_mask(face.map(mask_at)))
+                .to_array(),
+            emission: material
+                .emission()
+                .max(Vec3::ZERO)
+                .extend(f32::from(
+                    material.shader == supersolid_core::ShaderKind::Custom,
+                ))
+                .to_array(),
+            params: [
+                material.resolved_metalness().clamp(0.0, 1.0),
+                material.specular_roughness.clamp(0.02, 1.0),
+                self.number,
+                triangle.edge_bits as f32,
+            ],
+        };
+        if let Some(uvs) = triangle.uvs {
+            gpu.set_uvs(uvs);
+        }
+        gpu
+    }
+}
+
 impl Geometry {
     #[cfg(test)]
     pub fn from_scene(scene: &Scene) -> Self {
@@ -481,47 +614,11 @@ impl Geometry {
                 local = MeshGeometry::new(instance.mesh);
                 &local
             };
-            let transform = instance.world_transform;
-            let normal_transform = transform.inverse().transpose();
-            let positions: Vec<_> = instance
-                .mesh
-                .positions
-                .iter()
-                .map(|p| transform.transform_point3(*p))
-                .collect();
-            // Each slot's scene material index and material. Faces past the
-            // last slot draw with the last one. `mesh_instance` resolved the
-            // first slot, so the list is never empty.
-            let mut slot_materials: Vec<(usize, &supersolid_core::Material)> = object
-                .data
-                .material_ids()
-                .iter()
-                .map(|id| {
-                    scene
-                        .materials
-                        .iter()
-                        .position(|m| m.id == *id)
-                        .map_or((0, instance.material), |index| {
-                            (index, &scene.materials[index].material)
-                        })
-                })
-                .collect();
-            if slot_materials.is_empty() {
-                slot_materials.push((0, instance.material));
-            }
-            let last_slot = slot_materials.len() - 1;
-            // The sculpt mask rides in base_color.w, a byte per corner.
-            let mask = instance
-                .mesh
-                .weight_layer(supersolid_core::sculpt::MASK_LAYER)
-                .map(|layer| layer.weights.as_slice())
-                .filter(|weights| weights.len() == instance.mesh.positions.len());
-            let mask_at = |vertex: u32| mask.map_or(0.0, |m| m[vertex as usize].clamp(0.0, 1.0));
             if track == Some(object.id) && std::ptr::eq(instance.mesh, instance.base_mesh) {
                 tracked = Some((
                     TrackedObject {
                         object: object.id,
-                        transform,
+                        transform: instance.world_transform,
                         vertex_count: instance.mesh.positions.len(),
                         slots: Vec::new(),
                         corners: prepared.triangles.iter().map(|t| t.vertices).collect(),
@@ -529,54 +626,8 @@ impl Geometry {
                     triangles.len(),
                 ));
             }
-            for triangle in &prepared.triangles {
-                let face = triangle.vertices;
-                let normals = triangle.normals.map(|normal| {
-                    normal_transform
-                        .transform_vector3(normal)
-                        .normalize_or_zero()
-                });
-                let (material_index, material) =
-                    slot_materials[(triangle.slot as usize).min(last_slot)];
-                let mut gpu = Triangle {
-                    generated0: prepared.generated[face[0] as usize]
-                        .extend(material_index as f32)
-                        .to_array(),
-                    // The spare lane carries the feature edge mask.
-                    generated1: prepared.generated[face[1] as usize]
-                        .extend(triangle.feature_bits as f32)
-                        .to_array(),
-                    generated2: vec4(prepared.generated[face[2] as usize]),
-                    v0: vec4(positions[face[0] as usize]),
-                    v1: vec4(positions[face[1] as usize]),
-                    v2: vec4(positions[face[2] as usize]),
-                    n0: vec4(normals[0]),
-                    n1: vec4(normals[1]),
-                    n2: vec4(normals[2]),
-                    base_color: material
-                        .base_color
-                        .clamp(Vec3::ZERO, Vec3::ONE)
-                        .extend(pack_mask(face.map(mask_at)))
-                        .to_array(),
-                    emission: material
-                        .emission()
-                        .max(Vec3::ZERO)
-                        .extend(f32::from(
-                            material.shader == supersolid_core::ShaderKind::Custom,
-                        ))
-                        .to_array(),
-                    params: [
-                        material.resolved_metalness().clamp(0.0, 1.0),
-                        material.specular_roughness.clamp(0.02, 1.0),
-                        (object_index + 1) as f32,
-                        triangle.edge_bits as f32,
-                    ],
-                };
-                if let Some(uvs) = triangle.uvs {
-                    gpu.set_uvs(uvs);
-                }
-                triangles.push(gpu);
-            }
+            let object = ObjectTriangles::new(scene, object_index, &instance, prepared);
+            triangles.extend((0..object.len()).map(|index| object.get(index)));
         }
         // BVH construction gathers a second triangle array; release shared
         // mesh preparation before allocating that additional storage.
