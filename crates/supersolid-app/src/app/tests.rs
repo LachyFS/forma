@@ -457,6 +457,33 @@ fn an_import_lands_beside_what_was_done_meanwhile(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undoing_an_import_takes_its_view_back(cx: &mut TestAppContext) {
+    let folder = Folder::new("import-view");
+    let path = folder.obj();
+    let window = studio(cx);
+    let import = |cx: &mut TestAppContext| {
+        let path = path.clone();
+        window
+            .update(cx, |s, _, cx| s.open_from(path, true, cx))
+            .unwrap();
+        cx.run_until_parked();
+        get(window, cx, |s| s.scene.camera)
+    };
+    let before = get(window, cx, |s| s.scene.camera);
+    let framed = import(cx);
+    assert_ne!(framed, before);
+    run(window, cx, Command::Undo);
+    assert_eq!(get(window, cx, |s| s.scene.camera), before);
+    run(window, cx, Command::Redo);
+    assert_eq!(get(window, cx, |s| s.scene.camera), framed);
+    // A view the user has moved since is theirs to keep.
+    run(window, cx, Command::ViewTop);
+    let view = get(window, cx, |s| s.scene.camera);
+    run(window, cx, Command::Undo);
+    assert_eq!(get(window, cx, |s| s.scene.camera), view);
+}
+
+#[gpui::test]
 fn an_import_keeps_objects_added_meanwhile(cx: &mut TestAppContext) {
     let folder = Folder::new("import-ids");
     let path = folder.obj();

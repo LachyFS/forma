@@ -560,7 +560,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         if staged.camera != self.scene.camera {
-            self.agent_views.push([self.scene.camera, staged.camera]);
+            self.edit_views.push([self.scene.camera, staged.camera]);
         }
         let render_changed = staged.render != self.scene.render;
         self.scene = staged;

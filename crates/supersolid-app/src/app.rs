@@ -264,8 +264,9 @@ pub struct Studio {
     /// Counts changes to the document (see `mark_edited`), unlike
     /// `generation`, which also counts redraws.
     pub(crate) edits: u64,
-    /// Views set by agents' edits, as before and after, for undo.
-    agent_views: Vec<[supersolid_core::Camera; 2]>,
+    /// Views that edits set themselves, before and after each, for undo: an
+    /// agent's, or an import's that framed what it brought in.
+    edit_views: Vec<[supersolid_core::Camera; 2]>,
     pub(crate) theme: Theme,
     pub(crate) theme_picker: Option<ThemePicker>,
     pub(crate) theme_path: Option<PathBuf>,
@@ -516,7 +517,7 @@ impl Studio {
             project_name: "Studio study".into(),
             dirty: false,
             edits: 0,
-            agent_views: Vec::new(),
+            edit_views: Vec::new(),
             theme,
             theme_picker: None,
             theme_path,

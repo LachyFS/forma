@@ -255,7 +255,7 @@ impl Studio {
         self.anim.forget_document();
         self.forget_material_drafts(cx);
         self.scene = scene;
-        self.agent_views.clear();
+        self.edit_views.clear();
         self.restore_render_preferences();
         self.objects_selected.clear();
     }
@@ -283,9 +283,9 @@ impl Studio {
     }
 
     /// Move one step through the undo history. The view stays where the user
-    /// has it: it is saved with the scene but no edit moves it. A step that
-    /// set the view on an agent's behalf, or that brought another document,
-    /// takes its view along.
+    /// has it, though it is saved with the scene. A step that set the view
+    /// itself takes it back unless the user has moved it since, and so does
+    /// one that brings another document.
     pub(crate) fn step_history(&mut self, redo: bool) -> Option<supersolid_core::Restored> {
         let view = self.scene.camera;
         let before: BTreeSet<(u64, String)> = named_objects(&self.scene);
@@ -295,14 +295,14 @@ impl Studio {
             self.history.undo_step(&mut self.scene)
         }?;
         let restored_view = self.scene.camera;
-        let agent_step = self.agent_views.iter().any(|[from, to]| {
+        let set_view = self.edit_views.iter().any(|[from, to]| {
             let (from, to) = if redo { (from, to) } else { (to, from) };
             *from == view && *to == restored_view
         });
         let same_document = before.is_empty()
             || self.scene.objects.is_empty()
             || !before.is_disjoint(&named_objects(&self.scene));
-        if same_document && !agent_step {
+        if same_document && !set_view {
             self.scene.camera = view;
         }
         Some(restored)
@@ -406,7 +406,8 @@ impl Studio {
             self.navigation = None;
             let active = selected.first().copied();
             self.select_objects(selected.into_iter().collect(), active);
-            if self.scene.camera == base.camera {
+            if self.scene.camera == base.camera && camera != base.camera {
+                self.edit_views.push([base.camera, camera]);
                 self.scene.camera = camera;
             }
         }
