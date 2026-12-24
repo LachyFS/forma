@@ -13,14 +13,17 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use glam::{Mat4, Vec3};
 use supersolid_core::{MeshInstance, Pass, Scene};
 use wgpu::util::DeviceExt;
 
 use crate::bvh::{MeshGeometry, ObjectTriangles, Triangle, slot_materials};
 use crate::lights::{EmissiveGeometry, EmissivePart};
+use crate::portable::portable_source;
 
+/// Bytes of a triangle's shading data.
+const TRIANGLE: usize = std::mem::size_of::<Triangle>();
 /// Instance custom data has 24 bits.
 const MOST_TRIANGLES: u64 = 1 << 24;
 /// Updates a mesh's prepared triangles are kept for after their last use, so
@@ -60,6 +63,7 @@ pub(crate) struct HardwareScene {
     blocks: HashMap<u64, Block>,
     shapes: HashMap<ShapeKey, Shape>,
     tlas: wgpu::Tlas,
+    residency: Option<Residency>,
     updates: u64,
 }
 
@@ -78,16 +82,20 @@ struct Drawn<'a> {
 }
 
 impl HardwareScene {
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self {
+    pub fn new(device: &wgpu::Device) -> Result<Self> {
+        let residency = cfg!(target_vendor = "apple")
+            .then(|| Residency::new(device))
+            .transpose()?;
+        Ok(Self {
             triangles: triangle_buffer(device, 1),
             room: 1,
             end: 0,
             blocks: HashMap::new(),
             shapes: HashMap::new(),
             tlas: top_level(device, 16),
+            residency,
             updates: 0,
-        }
+        })
     }
 
     pub fn triangles(&self) -> &wgpu::Buffer {
@@ -114,7 +122,7 @@ impl HardwareScene {
         }
         self.make_room(device, scene, &drawn)?;
         for object in &drawn {
-            self.write_block(queue, scene, object);
+            self.write_block(queue, scene, object)?;
         }
 
         let mut instances = Vec::with_capacity(drawn.len());
@@ -148,6 +156,9 @@ impl HardwareScene {
         });
         let builds: Vec<_> = builds.iter().map(Build::entry).collect();
         encoder.build_acceleration_structures(&builds, [&self.tlas]);
+        if let Some(residency) = &self.residency {
+            residency.encode(device, &mut encoder, &self.tlas);
+        }
         queue.submit([encoder.finish()]);
 
         // Structures of meshes that are gone, and preparation not needed
@@ -255,7 +266,7 @@ impl HardwareScene {
                 .limits()
                 .max_storage_buffer_binding_size
                 .min(device.limits().max_buffer_size);
-            let size = std::mem::size_of::<Triangle>() as u64;
+            let size = TRIANGLE as u64;
             ensure!(
                 end * size <= limit,
                 "Supersolid triangles requires {} bytes, exceeding this GPU's {limit} byte \
@@ -263,7 +274,8 @@ impl HardwareScene {
                 end * size
             );
             let spare = end / 4 + 4096;
-            self.room = (end + spare).min(limit / size).clamp(1, MOST_TRIANGLES - 1) as u32;
+            let most = (limit / size).min(MOST_TRIANGLES - 1);
+            self.room = (end + spare).clamp(1, most) as u32;
             self.triangles = triangle_buffer(device, self.room);
         }
         for (id, first, room) in moves {
@@ -284,10 +296,10 @@ impl HardwareScene {
         Ok(())
     }
 
-    fn write_block(&mut self, queue: &wgpu::Queue, scene: &Scene, object: &Drawn) {
+    fn write_block(&mut self, queue: &wgpu::Queue, scene: &Scene, object: &Drawn) -> Result<()> {
         let block = self.blocks.get_mut(&object.instance.object.id).unwrap();
         if block.made_from == object.made_from {
-            return;
+            return Ok(());
         }
         let shape = self.shapes.get_mut(&object.shape).unwrap();
         shape.prepared_used = self.updates;
@@ -295,16 +307,20 @@ impl HardwareScene {
             .prepared
             .get_or_insert_with(|| MeshGeometry::after(object.instance.shared, None));
         let source = ObjectTriangles::new(scene, object.index, &object.instance, prepared);
-        let (triangles, lights) = make(&source);
-        if !triangles.is_empty() {
-            let offset = u64::from(block.first) * std::mem::size_of::<Triangle>() as u64;
-            queue.write_buffer(&self.triangles, offset, bytemuck::cast_slice(&triangles));
+        let count = source.len() as u32;
+        debug_assert!(count <= block.room);
+        block.lights = EmissivePart::default();
+        if let Some(size) = wgpu::BufferSize::new((source.len() * TRIANGLE) as u64) {
+            let offset = u64::from(block.first) * TRIANGLE as u64;
+            let mut staging = queue
+                .write_buffer_with(&self.triangles, offset, size)
+                .context("No memory for the scene's triangles")?;
+            block.lights = make(&source, staging.slice(..));
         }
         block.made_from = object.made_from;
         block.shape = object.shape;
-        block.count = triangles.len() as u32;
-        block.lights = lights;
-        debug_assert!(block.count <= block.room);
+        block.count = count;
+        Ok(())
     }
 }
 
@@ -369,44 +385,60 @@ fn is_flat(transform: Mat4) -> bool {
         && lengths.iter().all(|length| *length > longest * 1.0e-5))
 }
 
-/// An object's triangles and the lights among them.
-fn make(object: &ObjectTriangles) -> (Vec<Triangle>, EmissivePart) {
+/// Writes an object's triangles to `out` and finds the lights among them.
+/// `out` is the memory the GPU copies from, which for half a million triangles
+/// saves clearing and copying 100 MB.
+fn make(object: &ObjectTriangles, mut out: wgpu::WriteOnly<'_, [u8]>) -> EmissivePart {
     let count = object.len();
     if count < PARALLEL {
-        let triangles: Vec<Triangle> = (0..count).map(|index| object.get(index)).collect();
-        let lights = EmissivePart::new(&triangles);
-        return (triangles, lights);
+        return fill(object, 0..count, out);
     }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let chunk = count.div_ceil(threads);
-    let mut triangles = vec![Triangle::default(); count];
     let mut lights = EmissivePart::default();
     std::thread::scope(|scope| {
-        let parts: Vec<_> = triangles
-            .chunks_mut(chunk)
-            .enumerate()
-            .map(|(part, out)| {
-                scope.spawn(move || {
-                    let first = part * chunk;
-                    for (offset, triangle) in out.iter_mut().enumerate() {
-                        *triangle = object.get(first + offset);
-                    }
-                    (first as u32, EmissivePart::new(out))
-                })
+        let parts: Vec<_> = (0..count)
+            .step_by(chunk)
+            .map(|first| {
+                let range = first..(first + chunk).min(count);
+                let (part, rest) = std::mem::take(&mut out).split_at(range.len() * TRIANGLE);
+                out = rest;
+                (first, scope.spawn(move || fill(object, range, part)))
             })
             .collect();
-        for part in parts {
-            let (first, part) = part.join().expect("a triangle thread panicked");
-            lights.append(first, &part);
+        for (first, part) in parts {
+            let part = part.join().expect("a triangle thread panicked");
+            lights.append(first as u32, &part);
         }
     });
-    (triangles, lights)
+    lights
+}
+
+/// [`make`] for some of the triangles; lights count from the first of them.
+fn fill(
+    object: &ObjectTriangles,
+    range: std::ops::Range<usize>,
+    mut out: wgpu::WriteOnly<'_, [u8]>,
+) -> EmissivePart {
+    // As many as stay in the processor's nearest cache.
+    const BATCH: usize = 128;
+    let mut lights = EmissivePart::default();
+    let mut batch = Vec::with_capacity(BATCH.min(range.len()));
+    for first in range.clone().step_by(BATCH) {
+        batch.clear();
+        batch.extend((first..(first + BATCH).min(range.end)).map(|index| object.get(index)));
+        let (mut part, rest) = std::mem::take(&mut out).split_at(batch.len() * TRIANGLE);
+        part.copy_from_slice(bytemuck::cast_slice(&batch));
+        out = rest;
+        lights.append((first - range.start) as u32, &EmissivePart::new(&batch));
+    }
+    lights
 }
 
 fn triangle_buffer(device: &wgpu::Device, room: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Supersolid triangles"),
-        size: u64::from(room) * std::mem::size_of::<Triangle>() as u64,
+        size: u64::from(room) * TRIANGLE as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -419,6 +451,74 @@ fn top_level(device: &wgpu::Device, max_instances: u32) -> wgpu::Tlas {
         flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
         update_mode: wgpu::AccelerationStructureUpdateMode::Build,
     })
+}
+
+/// Keeps the meshes' structures in GPU memory while the structure over them is
+/// built.
+///
+/// wgpu 31 tells Metal which structures a trace needs, but for a build only
+/// those built in the same command buffer. The older ones usually still are in
+/// memory, but not after a shader took seconds to compile: the build then read
+/// nothing and every object was gone. A pass that binds the new structure puts
+/// all its meshes on the command buffer's list; it runs no shader.
+struct Residency {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl Residency {
+    fn new(device: &wgpu::Device) -> Result<Self> {
+        let label = Some("Supersolid structures in use");
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+                count: None,
+            }],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label,
+            source: portable_source(device, "@compute @workgroup_size(1) fn nothing() {}".into())?,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label,
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Ok(Self { layout, pipeline })
+    }
+
+    fn encode(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, tlas: &wgpu::Tlas) {
+        let label = Some("Supersolid structures in use");
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label,
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: tlas.as_binding(),
+            }],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        // Binding takes effect at a dispatch, even one of no workgroups.
+        pass.dispatch_workgroups(0, 0, 0);
+    }
 }
 
 fn instance(blas: &wgpu::Blas, transform: Mat4, first: u32) -> wgpu::TlasInstance {
@@ -549,7 +649,11 @@ mod tests {
         let prepared = MeshGeometry::new(&mesh);
         let source = ObjectTriangles::new(&scene, 0, &instance, &prepared);
         assert!(source.len() >= PARALLEL);
-        let (triangles, lights) = make(&source);
+        let mut triangles = vec![Triangle::default(); source.len()];
+        let lights = make(
+            &source,
+            wgpu::WriteOnly::from_mut(bytemuck::cast_slice_mut(&mut triangles)),
+        );
         let serial: Vec<Triangle> = (0..source.len()).map(|k| source.get(k)).collect();
         assert!(
             bytemuck::cast_slice::<_, u8>(&triangles) == bytemuck::cast_slice::<_, u8>(&serial)

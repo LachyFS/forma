@@ -1812,14 +1812,10 @@ impl Studio {
             // Light icons sit in front of surfaces, as overlays.
             Some((light, supersolid_core::MeshElement::Face(0)))
         } else {
-            self.scene
-                .pick_surface(self.scene.camera.ray(uv, aspect))
-                .filter(|hit| {
-                    self.scene
-                        .object(hit.object_id)
-                        .is_some_and(|o| o.selectable)
-                })
-                .map(|hit| (hit.object_id, supersolid_core::MeshElement::Face(hit.face)))
+            self.visibility_query()
+                .nearest(self.scene.camera.ray(uv, aspect))
+                .filter(|hit| self.scene.object(hit.object).is_some_and(|o| o.selectable))
+                .map(|hit| (hit.object, supersolid_core::MeshElement::Face(hit.face)))
         };
         if let Some((id, element)) = component {
             if self.edit_mode.is_component() {

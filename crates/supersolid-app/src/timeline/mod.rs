@@ -89,8 +89,19 @@ struct SketchReturn {
 /// Per-feature cautions: `(feature id, message)`.
 pub(crate) type Warnings = Rc<Vec<(u64, String)>>;
 
-/// A mesh object's closed-manifold check at a scene revision.
-type ManifoldCheck = (u64, u64, Result<(), String>);
+/// Whether a mesh could become a solid, or what is in the way.
+#[derive(Clone)]
+pub(crate) enum ManifoldCheck {
+    /// A background thread is looking at this mesh or at an earlier one.
+    Running,
+    Done(Result<(), String>),
+}
+
+/// Meshes with more faces are checked in the background: a panel is drawn
+/// while the pointer waits, and half a million triangles take 100 ms.
+const CHECK_WHILE_DRAWING: usize = 2_000;
+/// Meshes whose check is kept, so selecting back and forth repeats nothing.
+const CHECKS_KEPT: usize = 16;
 
 /// Session-only timeline state, kept in `PanelState`.
 #[derive(Default)]
@@ -109,8 +120,8 @@ pub(crate) struct TimelineState {
     sketch_return: Option<SketchReturn>,
     /// Region-pick warnings per part, keyed by its stamp.
     warnings: RefCell<HashMap<u64, (u64, Warnings)>>,
-    /// Closed-manifold check of a mesh object at a scene revision.
-    manifold: RefCell<Option<ManifoldCheck>>,
+    /// Closed-manifold checks by mesh content and object, oldest first.
+    manifold: RefCell<Vec<(u64, u64, ManifoldCheck)>>,
 }
 
 impl TimelineState {
@@ -469,24 +480,60 @@ impl Studio {
         warnings
     }
 
-    /// Closed-manifold check of a mesh object, cached per scene revision.
-    pub(crate) fn manifold_check(&self, object: u64) -> Option<Result<(), String>> {
-        let mesh = self.scene.object_mesh(object)?;
+    /// Closed-manifold check of a mesh object, kept per mesh content.
+    pub(crate) fn manifold_check(
+        &self,
+        object: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<ManifoldCheck> {
+        let mesh = self.scene.object_shared_mesh(object)?;
         if !self.scene.object(object)?.data.is_editable_mesh() {
             return None;
         }
-        let mut cache = self.panels.timeline.manifold.borrow_mut();
-        // Transform drags invalidate geometry every frame without touching
-        // the mesh itself, so keep the last answer for the same object.
-        if let Some((id, revision, result)) = cache.as_ref()
-            && *id == object
-            && (*revision == self.scene_revision || self.transform_drag.is_some())
-        {
-            return Some(result.clone());
+        let mut checks = self.panels.timeline.manifold.borrow_mut();
+        if let Some((.., check)) = checks.iter().find(|(id, ..)| *id == mesh.id()) {
+            return Some(check.clone());
         }
-        let result = supersolid_cad::check_closed_manifold(mesh);
-        *cache = Some((object, self.scene_revision, result.clone()));
-        Some(result)
+        // A drag makes a new mesh every frame: the last answer stands.
+        if self.transform_drag.is_some()
+            && let Some((.., check)) = checks.iter().rev().find(|(_, of, _)| *of == object)
+        {
+            return Some(check.clone());
+        }
+        let check = if mesh.faces.len() <= CHECK_WHILE_DRAWING {
+            ManifoldCheck::Done(supersolid_cad::check_closed_manifold(mesh))
+        } else {
+            // One at a time: its end draws the panel again, which asks for
+            // the mesh there is by then.
+            if checks
+                .iter()
+                .any(|(.., check)| matches!(check, ManifoldCheck::Running))
+            {
+                return Some(ManifoldCheck::Running);
+            }
+            let mesh = mesh.clone();
+            cx.spawn(async move |studio, cx| {
+                let id = mesh.id();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { supersolid_cad::check_closed_manifold(&mesh) })
+                    .await;
+                let _ = studio.update(cx, |s, cx| {
+                    let mut checks = s.panels.timeline.manifold.borrow_mut();
+                    if let Some(entry) = checks.iter_mut().find(|(of, ..)| *of == id) {
+                        entry.2 = ManifoldCheck::Done(result);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            ManifoldCheck::Running
+        };
+        if checks.len() >= CHECKS_KEPT {
+            checks.remove(0);
+        }
+        checks.push((mesh.id(), object, check.clone()));
+        Some(check)
     }
 
     // -----------------------------------------------------------------------

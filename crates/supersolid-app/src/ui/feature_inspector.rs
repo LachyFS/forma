@@ -11,7 +11,7 @@ use super::tokens::*;
 use crate::app::{Command, Field, Studio};
 use crate::cad::CadCommand;
 use crate::theme::Colors;
-use crate::timeline::{self, ExtentMode, FeatureField, TimelineCommand};
+use crate::timeline::{self, ExtentMode, FeatureField, ManifoldCheck, TimelineCommand};
 use gpui::{prelude::*, *};
 use supersolid_core::{
     BaseBody, Feature, FeatureKind, FeatureOperation, HoleExtent, HoleFeature, HolePositions,
@@ -1558,14 +1558,21 @@ pub(super) fn convert_to_part(
     object: u64,
     cx: &mut Context<Studio>,
 ) -> Option<Div> {
-    let check = s.manifold_check(object)?;
+    let check = s.manifold_check(object, cx)?;
     let (ink, glyph, message) = match &check {
-        Ok(()) => (
+        ManifoldCheck::Running => (
+            t.text_muted,
+            Icon::Part,
+            "Checking that this mesh is closed…".to_owned(),
+        ),
+        ManifoldCheck::Done(Ok(())) => (
             t.success,
             Icon::Success,
             "Closed and manifold · converts to a B-rep solid".to_owned(),
         ),
-        Err(message) => (t.warning, Icon::Warning, format!("This mesh {message}")),
+        ManifoldCheck::Done(Err(message)) => {
+            (t.warning, Icon::Warning, format!("This mesh {message}"))
+        }
     };
     Some(
         col()
@@ -1586,7 +1593,7 @@ pub(super) fn convert_to_part(
                             .child(message),
                     ),
             )
-            .child(if check.is_ok() {
+            .child(if matches!(check, ManifoldCheck::Done(Ok(()))) {
                 command_button(
                     t,
                     "mesh-to-part",

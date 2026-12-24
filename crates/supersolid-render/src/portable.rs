@@ -673,12 +673,12 @@ impl Renderer {
             let traversal = self.active_traversal();
             if self.geometry_hash != Some(hash) && traversal == Traversal::Hardware {
                 self.tracking = None;
-                let mut hardware = match self.geometry.take().map(|geometry| geometry.accel) {
-                    Some(SceneAccel::Hardware(scene)) => scene,
-                    _ => Box::new(HardwareScene::new(&self.device)),
-                };
                 // It changes in place: after an error nothing is left of it.
                 self.geometry_hash = None;
+                let mut hardware = match self.geometry.take().map(|geometry| geometry.accel) {
+                    Some(SceneAccel::Hardware(scene)) => scene,
+                    _ => Box::new(HardwareScene::new(&self.device)?),
+                };
                 let updated = checked_gpu(&self.device, "Upload scene geometry", || {
                     hardware.update(&self.device, &self.queue, scene, pass)
                 })?;

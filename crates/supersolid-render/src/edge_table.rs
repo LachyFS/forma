@@ -189,7 +189,7 @@ mod tests {
                 .map(|i| glam::Vec3::new(i as f32, (i * i % 7) as f32, 0.0))
                 .collect(),
             faces: (1..rim).map(|i| vec![0, i, i + 1]).collect(),
-            ..Mesh::default()
+            ..Default::default()
         };
         let table = EdgeTable::new(&mesh);
         assert_eq!(table.len() as u32, rim + rim - 1);
