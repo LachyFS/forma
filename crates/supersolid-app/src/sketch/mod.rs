@@ -23,17 +23,13 @@ pub(crate) mod snap;
 pub(crate) mod tools;
 
 use crate::app::{EditMode, Studio, Tool};
+use crate::platform::Instant;
 use analysis::Analysis;
 use gpui::Context;
 use numeric::Numeric;
 use plane::CameraAnimation;
 use snap::{Snap, SnapContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 use supersolid_core::{
     Camera, Mat4, Ray, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3,
 };

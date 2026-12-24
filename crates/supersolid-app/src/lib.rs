@@ -187,6 +187,8 @@ pub fn run_studio_with(
 ) {
     platform::init(cx);
     ui::register_fonts(cx);
+    #[cfg(target_family = "wasm")]
+    ui::ask_in_window(cx);
     // Closing the only window ends the session on every platform.
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     let StudioOptions {
