@@ -12,7 +12,7 @@ use super::sketch_tool::{Applied, Operation, SketchTool, SketchToolKind};
 use crate::app::{EditMode, Studio};
 use gpui::Context;
 use std::rc::Rc;
-use supersolid_core::{FeatureKind, Mesh, Scene, Transform, Vec3};
+use supersolid_core::{Feature, FeatureKind, Mesh, Scene, Transform, Vec3};
 
 /// Parameters the panel edits through numeric fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,7 +361,7 @@ impl Studio {
             AdjustParam::Distance => value,
             AdjustParam::Angle => value.clamp(-std::f32::consts::TAU, std::f32::consts::TAU),
         };
-        self.amend_last(|last, kind| amend_value(last, kind, param, value), cx);
+        self.amend_last(|last, feature| amend_value(last, feature, param, value), cx);
     }
 
     pub(crate) fn adjust_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
@@ -369,8 +369,8 @@ impl Studio {
             return;
         }
         self.amend_last(
-            |last, kind| {
-                match kind {
+            |last, feature| {
+                match &mut feature.kind {
                     FeatureKind::Extrude(e) => e.operation = operation.feature(),
                     FeatureKind::Revolve(r) => r.operation = operation.feature(),
                     _ => return Err("This operation has no boolean".into()),
@@ -392,8 +392,8 @@ impl Studio {
             return;
         }
         self.amend_last(
-            |last, kind| {
-                let FeatureKind::Extrude(extrude) = kind else {
+            |last, feature| {
+                let FeatureKind::Extrude(extrude) = &mut feature.kind else {
                     return Err("Only extrusions can be symmetric".into());
                 };
                 let LastKind::Extrude { symmetric, .. } = &mut last.kind else {
@@ -418,8 +418,8 @@ impl Studio {
         };
         let (param, value) = (last.param(), -last.value);
         self.amend_last(
-            |last, kind| {
-                amend_value(last, kind, param, value)?;
+            |last, feature| {
+                amend_value(last, feature, param, value)?;
                 // An inferred Join or Cut follows the new direction, as F
                 // does in the tool.
                 if let (
@@ -430,7 +430,7 @@ impl Studio {
                         ..
                     },
                     FeatureKind::Extrude(extrude),
-                ) = (&mut last.kind, kind)
+                ) = (&mut last.kind, &mut feature.kind)
                 {
                     let direction = *normal * value.signum();
                     let inferred = Operation::from_feature(super::geometry::infer_operation(
@@ -449,7 +449,7 @@ impl Studio {
     /// push) without a new undo step, then regenerates.
     fn amend_last(
         &mut self,
-        edit: impl Fn(&mut LastOperation, &mut FeatureKind) -> Result<(), String>,
+        edit: impl Fn(&mut LastOperation, &mut Feature) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) {
         let Some(mut last) = self.cad_tool.last.clone() else {
@@ -457,13 +457,14 @@ impl Studio {
         };
         let result = match (&last.kind, last.part) {
             (LastKind::MeshPushPull { .. }, _) => {
-                let mut scratch = FeatureKind::PushPull(supersolid_core::PushPullFeature {
+                let push = FeatureKind::PushPull(supersolid_core::PushPullFeature {
                     face: supersolid_core::FaceRef {
                         point: Vec3::ZERO,
                         normal: Vec3::Y,
                     },
                     distance: last.value,
                 });
+                let mut scratch = Feature::new(1, "Push/pull", push);
                 edit(&mut last, &mut scratch).and_then(|()| {
                     let LastKind::MeshPushPull {
                         before,
@@ -498,7 +499,7 @@ impl Studio {
                         for id in &features {
                             let mut error = None;
                             part.edit_feature(*id, |feature| {
-                                if let Err(e) = edit(&mut last, &mut feature.kind) {
+                                if let Err(e) = edit(&mut last, feature) {
                                     error = Some(e);
                                 }
                             });
@@ -598,11 +599,12 @@ impl Studio {
 }
 
 /// Sets the adjusted distance (world units) or angle (radians) on a
-/// feature through the inspector's parameter rules (`timeline::params`).
+/// feature through the inspector's parameter rules (`timeline::params`), in
+/// place of a formula it may have.
 /// The value's parameter must be the operation's own.
 fn amend_value(
     last: &mut LastOperation,
-    kind: &mut FeatureKind,
+    feature: &mut Feature,
     param: AdjustParam,
     value: f32,
 ) -> Result<(), String> {
@@ -617,16 +619,14 @@ fn amend_value(
         last.value = value;
         return Ok(());
     }
-    let (field, display) = match kind {
+    let (field, display) = match feature.kind {
         FeatureKind::Revolve(_) => (AdjustParam::Angle, value.to_degrees()),
         FeatureKind::Extrude(_) | FeatureKind::PushPull(_) | FeatureKind::Chamfer(_) => {
             (AdjustParam::Distance, value * last.scale)
         }
         _ => return Err("Nothing to adjust".into()),
     };
-    let mut feature = supersolid_core::Feature::new(1, "Adjust", kind.clone());
-    crate::timeline::params::set(&mut feature, field.feature_field(), display)?;
-    *kind = feature.kind;
+    crate::timeline::params::set(feature, field.feature_field(), display)?;
     last.value = value;
     Ok(())
 }
@@ -634,7 +634,9 @@ fn amend_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use supersolid_core::{ChamferFeature, EdgeRef, RevolveFeature, Sketch, Vec2};
+    use supersolid_core::{
+        ChamferFeature, EdgeRef, Expression, FieldKey, RevolveFeature, Sketch, Units, Vec2,
+    };
 
     fn last(kind: LastKind, scale: f32) -> LastOperation {
         LastOperation {
@@ -656,20 +658,30 @@ mod tests {
     fn amendments_follow_the_inspector_rules_in_feature_units() {
         // A chamfer on a part scaled 2× in the world: 0.1 m in the world is
         // 0.05 part units; zero and negative distances are refused.
-        let mut chamfer = FeatureKind::Chamfer(ChamferFeature {
+        let chamfer = FeatureKind::Chamfer(ChamferFeature {
             edges: vec![EdgeRef::line(Vec3::ZERO, Vec3::X)],
             distance: 0.02,
             second_distance: None,
             tangent_chain: false,
         });
+        let mut chamfer = Feature::new(1, "Chamfer", chamfer);
+        chamfer.expressions.insert(
+            FieldKey::new(AdjustParam::Distance.feature_field()).unwrap(),
+            Expression::new("wall", Units::legacy()),
+        );
         let mut op = last(LastKind::Chamfer { edges: Vec::new() }, 0.5);
         amend_value(&mut op, &mut chamfer, AdjustParam::Distance, 0.1).unwrap();
-        assert!(matches!(&chamfer, FeatureKind::Chamfer(c) if (c.distance - 0.05).abs() < 1.0e-6));
+        assert!(
+            matches!(&chamfer.kind, FeatureKind::Chamfer(c) if (c.distance - 0.05).abs() < 1.0e-6)
+        );
+        assert!(chamfer.expressions.is_empty(), "the number replaces it");
         assert_eq!(op.value, 0.1);
         assert!(amend_value(&mut op, &mut chamfer, AdjustParam::Distance, -0.1).is_err());
-        assert!(matches!(&chamfer, FeatureKind::Chamfer(c) if (c.distance - 0.05).abs() < 1.0e-6));
+        assert!(
+            matches!(&chamfer.kind, FeatureKind::Chamfer(c) if (c.distance - 0.05).abs() < 1.0e-6)
+        );
         // Revolve angles are radians in, degrees through the inspector field.
-        let mut revolve = FeatureKind::Revolve(RevolveFeature {
+        let revolve = FeatureKind::Revolve(RevolveFeature {
             sketch: Sketch::default(),
             profiles: Vec::new(),
             axis_origin: Vec2::ZERO,
@@ -679,6 +691,7 @@ mod tests {
             on: None,
             axis_entity: None,
         });
+        let mut revolve = Feature::new(2, "Revolve", revolve);
         let mut op = last(
             LastKind::Revolve {
                 operation: Operation::NewPart,
@@ -693,7 +706,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(&revolve, FeatureKind::Revolve(r) if (r.angle - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5)
+            matches!(&revolve.kind, FeatureKind::Revolve(r) if (r.angle - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5)
         );
         assert!(
             amend_value(&mut op, &mut revolve, AdjustParam::Angle, 7.0).is_err(),
@@ -707,7 +720,7 @@ mod tests {
     /// operation's own parameter.
     #[test]
     fn values_for_the_other_parameter_are_refused() {
-        let mut extrude = FeatureKind::Extrude(supersolid_core::ExtrudeFeature {
+        let extrude = FeatureKind::Extrude(supersolid_core::ExtrudeFeature {
             sketch: Sketch::default(),
             profiles: Vec::new(),
             distance: 0.5,
@@ -716,6 +729,7 @@ mod tests {
             operation: supersolid_core::FeatureOperation::Join,
             on: None,
         });
+        let mut extrude = Feature::new(1, "Extrude", extrude);
         let mut op = last(
             LastKind::Extrude {
                 symmetric: false,
@@ -727,8 +741,8 @@ mod tests {
         );
         assert_eq!(op.param(), AdjustParam::Distance);
         assert!(amend_value(&mut op, &mut extrude, AdjustParam::Angle, 5f32.to_radians()).is_err());
-        assert!(matches!(&extrude, FeatureKind::Extrude(e) if e.distance == 0.5));
+        assert!(matches!(&extrude.kind, FeatureKind::Extrude(e) if e.distance == 0.5));
         amend_value(&mut op, &mut extrude, AdjustParam::Distance, 5.0).unwrap();
-        assert!(matches!(&extrude, FeatureKind::Extrude(e) if e.distance == 5.0));
+        assert!(matches!(&extrude.kind, FeatureKind::Extrude(e) if e.distance == 5.0));
     }
 }

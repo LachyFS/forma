@@ -457,6 +457,36 @@ fn a_loop_through_every_dimension_of_a_full_sketch_is_quick_to_report() {
 }
 
 #[test]
+fn a_number_put_in_place_of_a_formula_stays() {
+    let (mut scene, pin, ..) = driven();
+    scene.evaluate_parameters();
+    let before = scene.clone();
+    let radius = key(FeatureField::Radius);
+    let part = scene.part_mut(pin).unwrap();
+    part.edit_feature(1, |feature| {
+        assert!(fields::set(feature, FeatureField::Radius, -1.0).is_err());
+        assert!(
+            feature.expressions.contains_key(&radius),
+            "refused values change nothing"
+        );
+        fields::set(feature, FeatureField::Radius, 0.0042).unwrap();
+        assert!(!feature.expressions.contains_key(&radius));
+    });
+    assert_eq!(
+        scene.part(pin).unwrap().features[0].expressions.len(),
+        before.part(pin).unwrap().features[0].expressions.len() - 1,
+        "the other formulas stay"
+    );
+    let report = scene.evaluate_parameters();
+    assert_eq!(report, Default::default());
+    assert_eq!(number(&scene, pin, 0, FeatureField::Radius), 0.0042);
+    // A parameter still drives what is left.
+    set(&mut scene, "lean", "10deg");
+    assert_eq!(scene.evaluate_parameters().parts, [pin]);
+    assert_eq!(number(&scene, pin, 0, FeatureField::Radius), 0.0042);
+}
+
+#[test]
 fn features_inside_combine_tools_follow_too() {
     let mut scene = Scene::new_document();
     scene.parameters.add("peg", "5", MM).unwrap();

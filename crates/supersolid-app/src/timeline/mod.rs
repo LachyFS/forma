@@ -320,6 +320,34 @@ pub(crate) fn rename_feature(part: &mut PartData, id: u64, name: &str) -> Result
     Ok(true)
 }
 
+/// Put a number in place of a feature's value and of the formula behind it.
+/// Returns the status to show, or `None` when nothing changed. A `dragged`
+/// value that has not moved yet keeps its formula; typing the number a formula
+/// comes to still says the number is wanted instead.
+pub(crate) fn set_feature_value(
+    part: &mut PartData,
+    id: u64,
+    field: FeatureField,
+    value: f32,
+    dragged: bool,
+) -> Result<Option<&'static str>, String> {
+    let mut outcome = Err("The feature no longer exists".into());
+    part.edit_feature(id, |feature| {
+        let before = (params::value(feature, field), feature.expressions.len());
+        outcome = params::set(feature, field, value).map(|()| {
+            let changed = params::value(feature, field) != before.0;
+            let had_formula = feature.expressions.len() != before.1;
+            match (changed, had_formula) {
+                (true, false) => Some("Value updated · Regenerating…"),
+                (true, true) => Some("Value updated and its formula removed · Regenerating…"),
+                (false, true) if !dragged => Some("Formula removed · The value stays"),
+                (false, _) => None,
+            }
+        });
+    });
+    outcome
+}
+
 /// Per-feature cautions the kernel does not report: region picks that no
 /// longer find their region while others still do.
 pub(crate) fn pick_warnings(part: &PartData) -> Vec<(u64, String)> {
@@ -1033,15 +1061,9 @@ impl Studio {
             match params::parse(field, text) {
                 None => Err(params::example(field).to_owned()),
                 Some(value) => {
-                    let mut outcome = Ok(None);
-                    candidate.edit_feature(feature, |feature| {
-                        let before = params::value(feature, field);
-                        outcome = params::set(feature, field, value).map(|()| {
-                            (params::value(feature, field) != before)
-                                .then(|| "Value updated · Regenerating…".to_owned())
-                        });
-                    });
-                    outcome
+                    let scrubbing = self.panels.is_scrubbing();
+                    set_feature_value(&mut candidate, feature, field, value, scrubbing)
+                        .map(|status| status.map(str::to_owned))
                 }
             }
         };
@@ -1259,6 +1281,55 @@ mod tests {
         part.push_feature("Chamfers", kind(4.));
         assert_eq!(numbered_name(&part, "Chamfer"), "Chamfer 5");
         assert_eq!(numbered_name(&part, "Push/pull"), "Push/pull");
+    }
+
+    #[test]
+    fn a_typed_number_takes_the_place_of_a_formula() {
+        let mut part = part_with(2);
+        let (field, id) = (FeatureField::Size(0), part.features[1].id);
+        let key = supersolid_core::FieldKey::new(field).unwrap();
+        part.edit_feature(id, |feature| {
+            let formula =
+                supersolid_core::Expression::new("wall", supersolid_core::Units::legacy());
+            feature.expressions.insert(key, formula);
+        });
+        let stamp = part.stamp;
+        let has_formula =
+            |part: &PartData| part.feature(id).unwrap().expressions.contains_key(&key);
+
+        // A refused number changes nothing, nor does a drag that has not moved.
+        assert!(set_feature_value(&mut part, id, field, -1.0, false).is_err());
+        assert_eq!(
+            set_feature_value(&mut part.clone(), id, field, 2.0, true),
+            Ok(None)
+        );
+        assert!(has_formula(&part));
+
+        // The number the formula comes to is still a number.
+        let mut same = part.clone();
+        assert_eq!(
+            set_feature_value(&mut same, id, field, 2.0, false),
+            Ok(Some("Formula removed · The value stays"))
+        );
+        assert!(!has_formula(&same));
+        assert_eq!(same.stamp, stamp, "nothing to regenerate");
+        assert_eq!(
+            set_feature_value(&mut same, id, field, 2.0, false),
+            Ok(None)
+        );
+
+        for dragged in [false, true] {
+            let mut moved = part.clone();
+            assert_eq!(
+                set_feature_value(&mut moved, id, field, 3.0, dragged),
+                Ok(Some(
+                    "Value updated and its formula removed · Regenerating…"
+                ))
+            );
+            assert!(!has_formula(&moved));
+            assert_ne!(moved.stamp, stamp);
+        }
+        assert!(set_feature_value(&mut part, 99, field, 3.0, false).is_err());
     }
 
     /// A minimal editor: the scene, undo history and timeline selection, with

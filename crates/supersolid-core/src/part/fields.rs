@@ -5,6 +5,10 @@
 //! through [`value`] and [`set`], so they agree on what is allowed. Values are
 //! what people type: metres for lengths, degrees for angles, and plain
 //! numbers for counts.
+//!
+//! A number put in with [`set`] takes the place of a formula. To store a
+//! formula, set the number it comes to and then add it to
+//! [`Feature::expressions`].
 use super::kinds::{MAX_PATTERN_COPIES, MAX_PATTERN_COUNT, TAPER_DEGREES};
 use super::{
     ExtrudeExtent, Feature, FeatureKind, HoleExtent, HoleStyle, HoleTip, MAX_PART_LENGTH,
@@ -333,14 +337,24 @@ fn taper(label: &str, degrees: f32) -> Result<f32, String> {
 
 const NO_SUCH_VALUE: &str = "This feature has no such value";
 
-/// Set `field`, checking the value first. On error the feature is unchanged
-/// and the message says what is allowed.
+/// Set `field`, checking the value first, and drop the formula it may have
+/// had: left there, it would put its own result back the next time formulas
+/// are worked out. On error the feature is unchanged and the message says what
+/// is allowed.
 pub fn set(feature: &mut Feature, field: FeatureField, value: f32) -> Result<(), String> {
+    set_number(&mut feature.kind, field, value)?;
+    if let Some(key) = FieldKey::new(field) {
+        feature.expressions.remove(&key);
+    }
+    Ok(())
+}
+
+fn set_number(kind: &mut FeatureKind, field: FeatureField, value: f32) -> Result<(), String> {
     use FeatureField as F;
     if !value.is_finite() {
         return Err("Enter a finite value".into());
     }
-    match (&mut feature.kind, field) {
+    match (kind, field) {
         (FeatureKind::Primitive(primitive), field) => {
             let placement = &mut primitive.placement;
             match (&mut primitive.shape, field) {
