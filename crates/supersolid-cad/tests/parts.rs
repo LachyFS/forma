@@ -281,6 +281,47 @@ fn pushes_that_meet_something_still_cut() {
 }
 
 #[test]
+fn rods_with_a_bore_beside_their_axis_are_closed() {
+    // The edges of the two ends of the bore come close to each other and to
+    // the seams of the rod, in another way at every angle. At the last two
+    // angles they pass over a seam by less than a micrometre.
+    let mut failed = Vec::new();
+    for scale in [0.05_f32, 1.0, 20.0] {
+        let angles = (0..100).map(|k| -3.1 + 0.062 * k as f32);
+        for (angle, side) in angles
+            .chain([0.690_799_95, -2.386_400_2])
+            .flat_map(|a| [(a, 1.2), (a, -1.2)])
+        {
+            for tube in [false, true] {
+                let mut features = vec![placed(
+                    cylinder(14.6 * scale, 80.0 * scale),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    Join,
+                )];
+                if tube {
+                    let bore = cylinder(11.0 * scale, 120.0 * scale);
+                    features.push(placed(bore, Vec3::ZERO, Vec3::ZERO, Cut));
+                }
+                features.push(placed(
+                    cylinder(10.85 * scale, 58.4 * scale),
+                    Vec3::new(angle.sin(), 0.0, angle.cos()) * side * scale,
+                    Vec3::new(0.0, angle, std::f32::consts::FRAC_PI_2),
+                    Cut,
+                ));
+                let name = format!("rod at {scale}, {angle}, {side}, tube {tube}");
+                let result = regen(&part(&name, features));
+                let (volume, open) = measure(&result.mesh.unwrap());
+                if volume <= 0.0 || open > 0 || result.issues.iter().any(|issue| !issue.warning) {
+                    failed.push(format!("{name}: {open} open edges, {:?}", result.issues));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
 fn large_turned_plates_take_their_holes() {
     // A corner that is solved for to a millionth of a millimetre leaves the
     // arc of a hole several metres wide too far off its wall for the next cut.
