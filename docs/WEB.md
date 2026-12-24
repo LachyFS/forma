@@ -57,8 +57,18 @@ It checks, with a screenshot at each step and a JSON report:
    `AbortSignal`, Rendered shading and `render_viewport_png`, the agent log;
 5. a reload that restores the autosave;
 6. files through the Studio's own commands: Save, Open, Import OBJ, Export
-   OBJ, STL and STEP, the STL and STEP imported back, and a failed save
-   shown in the status bar.
+   OBJ, STL and STEP, the STL and STEP imported back, a failed save shown
+   in the status bar, and two files of the same name through stand-ins for
+   Chrome's pickers;
+7. what the autosave protects: New asks before it replaces a restored
+   session, an orbit stores only the view, curves are stored while Draw
+   mode is open, and a session that does not open or cannot be read is
+   kept;
+8. an agent and the user at once: a sculpt stroke holds off an agent's
+   edit, and the undo tool reports the stroke it takes back.
+
+`node --test scripts/tests/web-platform.test.mjs` covers the file and
+autosave JavaScript of `platform/web.rs` without a browser.
 
 It fails on any unexpected console error. `--scale 2` passes
 `--force-device-scale-factor=2` so screenshots match a Retina capture of the
@@ -164,7 +174,7 @@ queries, mode, samples, size) for anyone who wants to measure further.
 | `crates/supersolid-web/src/webmcp.rs` | The browser bridge: `registerTool`, cancellation through the caller's `AbortSignal`, `window.supersolid.callTool`, the agent-call events. |
 | `crates/supersolid-app/src/platform/` | What differs per platform, behind one interface: `native.rs` and `web.rs` (file pickers, saving, preferences, autosave storage, text tuning), and `render_worker_web.rs` (the viewport renderer as an async task, presenting in place). |
 | `vendor/gpui_renderer_wgpu/` | GPUI's wgpu renderer with three additions for the browser: its WebGPU device shared, atlas images backed by our textures, text rasterization options (`SUPERSOLID-PATCH.md`). |
-| `crates/supersolid-app/src/app/web.rs` | Restores the autosave on startup and keeps it current, and shows save failures in the status bar. |
+| `crates/supersolid-app/src/app/web.rs`, `autosave.rs` | Restores the autosave on startup and keeps it current, and shows save failures in the status bar. `autosave.rs` decides when to save and what, and is tested natively. |
 | `web/index.html` | Loading state, the canvas host, and errors for missing WebGPU, GPUI's own graphics failure, and a trapped module. |
 
 The desktop build is unchanged: the web code is behind
@@ -211,12 +221,23 @@ neither did reading triangles in the shader by index rather than by value.
 | Save (⌘S), Save As (⇧⌘S) | The File System Access save picker, remembered per file so a later Save writes back to it; otherwise a download. |
 | Import OBJ, STL, STEP | A picker, then the byte importers of `supersolid-core` and `supersolid-cad`. STL asks for units first, as on the desktop. |
 | Export OBJ, STL, STEP | A save picker or a download. |
-| Autosave | The scene is written to IndexedDB about a second after the last change (edits, undo, camera moves, agent calls) and restored on reload, with the status "Restored your last session from this browser". Selection, shading mode and undo history are not kept. |
+| Autosave | The scene is written to IndexedDB about a second after the last change (edits, undo, agent calls), at least every 30 seconds during steady work, and restored on reload, with the status "Restored your last session from this browser" and the unsaved mark it had. A camera move stores only the view. Selection, shading mode and undo history are not kept. |
 | Preferences | `localStorage`. |
 
 Pages and tests can set `globalThis.supersolidFiles.download = true` to
 skip the File System Access pickers and always use the file input and
 downloads; `globalThis.supersolidFiles.written` lists what was written.
+
+The browser hides which folder a file is in. When a picked file has the name
+of another one from the same tab, its path gets a numbered folder
+(`2/part.supersolid`), so Save never writes to the wrong one.
+
+A stored session can be the only copy of the user's work, so it is never
+written over unseen. One that this page cannot open, for example because a
+newer page stored it, is copied to its own key (`unopened-` and the time it
+was saved) and offered as a download. While a session cannot be read,
+nothing is stored. Whenever the work on screen is not being kept, the title
+bar says "Not saved in this browser" with the reason in its tooltip.
 
 ## CAD in the browser
 
@@ -295,8 +316,11 @@ What still differs:
   Firefox, Windows, Linux and mobile browsers are untested.
 - WebGPU is required for the viewport. Under WebGL2 the UI runs but the
   viewport reports that it cannot render.
-- File System Access pickers were not exercised by the automated check
-  (they need a person); the file input and download paths were.
+- Chrome's own File System Access pickers were not exercised by the
+  automated check (they need a person). Stand-ins for them, the file input
+  and the download paths were.
+- An edit still encodes the whole scene on the page's thread when it is
+  stored, so a very dense mesh holds up the page for a moment then.
 - Saving through a picker or download finishes asynchronously; a failure
   shows in the status bar ("Could not save ...") a moment after the
   command, and a picker write that fails falls back to a download.

@@ -231,12 +231,23 @@ pub(super) fn titlebar(
                                 .child(s.project_name.clone()),
                         )
                         .when(s.dirty, |d| d.child(dot(t.text_muted, 6.)))
+                        .when(s.autosave_problem.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(t.warning))
+                                    .child("Not saved in this browser"),
+                            )
+                        })
                         .tooltip(tip(
                             t,
-                            if s.dirty {
-                                "Unsaved changes"
+                            if let Some(problem) = &s.autosave_problem {
+                                problem.clone()
+                            } else if s.dirty {
+                                "Unsaved changes".into()
                             } else {
-                                "All changes saved"
+                                "All changes saved".into()
                             },
                             Some(platform_shortcut("⌘ S", "Ctrl+S")),
                         )),

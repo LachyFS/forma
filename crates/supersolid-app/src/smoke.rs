@@ -1844,6 +1844,7 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
     if std::env::var_os("SUPERSOLID_SMOKE_DENOISE").is_some() {
         check_denoise_workflow(window, &output, cx).await?;
     }
+    crate::app::agent_smoke::check(window, cx).await?;
     window.update(cx, |s, _, _| s.dirty = false)?;
     std::fs::write(
         output.join("native-smoke.txt"),

@@ -1,10 +1,14 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
+#[cfg(any(test, target_family = "wasm"))]
+mod autosave;
 mod update_flow;
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(target_family = "wasm")]
 use crate::platform::SceneFiles as _;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod agent_smoke;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
@@ -247,6 +251,8 @@ pub struct Studio {
     pub status: String,
     pub project_name: String,
     pub dirty: bool,
+    /// Why the browser is not keeping this session, until it is again.
+    pub(crate) autosave_problem: Option<String>,
     pub(crate) theme: Theme,
     pub(crate) theme_picker: Option<ThemePicker>,
     pub(crate) theme_path: Option<PathBuf>,
@@ -482,6 +488,7 @@ impl Studio {
             }),
             project_name: "Studio study".into(),
             dirty: false,
+            autosave_problem: None,
             theme,
             theme_picker: None,
             theme_path,

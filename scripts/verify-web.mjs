@@ -16,7 +16,13 @@
 //   5. reload: the autosave in IndexedDB brings the agent's sphere back;
 //   6. files through the Studio's commands: Save (a download), Open and
 //      Import OBJ (the file input), Export OBJ, STL and STEP (downloads),
-//      and the exported STL and STEP imported back.
+//      and the exported STL and STEP imported back; two files of one name
+//      through stand-ins for Chrome's file pickers;
+//   7. what the autosave protects: a restored session is not replaced without
+//      asking, an orbit stores only the view, curves drawn in Draw mode are
+//      stored, and a session that does not open or cannot be read is kept;
+//   8. an agent and the user at once: a stroke in Sculpt mode holds off an
+//      agent's edit, and the undo tool reports the stroke it takes back.
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
 // DevTools protocol with Node's built-in WebSocket (Node 22 or later).
@@ -568,15 +574,18 @@ try {
     }
 
     // 5. Reload: the autosave restores the agent's work.
+    const reload = async () => {
+      await send("Page.reload", { ignoreCache: false });
+      const started = Date.now();
+      for (let waited = 0; waited < 10_000; waited += 100) {
+        if (await evaluate("document.documentElement?.dataset.supersolid ?? null") === null) break;
+        await sleep(100);
+      }
+      return { ...(await boot()), totalMs: Date.now() - started };
+    };
     await sleep(2500);
-    await send("Page.reload", { ignoreCache: false });
-    const restartedAt = Date.now();
-    for (let waited = 0; waited < 10_000; waited += 100) {
-      if (await evaluate("document.documentElement?.dataset.supersolid ?? null") === null) break;
-      await sleep(100);
-    }
-    const restarted = await boot();
-    report.restart = { ...restarted, totalMs: Date.now() - restartedAt };
+    const restarted = await reload();
+    report.restart = restarted;
     const restored = await direct("get_scene_info", {});
     const sphere = restored.objects?.find((object) => object.name === "Agent Sphere");
     check("reload restores the autosave", restarted.state === "running" && !!sphere, { objects: restored.stats?.objects, project: restored.project });
@@ -639,10 +648,38 @@ try {
       }
       return null;
     };
+    // What IndexedDB holds, with the scene's objects.
+    const stored = () => evaluate(`(async () => {
+      const wait = (request) => new Promise((done, fail) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+      const db = await wait(indexedDB.open("supersolid", 1));
+      const store = db.transaction("autosave").objectStore("autosave");
+      const [keys, values] = await Promise.all([wait(store.getAllKeys()), wait(store.getAll())]);
+      db.close();
+      return Object.fromEntries(keys.map((key, index) => {
+        const { bytes, ...rest } = values[index];
+        let scene = null;
+        try { scene = JSON.parse(new TextDecoder().decode(bytes)).scene; } catch {}
+        return [key, { ...rest, size: bytes?.length ?? 0, camera: scene?.camera,
+          objects: scene?.objects?.map((object) => ({ name: object.name, type: object.data.type,
+            curves: object.data.sketch?.entities?.length })) }];
+      }));
+    })()`, true);
     const download = (extension) => readdirSync(downloads).find((name) => name.endsWith(extension));
+    const mouse = (type, x, y, held = true) => send("Input.dispatchMouseEvent", {
+      type, x, y, button: "left", buttons: held ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 });
+    const click = async (x, y) => {
+      await mouse("mouseMoved", x, y, false);
+      await mouse("mousePressed", x, y);
+      await mouse("mouseReleased", x, y, false);
+      await sleep(150);
+    };
     // Focus the window: a click on the status bar's hints, which does nothing.
-    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 300, y: height - 10, button: "left", buttons: 1, clickCount: 1 });
-    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 300, y: height - 10, button: "left", buttons: 0, clickCount: 1 });
+    const focusPage = () => click(300, height - 10);
+    const status = async () => (await direct("get_scene_info", { include_objects: false })).project.status;
+    await focusPage();
     try {
       let count = await written();
       await key("s", "KeyS", 83, command);
@@ -655,11 +692,16 @@ try {
       await evaluate(`globalThis.supersolidFiles.failWrites = "the disk is full (test)"`);
       await key("s", "KeyS", 83, command);
       const failedSave = await waitFor(async () => {
-        const status = (await direct("get_scene_info", { include_objects: false })).project.status;
-        return /^Could not save .*the disk is full/.test(status) && status;
+        const text = await status();
+        return /^Could not save .*the disk is full/.test(text) && text;
       });
       await evaluate("globalThis.supersolidFiles.failWrites = null");
       check("a failed save shows in the status bar", !!failedSave, failedSave);
+      const mark = await waitFor(async () => (await stored()).view?.unsaved);
+      check("a failed save leaves the project unsaved", mark === true, mark);
+      count = await written();
+      await key("s", "KeyS", 83, command);
+      await waitFor(async () => (await written()) > count);
 
       await choose(() => key("o", "KeyO", 79, command), join(inputs, "Other study.supersolid"));
       const opened = await waitFor(async () => {
@@ -727,9 +769,187 @@ try {
       }
       await settle();
       await screenshot("files-done");
+
+      // Two files called part.supersolid in different folders. Pickers need a
+      // person, so stand-ins hand the page the handles.
+      await key("s", "KeyS", 83, command);
+      await waitFor(async () => /saved/i.test(await status()));
+      await evaluate(`(() => {
+        const file = (text) => {
+          const self = { text };
+          self.handle = {
+            name: "part.supersolid",
+            self,
+            getFile: async () => new File([self.text], "part.supersolid"),
+            isSameEntry: async (other) => other.self === self,
+            queryPermission: async () => "granted",
+            createWritable: async () => ({
+              write: async (data) => { self.text = new TextDecoder().decode(data); },
+              close: async () => {},
+            }),
+          };
+          return self;
+        };
+        globalThis.verifyFiles = {
+          first: file(${JSON.stringify(JSON.stringify(pristine.scene))}),
+          second: file('{"format":"supersolid","version":999,"scene":{}}'),
+          next: "first",
+          picker: globalThis.showOpenFilePicker,
+        };
+        globalThis.showOpenFilePicker = async () => [verifyFiles[verifyFiles.next].handle];
+        supersolidFiles.download = false;
+      })()`);
+      await key("o", "KeyO", 79, command);
+      const part = await waitFor(async () => (await direct("get_scene_info", { include_objects: false })).project.name === "part");
+      await direct("add", { kind: "cube", name: "Only in the first" });
+      await key("s", "KeyS", 83, command);
+      const inPlace = await waitFor(() => evaluate("verifyFiles.first.text.includes('Only in the first')"));
+      check("Save writes to the file that was picked", part && inPlace);
+      await evaluate("verifyFiles.next = 'second'");
+      await key("o", "KeyO", 79, command);
+      const refused = await waitFor(async () => /^Open failed/.test(await status()) && status());
+      await direct("add", { kind: "cube", name: "After the failed open" });
+      await key("s", "KeyS", 83, command);
+      const after = await waitFor(() => evaluate("verifyFiles.first.text.includes('After the failed open')"));
+      const second = await evaluate("verifyFiles.second.text");
+      check("Save leaves another file of the same name alone", !!refused && after && second.includes("999"), { refused });
+      await evaluate(`(() => {
+        globalThis.showOpenFilePicker = verifyFiles.picker;
+        supersolidFiles.download = true;
+      })()`);
     } catch (error) {
       check("files", false, String(error.message ?? error));
       await screenshot("files-failed");
+    }
+
+    // 7. What the autosave protects.
+    try {
+      await direct("add", { kind: "sphere", name: "Unsaved work", at: [0, 0.5, 0], size: 1 });
+      await sleep(2500);
+      await reload();
+      await focusPage();
+      const names = async () => (await direct("get_scene_info", {})).objects.map((object) => object.name);
+      await key("n", "KeyN", 78, command);
+      await sleep(1000);
+      const kept = await names();
+      check("New asks before it replaces a restored session", kept.includes("Unsaved work"), kept);
+      await screenshot("restored-new-asks");
+      await reload(); // closes the question
+      await focusPage();
+      await sleep(2500);
+
+      const whole = await stored();
+      await orbit(400);
+      const viewed = await waitFor(async () => {
+        const now = await stored();
+        return now.view?.size > 0 && now;
+      });
+      check("an orbit stores the view, not the scene again",
+        viewed?.scene.saved === whole.scene.saved && viewed.view.of === whole.scene.saved && viewed.view.size < 4096,
+        { scene: whole.scene.size, view: viewed?.view.size });
+
+      // A line in Draw mode, without leaving it or moving the view.
+      await evaluate("document.activeElement?.blur()");
+      await key("d", "KeyD", 68);
+      await sleep(1500);
+      for (const [x, y] of [[0.4, 0.4], [0.5, 0.55], [0.6, 0.4]]) await click(width * x, height * y);
+      await sleep(2500);
+      const drawn = (await stored()).scene.objects.find((object) => object.type === "sketch");
+      await screenshot("drawing");
+      check("curves are stored while Draw mode is open", drawn?.curves >= 2, drawn);
+
+      // A session from a newer page.
+      const put = (key, value) => evaluate(`new Promise((done, fail) => {
+        const open = indexedDB.open("supersolid", 1);
+        open.onsuccess = () => {
+          const transaction = open.result.transaction("autosave", "readwrite");
+          transaction.objectStore("autosave").put(${value}, ${JSON.stringify(key)});
+          transaction.oncomplete = () => { open.result.close(); done(true); };
+          transaction.onabort = () => fail(transaction.error);
+        };
+      })`, true);
+      await key("Escape", "Escape", 27);
+      await sleep(2500);
+      await put("scene", `{ name: "From tomorrow", saved: 12345,
+        bytes: new TextEncoder().encode('{"format":"supersolid","version":999,"scene":{}}') }`);
+      await reload();
+      const unopened = await waitFor(async () => /^Your last session was not restored/.test(await status()) && status());
+      await screenshot("not-restored");
+      await direct("add", { kind: "cube", name: "Started afresh" });
+      const replaced = await waitFor(async () => {
+        const now = await stored();
+        return now.scene.saved !== 12345 && now;
+      });
+      check("a session this page cannot open is kept",
+        !!unopened && replaced?.["unopened-12345"]?.name === "From tomorrow", { unopened, keys: Object.keys(replaced ?? {}) });
+
+      // A session that cannot be read at first.
+      await sleep(2500);
+      const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+        globalThis.verifyBroken = true;
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          if (globalThis.verifyBroken) throw new Error("the disk is busy (test)");
+          return get.call(this, key);
+        };` });
+      await reload();
+      const unread = await waitFor(async () => /could not be read/.test(await status()) && status());
+      await direct("add", { kind: "cube", name: "Started without it" });
+      await sleep(4000);
+      const untouched = await stored();
+      await screenshot("not-saved");
+      check("a session that cannot be read is not written over",
+        !!unread && untouched.scene.objects.some((object) => object.name === "Started afresh"), { unread });
+      await evaluate("globalThis.verifyBroken = false");
+      await direct("add", { kind: "cube", name: "Tries again" });
+      const both = await waitFor(async () => {
+        const now = await stored();
+        return now.scene.objects.some((object) => object.name === "Tries again") && now;
+      });
+      const setAside = Object.entries(both ?? {}).find(([key, value]) =>
+        key.startsWith("unopened-") && value.objects?.some((object) => object.name === "Started afresh"));
+      check("once it can be read it is set aside and saving goes on", !!setAside, Object.keys(both ?? {}));
+      await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await reload();
+      await focusPage();
+
+      // 8. An agent and the user at once.
+      await direct("new_scene", {});
+      await direct("add", { kind: "sphere", name: "Clay", at: [0, 0.5, 0], size: 1.5 });
+      await direct("select", { targets: ["Clay"] });
+      await key("f", "KeyF", 70);
+      await key("Tab", "Tab", 9, 2);
+      await settle();
+      const [x, y] = [width * 0.5, height * 0.5];
+      const mesh = async () => JSON.stringify((await direct("save_scene_json")).scene.scene.meshes.at(-1).mesh.positions);
+      const round = await mesh();
+      await mouse("mouseMoved", x, y, false);
+      await mouse("mousePressed", x, y);
+      for (let step = 1; step <= 12; step += 1) {
+        await mouse("mouseMoved", x + step * 4, y + step * 2);
+        await sleep(16);
+      }
+      const during = await direct("add", { kind: "cube", name: "Too early" }).then(() => null, (error) => String(error.message ?? error));
+      await mouse("mouseReleased", x + 48, y + 24, false);
+      await sleep(500);
+      const clay = await mesh();
+      await screenshot("sculpted");
+      check("an agent's edit waits for the stroke in progress",
+        /The user is sculpting/.test(during ?? "") && clay !== round && !(await names()).includes("Too early"), during);
+      const undone = await direct("undo");
+      check("undo reports the sculpt stroke it takes back", undone.changed === true && (await mesh()) === round, undone);
+      const nothing = await direct("get_selection");
+      await direct("new_scene", {});
+      const fresh = await mesh();
+      await mouse("mousePressed", x, y);
+      for (let step = 1; step <= 12; step += 1) await mouse("mouseMoved", x + step * 4, y + step * 2);
+      await mouse("mouseReleased", x + 48, y + 24, false);
+      await sleep(500);
+      check("a new scene ends Sculpt mode", (await mesh()) === fresh, { before: nothing?.mode });
+      await screenshot("sculpt-ended");
+    } catch (error) {
+      check("sessions", false, String(error.stack ?? error));
+      await screenshot("sessions-failed");
     }
   }
 
