@@ -5,7 +5,7 @@ use crate::edit_tools::tool::ToolKind;
 use crate::testing::{CTRL, NONE, TestStudio};
 use crate::ui::{Anchor, InspectorTab, MenuKind, PanelSection};
 use glam::{Vec2, Vec3};
-use gpui::MouseButton;
+use gpui::{Modifiers, MouseButton};
 use std::collections::BTreeSet;
 use supersolid_core::modifiers::SubdivisionModifier;
 use supersolid_core::{MeshElement, Modifier, ModifierKind, Primitive, Scene};
@@ -94,19 +94,33 @@ fn a_ctrl_click_confirms_a_move_and_a_right_click_still_cancels() {
 
 #[test]
 fn ctrl_snaps_a_move_whose_pointer_is_already_still() {
-    let (mut test, id) = cube();
-    let center = test.at(Vec3::ZERO);
-    test.drag(center, None, NONE);
-    test.keys("g");
-    let end = center + Vec2::new(83., 0.);
-    test.drag(end, None, NONE);
-    let free = location(&mut test, id);
-    assert_ne!(free, free.round());
-    test.hold(CTRL);
-    let snapped = location(&mut test, id);
-    assert_eq!(snapped, snapped.round());
-    test.hold(NONE);
-    assert_eq!(location(&mut test, id), free);
+    // Command snaps too, whichever of the two the platform's shortcuts use.
+    let command = Modifiers {
+        control: false,
+        platform: true,
+        ..CTRL
+    };
+    for snap in [CTRL, command] {
+        let (mut test, id) = cube();
+        let center = test.at(Vec3::ZERO);
+        test.drag(center, None, NONE);
+        test.keys("g");
+        let end = center + Vec2::new(83., 0.);
+        test.drag(end, None, NONE);
+        let free = location(&mut test, id);
+        assert_ne!(free, free.round());
+        test.hold(snap);
+        let snapped = location(&mut test, id);
+        assert_eq!(snapped, snapped.round(), "{snap:?}");
+        test.hold(NONE);
+        assert_eq!(location(&mut test, id), free, "{snap:?}");
+        // The click commits what is on screen.
+        test.hold(snap);
+        test.press(end, MouseButton::Left, snap);
+        test.release(end, MouseButton::Left, snap);
+        assert!(test.update(|s, _, _| s.transform_drag.is_none()));
+        assert_eq!(location(&mut test, id), snapped, "{snap:?}");
+    }
 }
 
 #[test]

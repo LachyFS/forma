@@ -2281,7 +2281,8 @@ impl Studio {
             return;
         }
         if self.transform_drag.is_some() {
-            self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx);
+            let snapping = crate::gesture_modifier(modifiers);
+            self.update_transform(self.last_mouse, modifiers.shift, snapping, cx);
         } else if self.is_drawing() {
             self.place_draw_pointer();
             cx.notify();
