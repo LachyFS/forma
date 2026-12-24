@@ -120,7 +120,10 @@ impl Studio {
     /// "768 faces selected". The status message and the selection readout
     /// use the same text, so the status bar shows it once.
     pub(crate) fn component_summary(&self) -> String {
-        let count = self.component_elements().len();
+        self.count_components(self.component_elements().len())
+    }
+
+    fn count_components(&self, count: usize) -> String {
         let (one, many) = match self.edit_mode {
             EditMode::Vertex => ("vertex", "vertices"),
             EditMode::Edge => ("edge", "edges"),
@@ -141,7 +144,7 @@ fn selection_summary(s: &Studio) -> Option<String> {
         return Some(summary);
     }
     if s.edit_mode.is_component() {
-        return Some(s.component_summary());
+        return Some(s.count_components(s.shown_components().elements.len()));
     }
     if let Some(summary) = s.draw_summary() {
         return Some(summary);

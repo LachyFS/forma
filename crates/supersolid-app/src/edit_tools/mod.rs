@@ -834,7 +834,7 @@ impl Studio {
             ModelField::Radius => Some(self.model.proportional.radius),
             ModelField::Median(axis) => self
                 .mesh_editing()
-                .then(|| self.selection_center())
+                .then(|| self.shown_center())
                 .flatten()
                 .map(|center| center[axis.min(2) as usize]),
         }

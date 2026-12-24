@@ -46,7 +46,7 @@ pub(crate) struct SelectionMeasurements {
 /// clears this cache, so camera motion and progressive frames do not walk meshes.
 pub(crate) struct MeasurementCache {
     objects: BTreeSet<u64>,
-    components: BTreeSet<supersolid_core::MeshElement>,
+    components: Rc<crate::app::selection::ShownComponents>,
     mode: EditMode,
     values: Rc<SelectionMeasurements>,
 }
@@ -681,7 +681,7 @@ struct HighlightKey {
     bounds: Bounds<Pixels>,
     mode: EditMode,
     active: Option<u64>,
-    elements: BTreeSet<supersolid_core::MeshElement>,
+    shown: Rc<crate::app::selection::ShownComponents>,
     others: Vec<u64>,
 }
 
@@ -909,7 +909,7 @@ impl Studio {
 
     pub(crate) fn selection_measurements(&self) -> Rc<SelectionMeasurements> {
         let objects = self.selected_ids();
-        let components = self.component_elements();
+        let components = self.shown_components();
         let mut cache = self.measurement_cache.borrow_mut();
         if let Some(cache) = cache.as_ref()
             && cache.objects == objects
@@ -921,7 +921,7 @@ impl Studio {
         let values = Rc::new(measure_selection(
             &self.scene,
             &objects,
-            &components,
+            &components.elements,
             self.edit_mode,
         ));
         *cache = Some(MeasurementCache {
@@ -1208,7 +1208,7 @@ impl Studio {
     /// re-tests visibility: each vertex and edge once, with only the pieces
     /// that cross an occluder's outline split further.
     fn component_highlight(&self) -> Option<Rc<ComponentHighlight>> {
-        let elements = self.component_elements();
+        let shown = self.shown_components();
         let others: Vec<u64> = if self.edit_mode == EditMode::Object {
             self.selected_ids()
                 .into_iter()
@@ -1217,7 +1217,7 @@ impl Studio {
         } else {
             Vec::new()
         };
-        if elements.is_empty() && others.is_empty() {
+        if shown.elements.is_empty() && others.is_empty() {
             return None;
         }
         let key = HighlightKey {
@@ -1226,7 +1226,7 @@ impl Studio {
             bounds: self.bounds.get(),
             mode: self.edit_mode,
             active: self.selected,
-            elements,
+            shown,
             others,
         };
         HIGHLIGHT.with(|cache| {
@@ -1240,7 +1240,7 @@ impl Studio {
                 self.visibility_query(),
                 key.bounds,
                 key.active,
-                &key.elements,
+                &key.shown.elements,
                 &key.others,
             );
             let highlight = Rc::new(highlight);
@@ -1255,7 +1255,7 @@ impl Studio {
             .show_measurements
             .then(|| self.selection_measurements());
         let painted_measurements = measurements.clone();
-        let geometry = self.selection_center().filter(|_| {
+        let geometry = self.shown_center().filter(|_| {
             self.selected
                 .is_some_and(|id| self.scene.is_effectively_visible(id))
         });

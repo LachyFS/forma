@@ -1,6 +1,7 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
 pub(crate) mod document;
+pub(crate) mod selection;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 mod update_flow;
@@ -242,6 +243,9 @@ pub struct Studio {
     pub selected_vertex: Option<u32>,
     pub components: std::collections::BTreeSet<supersolid_core::MeshElement>,
     pub(crate) box_select: Option<crate::viewport::BoxSelection>,
+    /// Counts changes to the component selection.
+    selection_version: u64,
+    shown_components: selection::Cache,
     pub(crate) show_measurements: bool,
     pub(crate) measurement_cache: std::cell::RefCell<Option<crate::viewport::MeasurementCache>>,
     local_dimension_cache: std::cell::RefCell<Option<(u64, Option<Vec3>)>>,
@@ -469,6 +473,8 @@ impl Studio {
             show_measurements: false,
             measurement_cache: Default::default(),
             local_dimension_cache: Default::default(),
+            selection_version: 0,
+            shown_components: Default::default(),
             settings: RenderSettings {
                 edit_wireframe: false,
                 edit_vertices: false,
@@ -671,6 +677,7 @@ impl Studio {
         self.selected_vertex = None;
     }
 
+        self.selection_version += 1;
     pub(crate) fn selected_element(&self) -> Option<supersolid_core::MeshElement> {
         use supersolid_core::MeshElement;
         match self.edit_mode {

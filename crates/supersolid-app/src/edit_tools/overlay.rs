@@ -53,8 +53,8 @@ impl Studio {
             overlay.mode = Some(self.edit_mode);
             overlay.cage = self.cage_wire();
             any |= overlay.cage.is_some();
-            for element in self.component_elements() {
-                match element {
+            for element in &self.shown_components().elements {
+                match *element {
                     supersolid_core::MeshElement::Vertex(i) => {
                         overlay.selected_vertices.insert(i);
                     }
