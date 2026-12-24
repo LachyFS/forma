@@ -1,7 +1,7 @@
 use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
 use crate::{
-    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput,
-    SharedMesh, Sketch, ViewTransform, WorldSource,
+    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput, SharedMesh,
+    Sketch, ViewTransform, WorldSource,
 };
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};

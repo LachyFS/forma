@@ -216,7 +216,8 @@ fn object_rows(
     cx: &mut Context<Studio>,
 ) {
     if rows.next() {
-        rows.elements.push(object_row(t, s, tree, object, depth, cx));
+        rows.elements
+            .push(object_row(t, s, tree, object, depth, cx));
     }
     for child in tree.children(object) {
         object_rows(t, s, tree, child, depth + 1, rows, cx);
@@ -467,72 +468,72 @@ fn collection_row(
 ) -> AnyElement {
     let id = collection.id;
     let count = tree.count(id);
-        row()
-            .id(SharedString::from(format!("collection-{id}")))
-            .h(px(ROW))
-            .flex_shrink_0()
-            .pl(px(SP_1 + depth as f32 * INDENT))
-            .pr(px(SP_1))
-            .mx(px(SP_1))
-            .gap(px(SP_1_5))
-            .rounded(px(R_SM))
-            .cursor_pointer()
-            .hover(move |d| d.bg(rgb(t.control_hover)))
-            .child(icon(
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                12.,
-                t.text_faint,
-            ))
-            .child(icon(
-                if open {
-                    Icon::CollectionOpen
-                } else {
-                    Icon::Collection
-                },
-                ICON_SM,
-                if collection.visible {
-                    t.text_muted
+    row()
+        .id(SharedString::from(format!("collection-{id}")))
+        .h(px(ROW))
+        .flex_shrink_0()
+        .pl(px(SP_1 + depth as f32 * INDENT))
+        .pr(px(SP_1))
+        .mx(px(SP_1))
+        .gap(px(SP_1_5))
+        .rounded(px(R_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(t.control_hover)))
+        .child(icon(
+            if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            },
+            12.,
+            t.text_faint,
+        ))
+        .child(icon(
+            if open {
+                Icon::CollectionOpen
+            } else {
+                Icon::Collection
+            },
+            ICON_SM,
+            if collection.visible {
+                t.text_muted
+            } else {
+                t.text_faint
+            },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_weight(WEIGHT_MEDIUM)
+                .text_color(rgb(if collection.visible {
+                    t.text
                 } else {
                     t.text_faint
-                },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .font_weight(WEIGHT_MEDIUM)
-                    .text_color(rgb(if collection.visible {
-                        t.text
-                    } else {
-                        t.text_faint
-                    }))
-                    .child(collection.name.clone()),
-            )
-            .child(meta_column(Some(
-                caption(t, super::format::count(count))
-                    .tabular()
-                    .text_color(rgb(t.text_faint)),
-            )))
-            // The toggle column stays clear, so counts line up with the
-            // facts of the object rows beneath.
-            .child(div().w(px(TOGGLES_W)).flex_shrink_0())
-            .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
-            .on_click(cx.listener(move |s, _, _, cx| {
-                cx.stop_propagation();
-                let collapsed = &mut s.panels.collapsed_collections;
-                if !collapsed.remove(&id) {
-                    collapsed.insert(id);
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+                }))
+                .child(collection.name.clone()),
+        )
+        .child(meta_column(Some(
+            caption(t, super::format::count(count))
+                .tabular()
+                .text_color(rgb(t.text_faint)),
+        )))
+        // The toggle column stays clear, so counts line up with the
+        // facts of the object rows beneath.
+        .child(div().w(px(TOGGLES_W)).flex_shrink_0())
+        .tooltip(tip(t, if open { "Collapse" } else { "Expand" }, None))
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            let collapsed = &mut s.panels.collapsed_collections;
+            if !collapsed.remove(&id) {
+                collapsed.insert(id);
+            }
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {

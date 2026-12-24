@@ -239,11 +239,9 @@ impl InstanceTree {
                 .map(|c| c.truncate().abs().as_dvec3());
             let world = columns[0] * reach.x + columns[1] * reach.y + columns[2] * reach.z;
             let error = (world + columns[3]) * f64::from(f32::EPSILON) * 8.0;
-            let rows = [inverse.x_axis, inverse.y_axis, inverse.z_axis]
-                .map(|c| c.truncate().abs());
+            let rows = [inverse.x_axis, inverse.y_axis, inverse.z_axis].map(|c| c.truncate().abs());
             let pad = rows[0] * error.x + rows[1] * error.y + rows[2] * error.z;
-            let (mut low, mut high) =
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             for corner in 0..8 {
                 let pick = |bit: u32, axis: usize| {
                     if corner >> bit & 1 == 0 {
@@ -252,8 +250,7 @@ impl InstanceTree {
                         root.high[axis]
                     }
                 };
-                let point =
-                    matrix.transform_point3(Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
+                let point = matrix.transform_point3(Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
                 low = low.min(point);
                 high = high.max(point);
             }
@@ -358,12 +355,7 @@ impl InstanceTree {
 }
 
 impl Placed {
-    fn visit(
-        &self,
-        ray: &Ray,
-        limit: &mut f32,
-        found: &mut impl FnMut(u64, u32, f32, &mut f32),
-    ) {
+    fn visit(&self, ray: &Ray, limit: &mut f32, found: &mut impl FnMut(u64, u32, f32, &mut f32)) {
         let tree = self.mesh.tree();
         let local = LocalRay {
             origin: self.inverse.transform_point3(ray.origin.as_dvec3()),
@@ -406,8 +398,10 @@ impl Placed {
             for (triangle, face) in
                 &tree.triangles[node.first as usize..(node.first + node.count) as usize]
             {
-                let [a, b, c] = triangle
-                    .map(|i| self.matrix.transform_point3(self.mesh.positions[i as usize]));
+                let [a, b, c] = triangle.map(|i| {
+                    self.matrix
+                        .transform_point3(self.mesh.positions[i as usize])
+                });
                 if let Some(t) =
                     crate::scene::intersect_triangle(ray.origin, ray.direction, a, b, c)
                 {

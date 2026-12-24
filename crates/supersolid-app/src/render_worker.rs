@@ -155,7 +155,10 @@ impl OutputMailbox {
             .worth_waiting_for(shown, deadline);
         let mut output = self.value.lock().unwrap();
         while let Some(wanted) = wanted
-            && output.frame.as_ref().is_none_or(|(done, ..)| *done < wanted)
+            && output
+                .frame
+                .as_ref()
+                .is_none_or(|(done, ..)| *done < wanted)
             && output.render_error.is_none()
         {
             let left = deadline.saturating_duration_since(Instant::now());
