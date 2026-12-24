@@ -421,6 +421,57 @@ fn a_mesh_with_modifiers_is_picked_by_its_base_faces() {
     test.update(|s, _, _| assert!(s.component_elements().is_empty()));
 }
 
+#[test]
+fn framing_a_part_being_edited_centres_what_is_selected() {
+    let mut test = TestStudio::open(supersolid_core::studio::studio_scene());
+    let id = test.update(|s, _, _| crate::startup::hero(&s.scene).unwrap());
+    test.update(|s, _, cx| s.enter_part_edit(id, EditMode::Face, cx));
+    let bounds = |s: &Studio, group: Option<u32>| {
+        let object = s.scene.mesh_instance(id).unwrap();
+        super::WorldBounds::from_points(
+            object
+                .mesh
+                .faces
+                .iter()
+                .zip(&object.mesh.groups)
+                .filter(|(_, g)| group.is_none_or(|group| **g == group))
+                .flat_map(|(face, _)| face)
+                .map(|i| {
+                    object
+                        .world_transform
+                        .transform_point3(object.mesh.positions[*i as usize])
+                }),
+        )
+        .unwrap()
+    };
+    let centred = |s: &Studio, group| {
+        let bounds = bounds(s, group);
+        (s.scene.camera.target - (bounds.min + bounds.max) * 0.5).length() < 1e-3
+    };
+    test.keys("f");
+    assert_eq!(test.status(), "Selection focused");
+    let whole = test.update(|s, _, _| {
+        assert!(centred(s, None));
+        s.scene.camera.distance
+    });
+    let group = test.update(|s, _, cx| {
+        let mesh = s.scene.object_mesh(id).unwrap();
+        let polygon = mesh.faces.len() / 2;
+        let corner = mesh.positions[mesh.faces[polygon][0] as usize];
+        let face = supersolid_cad::face_ref_from_pick(mesh, polygon, corner).unwrap();
+        let group = mesh.groups[polygon];
+        s.cad_tool.edit.faces = vec![face];
+        cx.notify();
+        group
+    });
+    test.keys("f");
+    assert_eq!(test.status(), "Selection focused");
+    test.update(|s, _, _| {
+        assert!(centred(s, Some(group)));
+        assert!(s.scene.camera.distance < whole);
+    });
+}
+
 /// A click places a sketch point under the cursor, so the preview has to be
 /// there too after the view moved beneath it.
 #[test]

@@ -1166,7 +1166,48 @@ impl Studio {
         cx.notify();
     }
 
+    /// The bounds of the faces and edges selected on the part being edited, or
+    /// of the whole part. The middle of the box, not the mean of the points:
+    /// the many points around a hole would pull a mean toward it.
+    fn part_selection_frame(&self, id: u64) -> Option<(Vec3, f32)> {
+        let object = self
+            .scene
+            .mesh_instance(id)
+            .filter(|_| self.scene.is_effectively_visible(id))?;
+        let mesh = object.mesh;
+        let groups: BTreeSet<u32> = self
+            .selected_edit_faces(id)
+            .iter()
+            .map(|(group, _)| *group)
+            .collect();
+        let mut selected: Vec<u32> = mesh
+            .faces
+            .iter()
+            .zip(&mesh.groups)
+            .filter(|(_, group)| groups.contains(group))
+            .flat_map(|(face, _)| face.iter().copied())
+            .collect();
+        if let Some(topology) = self.part_topology(id) {
+            for edge in self.selected_edit_edges(id) {
+                selected.extend(&topology.edges[edge].points);
+            }
+        }
+        let world = |point: &Vec3| object.world_transform.transform_point3(*point);
+        let bounds = if selected.is_empty() {
+            WorldBounds::from_points(mesh.positions.iter().map(world))
+        } else {
+            WorldBounds::from_points(selected.iter().map(|i| world(&mesh.positions[*i as usize])))
+        }?;
+        Some((
+            (bounds.min + bounds.max) * 0.5,
+            bounds.dimensions().length() * 0.5,
+        ))
+    }
+
     pub(crate) fn selection_frame(&self) -> Option<(Vec3, f32)> {
+        if let Some(id) = self.part_editing() {
+            return self.part_selection_frame(id);
+        }
         if self.edit_mode.is_component() {
             let object = self.selected_object().filter(|object| object.visible)?;
             let face = self.component_vertices();
