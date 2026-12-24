@@ -497,8 +497,9 @@ impl Studio {
 
     /// End the UV drag in progress: keep it as one undo step, or with
     /// `cancel` put the UVs back. Returns whether it had moved anything.
-    /// Whatever else records the scene calls this first, commands and work
-    /// that finishes in the background alike. Undo steps then stay in order.
+    /// Whatever else records the scene calls this first, most of it through
+    /// [`Self::end_live_tool`], so undo steps stay in order. Imports and
+    /// kernel results wait for the drag to end instead.
     pub(crate) fn end_uv_drag(&mut self, cancel: bool, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.model.uv.drag.take() else {
             return false;

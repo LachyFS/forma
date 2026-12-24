@@ -742,7 +742,7 @@ impl Studio {
         // Finishing Draw also takes out a sketch that is still empty.
         self.finish_draw(cx);
         self.leave_all_modes(cx);
-        self.history.checkpoint(&self.scene);
+        self.history.checkpoint_document(&self.scene);
         // The history goes on, and so do the views its steps set.
         let mut views = std::mem::take(&mut self.edit_views);
         views.push([self.scene.camera, scene.camera]);
@@ -864,15 +864,30 @@ mod tests {
         let studio = handle(&mut f);
         for load in [true, false] {
             f.show("code");
+            let applied = f.update(|s, _, cx| {
+                let editor = s.shader_editor.as_ref().unwrap();
+                editor.read(cx).text.clone()
+            });
             write(&mut f, "surface.roughness = ;");
             let epoch = f.read(|s| s.project_epoch);
-            if load {
-                let bytes = two_cubes().0.to_bytes().unwrap();
-                f.cx.cx
-                    .update(|cx| studio.load_scene(cx, &bytes, Some("Other")))
-                    .unwrap();
-            } else {
-                f.cx.cx.update(|cx| studio.new_scene(cx, true)).unwrap();
+            let bytes = two_cubes().0.to_bytes().unwrap();
+            let replace = |f: &mut Fixture| {
+                f.cx.cx.update(|cx| match load {
+                    true => studio.load_scene(cx, &bytes, Some("Other")).map(drop),
+                    false => studio.new_scene(cx, true),
+                })
+            };
+            // Undo would not bring the draft back, so it is not dropped.
+            let refused = replace(&mut f).unwrap_err().to_string();
+            assert!(refused.contains("not applied"), "{refused}");
+            f.update(|s, _, cx| {
+                assert!(s.code_draft_pending(cx));
+                assert_eq!(s.project_epoch, epoch);
+            });
+            // The user takes it back, and the agent tries again.
+            write(&mut f, &applied);
+            replace(&mut f).unwrap();
+            if !load {
                 f.update(|s, _, cx| {
                     let cube = s.scene.add(Primitive::Cube);
                     s.select_objects([cube].into_iter().collect(), Some(cube));
@@ -902,9 +917,9 @@ mod tests {
         let expected = scene.material(a).unwrap().material.clone();
         let bytes = scene.to_bytes().unwrap();
         f.show("code");
-        write(&mut f, "surface.roughness = 0.9;");
+        // The template as it stands, so no draft holds the agent up.
         f.start(|s, _, cx| {
-            s.apply_code(true, cx);
+            s.apply_code(false, cx);
             assert!(s.shader_compiling);
         });
         f.cx.cx

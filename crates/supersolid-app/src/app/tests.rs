@@ -1830,3 +1830,87 @@ fn closing_in_the_middle_of_a_timeline_drag_asks(cx: &mut TestAppContext) {
     assert!(close(window, cx), "closed over keys being moved");
     assert!(cx.has_pending_prompt());
 }
+
+#[gpui::test]
+fn an_import_leaves_units_sizes_and_the_section_alone(cx: &mut TestAppContext) {
+    use supersolid_core::{LengthUnit, SectionView, Units};
+    let own = |scene: &Scene| (scene.units, scene.parameters.clone(), scene.section);
+    let folder = Folder::new("import-fields");
+    let saved = folder.file("kept.supersolid");
+    let window = studio(cx);
+    let before = window
+        .update(cx, |s, _, cx| {
+            let inches = Units::new(LengthUnit::Inch);
+            s.scene.units = inches;
+            s.scene.parameters.add("wall", "1/8", inches).unwrap();
+            s.scene.section = SectionView::new(glam::Vec3::ZERO, glam::Vec3::X);
+            s.open_from(folder.obj(), true, cx);
+            own(&s.scene)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let count = get(window, cx, |s| s.scene.objects.len());
+    assert!(get(window, cx, |s| own(&s.scene)) == before);
+    window
+        .update(cx, |s, _, cx| s.save_to(saved.clone(), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let file = Scene::load(&saved).unwrap();
+    assert!(own(&file) == before && file.objects.len() == count);
+    run(window, cx, Command::Undo);
+    get(window, cx, |s| {
+        assert_eq!(s.scene.objects.len(), count - 1);
+        assert!(own(&s.scene) == before);
+    });
+}
+
+#[gpui::test]
+fn a_part_is_not_drawn_as_the_last_documents_part(cx: &mut TestAppContext) {
+    use supersolid_core::{
+        FeatureKind, FeatureOperation, PartData, Placement, PrimitiveFeature, PrimitiveShape,
+    };
+    let block = |height: f32| {
+        let mut part = PartData::new(1, "Block");
+        part.push_feature(
+            "Block",
+            FeatureKind::Primitive(PrimitiveFeature {
+                shape: PrimitiveShape::Box {
+                    size: glam::Vec3::new(1., height, 1.),
+                },
+                placement: Placement::default(),
+                operation: FeatureOperation::Join,
+            }),
+        );
+        let mut scene = Scene::empty();
+        scene.add_part("Block", part).unwrap();
+        scene
+    };
+    let [old, new] = [block(1.), block(2.)];
+    let id = old.parts[0].id;
+    assert_eq!(id, new.parts[0].id, "ids start over in every document");
+    let window = studio_with_kernel(cx);
+    window
+        .update(cx, |s, _, cx| {
+            s.adopt_restored_scene(old, "Old", &[], false, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(get(window, cx, |s| s
+        .scene
+        .part(id)
+        .unwrap()
+        .is_evaluated()));
+    // From here on no kernel answers, so the new part has no shape yet.
+    window
+        .update(cx, |s, _, cx| {
+            s.shutdown_cad();
+            s.adopt_restored_scene(new, "New", &[], false, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    get(window, cx, |s| {
+        assert!(s.scene.part(id).unwrap().is_pending());
+        assert!(s.scene_snapshot.scene.part(id).unwrap().is_pending());
+        assert!(s.scene_snapshot.edits.is_empty(), "drew the old block");
+    });
+}

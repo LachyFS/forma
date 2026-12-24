@@ -77,13 +77,15 @@ pub enum Restored {
 /// One undo step.
 enum Step {
     Scene(Box<Scene>),
+    /// A whole document, which another one took the place of.
+    Document(Box<Scene>),
     Vertices(VertexDelta),
 }
 
 impl Step {
     fn bytes(&self) -> usize {
         match self {
-            Self::Scene(scene) => scene_bytes(scene),
+            Self::Scene(scene) | Self::Document(scene) => scene_bytes(scene),
             Self::Vertices(delta) => delta.bytes(),
         }
     }
@@ -127,6 +129,15 @@ impl History {
         // Evaluated modifier results are derived data; do not retain them.
         before.clear_modifier_caches();
         self.push(Step::Scene(Box::new(before)));
+    }
+
+    /// Records `scene` before another document takes its place in the same
+    /// history. A section belongs to the model it cuts, so unlike after an
+    /// edit each document comes back with its own.
+    pub fn checkpoint_document(&mut self, scene: &Scene) {
+        let mut before = scene.clone();
+        before.clear_modifier_caches();
+        self.push(Step::Document(Box::new(before)));
     }
 
     /// Records an edit that was already applied to the scene, as the values
@@ -183,6 +194,11 @@ impl History {
                     // should not also move the cut.
                     scene.section = current.section;
                     to.push_back(Step::Scene(Box::new(current)));
+                    return Some(Restored::Scene);
+                }
+                Step::Document(other) => {
+                    let current = std::mem::replace(scene, *other);
+                    to.push_back(Step::Document(Box::new(current)));
                     return Some(Restored::Scene);
                 }
                 Step::Vertices(mut delta) => {

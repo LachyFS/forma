@@ -100,7 +100,7 @@ fn a_new_project_has_no_draft_while_the_code_tab_is_closed(cx: &mut TestAppConte
 fn a_new_project_can_apply_code_when_the_old_one_was_compiling(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx);
     f.show("code");
-    write(&mut f, GLOSS);
+    // The template as it stands: New asks first when there is a draft.
     f.update(|s, window, cx| {
         s.dirty = false;
         s.apply_code(false, cx);

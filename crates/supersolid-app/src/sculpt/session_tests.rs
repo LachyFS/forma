@@ -277,11 +277,20 @@ fn opening_a_project_ends_the_session_and_leaves_the_new_mesh_alone() {
         *p *= 0.5;
     }
     other.save(&path).unwrap();
-    // A stroke is still in progress when the file lands.
+    // A stroke that is still in progress when the file lands is an edit, so
+    // it stays and the file does not open over it.
+    let before = positions(&mut studio, id);
     press(&mut studio, Vec3::ZERO, NONE);
     studio.update(|s, _, cx| s.open_from(path.clone(), false, cx));
-    std::fs::remove_file(&path).unwrap();
+    let status = studio.status();
+    assert!(status.starts_with("Open skipped"), "{status}");
+    let at = studio.at(Vec3::ZERO);
+    studio.release(at, MouseButton::Left, NONE);
+    assert!(studio.update(|s, _, _| s.is_sculpting() && s.dirty));
+    assert!(positions(&mut studio, id) != before);
+    studio.update(|s, _, cx| s.open_from(path.clone(), false, cx));
     assert_eq!(studio.status(), "Project opened");
+    std::fs::remove_file(&path).unwrap();
     studio.update(|s, _, _| {
         assert!(!s.is_sculpting());
         assert!(!s.dirty && !s.history.can_undo());
@@ -290,7 +299,7 @@ fn opening_a_project_ends_the_session_and_leaves_the_new_mesh_alone() {
 }
 
 #[test]
-fn an_import_ends_the_session() {
+fn an_import_leaves_the_session_and_its_strokes_alone() {
     let (mut studio, id) = sculpting(Vec3::ONE);
     let path = std::env::temp_dir().join(format!("sculpt-import-{}.obj", std::process::id()));
     std::fs::write(&path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
@@ -301,10 +310,20 @@ fn an_import_ends_the_session() {
     std::fs::remove_file(&path).unwrap();
     let status = studio.status();
     assert!(status.starts_with("Imported"), "{status}");
-    studio.update(|s, _, _| assert!(!s.is_sculpting(), "the session outlived the scene"));
+    // The imported object lands beside the one being sculpted.
+    let count = studio.update(|s, _, _| {
+        assert_eq!(s.sculpt_object(), Some(id));
+        s.scene.objects.len()
+    });
+    assert!(positions(&mut studio, id) == stroked);
+    // The session still works on the mesh in the scene.
+    dab(&mut studio, Vec3::new(0.5, 0.0, 0.5), NONE);
+    assert!(positions(&mut studio, id) != stroked);
+    studio.keys("secondary-z");
     assert!(positions(&mut studio, id) == stroked);
     // The import and the stroke are one step each.
     studio.keys("secondary-z");
+    assert_eq!(studio.update(|s, _, _| s.scene.objects.len()), count - 1);
     assert!(positions(&mut studio, id) == stroked, "undo took two steps");
     studio.keys("secondary-z");
     assert!(positions(&mut studio, id) == before);
@@ -314,7 +333,7 @@ fn an_import_ends_the_session() {
 fn a_new_scene_ends_the_session() {
     let (mut studio, id) = sculpting(Vec3::ONE);
     studio.update(|s, w, cx| {
-        s.dirty = true;
+        s.mark_edited();
         s.execute(Command::New, w, cx);
         // Sculpt mode starts again while the question is still open.
         s.select_objects([id].into_iter().collect(), Some(id));

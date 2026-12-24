@@ -180,6 +180,23 @@ fn undo_leaves_the_section_where_it_is() {
     assert_eq!(scene.section, None);
 }
 
+#[test]
+fn a_document_that_was_replaced_comes_back_with_its_own_section() {
+    let mut history = History::default();
+    let mut scene = Scene::new_document();
+    let [first, second] = [Vec3::X, Vec3::Y].map(|normal| SectionView::new(Vec3::ZERO, normal));
+    scene.section = first;
+    history.checkpoint_document(&scene);
+    scene = Scene::empty();
+    scene.section = second;
+    for _ in 0..2 {
+        assert!(history.undo(&mut scene));
+        assert_eq!((scene.units, scene.section), (MM, first));
+        assert!(history.redo(&mut scene));
+        assert_eq!((scene.units, scene.section), (Units::legacy(), second));
+    }
+}
+
 fn key(field: FeatureField) -> FieldKey {
     FieldKey::new(field).unwrap()
 }

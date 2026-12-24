@@ -201,7 +201,8 @@ fn failed_step_exports_name_lengths_in_the_document_unit() {
     let output = solid(&["export", &file, &path(dir.path(), "pin.step")]);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{error}");
-    assert!(error.starts_with("error: Pull 12.3 mm: "), "{error}");
+    let start = "error: Could not export part `Pin`: Pull 12.3 mm: ";
+    assert!(error.starts_with(start), "{error}");
 }
 
 #[test]

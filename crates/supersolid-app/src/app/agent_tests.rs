@@ -7,7 +7,7 @@ use crate::testing::{NONE, TestStudio};
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 use gpui::{App, MouseButton};
-use supersolid_core::{Primitive, Scene};
+use supersolid_core::{LengthUnit, Primitive, Scene, SectionView, Units};
 
 const LEFT: MouseButton = MouseButton::Left;
 
@@ -154,4 +154,38 @@ fn a_session_is_not_restored_over_what_the_user_has_begun() {
     toggle_sculpt(&mut studio);
     press_and_drag(&mut studio, middle);
     assert!(!studio.update(|s, _, _| s.is_untouched()));
+}
+
+#[test]
+fn undoing_an_opened_scene_brings_back_units_sizes_and_the_section() {
+    let own = |studio: &mut TestStudio| {
+        studio.update(|s, _, _| (s.scene.units, s.scene.parameters.clone(), s.scene.section))
+    };
+    let (mut studio, _, _) = studio();
+    let inches = Units::new(LengthUnit::Inch);
+    studio.update(|s, _, _| {
+        s.scene.units = inches;
+        s.scene.parameters.add("wall", "1/8", inches).unwrap();
+        s.scene.section = SectionView::new(Vec3::ZERO, Vec3::X);
+    });
+    let mine = own(&mut studio);
+    let mut other = Scene::new_document();
+    other.parameters.add("lip", "3", other.units).unwrap();
+    other.section = SectionView::new(Vec3::ONE, Vec3::Y);
+    let theirs = (other.units, other.parameters.clone(), other.section);
+    let bytes = other.to_bytes().unwrap();
+    agent(&mut studio, move |handle, cx| {
+        handle.load_scene(cx, &bytes, None).unwrap()
+    });
+    assert!(own(&mut studio) == theirs);
+    // Orbiting is no edit, so the camera stays while the rest goes back.
+    let yaw = studio.update(|s, _, _| {
+        s.scene.camera.yaw += 0.5;
+        s.scene.camera.yaw
+    });
+    studio.keys("secondary-z");
+    assert!(own(&mut studio) == mine);
+    assert_eq!(studio.update(|s, _, _| s.scene.camera.yaw), yaw);
+    studio.keys("secondary-shift-z");
+    assert!(own(&mut studio) == theirs);
 }
