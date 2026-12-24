@@ -327,6 +327,10 @@ pub(crate) struct ColorPickerUi {
 const RECENT: usize = 6;
 
 impl ColorPickerUi {
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(crate) fn is_open(&self, target: ColorTarget) -> bool {
         self.open == Some(target)
     }

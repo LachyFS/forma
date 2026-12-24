@@ -446,6 +446,11 @@ impl PanelState {
         matches!(self.drag, Some(PanelDrag::Scrub { moved: true, .. }))
     }
 
+    /// True from the press on a numeric field that a drag would scrub.
+    pub(crate) fn holds_scrub(&self) -> bool {
+        matches!(self.drag, Some(PanelDrag::Scrub { .. }))
+    }
+
     pub(crate) fn scrubbing_field(&self) -> Option<Field> {
         match self.drag {
             Some(PanelDrag::Scrub {

@@ -979,6 +979,12 @@ impl Studio {
             return;
         };
         let object = tool.object;
+        if self.scene.object_mesh(object).is_none() {
+            // The object went away under the tool; nothing is left to edit.
+            self.model.tool = None;
+            cx.notify();
+            return;
+        }
         let Some(base) = tool.before.object_mesh(object) else {
             return;
         };
@@ -1085,6 +1091,11 @@ impl Studio {
         let Some(last) = self.model.last.as_mut() else {
             return;
         };
+        if self.scene.object_mesh(last.object).is_none() {
+            self.model.last = None;
+            cx.notify();
+            return;
+        }
         let Some(base) = last.before.object_mesh(last.object) else {
             return;
         };
