@@ -2057,7 +2057,7 @@ impl Studio {
         // completions can mutate the live document or its undo history.
         let snapshot = import.then(|| self.scene.clone());
         let source = path.clone();
-        let load = cx.background_executor().spawn(async move {
+        let read = move || {
             if let Some(mut scene) = snapshot {
                 // What to select, what to frame, and what the import skipped.
                 let (selected, framed, notes) = match format.unwrap() {
@@ -2081,6 +2081,16 @@ impl Studio {
             } else {
                 Scene::load(&source).map(|scene| (scene, None))
             }
+        };
+        let load = cx.background_executor().spawn(async move {
+            let loaded = read();
+            // The first pick or overlay would build these on the UI thread.
+            if let Ok((scene, _)) = &loaded {
+                for instance in scene.mesh_instances() {
+                    instance.shared.tree();
+                }
+            }
+            loaded
         });
         cx.spawn(async move |this, cx| {
             let result = load.await;
