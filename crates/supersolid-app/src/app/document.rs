@@ -10,6 +10,15 @@ pub(super) enum AfterSave {
     Run(Command),
 }
 
+/// A save asked for while another one runs.
+pub(super) enum NextSave {
+    /// Save: into the file of the save before it. A running Save As makes
+    /// that the project's file, so the one before must not be written again.
+    SameFile,
+    /// Save As.
+    To(PathBuf),
+}
+
 /// What an import's copy of the scene held before the import.
 pub(super) struct ImportBase {
     next_id: u64,
@@ -163,6 +172,28 @@ impl Studio {
         false
     }
 
+    /// Save while a save runs. The last save that waits writes the scene as
+    /// it is by then, so one is enough.
+    pub(super) fn save_again(&mut self) {
+        if self.save_next.is_empty() {
+            self.save_next.push_back(NextSave::SameFile);
+        }
+    }
+
+    /// Start the save that waited for the one that wrote `file`, if any.
+    pub(super) fn run_next_save(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) -> bool {
+        let path = match self.save_next.pop_front() {
+            None => return false,
+            Some(NextSave::SameFile) => file,
+            Some(NextSave::To(path)) => Some(path),
+        };
+        match path {
+            Some(path) => self.save_to(path, cx),
+            None => self.choose_save(Command::SaveAs, cx),
+        }
+        true
+    }
+
     /// Carry out what waited for a save that has succeeded. Edits made while
     /// it ran are asked about as always.
     pub(super) fn resume_after_save(
@@ -255,6 +286,7 @@ impl Studio {
         self.anim.forget_document();
         self.forget_material_drafts(cx);
         self.scene = scene;
+        self.save_next.clear();
         self.edit_views.clear();
         self.restore_render_preferences();
         self.objects_selected.clear();
