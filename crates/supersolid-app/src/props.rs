@@ -62,7 +62,7 @@ impl Prop {
     pub(crate) fn channel(self) -> Option<&'static str> {
         match self {
             Prop::Material(p) => Some(p.channel()),
-            Prop::Light(p) => p.channel(),
+            Prop::Light(p) => Some(p.channel()),
             Prop::Color(p) => p.channel(),
             Prop::Render(_) => None,
         }

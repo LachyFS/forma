@@ -562,7 +562,7 @@ impl MaterialCommand {
         };
         let slot = s.active_slot();
         match self {
-            MaterialCommand::ApplyPreset(preset) => s.edit_scene(
+            MaterialCommand::ApplyPreset(preset) => s.edit_look(
                 |scene| {
                     let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;
@@ -575,7 +575,7 @@ impl MaterialCommand {
                 let Some(weight) = lobe.weight() else {
                     return;
                 };
-                s.edit_scene(
+                s.edit_look(
                     |scene| {
                         let material = slot_material_mut(scene, id, slot)
                             .ok_or("The selection has no material")?;
@@ -590,7 +590,7 @@ impl MaterialCommand {
                     cx,
                 );
             }
-            MaterialCommand::ToggleThinWalled => s.edit_scene(
+            MaterialCommand::ToggleThinWalled => s.edit_look(
                 |scene| {
                     let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;

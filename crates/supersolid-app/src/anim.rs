@@ -9,7 +9,8 @@
 //! not an undo step; keys and the frame range are part of the document.
 use crate::app::{Command, EditMode, Field, Studio};
 use crate::platform::Instant;
-use crate::ui::timeline_dock::TimelineDockState;
+use crate::ui::format::plural;
+use crate::ui::timeline_dock::{TimelineDockState, component_stem};
 use gpui::{Context, KeyDownEvent, Window};
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
@@ -174,9 +175,12 @@ pub(crate) fn field_group(field: Field) -> Option<&'static str> {
     })
 }
 
-/// The channels a field displays: one, or all three of a colour's hex field.
+/// The channels a field displays: one, or all three of a colour's hex field
+/// or of the colour a temperature stands for.
 pub(crate) fn field_channels(field: Field) -> Vec<String> {
-    if let Field::Prop(crate::props::Prop::Color(_)) = field {
+    use crate::props::Prop;
+    use crate::ui::light_inspector::LightProp;
+    if let Field::Prop(Prop::Color(_) | Prop::Light(LightProp::Temperature)) = field {
         return field_group(field)
             .into_iter()
             .flat_map(|group| ["r", "g", "b"].map(|channel| format!("{group}.{channel}")))
@@ -255,6 +259,8 @@ fn differs(path: &str, value: f32, expected: f32) -> bool {
     };
     delta.abs() > 1.0e-4 * expected.abs().max(1.0)
 }
+
+const NOT_THE_FIRST_SLOT: &str = "Not keyed · Only the first material slot can be animated";
 
 impl Studio {
     /// Whether the timeline strip shows: the user's choice, else whenever
@@ -679,7 +685,7 @@ impl Studio {
         }
         let (Some(group), Some(id)) = (self.key_group(field), self.selected) else {
             if field_group(field).is_some() {
-                self.status = "Not keyed · Only the first material slot can be animated".into();
+                self.status = NOT_THE_FIRST_SLOT.into();
             }
             return;
         };
@@ -691,6 +697,66 @@ impl Studio {
                 self.scene.animation.frame
             );
         }
+    }
+
+    /// `edit_scene` for a preset or a switch, which changes values of the
+    /// selection's material or light that keys may hold. While recording, key
+    /// what it changed; otherwise say when that will not last.
+    pub(crate) fn edit_look(
+        &mut self,
+        edit: impl FnOnce(&mut Scene) -> Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let values = |s: &Self| -> Vec<(String, f32)> {
+            ["material", "light"]
+                .into_iter()
+                .flat_map(|section| animation::section_values(&s.scene, id, section))
+                // The number a colour was picked by, not one that renders.
+                .filter(|(path, _)| path != "light.temperature")
+                .collect()
+        };
+        let before = values(self);
+        let material = self.active_material().cloned();
+        self.edit_scene(edit, cx);
+        let changed: Vec<String> = values(self)
+            .into_iter()
+            .filter(|value| !before.contains(value))
+            .map(|(path, _)| path)
+            .collect();
+        let note = if self.anim.autokey && !changed.is_empty() {
+            // Whole vectors and colours, as a field keys them.
+            let mut groups: Vec<&str> = changed
+                .iter()
+                .map(|path| component_stem(path).map_or(path.as_str(), |(stem, _)| stem))
+                .collect();
+            groups.dedup();
+            let paths: Vec<String> = groups
+                .into_iter()
+                .flat_map(|group| self.channels_of(id, group))
+                .collect();
+            let keyed = self.key_channels(id, &paths);
+            format!(
+                "Recorded {} at frame {}",
+                plural(keyed, "key", "keys"),
+                self.scene.animation.frame
+            )
+        } else if self.anim.autokey && self.active_slot() > 0 {
+            if self.active_material() == material.as_ref() {
+                return;
+            }
+            NOT_THE_FIRST_SLOT.into()
+        } else if changed
+            .iter()
+            .any(|path| self.channel_key_state(id, path) == Some(KeyState::Changed))
+        {
+            "Change not keyed · I over a value to key it, or it resets on frame change".into()
+        } else {
+            return;
+        };
+        self.status = format!("{} · {note}", self.status);
     }
 
     /// After a move, rotate or scale: while recording, key each transform
@@ -993,10 +1059,10 @@ mod tests {
     use crate::props::{Prop, PropCommand};
     use crate::testing::TestStudio;
     use crate::ui::color_picker::{ColorProp, ColorTarget, MaterialColor};
-    use crate::ui::light_inspector::LightProp;
+    use crate::ui::light_inspector::{LightCommand, LightProp};
     use crate::ui::material_slots::SlotCommand;
-    use crate::ui::material_tab::MaterialProp;
-    use supersolid_core::{Light, Primitive};
+    use crate::ui::material_tab::{Lobe, MaterialCommand, MaterialProp};
+    use supersolid_core::{Light, MaterialPreset, Primitive};
 
     #[test]
     fn fields_map_to_channels() {
@@ -1119,6 +1185,116 @@ mod tests {
             s.select_objects([lamp].into(), Some(lamp));
             s.commit_prop(Prop::Light(LightProp::Power), "250 W", cx);
             assert_eq!(keys(s, lamp, "light.energy"), [(11., 250.)]);
+        });
+    }
+
+    /// A preset or a switch changes values that keys hold, as typing does.
+    #[test]
+    fn presets_and_switches_are_recorded_or_warned_about() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let mut test = animated(scene, id, ROUGHNESS);
+        let copper = MaterialCommand::ApplyPreset(MaterialPreset::Copper);
+        let coat = MaterialCommand::ToggleLobe(Lobe::Coat);
+        let run = |s: &mut Studio, command, w: &mut Window, cx: &mut Context<Studio>| {
+            s.execute(Command::Prop(PropCommand::Material(command)), w, cx);
+        };
+        let roughness = |s: &Studio| s.scene.object_material(id).unwrap().specular_roughness;
+        test.update(|s, w, cx| {
+            run(s, copper, w, cx);
+            assert!(
+                s.status.starts_with("Applied Copper · Change not keyed"),
+                "{}",
+                s.status
+            );
+            // Nothing that is animated changed.
+            run(s, coat, w, cx);
+            assert_eq!(s.status, "Coat on");
+
+            s.go_to_frame(16., cx);
+            s.anim.autokey = true;
+            run(s, copper, w, cx);
+            let applied = roughness(s);
+            assert!(
+                s.status.starts_with("Applied Copper · Recorded"),
+                "{}",
+                s.status
+            );
+            assert_eq!(keys(s, id, ROUGHNESS)[1], (16., applied));
+            run(s, coat, w, cx);
+            assert_eq!(s.status, "Coat on · Recorded 1 key at frame 16");
+            assert_eq!(keys(s, id, "material.coat_weight"), [(16., 1.)]);
+            s.go_to_frame(17., cx);
+            s.go_to_frame(16., cx);
+            assert_eq!(roughness(s), applied);
+
+            assert!(s.history.undo(&mut s.scene));
+            assert!(s.history.undo(&mut s.scene));
+            assert_eq!(
+                keys(s, id, ROUGHNESS).len(),
+                2,
+                "the keys undo with the preset"
+            );
+
+            s.execute(Command::Prop(PropCommand::Slot(SlotCommand::Add)), w, cx);
+            run(s, copper, w, cx);
+            assert_eq!(s.status, format!("Applied Copper · {NOT_THE_FIRST_SLOT}"));
+            assert_eq!(keys(s, id, ROUGHNESS).len(), 2);
+        });
+    }
+
+    /// A temperature is a way to pick the light's color. The color is what
+    /// keys hold, so it must not go back unannounced, nor leave the field
+    /// showing the temperature it no longer has.
+    #[test]
+    fn a_temperature_keys_the_color_it_picks() {
+        let mut scene = Scene::empty();
+        let light = Light {
+            temperature: Some(3000.),
+            color: supersolid_core::lighting::kelvin_to_rgb(3000.),
+            ..Light::default()
+        };
+        let lamp = scene.add_light("Lamp", light).unwrap();
+        animation::insert_key(
+            &mut scene,
+            lamp,
+            "light.color.g",
+            1.,
+            0.5,
+            KeyOptions::default(),
+        )
+        .unwrap();
+        let mut test = animated(scene, lamp, "light.color.b");
+        let temperature = Prop::Light(LightProp::Temperature);
+        let field = Field::Prop(temperature);
+        let blue = |s: &Studio| animation::channel_value(&s.scene, lamp, "light.color.b").unwrap();
+        test.update(|s, w, cx| {
+            assert_eq!(s.field_key_state(field), Some(KeyState::Animated));
+            s.commit_prop(temperature, "9000", cx);
+            assert!(s.status.starts_with("Change not keyed"), "{}", s.status);
+            assert_eq!(blue(s), 1.);
+            assert_eq!(temperature.value(s), Some(9000.));
+            s.go_to_frame(12., cx);
+            s.go_to_frame(11., cx);
+            assert!(blue(s) < 0.5);
+            assert!(temperature.value(s).unwrap() < 5000.);
+
+            s.anim.autokey = true;
+            s.commit_prop(temperature, "9000", cx);
+            assert_eq!(s.status, "Keyed Color at frame 11");
+            s.go_to_frame(12., cx);
+            s.go_to_frame(11., cx);
+            assert_eq!(blue(s), 1.);
+            assert_eq!(temperature.value(s), Some(9000.));
+
+            // Choosing colors by temperature sets one from the number too.
+            let by = |on| Command::Prop(PropCommand::Light(LightCommand::UseTemperature(on)));
+            s.execute(by(false), w, cx);
+            assert_eq!(s.status, "Color set as RGB");
+            s.go_to_frame(16., cx);
+            s.execute(by(true), w, cx);
+            assert!(s.status.contains(" · Recorded"), "{}", s.status);
+            assert!(s.unkey_field(field, cx));
         });
     }
 

@@ -218,7 +218,7 @@ impl TimelineDockState {
 
 /// The stem of a component path (`transform.translation` of
 /// `transform.translation.x`) and the component's index.
-fn component_stem(path: &str) -> Option<(&str, usize)> {
+pub(crate) fn component_stem(path: &str) -> Option<(&str, usize)> {
     let (stem, last) = path.rsplit_once('.')?;
     let index = match last {
         "x" | "r" => 0,
@@ -2200,12 +2200,7 @@ pub(crate) fn key_toggle(
 ) -> Option<AnyElement> {
     let id = s.selected?;
     s.scene.animation.action(id)?;
-    // A light's temperature has no channel but sits among values that do.
-    if crate::anim::field_group(f).is_none()
-        && !matches!(f, Field::Prop(crate::props::Prop::Light(_)))
-    {
-        return None;
-    }
+    crate::anim::field_group(f)?;
     if !s.field_keyable(f) {
         // Keeps the row's fields in line with its keyable neighbours'.
         return Some(div().w(px(KEY_TOGGLE_W)).flex_shrink_0().into_any_element());

@@ -497,6 +497,35 @@ fn channels_list_in_blender_order() {
     );
 }
 
+/// The listing names channels exactly as keys do, or an edit found through
+/// it would be keyed on a curve nothing reads.
+#[test]
+fn section_values_are_the_channels_keys_can_name() {
+    let mut scene = Scene::empty();
+    let cube = scene.add(Primitive::Cube);
+    let lamp = scene.add_light("Lamp", Light::default()).unwrap();
+    scene.object_material_mut(cube).unwrap().base_color = crate::Vec3::new(0.1, 0.2, 0.3);
+    for (object, section, some) in [
+        (cube, "material", "material.base_color.g"),
+        (cube, "material", "material.geometry_thin_walled"),
+        (cube, "transform", "transform.scale.z"),
+        (lamp, "light", "light.color.b"),
+    ] {
+        let values = section_values(&scene, object, section);
+        assert!(values.iter().any(|(path, _)| path == some), "{some}");
+        for (path, value) in values {
+            let resolved = resolve_channels(&scene, object, &path).unwrap();
+            assert_eq!(resolved, std::slice::from_ref(&path));
+            assert_eq!(
+                channel_value(&scene, object, &path).unwrap(),
+                value,
+                "{path}"
+            );
+        }
+    }
+    assert!(section_values(&scene, cube, "light").is_empty());
+}
+
 /// 1000 cubes with location, rotation and scale keys: one evaluation must
 /// stay well inside a frame. Debug builds of core are optimized (see the
 /// workspace manifest), so the bound holds in `cargo test` too; the bench
