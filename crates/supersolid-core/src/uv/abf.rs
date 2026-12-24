@@ -316,3 +316,22 @@ pub(crate) fn solve(
         iterations,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_flag_ends_the_solve() {
+        // A four sided pyramid, seen from above.
+        let triangles = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]];
+        let angles = [[0.9, (PI - 0.9) / 2.0, (PI - 0.9) / 2.0]; 4];
+        let interior = [true, false, false, false, false];
+        let run = |cancelled| {
+            let cancel = AtomicBool::new(cancelled);
+            solve(&triangles, &angles, &interior, 50, &cancel).is_some()
+        };
+        assert!(run(false));
+        assert!(!run(true));
+    }
+}

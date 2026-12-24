@@ -282,6 +282,28 @@ mod tests {
     }
 
     #[test]
+    fn a_set_flag_stops_both_solvers_before_they_start() {
+        let mut a = SparseMatrix::new(1);
+        a.push_row(&[(0, 2.0)]);
+        let cancel = AtomicBool::new(true);
+        let (mut x, mut y) = (vec![0.0], vec![0.0]);
+        let least_squares = cgls(&a, &[6.0], &mut x, 100, 1.0e-12, &cancel);
+        let gradient = pcg(
+            |v, out| out[0] = 2.0 * v[0],
+            &[2.0],
+            &[6.0],
+            &mut y,
+            100,
+            1.0e-12,
+            &cancel,
+        );
+        for stats in [least_squares, gradient] {
+            assert_eq!((stats.iterations, stats.converged), (0, false));
+        }
+        assert_eq!((x[0], y[0]), (0.0, 0.0));
+    }
+
+    #[test]
     fn pcg_solves_a_tridiagonal_system() {
         let n = 50;
         let apply = |v: &[f64], out: &mut [f64]| {
