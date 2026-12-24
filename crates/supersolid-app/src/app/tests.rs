@@ -1148,6 +1148,22 @@ fn the_title_bar_has_window_buttons_where_the_system_draws_none(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn projects_always_get_an_extension_the_app_opens(cx: &mut TestAppContext) {
+    let folder = Folder::new("save-extension");
+    let window = studio(cx);
+    for (typed, saved) in [
+        ("bracket", "bracket.supersolid"),
+        ("bracket v1.2", "bracket v1.2.supersolid"),
+        ("old.mallow", "old.mallow"),
+    ] {
+        run(window, cx, Command::SaveAs);
+        cx.simulate_new_path_selection(|_| Some(folder.file(typed)));
+        cx.run_until_parked();
+        assert!(folder.file(saved).exists(), "{typed}");
+    }
+}
+
+#[gpui::test]
 fn a_running_step_export_counts_as_an_export(cx: &mut TestAppContext) {
     let folder = Folder::new("step-export");
     let path = folder.file("bracket.step");

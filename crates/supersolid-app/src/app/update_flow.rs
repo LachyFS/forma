@@ -53,8 +53,12 @@ impl Studio {
             self.status = "Finish the current save, import or export before restarting".into();
             return;
         }
-        if self.transform_drag.is_some() || self.has_unapplied_code(cx) {
+        if self.transform_drag.is_some() {
             self.status = "Finish the current edit before restarting".into();
+            return;
+        }
+        if self.has_unapplied_code(cx) {
+            self.status = "Apply or undo the shader code in the Code tab before restarting".into();
             return;
         }
         if self.active_field.is_some() {

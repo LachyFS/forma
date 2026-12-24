@@ -1976,8 +1976,7 @@ impl Studio {
         let extension = extension_of(&path);
         match extension.as_str() {
             _ if is_import(&extension) => self.import_path(path, &extension, cx),
-            // The other two are the app's earlier names; see `Scene::from_bytes`.
-            "supersolid" | "forma" | "mallow" => self.open_dropped_project(path, cx),
+            project if is_project(project) => self.open_dropped_project(path, cx),
             _ => {
                 self.status =
                     "Drop a .supersolid project or a .gltf, .glb, .obj, .stl or .step file".into();
@@ -3645,6 +3644,11 @@ fn extension_of(path: &std::path::Path) -> String {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default()
+}
+
+/// Projects, also under the app's earlier names; see `Scene::from_bytes`.
+fn is_project(extension: &str) -> bool {
+    matches!(extension, "supersolid" | "forma" | "mallow")
 }
 
 /// Files that add to the open project instead of replacing it.

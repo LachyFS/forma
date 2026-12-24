@@ -460,6 +460,18 @@ fn merge_import(scene: &mut Scene, base: &ImportBase, imported: Scene) {
     }
 }
 
+/// Whether `path` already says what kind of file it is. A project named
+/// "bracket v1.2" does not, though it ends in what looks like an extension:
+/// saved like that, the app would not open it again.
+fn has_extension(path: &std::path::Path, extension: &str) -> bool {
+    let named = extension_of(path);
+    if extension == "supersolid" {
+        is_project(&named)
+    } else {
+        !named.is_empty()
+    }
+}
+
 /// The file a save dialog's answer means; `None` when nothing is to be
 /// written. The dialog confirms replacing the name it returned. When that
 /// name had no extension, adding it can name another file the dialog never
@@ -476,10 +488,11 @@ pub(crate) async fn confirm_path(
     let Some(mut path) = answer? else {
         return Ok(None);
     };
-    if path.extension().is_some() {
+    // The browser's picker names a file it has already opened for writing.
+    if cfg!(target_family = "wasm") || has_extension(&path, extension) {
         return Ok(Some(path));
     }
-    path.set_extension(extension);
+    path.as_mut_os_string().push(format!(".{extension}"));
     if !crate::platform::file_exists(&path) {
         return Ok(Some(path));
     }
