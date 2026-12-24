@@ -199,7 +199,7 @@ and removing an object clears references to it.
 
 | Modifier | Settings | Notes |
 | --- | --- | --- |
-| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image move onto the plane and weld. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
+| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image move onto the plane and weld; corners of a slot or step too shallow for that weld where they are. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
 | Array | count, relative, constant and object offsets, merge (and first/last) with distance, per-copy UV offset | Merge pairs are found once between the first two copies, as in Blender. |
 | Subdivision Surface | viewport and render levels (0 to 6), Catmull-Clark or Simple, keep corners | Shares its step with the destructive Subdivide tool. UVs interpolate linearly. |
 | Solidify | thickness, offset, even thickness, rim fill, rim only, flip, vertex group and factor | Simple mode. Zero-thickness vertices weld so rims collapse cleanly. |
