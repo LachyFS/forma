@@ -2554,8 +2554,11 @@ impl Studio {
         let mut request = self.request();
         request.scene = Arc::new(Snapshot::new(scene));
         let render = &self.scene.render;
+        // The full viewport, also while a moving view is drawn smaller.
+        let settings = &mut request.settings;
+        settings.width = self.settings.width;
+        settings.height = self.settings.height;
         if final_render {
-            let settings = &mut request.settings;
             settings.mode = RenderMode::Rendered;
             settings.width = render.output_width;
             settings.height = render.output_height;

@@ -473,7 +473,12 @@ impl StudioHandle {
         self.update(cx, |studio, _, _| {
             let mode = studio.settings.mode;
             let samples = studio.samples;
-            let drawn = samples > 0 && studio.frame.is_some() && !studio.needs_render;
+            // A moving view is drawn smaller first, and again at full size
+            // when it rests.
+            let drawn = samples > 0
+                && studio.frame.is_some()
+                && !studio.needs_render
+                && !studio.pacing.reduced();
             ViewportStatus {
                 mode,
                 samples,

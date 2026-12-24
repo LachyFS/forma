@@ -164,6 +164,42 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// A finished frame of pixels that no renderer holds: `width` by `height`,
+    /// laid out as [`Frame::rgba`] returns them.
+    pub fn from_rgba(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        samples: u32,
+        elapsed_ms: f64,
+    ) -> Self {
+        Self {
+            storage: FrameStorage::Rgba(crate::portable::Frame {
+                width,
+                height,
+                rgba: rgba.into(),
+                texture: None,
+                #[cfg(target_os = "macos")]
+                surface: None,
+                samples,
+                elapsed_ms,
+                gpu_ms: None,
+                gpu_denoised: false,
+                denoise_ms: None,
+                shader_error: None,
+                reused: false,
+            }),
+            samples,
+            elapsed_ms,
+            gpu_ms: None,
+            shader_error: None,
+            denoised: false,
+            denoise_device: None,
+            converged: false,
+            reused: false,
+        }
+    }
+
     pub(crate) fn from_denoised(
         input: &DenoiseInput,
         rgba: Vec<u8>,
@@ -171,29 +207,10 @@ impl Frame {
         elapsed_ms: f64,
     ) -> Self {
         Self {
-            storage: FrameStorage::Rgba(crate::portable::Frame {
-                width: input.width,
-                height: input.height,
-                rgba: rgba.into(),
-                texture: None,
-                #[cfg(target_os = "macos")]
-                surface: None,
-                samples: input.samples,
-                elapsed_ms,
-                gpu_ms: None,
-                gpu_denoised: false,
-                denoise_ms: None,
-                shader_error: input.shader_error.clone(),
-                reused: false,
-            }),
-            samples: input.samples,
-            elapsed_ms,
-            gpu_ms: None,
             shader_error: input.shader_error.clone(),
             denoised: true,
             denoise_device: Some(device),
-            converged: false,
-            reused: false,
+            ..Self::from_rgba(input.width, input.height, rgba, input.samples, elapsed_ms)
         }
     }
 

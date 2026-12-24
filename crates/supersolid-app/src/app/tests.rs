@@ -1864,6 +1864,30 @@ fn an_import_leaves_units_sizes_and_the_section_alone(cx: &mut TestAppContext) {
     });
 }
 
+/// Stepping the playhead makes the changes follow each other as in a drag, so
+/// a slow viewport is drawn smaller for the moment.
+#[gpui::test]
+fn an_image_of_a_moving_view_has_the_full_size(cx: &mut TestAppContext) {
+    use supersolid_render::RenderMode;
+    let folder = Folder::new("export-size");
+    let window = studio(cx);
+    window
+        .update(cx, |s, w, cx| {
+            s.execute(Command::SetMode(RenderMode::Rendered), w, cx);
+            let (width, height) = (s.settings.width, s.settings.height);
+            let pixels = u64::from(width) * u64::from(height);
+            s.pacing.measured(RenderMode::Rendered, pixels, 40.);
+            for frame in [2., 3.] {
+                s.go_to_frame(frame, cx);
+            }
+            assert!(s.request().settings.width < width, "the view is not slow");
+            s.export_image_to(folder.file("view.png"), cx);
+            let size = format!("{width} × {height} px");
+            assert!(s.status.contains(&size), "{} is not {size}", s.status);
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn a_part_is_not_drawn_as_the_last_documents_part(cx: &mut TestAppContext) {
     use supersolid_core::{

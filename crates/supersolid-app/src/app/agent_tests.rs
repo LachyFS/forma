@@ -190,6 +190,38 @@ fn undoing_an_opened_scene_brings_back_units_sizes_and_the_section() {
     assert!(own(&mut studio) == theirs);
 }
 
+/// An agent takes its picture when the view has settled. A frame drawn
+/// smaller while the view moves is not the one it waits for.
+#[test]
+fn a_smaller_frame_of_a_moving_view_has_not_settled() {
+    use supersolid_render::Frame;
+    let (mut studio, _, _) = studio();
+    let shown = |studio: &mut TestStudio, slow: bool| {
+        studio.update(|s, _, cx| {
+            let (width, height) = (s.settings.width, s.settings.height);
+            if slow {
+                let pixels = u64::from(width) * u64::from(height);
+                s.pacing.measured(s.settings.mode, pixels, 40.);
+                for frame in [2., 3.] {
+                    s.go_to_frame(frame, cx);
+                }
+            }
+            s.submit_render();
+            let request = s.request();
+            let (width, height) = (request.settings.width, request.settings.height);
+            let rgba = vec![0; width as usize * height as usize * 4];
+            let frame = Frame::from_rgba(width, height, rgba, 1, 1.);
+            s.accept_frame((request.generation, frame, None), cx);
+        });
+        agent(studio, |s, cx| s.viewport_status(cx)).unwrap()
+    };
+    let full = shown(&mut studio, false);
+    assert!(full.settled, "{full:?}");
+    let moving = shown(&mut studio, true);
+    assert!(moving.width < full.width && moving.samples > 0);
+    assert!(!moving.settled, "{moving:?}");
+}
+
 #[test]
 fn an_open_question_keeps_the_keyboard_when_an_agent_acts() {
     let new = crate::startup::studio_scene().objects.len();
