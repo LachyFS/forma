@@ -209,6 +209,7 @@ fn tool_scenarios() -> Vec<Scenario> {
         scenario("tools-chamfer-drag", demo::chamfer_drag),
         scenario("tools-part-edit-face-arrow", demo::part_edit_face_arrow),
         scenario("tools-adjust", demo::adjust),
+        scenario("tools-adjust-operation", demo::adjust_join),
         // The selected feature's arrow under the pointer, and mid-drag.
         Scenario {
             name: "timeline-handle-hover",

@@ -496,3 +496,9 @@ pub(crate) fn adjust(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     s.commit_cad_tool(cx);
     let _ = (w, stage.top, stage.cube);
 }
+
+/// The panel after an operation on a part, with a choice of operations.
+pub(crate) fn adjust_join(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    extrude_join(s, w, cx);
+    s.commit_cad_tool(cx);
+}

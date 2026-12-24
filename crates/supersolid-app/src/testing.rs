@@ -82,6 +82,11 @@ impl TestStudio {
         })
     }
 
+    /// Where the element with this `debug_selector` is drawn, if it is.
+    pub(crate) fn bounds(&mut self, selector: &'static str) -> Option<gpui::Bounds<Pixels>> {
+        self.window.debug_bounds(selector)
+    }
+
     pub(crate) fn keys(&mut self, keys: &str) {
         self.window.simulate_keystrokes(keys);
     }

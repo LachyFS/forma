@@ -948,6 +948,7 @@ impl Studio {
         };
         let mut panel = hud(t)
             .id("adjust-last-operation")
+            .debug_selector(|| "adjust-last-operation".into())
             .flex_col()
             .items_stretch()
             .w(px(252.))
@@ -985,29 +986,29 @@ impl Studio {
                     .is_some_and(|p| p.features.first().map(|f| f.id) != Some(last.feature))
             })
         {
-            let mut ops = segmented(t);
+            // Under its label, as in the tool's own panel: beside it the
+            // three names need more than the panel's width.
+            let mut ops = segmented(t).w_full();
             for candidate in [Operation::Join, Operation::Cut, Operation::Intersect] {
-                let active = operation == candidate;
+                let id = format!("adjust-op-{}", candidate.label());
+                let command = Command::CadTool(ToolCommand::AdjustOperation(candidate));
                 ops = ops.child(on_command(
                     segment(
                         t,
-                        SharedString::from(format!("adjust-op-{}", candidate.label())),
-                        active,
-                        H_XS,
+                        SharedString::from(id.clone()),
+                        operation == candidate,
+                        22.,
                     )
+                    .debug_selector(|| id)
                     .flex_1()
-                    .text_size(px(TEXT_SM))
-                    .child(icon(
-                        operation_icon(candidate),
-                        ICON_SM,
-                        if active { t.text } else { t.text_muted },
-                    ))
-                    .child(candidate.label()),
-                    Command::CadTool(ToolCommand::AdjustOperation(candidate)),
+                    .min_w(px(0.))
+                    .child(candidate.label())
+                    .tooltip(command_tip(t, command)),
+                    command,
                     cx,
                 ));
             }
-            panel = panel.child(property_row(t, "Operation", ops.flex_1()));
+            panel = panel.child(stacked_row(t, "Operation", None, ops));
         }
         if let Some(symmetric) = last.symmetric() {
             panel = panel.child(switch_row(
@@ -1127,5 +1128,28 @@ impl Studio {
             Some(Tool::Chamfer(tool)) => Some(plural(tool.edges.len(), "edge", "edges")),
             None => self.part_edit_summary(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cad_tools::demo;
+    use crate::testing::TestStudio;
+    use gpui::px;
+    use supersolid_core::Scene;
+
+    #[test]
+    fn the_operations_stay_inside_the_adjust_panel() {
+        let mut test = TestStudio::open(Scene::empty());
+        test.update(demo::adjust_join);
+        let panel = test.bounds("adjust-last-operation").unwrap();
+        let mut left = panel.left() + px(8.);
+        for operation in ["adjust-op-Join", "adjust-op-Cut", "adjust-op-Intersect"] {
+            let choice = test.bounds(operation).expect(operation);
+            assert!(choice.left() >= left, "{operation}: {choice:?}");
+            assert!(choice.top() >= panel.top() && choice.bottom() <= panel.bottom());
+            left = choice.right();
+        }
+        assert!(left <= panel.right() - px(8.), "{left:?} in {panel:?}");
     }
 }
