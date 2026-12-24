@@ -1359,22 +1359,23 @@ impl Studio {
         let Some(mut graph) = K::graph(self).cloned() else {
             return;
         };
-        let copies = graph.duplicate(&ids, [2. * GRID, 2. * GRID]);
-        // A graph past its limits could not be saved.
-        self.status = if copies.is_empty() {
-            "The output node cannot be duplicated".into()
-        } else if graph.nodes.len() > sg::MAX_NODES {
-            format!("Graphs hold at most {} nodes", sg::MAX_NODES)
-        } else if graph.links.len() > sg::MAX_LINKS {
-            format!("Graphs hold at most {} links", sg::MAX_LINKS)
-        } else if K::edit(self, true, cx, |current| *current = graph) {
-            let status = format!("Duplicated {} · drag to place", count_nodes(copies.len()));
-            self.material_editor.nodes.selected = copies;
-            status
-        } else {
-            // The edit was refused and has said why.
-            return;
+        let copies = match graph.duplicate(&ids, [2. * GRID, 2. * GRID]) {
+            Ok(copies) if copies.is_empty() => {
+                self.status = "The output node cannot be duplicated".into();
+                return;
+            }
+            Ok(copies) => copies,
+            // A graph past its limits could not be saved.
+            Err(error) => {
+                self.status = format!("{error:#}");
+                return;
+            }
         };
+        // An edit that is refused says why itself.
+        if K::edit(self, true, cx, |current| *current = graph) {
+            self.status = format!("Duplicated {} · drag to place", count_nodes(copies.len()));
+            self.material_editor.nodes.selected = copies;
+        }
     }
 
     fn toggle_collapse<K: EditorKind>(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
@@ -1626,8 +1627,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         K::edit(self, true, cx, |graph| {
-            if let Some(n) = graph.node_mut(node) {
-                n.kind.set_option(option, choice);
+            if let Some(mut kind) = graph.node(node).map(|n| n.kind.clone()) {
+                kind.set_option(option, choice);
+                graph.set_node_kind(node, kind);
             }
         });
         self.material_editor.nodes.menu = None;

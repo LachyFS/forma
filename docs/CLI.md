@@ -41,7 +41,7 @@ op vocabulary and the Blender bridge.
 | `schema [topic]` | JSON schemas of ops and settable fields |
 
 Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
-`{"ok": false, "error": ...}` on stdout (plus `op_index` for `exec`).
+`{"ok": false, "error": ...}` on stdout (plus `op_index` and `saved` for `exec`).
 
 ## How edits work
 
@@ -243,9 +243,15 @@ animation. Area lights have no glTF type: they are written as hemisphere
 spot lights with the same on-axis intensity, and the full light rides in
 the light's `extras`, so a Supersolid round trip restores it. Curves glTF
 cannot carry (Bezier handles, easing) are sampled once per frame.
+Textures are placed by UV map in glTF, so imported materials use UV mapping,
+and exporting a textured material with Box, Sphere or Plane XZ mapping says
+that other apps will place its images differently. An unlit material becomes
+emission of its base color and image.
 Unsupported features never fail an import: skins, morph targets, occlusion
 maps and compressed data (Draco, KTX2, WebP) are skipped, and the import
-reports each skip as a note (`"notes"` with `--json`). Imports with several
+reports each skip as a note (`"notes"` with `--json`). So are animation
+tracks that need more than 100,000 keys, nodes nested over 1,000 levels deep
+and textures past the scene's 64 MiB. Imports with several
 top-level objects report every new object in `"objects"`.
 
 ## Geometry nodes

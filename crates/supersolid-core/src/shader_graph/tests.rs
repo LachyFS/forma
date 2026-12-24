@@ -347,7 +347,9 @@ fn convert_material_wires_texture_slots_like_the_renderer() {
 #[test]
 fn duplicate_copies_internal_links_only() {
     let (mut g, noise, ramp) = noise_ramp();
-    let copies = g.duplicate(&[noise, ramp, g.surface_node().unwrap()], [10.0, 10.0]);
+    let copies = g
+        .duplicate(&[noise, ramp, g.surface_node().unwrap()], [10.0, 10.0])
+        .unwrap();
     assert_eq!(copies.len(), 2);
     assert!(
         g.link_into(copies[1], "fac")
@@ -464,4 +466,99 @@ fn reroutes_are_layout_that_follows_their_links() {
     assert!(g.issues().iter().any(|i| i.message.contains("reroute")));
     g.remove_nodes(&[noise]);
     assert!(g.reroutes.is_empty());
+}
+
+#[test]
+fn duplicating_past_the_limits_changes_nothing() {
+    let mut g = ShaderGraph::new_default();
+    let ids: Vec<u32> = (0..70)
+        .map(|_| g.add_node(NodeKind::Value, [0.0, 0.0]))
+        .collect();
+    let before = g.clone();
+    let error = g.duplicate(&ids, [10.0, 10.0]).unwrap_err().to_string();
+    assert!(error.contains("at most 128 nodes"), "{error}");
+    assert_eq!(g, before);
+    // As many as fit are fine, and the graph stays one that can be saved.
+    let fitting = MAX_NODES - g.nodes.len();
+    assert_eq!(
+        g.duplicate(&ids[..fitting], [10.0, 10.0]).unwrap().len(),
+        fitting
+    );
+    assert_eq!(g.nodes.len(), MAX_NODES);
+    g.validate().unwrap();
+}
+
+#[test]
+fn a_node_change_that_hides_an_output_moves_its_links() {
+    let mut g = ShaderGraph::new_default();
+    let surface = g.surface_node().unwrap();
+    let vector = g.add_node(NodeKind::VectorMath { op: VectorOp::Dot }, [-200.0, 0.0]);
+    g.connect(vector, "value", surface, "specular_roughness")
+        .unwrap();
+    let link = g.link_into(surface, "specular_roughness").unwrap().clone();
+    g.set_reroute_points(&link, vec![[-100.0, 40.0]]);
+    g.set_node_kind(vector, NodeKind::VectorMath { op: VectorOp::Add });
+    let moved = g.link_into(surface, "specular_roughness").unwrap().clone();
+    assert_eq!((moved.from, moved.output.as_str()), (vector, "vector"));
+    assert_eq!(
+        g.reroute_points(&moved),
+        [[-100.0, 40.0]],
+        "the wire keeps its bends"
+    );
+    assert!(g.issues().is_empty(), "{:?}", g.issues());
+    // Settings that hide nothing leave links alone.
+    let before = g.links.clone();
+    g.set_node_kind(
+        vector,
+        NodeKind::VectorMath {
+            op: VectorOp::Subtract,
+        },
+    );
+    assert_eq!(g.links, before);
+}
+
+#[test]
+fn image_thumbnails_show_the_top_row_first() {
+    let mut m = Material::default();
+    m.textures[0] = Some(Arc::new(TextureImage {
+        name: "label".into(),
+        width: 1,
+        height: 2,
+        rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
+    }));
+    let g = ShaderGraph::from_material(&m);
+    let image = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::ImageTexture { .. }))
+        .unwrap()
+        .id;
+    let preview = eval::preview(&g, &m, image, 8, 8).unwrap();
+    // Away from the borders, where the two rows blend into each other.
+    let pixel = |x: usize, y: usize| &preview.rgba[(y * 8 + x) * 4..][..3];
+    let (top, bottom) = (pixel(4, 2), pixel(4, 5));
+    assert!(top[0] > top[2], "red on top, got {top:?}");
+    assert!(bottom[2] > bottom[0], "blue below, got {bottom:?}");
+}
+
+#[test]
+fn a_detached_material_stays_detached_after_loading() {
+    let mut m = Material {
+        base_color: crate::Vec3::new(0.8, 0.1, 0.1),
+        graph: Some(noise_ramp().0),
+        ..Material::default()
+    };
+    m.sync_graph().unwrap();
+    // Detaching selects the material's own values and keeps the graph.
+    m.shader = ShaderKind::Pbr;
+    let back: Material = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(back, m);
+    // Stale generated code is still brought up to date.
+    m.custom_code = format!("{GENERATED_MARKER}\n// from an older version\n");
+    let back: Material = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert_eq!(back.shader, ShaderKind::Pbr);
+    assert_eq!(
+        back.custom_code,
+        m.graph.as_ref().unwrap().generate_wgsl().unwrap()
+    );
 }

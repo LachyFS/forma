@@ -3,6 +3,7 @@ use super::animation::{Interp, Track, rotation_keys, vec3_keys};
 use super::document::{self, Accessors, Node, PrimitiveDef, Root};
 use super::materials::{self, TextureSource};
 use super::{GltfImport, LIGHT_CORRECTION, LIGHT_EXTRAS, LUMENS_PER_WATT};
+use crate::animation::MAX_KEYS_PER_CURVE;
 use crate::{
     CameraData, CameraProjection, Light, LightKind, Material, Mesh, MeshAttributes, Object,
     ObjectData, Scene, TextureImage, Transform, UvMap,
@@ -10,6 +11,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -33,9 +35,33 @@ const SUPPORTED: &[&str] = &[
 /// Most UV maps a mesh carries (Supersolid's limit).
 const MAX_UV_MAPS: usize = 8;
 
+/// Most vertices or indices one primitive can use: a mesh holds two million
+/// faces, and a file without shared vertices stores three for each.
+const MAX_CORNERS: usize = 6_000_000;
+
+/// Triangle corners read from the whole file before the rest is skipped,
+/// twice what a scene holds. Primitives may repeat the same data, so the
+/// size of the file does not bound the work.
+const MAX_CORNERS_READ: usize = 30_000_000;
+
+/// The same for vertices. Files may split one large vertex buffer among
+/// many primitives, and each of them reads all of it.
+const MAX_VERTICES_READ: usize = 500_000_000;
+
+/// Most keys read from the whole file, over every channel and axis: small
+/// files can point thousands of channels at one long track.
+const MAX_KEYS_READ: usize = 20_000_000;
+
+/// Deepest node hierarchy imported. Every object's world transform walks
+/// its whole chain of parents.
+const MAX_DEPTH: usize = 1000;
+
 /// The glTF material of each material slot, in slot order (`None` for
 /// primitives without a material).
 type SlotMaterials = Vec<Option<usize>>;
+
+/// The object a node became and whether that is a light.
+type NodeObject = (u64, bool);
 
 /// One primitive's local positions, UV sets and triangles.
 type PrimitiveData = (Vec<Vec3>, Vec<Vec<Vec2>>, Vec<[u32; 3]>);
@@ -143,6 +169,8 @@ pub(super) fn import(
         meshes: HashMap::new(),
         node_objects: HashMap::new(),
         visited: HashSet::new(),
+        vertices_read: 0,
+        corners_read: 0,
         report: GltfImport::default(),
     };
     importer.nodes()?;
@@ -183,6 +211,9 @@ struct Images<'a> {
     root: &'a Root,
     buffers: &'a [Option<Vec<u8>>],
     resolve: &'a mut dyn FnMut(&str) -> Result<Vec<u8>>,
+    /// By glTF image, which several textures may share. An image is decoded
+    /// only while the budget has room for it, and then takes that room, so
+    /// this never holds more than the budget.
     cache: HashMap<usize, Option<Arc<TextureImage>>>,
     budget: usize,
     imported: BTreeSet<usize>,
@@ -192,36 +223,41 @@ struct Images<'a> {
 }
 
 impl Images<'_> {
-    fn load(&mut self, texture: usize) -> Result<Arc<TextureImage>> {
+    /// The glTF image that texture `index` shows.
+    fn source(&self, texture: usize) -> Result<usize> {
         let def = self
             .root
             .textures
             .get(texture)
             .with_context(|| format!("texture {texture} does not exist"))?;
-        let source = def.source.with_context(|| {
+        def.source.with_context(|| {
             let formats: Vec<_> = def.extensions.keys().cloned().collect();
             if formats.is_empty() {
                 "texture has no image".to_owned()
             } else {
                 format!("{} images are not supported", formats.join(", "))
             }
-        })?;
+        })
+    }
+
+    fn load(&mut self, source: usize) -> Result<Arc<TextureImage>> {
         let image = self
             .root
             .images
             .get(source)
             .with_context(|| format!("image {source} does not exist"))?;
-        let bytes = match (&image.buffer_view, &image.uri) {
+        let bytes: Cow<[u8]> = match (&image.buffer_view, &image.uri) {
             (Some(view), _) => Accessors {
                 root: self.root,
                 buffers: self.buffers,
             }
             .view_bytes(*view)?
-            .to_vec(),
+            .into(),
             (None, Some(uri)) => match document::data_uri(uri) {
                 Some(data) => data?,
                 None => (self.resolve)(&document::decode_uri(uri))?,
-            },
+            }
+            .into(),
             (None, None) => bail!("image {source} has no data"),
         };
         let name = image
@@ -235,6 +271,10 @@ impl Images<'_> {
                     .map(|uri| document::decode_uri(uri))
             })
             .unwrap_or_else(|| format!("Image {source}"));
+        ensure!(
+            materials::decoded_size(&bytes)? <= self.budget,
+            materials::BUDGET_FULL
+        );
         let (decoded, scaled) = materials::decode_image(&bytes, &name)?;
         if scaled {
             self.notes.push(format!(
@@ -248,26 +288,29 @@ impl Images<'_> {
 
 impl TextureSource for Images<'_> {
     fn image(&mut self, index: usize) -> Option<Arc<TextureImage>> {
-        if let Some(cached) = self.cache.get(&index) {
-            if cached.is_some() {
-                self.imported.insert(index);
-            } else {
-                self.skipped += 1;
-            }
-            return cached.clone();
-        }
-        let loaded = match self.load(index) {
-            Ok(image) => {
-                self.imported.insert(index);
-                Some(image)
-            }
+        let loaded = match self.source(index) {
+            Ok(source) => match self.cache.get(&source) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let loaded = self.load(source);
+                    if let Err(error) = &loaded {
+                        self.reasons.insert(format!("{error:#}"));
+                    }
+                    let loaded = loaded.ok();
+                    self.cache.insert(source, loaded.clone());
+                    loaded
+                }
+            },
             Err(error) => {
-                self.skipped += 1;
                 self.reasons.insert(format!("{error:#}"));
                 None
             }
         };
-        self.cache.insert(index, loaded.clone());
+        if loaded.is_some() {
+            self.imported.insert(index);
+        } else {
+            self.skipped += 1;
+        }
         loaded
     }
 
@@ -300,9 +343,12 @@ struct Importer<'a> {
     /// glTF mesh index to its mesh data id and the glTF material of each
     /// material slot, in slot order (`None` when nothing usable remained).
     meshes: HashMap<usize, Option<(u64, SlotMaterials)>>,
-    /// glTF node to the object it became and whether that is a light.
-    node_objects: HashMap<usize, (u64, bool)>,
+    /// The object of each glTF node.
+    node_objects: HashMap<usize, NodeObject>,
     visited: HashSet<usize>,
+    /// Totals over every primitive (see [`MAX_VERTICES_READ`]).
+    vertices_read: usize,
+    corners_read: usize,
     report: GltfImport,
 }
 
@@ -369,18 +415,39 @@ impl Importer<'_> {
                     .collect()
             }
         };
-        for index in roots {
-            if let Some(id) = self.visit(index, None)? {
+        // Depth first in file order. A file chooses how deep its nodes nest,
+        // so the walk keeps its own stack instead of recursing.
+        let mut pending: Vec<(usize, Option<NodeObject>, usize)> = roots
+            .into_iter()
+            .rev()
+            .map(|root| (root, None, 1))
+            .collect();
+        while let Some((index, parent, depth)) = pending.pop() {
+            let Some((id, light)) = self.visit(index, parent)? else {
+                continue;
+            };
+            if parent.is_none() {
                 self.report.roots.push(id);
             }
+            let children = &root.nodes[index].children;
+            if depth == MAX_DEPTH && !children.is_empty() {
+                self.note_once("depth", || {
+                    format!("Nodes nested more than {MAX_DEPTH} levels deep are skipped")
+                });
+                continue;
+            }
+            pending.extend(
+                children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, Some((id, light)), depth + 1)),
+            );
         }
         Ok(())
     }
 
-    /// Create the objects of node `index` and its descendants under
-    /// `parent` (an object id and whether it is a light). Returns the
-    /// node's object.
-    fn visit(&mut self, index: usize, parent: Option<(u64, bool)>) -> Result<Option<u64>> {
+    /// Create the object of node `index` under the object of its parent node.
+    fn visit(&mut self, index: usize, parent: Option<NodeObject>) -> Result<Option<NodeObject>> {
         let root = self.root;
         let Some(node) = root.nodes.get(index) else {
             self.notes
@@ -445,10 +512,7 @@ impl Importer<'_> {
             let child = self.add(&name, payload)?;
             self.place(child, Trs::IDENTITY, light, Some((id, is_light)), &name);
         }
-        for &child in &node.children {
-            self.visit(child, Some((id, is_light)))?;
-        }
-        Ok(Some(id))
+        Ok(Some((id, is_light)))
     }
 
     fn node_name(&self, index: usize, node: &Node) -> String {
@@ -497,7 +561,7 @@ impl Importer<'_> {
     /// its rotation gains [`LIGHT_CORRECTION`] on the right, which swaps its
     /// local Y and Z scale, and its children undo the turn with their parent
     /// inverse.
-    fn place(&mut self, id: u64, local: Trs, light: bool, parent: Option<(u64, bool)>, name: &str) {
+    fn place(&mut self, id: u64, local: Trs, light: bool, parent: Option<NodeObject>, name: &str) {
         let (rotation, scale) = if light {
             (
                 (local.rotation * LIGHT_CORRECTION).normalize(),
@@ -957,11 +1021,16 @@ impl Importer<'_> {
 
     /// The local positions, UV sets and triangles of one surface primitive.
     fn read_primitive(&mut self, primitive: &PrimitiveDef, mode: u32) -> Result<PrimitiveData> {
+        ensure!(
+            self.vertices_read < MAX_VERTICES_READ && self.corners_read < MAX_CORNERS_READ,
+            "the file's meshes hold more geometry than Supersolid imports"
+        );
         let position = primitive
             .attributes
             .get("POSITION")
             .context("a primitive has no POSITION attribute")?;
-        let (count, values) = self.accessors.read(*position, &["VEC3"])?;
+        let (count, values) = self.accessors.read(*position, &["VEC3"], MAX_CORNERS)?;
+        self.vertices_read += count;
         let local: Vec<Vec3> = values
             .chunks(3)
             .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
@@ -971,7 +1040,8 @@ impl Importer<'_> {
             let Some(&accessor) = primitive.attributes.get(&format!("TEXCOORD_{set}")) else {
                 break;
             };
-            let (uv_count, uvs) = self.accessors.read(accessor, &["VEC2"])?;
+            let (uv_count, uvs) = self.accessors.read(accessor, &["VEC2"], MAX_CORNERS)?;
+            self.vertices_read += uv_count;
             ensure!(uv_count == count, "TEXCOORD_{set} does not match POSITION");
             // glTF's V runs down the image; Supersolid's (Blender's) runs up.
             sets.push(
@@ -981,7 +1051,7 @@ impl Importer<'_> {
             );
         }
         let indices = match primitive.indices {
-            Some(accessor) => self.accessors.indices(accessor)?,
+            Some(accessor) => self.accessors.indices(accessor, MAX_CORNERS)?,
             None => (0..count as u32).collect(),
         };
         ensure!(
@@ -1004,6 +1074,7 @@ impl Importer<'_> {
                 .collect(),
             _ => bail!("primitive mode {mode} is not a glTF mode"),
         };
+        self.corners_read += triangles.len() * 3;
         Ok((local, sets, triangles))
     }
 
@@ -1018,6 +1089,7 @@ impl Importer<'_> {
         let mut claimed: HashSet<(usize, String)> = HashSet::new();
         let mut animated: BTreeSet<u64> = BTreeSet::new();
         let mut last_frame = f32::NEG_INFINITY;
+        let mut keys_read = 0;
         let mut baked = false;
         for (index, animation) in root.animations.iter().enumerate() {
             let name = animation
@@ -1052,17 +1124,24 @@ impl Importer<'_> {
                 let Some(&(object, light)) = self.node_objects.get(&node) else {
                     continue;
                 };
-                let result = self.channel(
-                    animation,
-                    channel.sampler,
-                    path,
-                    fps,
-                    origin,
-                    light,
-                    &mut baked,
-                );
+                let result = if keys_read < MAX_KEYS_READ {
+                    self.channel(
+                        animation,
+                        channel.sampler,
+                        path,
+                        fps,
+                        origin,
+                        light,
+                        &mut baked,
+                    )
+                } else {
+                    Err(anyhow::anyhow!(
+                        "the file's animations hold more keys than Supersolid imports"
+                    ))
+                };
                 match result {
                     Ok(curves) => {
+                        keys_read += curves.iter().map(Vec::len).sum::<usize>();
                         let action = self.scene.animation.action_entry(object);
                         for (axis, keys) in curves.into_iter().enumerate() {
                             let property = format!(
@@ -1136,7 +1215,9 @@ impl Importer<'_> {
             .context("its sampler does not exist")?;
         let interpolation =
             Interp::parse(sampler.interpolation.as_deref()).context("unknown interpolation")?;
-        let (count, times) = self.accessors.read(sampler.input, &["SCALAR"])?;
+        let (count, times) = self
+            .accessors
+            .read(sampler.input, &["SCALAR"], MAX_KEYS_PER_CURVE)?;
         let times: Vec<f32> = times.into_iter().map(|t| t as f32).collect();
         ensure!(count > 0, "it has no keys");
         ensure!(
@@ -1155,12 +1236,14 @@ impl Importer<'_> {
             other => bail!("unknown target path `{other}`"),
         };
         let kind = if width == 4 { "VEC4" } else { "VEC3" };
-        let (outputs, values) = self.accessors.read(sampler.output, &[kind])?;
         let per_key = if interpolation == Interp::CubicSpline {
             3
         } else {
             1
         };
+        let (outputs, values) =
+            self.accessors
+                .read(sampler.output, &[kind], MAX_KEYS_PER_CURVE * per_key)?;
         ensure!(
             outputs == count * per_key,
             "its output has {outputs} values for {count} keys"
@@ -1178,7 +1261,7 @@ impl Importer<'_> {
                 } else {
                     Quat::IDENTITY
                 };
-                rotation_keys(&track, fps, origin, correction, baked)
+                rotation_keys(&track, fps, origin, correction, baked)?
             }
             // A light's local Y and Z swap places (see `visit`).
             "scale" if light => vec3_keys(&track, fps, origin, [0, 2, 1]),
@@ -1187,17 +1270,26 @@ impl Importer<'_> {
     }
 }
 
+/// Write one animated value, within the limits playback keeps to
+/// ([`crate::animation::apply`]): files key a scale of zero to make objects
+/// pop in, which a scene does not accept.
 fn set_transform_channel(transform: &mut Transform, path: &str, value: f32) {
+    if !value.is_finite() {
+        return;
+    }
     let Some(rest) = path.strip_prefix("transform.") else {
         return;
     };
     let Some((group, axis)) = rest.split_once('.') else {
         return;
     };
-    let target = match group {
-        "translation" => &mut transform.translation,
-        "rotation" => &mut transform.rotation,
-        "scale" => &mut transform.scale,
+    let (target, value) = match group {
+        "translation" => (&mut transform.translation, value.clamp(-1.0e8, 1.0e8)),
+        "rotation" => (&mut transform.rotation, value),
+        "scale" => (
+            &mut transform.scale,
+            value.abs().clamp(1.0e-5, 1.0e6).copysign(value),
+        ),
         _ => return,
     };
     match axis {

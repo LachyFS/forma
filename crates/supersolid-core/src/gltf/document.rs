@@ -418,17 +418,19 @@ pub(super) fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
     })())
 }
 
-/// Percent-decode a relative URI into the file path it names.
+/// Percent-decode a relative URI into the file path it names. A percent
+/// sign without two hex digits after it stands for itself: many exporters
+/// write file names unencoded.
 pub(super) fn decode_uri(uri: &str) -> String {
     let bytes = uri.as_bytes();
+    let hex = |at: usize| (*bytes.get(at)? as char).to_digit(16);
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&uri[i + 1..i + 3], 16)
+            && let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2))
         {
-            out.push(byte);
+            out.push((high * 16 + low) as u8);
             i += 3;
             continue;
         }
@@ -488,6 +490,17 @@ fn read_component(bytes: &[u8], component_type: u32, normalized: bool) -> f64 {
     }
 }
 
+/// Bytes from the start of a view to the end of the last of `count`
+/// elements, or `None` when a crafted file makes the sum overflow.
+fn end_of(offset: usize, count: usize, stride: usize, element: usize) -> Option<usize> {
+    let Some(last) = count.checked_sub(1) else {
+        return Some(0);
+    };
+    last.checked_mul(stride)?
+        .checked_add(element)?
+        .checked_add(offset)
+}
+
 /// Decodes accessors against the file's resolved buffers.
 pub(super) struct Accessors<'a> {
     pub root: &'a Root,
@@ -495,8 +508,8 @@ pub(super) struct Accessors<'a> {
     pub buffers: &'a [Option<Vec<u8>>],
 }
 
-impl Accessors<'_> {
-    fn view(&self, index: usize) -> Result<(&[u8], Option<usize>)> {
+impl<'a> Accessors<'a> {
+    fn view(&self, index: usize) -> Result<(&'a [u8], Option<usize>)> {
         let view = self
             .root
             .buffer_views
@@ -522,8 +535,10 @@ impl Accessors<'_> {
 
     /// Every element of accessor `index` as `count * components` numbers,
     /// with normalized integers mapped to their float values. `allowed`
-    /// lists the accepted accessor types.
-    pub fn read(&self, index: usize, allowed: &[&str]) -> Result<(usize, Vec<f64>)> {
+    /// lists the accepted accessor types and `limit` is the most elements
+    /// the caller can use: a file states counts freely, and an accessor
+    /// without a buffer view (all zeros) has no data to hold them against.
+    pub fn read(&self, index: usize, allowed: &[&str], limit: usize) -> Result<(usize, Vec<f64>)> {
         let accessor = self
             .root
             .accessors
@@ -539,25 +554,28 @@ impl Accessors<'_> {
         let size = component_size(accessor.component_type)
             .with_context(|| format!("Accessor {index} has an unknown component type"))?;
         ensure!(
-            accessor.count <= 50_000_000,
-            "Accessor {index} is too large"
+            accessor.count <= limit,
+            "Accessor {index} holds {} values, more than the {limit} Supersolid can use",
+            accessor.count
         );
-        let total = accessor.count * width;
-        let mut values = vec![0.0; total];
-        if let Some(view) = accessor.buffer_view {
-            let (data, stride) = self.view(view)?;
-            let element = size * width;
-            let stride = stride.unwrap_or(element).max(element);
-            if accessor.count > 0 {
-                let last = accessor
-                    .byte_offset
-                    .checked_add((accessor.count - 1) * stride + element)
-                    .context("Accessor size overflows")?;
+        let element = size * width;
+        // Every range is checked before anything of the stated size is
+        // allocated.
+        let dense = match accessor.buffer_view {
+            Some(view) => {
+                let (data, stride) = self.view(view)?;
+                let stride = stride.unwrap_or(element).max(element);
                 ensure!(
-                    last <= data.len(),
+                    end_of(accessor.byte_offset, accessor.count, stride, element)
+                        .is_some_and(|end| end <= data.len()),
                     "Accessor {index} runs past the end of its buffer view"
                 );
+                Some((data, stride))
             }
+            None => None,
+        };
+        let mut values = vec![0.0; accessor.count * width];
+        if let Some((data, stride)) = dense {
             for (item, chunk) in values.chunks_mut(width).enumerate() {
                 let base = accessor.byte_offset + item * stride;
                 for (component, value) in chunk.iter_mut().enumerate() {
@@ -580,10 +598,12 @@ impl Accessors<'_> {
             let index_size = component_size(sparse.indices.component_type)
                 .filter(|_| matches!(sparse.indices.component_type, 5121 | 5123 | 5125))
                 .context("Sparse indices must be unsigned integers")?;
-            let element = size * width;
+            let fits = |offset: usize, size: usize, data: &[u8]| {
+                end_of(offset, sparse.count, size, size).is_some_and(|end| end <= data.len())
+            };
             ensure!(
-                sparse.indices.byte_offset + sparse.count * index_size <= indices.len()
-                    && sparse.values.byte_offset + sparse.count * element <= overrides.len(),
+                fits(sparse.indices.byte_offset, index_size, indices)
+                    && fits(sparse.values.byte_offset, element, overrides),
                 "Sparse accessor {index} runs past its buffer views"
             );
             for item in 0..sparse.count {
@@ -614,8 +634,8 @@ impl Accessors<'_> {
         Ok((accessor.count, values))
     }
 
-    /// An index accessor as unsigned integers.
-    pub fn indices(&self, index: usize) -> Result<Vec<u32>> {
+    /// An index accessor as at most `limit` unsigned integers.
+    pub fn indices(&self, index: usize, limit: usize) -> Result<Vec<u32>> {
         let accessor = self
             .root
             .accessors
@@ -625,12 +645,12 @@ impl Accessors<'_> {
             matches!(accessor.component_type, 5121 | 5123 | 5125) && !accessor.normalized,
             "Index accessor {index} must hold unsigned integers"
         );
-        let (_, values) = self.read(index, &["SCALAR"])?;
+        let (_, values) = self.read(index, &["SCALAR"], limit)?;
         Ok(values.into_iter().map(|value| value as u32).collect())
     }
 
     /// The bytes of a buffer view (image data in GLB files).
-    pub fn view_bytes(&self, index: usize) -> Result<&[u8]> {
+    pub fn view_bytes(&self, index: usize) -> Result<&'a [u8]> {
         self.view(index).map(|(data, _)| data)
     }
 }

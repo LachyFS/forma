@@ -324,6 +324,7 @@ impl Output {
             if let Some(step) = step {
                 map.insert("op_index".into(), json!(step.index));
                 map.insert("op".into(), json!(step.op));
+                map.insert("saved".into(), json!(step.saved));
             }
             println!(
                 "{}",

@@ -1748,8 +1748,28 @@ impl<K: GraphKind> NodeGraph<K> {
 
     /// Copy nodes and the links among them, offset on the canvas. Returns
     /// the new ids in the order given. Singular nodes (outputs) are not
-    /// copied. Copies of named nodes get unique names.
-    pub fn duplicate(&mut self, ids: &[u32], offset: [f32; 2]) -> Vec<u32> {
+    /// copied. Copies of named nodes get unique names. Fails, changing
+    /// nothing, when the copies do not fit: a graph past its limits cannot
+    /// be saved.
+    pub fn duplicate(&mut self, ids: &[u32], offset: [f32; 2]) -> Result<Vec<u32>> {
+        let copied =
+            |id: u32| ids.contains(&id) && self.node(id).is_some_and(|node| !node.kind.singular());
+        let nodes = ids.iter().filter(|id| copied(**id)).count();
+        let links = self
+            .links
+            .iter()
+            .filter(|l| copied(l.from) && copied(l.to))
+            .count();
+        ensure!(
+            self.nodes.len() + nodes <= MAX_NODES,
+            "Graphs hold at most {MAX_NODES} nodes; with these copies it would have {}",
+            self.nodes.len() + nodes
+        );
+        ensure!(
+            self.links.len() + links <= MAX_LINKS,
+            "Graphs hold at most {MAX_LINKS} links; with these copies it would have {}",
+            self.links.len() + links
+        );
         let mut map = Vec::new();
         for id in ids {
             let Some(node) = self.node(*id).cloned() else {
@@ -1786,7 +1806,50 @@ impl<K: GraphKind> NodeGraph<K> {
             })
             .collect();
         self.links.extend(copies);
-        map.into_iter().map(|(_, new)| new).collect()
+        Ok(map.into_iter().map(|(_, new)| new).collect())
+    }
+
+    /// Change a node's settings. Links on outputs the new settings hide move
+    /// to the first visible output that fits their input, or go: the canvas
+    /// does not draw a wire on a hidden output, yet it would keep feeding
+    /// values from fields that are hidden too.
+    pub fn set_node_kind(&mut self, id: u32, kind: K) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        node.kind = kind;
+        let node = node.clone();
+        let outputs = self.outputs_of(&node);
+        let visible: Vec<&SocketDef> = outputs
+            .iter()
+            .filter(|def| node.kind.output_visible(def.name))
+            .collect();
+        for index in (0..self.links.len()).rev() {
+            let old = self.links[index].clone();
+            if old.from != id || visible.iter().any(|def| def.name == old.output) {
+                continue;
+            }
+            let input = self.node(old.to).and_then(|n| n.input_def(&old.input));
+            match visible
+                .iter()
+                .find(|def| input.is_some_and(|input| def.ty.connects_to(input.ty)))
+            {
+                Some(def) => {
+                    let link = &mut self.links[index];
+                    link.output = def.name.to_owned();
+                    let moved = link.clone();
+                    for reroute in &mut self.reroutes {
+                        if reroute.link == old {
+                            reroute.link = moved.clone();
+                        }
+                    }
+                }
+                None => {
+                    self.links.remove(index);
+                }
+            }
+        }
+        self.prune_reroutes();
     }
 
     /// `name`, or `name.001`, `name.002`, ... so no other node has it.
@@ -2281,6 +2344,18 @@ impl Material {
             self.shader = crate::ShaderKind::Custom;
         }
         Ok(())
+    }
+
+    /// Bring graph-owned code of a loaded material up to the current
+    /// generator. An invalid graph keeps its stored code and is reported by
+    /// `validate`. The stored shader stays: a material detached from its
+    /// graph keeps both, and shows its own values until the graph is edited.
+    pub(crate) fn refresh_graph_code(&mut self) {
+        if self.code_from_graph() {
+            let shader = self.shader;
+            let _ = self.sync_graph();
+            self.shader = shader;
+        }
     }
 
     /// Whether the custom code is the graph's output rather than typed code.

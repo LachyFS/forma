@@ -81,16 +81,18 @@ impl Pattern {
         let text = output
             .to_str()
             .context("The output path must be valid UTF-8")?;
-        if let Some(last) = text.rfind('#') {
-            let end = last + 1;
-            let begin = text[..end].trim_end_matches('#').len();
+        // Only the file name numbers frames: folders may have a `#` of their
+        // own, such as "Client #3".
+        let name_start = text.rfind(['/', '\\']).map_or(0, |index| index + 1);
+        if let Some(last) = text[name_start..].rfind('#') {
+            let end = name_start + last + 1;
+            let begin = name_start + text[name_start..end].trim_end_matches('#').len();
             return Ok(Self {
                 prefix: text[..begin].to_owned(),
                 width: end - begin,
                 suffix: text[end..].to_owned(),
             });
         }
-        let name_start = text.rfind(['/', '\\']).map_or(0, |index| index + 1);
         let (stem, extension) = match text[name_start..].rfind('.') {
             Some(dot) if dot > 0 => text.split_at(name_start + dot),
             _ => (text, ".png"),
@@ -171,6 +173,7 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
         out.note("The scene has no keys: every frame is the same");
     }
     let started = Instant::now();
+    let mut denoiser = render::denoiser(&args.options)?;
     let mut renderer = render::renderer(&args.options)?;
     let count = (end - start + 1) as usize;
     let progress = std::io::stderr().is_terminal();
@@ -184,6 +187,7 @@ pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
         let path = pattern.path(frame);
         let report = render::render_with(
             &mut renderer,
+            denoiser.as_mut(),
             index as u64 + 1,
             frame_scene,
             &path,
@@ -312,5 +316,15 @@ mod tests {
         assert_eq!(pattern.path(120), PathBuf::from("render120"));
         let pattern = Pattern::new(Path::new("shots/a.b/turn")).unwrap();
         assert_eq!(pattern.path(3), PathBuf::from("shots/a.b/turn_0003.png"));
+    }
+
+    #[test]
+    fn only_the_file_name_numbers_frames() {
+        let pattern = Pattern::new(Path::new("Client #3/shot.png")).unwrap();
+        assert_eq!(pattern.path(1), PathBuf::from("Client #3/shot_0001.png"));
+        assert_eq!(pattern.display(), "Client #3/shot_####.png");
+        let pattern = Pattern::new(Path::new("Client #3/shot##.png")).unwrap();
+        assert_eq!(pattern.path(12), PathBuf::from("Client #3/shot12.png"));
+        assert_eq!(pattern.ffmpeg(), "Client #3/shot%02d.png");
     }
 }

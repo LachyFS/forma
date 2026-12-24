@@ -39,6 +39,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { inflateSync } from "node:zlib";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -115,6 +116,10 @@ const chromeArgs = [
     : []),
   ...(features.length ? [`--enable-features=${features.join(",")}`] : []),
   ...(flag("--headed") ? [] : ["--headless=new"]),
+  // Headless Chrome has no window for Vulkan to present to. Without this its
+  // GPU process fails on Linux, and the page gets neither WebGPU nor WebGL2.
+  // WebGPU then runs, but its canvas stays blank in the page's screenshots.
+  ...(process.platform === "linux" && !flag("--headed") ? ["--disable-vulkan-surface"] : []),
   "about:blank",
 ];
 const browser = spawn(chrome, chromeArgs, { stdio: ["ignore", "ignore", "pipe"] });
@@ -133,6 +138,16 @@ const check = (step, ok, detail) => {
   report.steps.push({ step, ok: !!ok, ...(detail === undefined ? {} : { detail }) });
   console.error(`${ok ? "PASS" : "FAIL"} ${step}${detail === undefined ? "" : ` ${JSON.stringify(detail).slice(0, 300)}`}`);
   return ok;
+};
+// How much of a PNG differs from its neighbouring pixels, 0 to 1: under 0.01
+// for a page whose canvas was never drawn, over 0.02 for any view of the Studio.
+const pngDetail = (png) => {
+  const chunks = [];
+  for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") chunks.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const filtered = inflateSync(Buffer.concat(chunks));
+  return filtered.reduce((count, byte) => count + (byte ? 1 : 0), 0) / filtered.length;
 };
 const stats = (values) => {
   if (!values.length) return null;
@@ -208,8 +223,10 @@ try {
   const screenshot = async (name) => {
     const { data } = await send("Page.captureScreenshot", { format: "png" });
     const path = join(out, `${label}-${name}.png`);
-    writeFileSync(path, Buffer.from(data, "base64"));
+    const png = Buffer.from(data, "base64");
+    writeFileSync(path, png);
     report.screenshots = [...(report.screenshots ?? []), path];
+    if (pngDetail(png) < 0.01) report.blank = [...(report.blank ?? []), name];
     return path;
   };
   // A tool call straight into the app (window.supersolid), for setup and
@@ -731,6 +748,14 @@ try {
       check("files", false, String(error.message ?? error));
       await screenshot("files-failed");
     }
+  }
+
+  // The checks above read the app's state, which can be right behind an empty
+  // window, so look at the pictures too.
+  if (report.blank && process.platform === "linux" && !flag("--headed")) {
+    console.error("SKIP screenshots show the Studio (headless Chrome on Linux leaves the WebGPU canvas blank; use --headed)");
+  } else {
+    check("screenshots show the Studio", !report.blank, report.blank);
   }
 
   const expected = [

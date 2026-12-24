@@ -2,6 +2,10 @@
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
+use supersolid_core::geometry_nodes::kinds::TransformSpace;
+use supersolid_core::geometry_nodes::{GeoNodeKind, GeometryNodesModifier};
+use supersolid_core::modifiers::{ArrayModifier, BooleanModifier};
+use supersolid_core::{Modifier, ModifierKind, Primitive, Scene, Vec3};
 
 fn solid(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_solid"))
@@ -23,6 +27,18 @@ fn json(args: &[&str]) -> Value {
     );
     let value: Value = serde_json::from_str(&text).expect("one JSON object");
     assert_eq!(value["ok"], Value::Bool(true), "{value}");
+    value
+}
+
+/// Run with `--json`, require failure and return the error object.
+fn failure(args: &[&str]) -> Value {
+    let mut full = vec!["--json"];
+    full.extend_from_slice(args);
+    let output = solid(&full);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "solid {args:?}: {text}");
+    let value: Value = serde_json::from_str(&text).expect("one JSON object");
+    assert_eq!(value["ok"], Value::Bool(false), "{value}");
     value
 }
 
@@ -324,4 +340,275 @@ fn nodes_build_a_scatter_graph_step_by_step() {
     let output = solid(&["--json", "nodes", "remove", &scene, "Ground", "Nope"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Scatter"));
+}
+
+/// A block with a hidden cutter through it, and a row of three posts made by
+/// an Array modifier.
+fn modified_scene() -> Scene {
+    let mut scene = Scene::empty();
+    let block = scene.add(Primitive::Cube);
+    scene.object_mut(block).unwrap().name = "Block".into();
+    let cutter = scene.add(Primitive::Cube);
+    let object = scene.object_mut(cutter).unwrap();
+    object.name = "Cutter".into();
+    object.transform.scale = Vec3::new(0.5, 0.5, 2.0);
+    object.visible = false;
+    let post = scene.add(Primitive::Cube);
+    let object = scene.object_mut(post).unwrap();
+    object.name = "Posts".into();
+    object.transform.translation = Vec3::new(10.0, 0.0, 0.0);
+    for (id, kind) in [
+        (
+            block,
+            ModifierKind::Boolean(BooleanModifier {
+                object: Some(cutter),
+                ..BooleanModifier::default()
+            }),
+        ),
+        (
+            post,
+            ModifierKind::Array(ArrayModifier {
+                count: 3,
+                use_relative_offset: true,
+                relative_offset: Vec3::new(0.0, 2.0, 0.0),
+                ..ArrayModifier::default()
+            }),
+        ),
+    ] {
+        scene.add_modifier(id, Modifier::new(kind)).unwrap();
+    }
+    scene
+}
+
+#[test]
+fn every_format_exports_modified_meshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), "scene.supersolid");
+    modified_scene().save(Path::new(&file)).unwrap();
+
+    // Hidden or not selected, the cutter still cuts.
+    for selected in [&[][..], &["--selected", "Block"][..]] {
+        let obj = path(dir.path(), "out.obj");
+        let mut args = vec!["export", &file, &obj];
+        args.extend_from_slice(selected);
+        let exported = json(&args);
+        assert!(exported.get("notes").is_none(), "{exported}");
+        let text = std::fs::read_to_string(&obj).unwrap();
+        let block = text.split("\no ").find(|o| o.starts_with("Block")).unwrap();
+        let corners = block.lines().filter(|l| l.starts_with("v ")).count();
+        assert!(corners >= 16, "the hole adds corners, not {corners}");
+        assert!(!text.contains("o Cutter"));
+    }
+
+    let step = path(dir.path(), "out.step");
+    let exported = json(&["export", &file, &step, "--selected", "Posts"]);
+    // Three posts are three solids of one object.
+    assert_eq!(
+        exported["exported"]["objects"],
+        serde_json::json!(["Posts"])
+    );
+    let text = std::fs::read_to_string(&step).unwrap();
+    assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 3);
+    let back = path(dir.path(), "back.supersolid");
+    json(&["new", &back]);
+    json(&["import", &back, &step]);
+    let info = json(&["info", &back]);
+    let height = info["objects"][0]["bounds"]["size"][1].as_f64().unwrap();
+    assert!(
+        (height - 10.0).abs() < 1.0e-3,
+        "three posts are {height} high"
+    );
+}
+
+#[test]
+fn an_export_names_the_modifiers_it_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), "scene.supersolid");
+    let mut scene = modified_scene();
+    let block = scene.objects.iter().find(|o| o.name == "Block").unwrap().id;
+    // A node graph that reads an object without naming one cannot run.
+    let mut nodes = GeometryNodesModifier::default();
+    let info = nodes.graph.add_node(
+        GeoNodeKind::ObjectInfo {
+            object: None,
+            space: TransformSpace::Original,
+        },
+        [0.0, 0.0],
+    );
+    let output = nodes
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == GeoNodeKind::GroupOutput)
+        .unwrap()
+        .id;
+    nodes
+        .graph
+        .connect(info, "geometry", output, "geometry")
+        .unwrap();
+    let mut modifier = Modifier::new(ModifierKind::Nodes(nodes));
+    modifier.name = "Pebbles".into();
+    scene.add_modifier(block, modifier).unwrap();
+    scene.save(Path::new(&file)).unwrap();
+    for name in ["out.obj", "out.stl", "out.glb", "out.step"] {
+        let exported = json(&["export", &file, &path(dir.path(), name)]);
+        let notes = exported["exported"]["notes"].to_string();
+        assert!(
+            notes.contains("`Block` is exported without its Pebbles modifier"),
+            "{name}: {notes}"
+        );
+    }
+}
+
+#[test]
+fn an_object_its_boolean_removes_is_not_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), "scene.supersolid");
+    let mut scene = modified_scene();
+    let cutter = scene.objects.iter().find(|o| o.name == "Cutter").unwrap();
+    let cutter = cutter.id;
+    scene.object_mut(cutter).unwrap().transform.scale = Vec3::splat(3.0);
+    scene.save(Path::new(&file)).unwrap();
+    for name in ["out.obj", "out.stl", "out.step", "out.glb"] {
+        let out = path(dir.path(), name);
+        let exported = json(&["export", &file, &out]);
+        let notes = exported["exported"]["notes"].to_string();
+        assert!(
+            notes.contains(
+                "`Block` has no shape in the file: its Boolean modifier leaves nothing of it"
+            ),
+            "{name}: {notes}"
+        );
+        assert!(!notes.contains("without its"), "{name}: {notes}");
+        // glTF keeps the object, which may carry others, as an empty node.
+        let objects = exported["exported"]["objects"].to_string();
+        assert_eq!(
+            objects.contains("Block"),
+            name == "out.glb",
+            "{name}: {objects}"
+        );
+        if name != "out.glb" {
+            let output = solid(&["export", &file, &out, "--selected", "Block"]);
+            assert!(!output.status.success(), "{name}");
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(error.contains("Nothing to export"), "{name}: {error}");
+        }
+    }
+    let obj = std::fs::read_to_string(path(dir.path(), "out.obj")).unwrap();
+    assert!(!obj.contains("o Block"));
+}
+
+#[test]
+fn exec_checks_exports_and_renders_before_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.supersolid");
+    json(&["new", &scene]);
+    let before = std::fs::read(&scene).unwrap();
+    let script = path(dir.path(), "ops.json");
+    let out = |name: &str| path(dir.path(), name).replace('\\', "/");
+    for (step, reason) in [
+        (
+            serde_json::json!({"op": "export", "path": out("a.xyz")}),
+            "extension",
+        ),
+        (
+            serde_json::json!({"op": "export", "path": out("a.obj"), "selected": ["Nobody"]}),
+            "Nobody",
+        ),
+        (
+            serde_json::json!({"op": "export", "path": out("gone/a.obj")}),
+            "Folder",
+        ),
+        (
+            serde_json::json!({"op": "render", "out": out("a.png"), "width": 0}),
+            "Width",
+        ),
+        (
+            serde_json::json!({"op": "render", "out": out("a.png"), "camera": "Nobody"}),
+            "Nobody",
+        ),
+    ] {
+        let ops = serde_json::json!([{"op": "add", "kind": "cube"}, step]);
+        std::fs::write(&script, ops.to_string()).unwrap();
+        for dry_run in [&[][..], &["--dry-run"][..]] {
+            let mut args = vec!["exec", &scene, &script];
+            args.extend_from_slice(dry_run);
+            let error = failure(&args);
+            assert!(error["error"].as_str().unwrap().contains(reason), "{error}");
+            assert_eq!(error["op_index"], 1, "{error}");
+            assert_eq!(error["saved"], false, "{error}");
+            assert_eq!(std::fs::read(&scene).unwrap(), before);
+        }
+    }
+
+    // Only writing the file shows that its name belongs to a folder: the
+    // scene is saved by then, and the error says so.
+    std::fs::create_dir(dir.path().join("taken.obj")).unwrap();
+    let ops = serde_json::json!([
+        {"op": "add", "kind": "cube"},
+        {"op": "export", "path": out("taken.obj")}
+    ]);
+    std::fs::write(&script, ops.to_string()).unwrap();
+    let error = failure(&["exec", &scene, &script]);
+    assert_eq!(
+        (&error["op_index"], &error["op"]),
+        (&1.into(), &"export".into())
+    );
+    assert_eq!(error["saved"], true, "{error}");
+    assert_eq!(json(&["info", &scene])["stats"]["objects"], 1);
+}
+
+#[test]
+fn names_are_text_even_when_they_look_like_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.supersolid");
+    json(&["new", &scene]);
+    json(&["add", &scene, "cube", "--name", "Cube"]);
+    for (before, after) in [("Cube", "2024"), ("2024", "2024.10"), ("2024.10", "true")] {
+        let set = json(&["set", &scene, before, &format!("name={after}")]);
+        assert_eq!(set["outcome"]["name"], after);
+    }
+    json(&["set", &scene, "true", "name=\"In quotes\""]);
+    json(&["set", &scene, "@scene", "render.output.file_name=2024"]);
+    let info = json(&["info", &scene]);
+    assert_eq!(info["objects"][0]["name"], "In quotes");
+    assert_eq!(info["render"]["output"]["file_name"], "2024");
+    // A colour that is not one is an error, not a crash.
+    let error = failure(&["material", &scene, "In quotes", "base_color=#12\u{20ac}4"]);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid hex color")
+    );
+}
+
+#[test]
+fn import_names_the_object_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.supersolid");
+    json(&["new", &scene]);
+    // The import below gets id 7, which is also the first cube's name.
+    json(&["add", &scene, "cube", "--name", "7"]);
+    let obj = path(dir.path(), "tri.obj");
+    std::fs::write(
+        &obj,
+        "mtllib gone.mtl\nusemtl Red\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nf 1 2 3\nf 1 2 4\n",
+    )
+    .unwrap();
+    let imported = json(&["import", &scene, &obj, "--name", "Triangle"]);
+    let id = imported["imported"]["id"].as_u64().unwrap();
+    assert_eq!(imported["imported"]["name"], "Triangle");
+    let notes = imported["notes"].to_string();
+    assert!(notes.contains("Left out 1 face "), "{notes}");
+    assert!(notes.contains("gone.mtl"), "{notes}");
+    let info = json(&["info", &scene]);
+    let names: Vec<_> = info["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["id"].as_u64().unwrap(), o["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(names, [(4, "7"), (id, "Triangle")]);
+    assert_eq!(id, 7, "the case this test is about");
 }

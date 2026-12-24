@@ -11,15 +11,19 @@
 //! opacity. Byte-based import (the browser) has no neighbouring files, so
 //! its materials are named after `usemtl` with default values.
 //!
-//! Export writes world-space geometry with a `usemtl` line wherever the
-//! material changes between faces; no `.mtl` is written.
+//! Exporters write the odd face without area. Such faces are left out and
+//! counted in the import's notes, so one of them does not cost the file.
+//!
+//! Export writes the world-space geometry of visible objects with a `usemtl`
+//! line wherever the material changes between faces; no `.mtl` is written.
+use crate::mesh::Triangulation;
 use crate::scene::MAX_FILE_BYTES;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use crate::scene::{atomic_write, read_limited};
 use crate::{MAX_MATERIAL_SLOTS, Material, Mesh, Scene};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Vec3;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -30,19 +34,50 @@ pub(crate) struct ObjFile {
     /// The `usemtl` name of each material slot (`None` for faces before the
     /// first `usemtl`). Empty when the file names no material.
     pub materials: Vec<Option<String>>,
-    /// Files named by `mtllib`, in order.
+    /// What follows each `mtllib`, in order: one file name, which may hold
+    /// spaces, or several separated by them.
     pub libraries: Vec<String>,
+    /// Faces left out because they have no area or cross themselves.
+    pub skipped_faces: usize,
+}
+
+impl Scene {
+    /// [`Scene::import_obj`], with a line for everything in the file that
+    /// could not be used.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn import_obj_with_notes(&mut self, path: &Path) -> Result<(u64, Vec<String>)> {
+        self.check_import_capacity()?;
+        import_path(self, path)
+    }
+
+    /// [`Scene::import_obj_bytes`], with a line for everything in the file
+    /// that could not be used.
+    pub fn import_obj_bytes_with_notes(
+        &mut self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<(u64, Vec<String>)> {
+        self.check_import_capacity()?;
+        let file = parse(bytes)?;
+        import(self, Path::new(file_name), file, &mut |_| None)
+    }
+
+    /// [`Scene::export_obj`] with only the visible objects in `selection`.
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn export_obj_selected(&self, path: &Path, selection: &BTreeSet<u64>) -> Result<()> {
+        write(self, path, Some(selection))
+    }
 }
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn read(path: &Path) -> Result<ObjFile> {
+fn read(path: &Path) -> Result<ObjFile> {
     parse(&read_limited(path)?)
 }
 
 /// Import the OBJ at `path`, reading its `mtllib` files from the same
 /// folder. Library names must be plain relative paths inside that folder.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn import_path(scene: &mut Scene, path: &Path) -> Result<u64> {
+fn import_path(scene: &mut Scene, path: &Path) -> Result<(u64, Vec<String>)> {
     use std::path::Component;
     let file = read(path)?;
     let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -98,6 +133,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ObjFile> {
         let line = continuation.trim();
         let fields: Vec<_> = line.split_whitespace().collect();
         let result = parse_line(
+            line,
             &fields,
             &mut mesh,
             &mut groups,
@@ -115,6 +151,15 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ObjFile> {
         continuation.is_empty(),
         "OBJ ends with an unfinished continuation"
     );
+    let skipped_faces = if mesh.validate().is_err() {
+        drop_bad_faces(&mut mesh, &mut groups.indices)
+    } else {
+        0
+    };
+    ensure!(
+        skipped_faces == 0 || !mesh.faces.is_empty(),
+        "No face of this OBJ covers any area"
+    );
     if !groups.materials.is_empty() {
         mesh.attributes.material_indices = groups.indices;
         mesh.compact_material_indices();
@@ -124,10 +169,40 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ObjFile> {
         mesh,
         materials: groups.materials,
         libraries: groups.libraries,
+        skipped_faces,
     })
 }
 
+/// Bring faces that [`Mesh::validate`] refuses into shape: corners repeated
+/// in a row become one, and faces that then have no area, cross themselves
+/// or still repeat a vertex are left out. `slots` holds one entry per face
+/// and follows. Returns how many faces were left out.
+fn drop_bad_faces(mesh: &mut Mesh, slots: &mut Vec<u32>) -> usize {
+    let faces = std::mem::take(&mut mesh.faces);
+    let count = faces.len();
+    let mut scratch = Triangulation::default();
+    let mut corners = Vec::new();
+    for (mut face, slot) in faces.into_iter().zip(std::mem::take(slots)) {
+        face.dedup();
+        if face.len() > 1 && face.first() == face.last() {
+            face.pop();
+        }
+        corners.clone_from(&face);
+        corners.sort_unstable();
+        corners.dedup();
+        if face.len() >= 3
+            && corners.len() == face.len()
+            && mesh.face_shape_is_valid(&face, &mut scratch)
+        {
+            mesh.faces.push(face);
+            slots.push(slot);
+        }
+    }
+    count - mesh.faces.len()
+}
+
 fn parse_line(
+    line: &str,
     fields: &[&str],
     mesh: &mut Mesh,
     groups: &mut Groups,
@@ -160,16 +235,12 @@ fn parse_line(
                 (2..=4).contains(&fields.len()),
                 "Texture coordinate needs 1–3 components"
             );
-            for value in &fields[1..] {
-                number(value)?;
-            }
             *textures += 1;
         }
+        // Neither these values nor texture coordinates are kept, so a "nan"
+        // among them (written for faces without area) does no harm.
         "vn" => {
             ensure!(fields.len() == 4, "Normal needs three components");
-            for value in &fields[1..] {
-                number(value)?;
-            }
             *normals += 1;
         }
         "f" => {
@@ -209,9 +280,13 @@ fn parse_line(
             }
             groups.current = Some(slot_of(groups, Some(name))?);
         }
-        "mtllib" => groups
-            .libraries
-            .extend(fields[1..].iter().map(|name| (*name).to_owned())),
+        "mtllib" => {
+            let names = line[kind.len()..].trim();
+            // Some exporters repeat the line for every object.
+            if !names.is_empty() && !groups.libraries.iter().any(|known| known == names) {
+                groups.libraries.push(names.to_owned());
+            }
+        }
         // Polygon groups and shading declarations do not change connectivity.
         // OBJ normals are intentionally recomputed from editable geometry.
         "o" | "g" | "s" | "vp" | "l" | "p" => {}
@@ -319,28 +394,68 @@ pub(crate) fn parse_mtl(text: &str) -> HashMap<String, Material> {
 
 /// Add a parsed OBJ to `scene` as one object named after `path`, with one
 /// material slot per `usemtl` group. `library` returns the text of an
-/// `mtllib` file (or `None` when it cannot be read). The scene is unchanged
-/// when the import fails.
+/// `mtllib` file (or `None` when it cannot be read). Returns the object and
+/// a line for everything that could not be used. The scene is unchanged when
+/// the import fails.
 pub(crate) fn import(
     scene: &mut Scene,
     path: &Path,
     file: ObjFile,
     library: &mut dyn FnMut(&str) -> Option<String>,
-) -> Result<u64> {
+) -> Result<(u64, Vec<String>)> {
+    let mut notes = Vec::new();
+    if file.skipped_faces > 0 {
+        notes.push(format!(
+            "Left out {} face{} without a usable shape (no area, or edges that cross)",
+            file.skipped_faces,
+            if file.skipped_faces == 1 { "" } else { "s" }
+        ));
+    }
     if file.materials.is_empty() {
-        return scene.insert_imported_mesh(path, file.mesh);
+        return Ok((scene.insert_imported_mesh(path, file.mesh)?, notes));
     }
     ensure!(
         scene.materials.len() + file.materials.len() <= 100_000,
         "Import would exceed the 100,000 material limit"
     );
     let mut known: HashMap<String, Material> = HashMap::new();
-    for name in &file.libraries {
-        if let Some(text) = library(name) {
+    let mut missing: Vec<&str> = Vec::new();
+    for names in &file.libraries {
+        // One name with spaces in it is far more common than a list.
+        let texts = match library(names) {
+            Some(text) => vec![text],
+            None => {
+                let before = missing.len();
+                let texts: Vec<String> = names
+                    .split_whitespace()
+                    .filter_map(|name| {
+                        let text = library(name);
+                        if text.is_none() {
+                            missing.push(name);
+                        }
+                        text
+                    })
+                    .collect();
+                if texts.is_empty() {
+                    missing.truncate(before);
+                    missing.push(names);
+                }
+                texts
+            }
+        };
+        for text in texts {
             for (material, value) in parse_mtl(&text) {
                 known.entry(material).or_insert(value);
             }
         }
+    }
+    if let Some(first) = missing.first() {
+        notes.push(match missing.len() {
+            1 => format!("Could not read the material file {first}; its materials have default values"),
+            more => format!(
+                "Could not read {more} material files, {first} first; their materials have default values"
+            ),
+        });
     }
     let mut staged = scene.clone();
     let id = staged.insert_imported_mesh(path, file.mesh)?;
@@ -381,7 +496,7 @@ pub(crate) fn import(
         .validate()
         .context("The imported OBJ produced an invalid scene")?;
     *scene = staged;
-    Ok(id)
+    Ok((id, notes))
 }
 
 fn number(text: &str) -> Result<f32> {
@@ -410,8 +525,8 @@ fn index(text: &str, count: usize, kind: &str) -> Result<u32> {
 }
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn write(scene: &Scene, path: &Path) -> Result<()> {
-    let output = encode(scene)?;
+pub(crate) fn write(scene: &Scene, path: &Path, selection: Option<&BTreeSet<u64>>) -> Result<()> {
+    let output = encode(scene, selection)?;
     atomic_write(path, output.as_bytes())
         .with_context(|| format!("Could not export {}", path.display()))
 }
@@ -429,14 +544,28 @@ fn token(name: &str) -> String {
         .collect()
 }
 
-/// The world-space OBJ text of every mesh instance, with a `usemtl` line
-/// wherever the material changes between faces.
-pub(crate) fn encode(scene: &Scene) -> Result<String> {
+/// The world-space OBJ text of the visible (and optionally selected) mesh
+/// instances, with a `usemtl` line wherever the material changes between
+/// faces.
+pub(crate) fn encode(scene: &Scene, selection: Option<&BTreeSet<u64>>) -> Result<String> {
     scene.validate().context("Cannot export invalid scene")?;
+    if let Some(selected) = selection {
+        ensure!(
+            selected.iter().all(|&id| scene.object(id).is_some()),
+            "OBJ export selection contains a missing object"
+        );
+    }
     let mut output =
         String::from("# Supersolid — world-space polygon geometry, right handed +Y up\n");
     let mut offset = 1_u32;
-    for instance in scene.mesh_instances() {
+    let mut empty = true;
+    for instance in scene.mesh_instances().filter(|instance| {
+        // A boolean can leave nothing of an object.
+        !instance.mesh.faces.is_empty()
+            && scene.is_effectively_visible(instance.id)
+            && selection.is_none_or(|selected| selected.contains(&instance.id))
+    }) {
+        empty = false;
         let name = token(&instance.name);
         writeln!(output, "\no {name}")?;
         let slot_names: Vec<String> = instance
@@ -485,5 +614,6 @@ pub(crate) fn encode(scene: &Scene) -> Result<String> {
             "Export exceeds the 256 MiB limit"
         );
     }
+    ensure!(!empty, "No visible mesh geometry to export");
     Ok(output)
 }

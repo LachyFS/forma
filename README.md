@@ -231,9 +231,10 @@ cargo run --locked --release -p supersolid
 
 ![The torus mesh selected: transform, dimensions and surface in the inspector](docs/images/material-preview.png)
 
-OBJ import combines groups into one object. Texture coordinates, supplied normals
-and MTL materials are not retained; normals are generated from the editable
-geometry. PNG export uses the current viewport dimensions and sample target,
+OBJ import combines groups into one object. Texture coordinates and supplied
+normals are not retained; normals are generated from the editable geometry.
+Faces without area are left out of OBJ and STL imports, and the status bar says
+how many. PNG export uses the current viewport dimensions and sample target,
 with editor selection/grid overlays disabled.
 
 STL exchange asks for **mm**, **cm**, **m** or **in** before opening the file picker;

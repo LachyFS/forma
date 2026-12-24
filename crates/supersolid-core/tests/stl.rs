@@ -120,7 +120,6 @@ fn malformed_binary_import_is_atomic_including_truncation_attributes_and_limits(
         (80, 2u32),
         (80, 2_000_001u32),
         (80, u32::MAX),
-        (84, f32::NAN.to_bits()),
         (96, f32::INFINITY.to_bits()),
         (96, (1.0e20_f32).to_bits()),
     ] {
@@ -156,7 +155,6 @@ fn malformed_ascii_import_never_publishes_partial_solids() {
     let path = directory.path().join("broken.stl");
     let variants = [
         ASCII_TRIANGLE.replace("vertex 10 0 0", "vertex NaN 0 0"),
-        ASCII_TRIANGLE.replace("normal 0 0 1", "normal 0 inf 1"),
         ASCII_TRIANGLE.replace("vertex 0 20 0", "vertex 20 0 0"),
         ASCII_TRIANGLE.replace("endfacet", ""),
         ASCII_TRIANGLE.replace("endloop", "vertex 0 0 20\nendloop"),
@@ -490,4 +488,71 @@ fn imported_names_are_valid_and_unique_even_with_control_characters() {
     assert_eq!(scene.object(first).unwrap().name, "partmodel");
     assert_eq!(scene.object(second).unwrap().name, "partmodel.001");
     scene.validate().unwrap();
+}
+
+/// Import `bytes` in metres from memory.
+fn import_bytes(bytes: &[u8]) -> (Mesh, Vec<String>) {
+    let mut scene = Scene::empty();
+    let (id, notes) = scene
+        .import_stl_bytes_with_notes("part.stl", bytes, 1.)
+        .unwrap();
+    scene.validate().unwrap();
+    (scene.object_mesh(id).unwrap().clone(), notes)
+}
+
+#[test]
+fn triangles_without_area_are_left_out_and_counted() {
+    let good = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let bytes = binary(
+        &[
+            [Vec3::ZERO, Vec3::X, Vec3::X * 2.],
+            good,
+            [Vec3::Y, Vec3::Y, Vec3::Z],
+        ],
+        false,
+    );
+    let (mesh, notes) = import_bytes(&bytes);
+    assert_eq!(mesh.faces, vec![vec![0, 1, 2]]);
+    assert_eq!(mesh.positions, good);
+    assert_eq!(notes, ["Left out 2 triangles without area"]);
+    // The same from a path, and in ASCII.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sliver.stl");
+    let sliver = ASCII_TRIANGLE
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("vertex 0 20 0", "vertex 20 0 0");
+    let source = ASCII_TRIANGLE.replace("endsolid test part", &sliver);
+    fs::write(&path, &source).unwrap();
+    let mut scene = Scene::empty();
+    let (id, notes) = scene.import_stl_with_notes(&path, 1.).unwrap();
+    assert_eq!(scene.object_mesh(id).unwrap().faces.len(), 1);
+    assert_eq!(notes, ["Left out 1 triangle without area"]);
+    // Nothing usable is still an error.
+    let error = Scene::empty()
+        .import_stl_bytes("flat.stl", &binary(&[[Vec3::ZERO; 3]], false), 1.)
+        .unwrap_err();
+    assert!(error.to_string().contains("covers any area"), "{error}");
+}
+
+#[test]
+fn facet_normals_that_are_not_numbers_are_ignored() {
+    // Writers divide by the zero area of a sliver.
+    let mut bytes = binary(&[[Vec3::ZERO, Vec3::X, Vec3::Y]], false);
+    bytes[84..88].copy_from_slice(&f32::NAN.to_le_bytes());
+    bytes[88..92].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let (mesh, notes) = import_bytes(&bytes);
+    assert_eq!(mesh.face_normal(0), Vec3::Z);
+    assert!(notes.is_empty(), "{notes:?}");
+    for normal in [
+        "normal 0 inf 1",
+        "normal nan nan nan",
+        "normal -nan(ind) 0 0",
+    ] {
+        let source = ASCII_TRIANGLE.replace("normal 0 0 1", normal);
+        let (mesh, _) = import_bytes(source.as_bytes());
+        assert_eq!(mesh.face_normal(0), Vec3::Z, "{normal}");
+    }
 }

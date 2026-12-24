@@ -284,11 +284,7 @@ impl<'de> Deserialize<'de> for Material {
             let radiance: Vec3 = serde_json::from_value(emission).map_err(D::Error::custom)?;
             material.set_emission(radiance);
         }
-        // Graph-owned code follows the current generator; an invalid graph
-        // keeps its stored code and is reported by `validate`.
-        if material.code_from_graph() {
-            let _ = material.sync_graph();
-        }
+        material.refresh_graph_code();
         Ok(material)
     }
 }

@@ -1750,10 +1750,7 @@ impl Scene {
                 let material = &mut data.material;
                 material.custom_code =
                     crate::shader_code::migrate_meshmallow_code(&material.custom_code);
-                // As on any load, graph-owned code follows the generator.
-                if material.code_from_graph() {
-                    let _ = material.sync_graph();
-                }
+                material.refresh_graph_code();
             }
         }
         // Stamps are derived data. Recompute them so a hand-edited or
@@ -1772,8 +1769,7 @@ impl Scene {
     /// material slots, with values from the `mtllib` files beside it.
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_obj(&mut self, path: &Path) -> Result<u64> {
-        self.check_import_capacity()?;
-        crate::obj::import_path(self, path)
+        Ok(self.import_obj_with_notes(path)?.0)
     }
 
     /// Import OBJ text held in memory (a browser `File`, a download) as one
@@ -1781,18 +1777,14 @@ impl Scene {
     /// `"bracket.obj"` becomes "bracket". `usemtl` groups become material
     /// slots with default values (no `.mtl` is available here).
     pub fn import_obj_bytes(&mut self, file_name: &str, bytes: &[u8]) -> Result<u64> {
-        self.check_import_capacity()?;
-        let file = crate::obj::parse(bytes)?;
-        crate::obj::import(self, Path::new(file_name), file, &mut |_| None)
+        Ok(self.import_obj_bytes_with_notes(file_name, bytes)?.0)
     }
 
     /// Import ASCII or binary STL, converting its unitless coordinates to
     /// metres. For example, millimetres use `metres_per_unit = 0.001`.
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64> {
-        self.check_import_capacity()?;
-        let mesh = crate::stl::read(path, metres_per_unit)?;
-        self.insert_imported_mesh(path, mesh)
+        Ok(self.import_stl_with_notes(path, metres_per_unit)?.0)
     }
 
     /// [`Scene::import_stl`] from memory; `file_name` names the object as in
@@ -1803,12 +1795,12 @@ impl Scene {
         bytes: &[u8],
         metres_per_unit: f32,
     ) -> Result<u64> {
-        self.check_import_capacity()?;
-        let mesh = crate::stl::parse(bytes, metres_per_unit)?;
-        self.insert_imported_mesh(Path::new(file_name), mesh)
+        Ok(self
+            .import_stl_bytes_with_notes(file_name, bytes, metres_per_unit)?
+            .0)
     }
 
-    fn check_import_capacity(&self) -> Result<()> {
+    pub(crate) fn check_import_capacity(&self) -> Result<()> {
         ensure!(
             self.objects.len() < 10_000,
             "Import would exceed the 10,000 object limit"
@@ -1861,12 +1853,12 @@ impl Scene {
 
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn export_obj(&self, path: &Path) -> Result<()> {
-        crate::obj::write(self, path)
+        crate::obj::write(self, path, None)
     }
 
     /// The OBJ text [`Scene::export_obj`] writes, in memory.
     pub fn export_obj_bytes(&self) -> Result<Vec<u8>> {
-        crate::obj::encode(self).map(String::into_bytes)
+        crate::obj::encode(self, None).map(String::into_bytes)
     }
 
     /// Export visible mesh geometry as binary STL, baking world transforms.
