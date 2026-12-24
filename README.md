@@ -170,6 +170,9 @@ For an optimized executable:
 cargo run --locked --release -p supersolid
 ```
 
+Give it a file to start with one: a project opens, and an OBJ, STL, glTF or STEP
+model is imported.
+
 ## Meshes and the workspace
 
 - Add cubes, spheres, cylinders, tori and planes from the **Add** menu on the
@@ -201,7 +204,9 @@ cargo run --locked --release -p supersolid
   viewport and PNG renders. See [denoising controls and setup](docs/DENOISING.md).
 - Save `.supersolid` projects with a versioned object graph, reusable mesh/material
   data, transforms, camera, world and render preferences. Version-1 projects
-  migrate on open. Save replacement is atomic; edits support undo/redo.
+  migrate on open. Save replacement is atomic; edits support undo/redo, which
+  leaves the view where it is. Closing and opening ask about unsaved work and
+  unapplied shader code, and closing also about exports that still run.
 - Import OBJ polygon geometry or ASCII/binary STL. Export transformed OBJ geometry, or choose
   units and a selected/visible scope for binary STL. Export the current render mode to PNG
   while continuing to edit.
@@ -841,6 +846,7 @@ display label. Copy retains the complete active expression; paste replaces selec
 text or appends at the end. Unsupported or multiline paste leaves the existing
 input intact. `Tab` and `Shift+Tab` move through the current inspector group,
 skipping hidden controls; invalid input keeps its field active for correction.
+Clicking elsewhere applies what was typed, as Return does; Escape drops it.
 
 Inspector **Dimensions** (metres, local) measures the mesh along its local axes after its
 own scale, excluding rotation and parent transforms; changing a dimension adjusts
