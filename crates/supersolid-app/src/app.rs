@@ -109,6 +109,28 @@ pub enum Field {
 }
 
 impl Field {
+    /// Whether the value belongs to the selected object, rather than to the
+    /// view, the scene, a brush or a running tool.
+    fn of_object(self) -> bool {
+        use crate::edit_tools::ModelField;
+        match self {
+            Field::Exposure
+            | Field::WorldStrength
+            | Field::Samples
+            | Field::Bounces
+            | Field::DenoiseStart
+            | Field::PreviewRotation
+            | Field::PreviewStrength
+            | Field::PreviewOpacity
+            | Field::PreviewBlur
+            | Field::CadAdjust(_)
+            | Field::Sculpt(_)
+            | Field::Model(ModelField::Tool(_) | ModelField::Radius) => false,
+            Field::Prop(prop) => prop.of_object(),
+            _ => true,
+        }
+    }
+
     /// Fields edited as free text rather than numeric expressions.
     pub(crate) fn is_text(self) -> bool {
         matches!(
@@ -291,6 +313,11 @@ pub struct Studio {
     pub(crate) panels: crate::ui::PanelState,
     pub(crate) shading_pie: Option<ShadingPie>,
     pub active_field: Option<(Field, String)>,
+    /// The object that was selected when `active_field` opened.
+    pub(crate) field_object: Option<u64>,
+    /// Why typed text was just dropped, until the next frame adds it to
+    /// whatever status the press or command that dropped it has set.
+    dropped_text: Option<String>,
     pub(crate) stl_dialog: Option<StlDialog>,
     pub(crate) stl_unit: StlUnit,
     pub tool: Tool,
@@ -303,6 +330,9 @@ pub struct Studio {
     pub(crate) frame: Option<Frame>,
     pub(crate) frame_image: Option<Arc<RenderImage>>,
     pub(crate) last_mouse: Vec2,
+    /// Modifier keys held, from the last key change or pointer motion. On
+    /// macOS a press with Ctrl does not carry it.
+    pub(crate) held_modifiers: Modifiers,
     pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
     pub(crate) transform_drag: Option<TransformDrag>,
@@ -452,6 +482,8 @@ impl Studio {
         }
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                // Keys let go of in another application are not reported.
+                s.held_modifiers = Modifiers::default();
                 s.close_shading_pie(cx);
                 s.finish_panel_drag(cx);
             }
@@ -541,6 +573,8 @@ impl Studio {
             panels: crate::ui::PanelState::with_render_sections(render_sections),
             shading_pie: None,
             active_field: None,
+            field_object: None,
+            dropped_text: None,
             stl_dialog: None,
             stl_unit: StlUnit::Millimetres,
             tool: Tool::Select,
@@ -552,6 +586,7 @@ impl Studio {
             frame: None,
             frame_image: None,
             last_mouse: Vec2::ZERO,
+            held_modifiers: Modifiers::default(),
             navigation: None,
             trackpad_gesture: Default::default(),
             transform_drag: None,
@@ -862,6 +897,15 @@ impl Studio {
         cx.notify();
     }
 
+    /// A material, light or render setting changed. The renderer needs the
+    /// scene again, but no surface moved: picking and measurements keep what
+    /// they worked out, which takes a dense mesh longer than a frame.
+    pub(crate) fn invalidate_look(&mut self, cx: &mut Context<Self>) {
+        self.scene_revision += 1;
+        self.needs_snapshot = true;
+        self.invalidate(false, cx);
+    }
+
     pub(crate) fn visibility_query(&self) -> &supersolid_core::SurfaceQuery {
         // Camera moves, selection changes and completed GPU frames all repaint
         // overlays. Their world-space geometry is unchanged; rebuild lazily only
@@ -1094,7 +1138,6 @@ impl Studio {
             }
         }
         self.box_select = None;
-        let mut dropped = None;
         if let Some((field, text)) = &self.active_field {
             let typed = *text != self.field_edit_text(*field);
             match command {
@@ -1133,19 +1176,11 @@ impl Studio {
                         return;
                     }
                 }
-                _ => {
-                    self.close_field(cx);
-                    dropped = Some(self.status.clone())
-                        .filter(|status| typed && status.starts_with("Value not applied"));
-                }
+                _ => self.close_field(cx),
             }
         }
         self.run_command(command, window, cx);
         self.return_focus(window, cx);
-        // The command had the last word, but the user has to know.
-        if let Some(message) = dropped {
-            self.status = message;
-        }
     }
 
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -1546,7 +1581,7 @@ impl Studio {
                         _ => selected,
                     };
                     self.select_objects(ids, self.selected);
-                    self.status = format!("{} objects selected", self.selected_ids().len());
+                    self.status = self.objects_summary();
                     self.invalidate(false, cx);
                 }
             }
@@ -2606,7 +2641,7 @@ impl Studio {
         if self
             .active_field
             .as_ref()
-            .is_some_and(|(active, _)| *active != field)
+            .is_some_and(|(active, _)| *active != field || self.field_object != self.selected)
         {
             self.commit_field(cx);
             if self.active_field.is_some() {
@@ -2621,6 +2656,7 @@ impl Studio {
             self.field_edit_text(field)
         };
         self.active_field = Some((field, text));
+        self.field_object = self.selected;
         self.field_replace = true;
         self.field_marked = None;
         self.panels.reveal_field(field);
@@ -2736,9 +2772,9 @@ impl Studio {
 
     /// Apply the value being typed before a press, a command or a menu moves
     /// on from it; Esc is the way to drop one. Text that is not a value is
-    /// dropped, leaving the message that says what would be one. A running
-    /// tool's own value is the exception: applying the tool without it would
-    /// commit another size, so the field stays open and this returns false.
+    /// dropped, and the status says so. A running tool's own value is the
+    /// exception: applying the tool without it would commit another size, so
+    /// the field stays open and this returns false.
     pub(crate) fn settle_field(&mut self, cx: &mut Context<Self>) -> bool {
         use crate::edit_tools::ModelField;
         let Some((field, text)) = &self.active_field else {
@@ -2758,8 +2794,8 @@ impl Studio {
             }
             _ => false,
         };
-        if !held && self.active_field.take().is_some() {
-            self.status = format!("Value not applied · {}", self.status);
+        if !held {
+            self.drop_field();
         }
         !held
     }
@@ -2767,7 +2803,28 @@ impl Studio {
     /// [`settle_field`](Self::settle_field) where the field cannot stay open.
     pub(crate) fn close_field(&mut self, cx: &mut Context<Self>) {
         if !self.settle_field(cx) {
-            self.active_field = None;
+            self.drop_field();
+        }
+    }
+
+    /// Close the open field without applying its text. The status holds the
+    /// reason, which has to outlast what the user did to move on.
+    pub(crate) fn drop_field(&mut self) {
+        if self.active_field.take().is_some() {
+            self.dropped_text = Some(self.status.clone());
+        }
+    }
+
+    /// Before painting: say why typed text went away, ahead of the message
+    /// of the press or command that followed it.
+    fn explain_dropped_text(&mut self) {
+        let Some(reason) = self.dropped_text.take() else {
+            return;
+        };
+        let since = std::mem::take(&mut self.status);
+        self.status = format!("Value not applied · {reason}");
+        if since != reason {
+            self.status += &format!(" · {since}");
         }
     }
 
@@ -2787,6 +2844,14 @@ impl Studio {
         let Some((field, text)) = self.active_field.clone() else {
             return;
         };
+        // An import or an agent can select something else while a value is
+        // being typed. It was not meant for that object.
+        if field.of_object() && self.field_object != self.selected {
+            self.status = "The selection changed · Select the object to type it again".into();
+            self.drop_field();
+            cx.notify();
+            return;
+        }
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -3540,6 +3605,8 @@ impl Render for Studio {
         }
         self.sync_material_editor(window, cx);
         self.sync_inspector_context();
+        self.follow_draw_camera();
+        self.explain_dropped_text();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()
@@ -3549,22 +3616,11 @@ impl Render for Studio {
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| s.open_dropped(paths, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, event: &MouseUpEvent, _, cx| {
-                    s.draw_mouse_up(event, cx);
-                    s.cad_tool_mouse_up(event, cx);
-                    s.model_mouse_up(event, cx);
-                    s.sculpt_mouse_up(event, cx);
-                    if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
-                        s.finish_transform(false, cx);
-                    }
-                    if s.box_select.as_ref().is_some_and(|b| b.start.is_some()) {
-                        s.finish_box_select(cx);
-                    }
-                    s.navigation = None;
-                }),
-            )
+            .on_modifiers_changed(cx.listener(|s, event: &ModifiersChangedEvent, _, cx| {
+                s.modifiers_changed(event.modifiers, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_released))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_released))
             .child(chrome)
             .child(self.field_input(cx))
     }

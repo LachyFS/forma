@@ -180,6 +180,36 @@ impl MaterialProp {
         }
     }
 
+    /// The animation channel: the stored field, in its stored unit.
+    pub(crate) fn channel(self) -> &'static str {
+        match self {
+            P::Metalness => "material.base_metalness",
+            P::Roughness => "material.specular_roughness",
+            P::Anisotropy => "material.specular_roughness_anisotropy",
+            P::Ior => "material.specular_ior",
+            P::Specular => "material.specular_weight",
+            P::CoatWeight => "material.coat_weight",
+            P::CoatRoughness => "material.coat_roughness",
+            P::CoatIor => "material.coat_ior",
+            P::CoatDarkening => "material.coat_darkening",
+            P::FuzzWeight => "material.fuzz_weight",
+            P::FuzzRoughness => "material.fuzz_roughness",
+            P::TransmissionWeight => "material.transmission_weight",
+            P::TransmissionDepth => "material.transmission_depth",
+            P::Dispersion => "material.transmission_dispersion_scale",
+            P::AbbeNumber => "material.transmission_dispersion_abbe_number",
+            P::SubsurfaceWeight => "material.subsurface_weight",
+            P::SubsurfaceRadius => "material.subsurface_radius",
+            P::SubsurfaceAnisotropy => "material.subsurface_scatter_anisotropy",
+            P::ThinFilmWeight => "material.thin_film_weight",
+            P::ThinFilmThickness => "material.thin_film_thickness",
+            P::ThinFilmIor => "material.thin_film_ior",
+            P::EmissionLuminance => "material.emission_luminance",
+            P::Opacity => "material.geometry_opacity",
+            P::TangentRotation => "material.geometry_tangent_rotation",
+        }
+    }
+
     /// The lobe whose section holds this property, or `None` for essentials.
     fn lobe(self) -> Option<Lobe> {
         Some(match self {
@@ -352,6 +382,19 @@ impl MaterialProp {
         }
     }
 
+    pub(crate) fn example(self) -> &'static str {
+        match self.kind() {
+            Kind::Unit => "Enter a number from 0 to 1, e.g. 0.35",
+            Kind::Signed => "Enter a number from -1 to 1, e.g. 0.2",
+            Kind::Ior => "Enter a refractive index, e.g. 1.5",
+            Kind::Distance => "Enter a distance, e.g. 5mm or 0.02",
+            Kind::Nanometres => "Enter a thickness, e.g. 500 nm or 0.5 µm",
+            Kind::Percent => "Enter a percentage, e.g. 50 or 50%",
+            Kind::Degrees => "Enter an angle, e.g. 45 or 0.8rad",
+            Kind::Amount => "Enter a number, e.g. 5",
+        }
+    }
+
     pub(crate) fn hint(self) -> &'static str {
         match self.kind() {
             Kind::Distance => crate::apply_hint!("Distance · m / cm / mm / in"),
@@ -521,7 +564,7 @@ impl MaterialCommand {
         };
         let slot = s.active_slot();
         match self {
-            MaterialCommand::ApplyPreset(preset) => s.edit_scene(
+            MaterialCommand::ApplyPreset(preset) => s.edit_look(
                 |scene| {
                     let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;
@@ -534,7 +577,7 @@ impl MaterialCommand {
                 let Some(weight) = lobe.weight() else {
                     return;
                 };
-                s.edit_scene(
+                s.edit_look(
                     |scene| {
                         let material = slot_material_mut(scene, id, slot)
                             .ok_or("The selection has no material")?;
@@ -549,7 +592,7 @@ impl MaterialCommand {
                     cx,
                 );
             }
-            MaterialCommand::ToggleThinWalled => s.edit_scene(
+            MaterialCommand::ToggleThinWalled => s.edit_look(
                 |scene| {
                     let material = slot_material_mut(scene, id, slot)
                         .ok_or("The selection has no material")?;
@@ -1192,5 +1235,44 @@ mod tests {
         let car = MaterialPreset::CarPaint.material();
         assert!(Lobe::Coat.active(&car));
         assert_ne!(Lobe::Coat.summary(&car), "Off");
+    }
+
+    #[test]
+    fn every_material_value_has_a_channel_that_can_be_keyed() {
+        use super::{COAT, EMISSION, ESSENTIALS, FUZZ, GEOMETRY};
+        use super::{SUBSURFACE, THIN_FILM, TRANSMISSION};
+        use crate::ui::color_picker::{ColorTarget, MaterialColor};
+        use supersolid_core::animation::resolve_channels;
+        let mut scene = supersolid_core::Scene::empty();
+        let id = scene.add(supersolid_core::Primitive::Cube);
+        for field in [
+            ESSENTIALS,
+            COAT,
+            FUZZ,
+            TRANSMISSION,
+            SUBSURFACE,
+            THIN_FILM,
+            EMISSION,
+            GEOMETRY,
+        ]
+        .concat()
+        {
+            let channel = crate::anim::field_group(field).unwrap();
+            assert_eq!(resolve_channels(&scene, id, channel).unwrap(), [channel]);
+        }
+        for color in [
+            MaterialColor::Base,
+            MaterialColor::Coat,
+            MaterialColor::Fuzz,
+            MaterialColor::Transmission,
+            MaterialColor::Subsurface,
+            MaterialColor::Emission,
+        ] {
+            let field = ColorTarget::Material(color).field();
+            assert_eq!(
+                resolve_channels(&scene, id, crate::anim::field_group(field).unwrap()).unwrap(),
+                crate::anim::field_channels(field)
+            );
+        }
     }
 }

@@ -784,6 +784,7 @@ impl Studio {
         let Some(start) = self.field_numeric_value(field) else {
             return;
         };
+        self.field_object = self.selected;
         self.panels.drag = Some(PanelDrag::Scrub {
             field,
             origin_x: event.position.x.into(),
@@ -939,9 +940,8 @@ impl Studio {
                 .active_field
                 .as_ref()
                 .is_some_and(|(field, _)| section.contains_field(*field))
-            && !self.settle_field(cx)
         {
-            self.active_field = None;
+            self.close_field(cx);
         }
         cx.notify();
     }
@@ -976,9 +976,8 @@ impl Studio {
             .active_field
             .as_ref()
             .is_some_and(|(field, _)| *field != Field::Name)
-            && !self.settle_field(cx)
         {
-            self.active_field = None;
+            self.close_field(cx);
         }
         cx.notify();
     }
@@ -992,9 +991,7 @@ impl Studio {
         {
             self.panels.menu = None;
         } else {
-            if !self.settle_field(cx) {
-                self.active_field = None;
-            }
+            self.close_field(cx);
             self.palette_open = false;
             self.preview_open = false;
             self.panels.menu = Some(OpenMenu {

@@ -1375,6 +1375,42 @@ impl Studio {
         true
     }
 
+    /// Before painting: when the view has moved under a still pointer, by a
+    /// zoom, a pan or an eased move, place the pointer on the plane again.
+    /// The preview and its lengths stay under the cursor, where a click puts
+    /// the point.
+    pub(crate) fn follow_draw_camera(&mut self) {
+        let camera = self.scene.camera;
+        if let Some(session) = self.session_mut()
+            && session.pointer_camera != Some(camera)
+        {
+            session.pointer_camera = Some(camera);
+            self.place_draw_pointer();
+        }
+    }
+
+    /// Re-evaluate the drawing pointer where it is, with the modifiers held.
+    /// The pointer did not travel, so what lies under it now was not hovered
+    /// and must not draw later points into line with it.
+    pub(crate) fn place_draw_pointer(&mut self) {
+        let Some(session) = self.sketch.session.as_ref() else {
+            return;
+        };
+        if session.pointer_in_hud {
+            return;
+        }
+        let suppress = suppress_snapping(self.held_modifiers);
+        if session.drag.as_ref().is_some_and(|drag| drag.started) {
+            self.apply_sketch_drag(self.last_mouse, suppress);
+        } else {
+            let memory = session.memory.clone();
+            self.update_draw_pointer(self.last_mouse, suppress);
+            if let Some(session) = self.session_mut() {
+                session.memory = memory;
+            }
+        }
+    }
+
     /// Pointer leaves the viewport for the Draw HUD.
     pub(crate) fn draw_pointer_in_hud(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.session_mut()

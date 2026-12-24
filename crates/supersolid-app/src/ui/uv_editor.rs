@@ -420,6 +420,10 @@ impl Studio {
 
     pub(crate) fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let pointer = crate::viewport::mouse_point(event.position);
+        // A median being typed belongs to the faces selected now.
+        if !self.settle_field(cx) {
+            return;
+        }
         let Some(id) = self.selected else {
             return;
         };

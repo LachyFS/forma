@@ -974,6 +974,33 @@ pub fn resolve_channels(scene: &Scene, object: u64, key: &str) -> Result<Vec<Str
     Ok(unique)
 }
 
+/// Every channel of a section of `object` with its current value, for telling
+/// which ones an edit of many values changed. Empty for an object without
+/// that section.
+pub fn section_values(scene: &Scene, object: u64, section: &str) -> Vec<(String, f32)> {
+    let scalar = |value: &Value| match value {
+        Value::Bool(on) => Some(f32::from(u8::from(*on))),
+        _ => value.as_f64().map(|number| number as f32),
+    };
+    let Ok(Value::Object(fields)) = section_json(scene, object, section) else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    for (field, value) in &fields {
+        if let Some(value) = scalar(value) {
+            values.push((format!("{section}.{field}"), value));
+        } else if let Value::Array(items) = value
+            && (2..=4).contains(&items.len())
+        {
+            values.extend(items.iter().enumerate().filter_map(|(index, item)| {
+                let component = component_name(field, index);
+                Some((format!("{section}.{field}.{component}"), scalar(item)?))
+            }));
+        }
+    }
+    values
+}
+
 /// The current value of one channel (`true` is 1).
 pub fn channel_value(scene: &Scene, object: u64, path: &str) -> Result<f32> {
     let item = scene.object(object).context("Object does not exist")?;

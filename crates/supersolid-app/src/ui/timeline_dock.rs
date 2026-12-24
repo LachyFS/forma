@@ -229,7 +229,7 @@ impl TimelineDockState {
 
 /// The stem of a component path (`transform.translation` of
 /// `transform.translation.x`) and the component's index.
-fn component_stem(path: &str) -> Option<(&str, usize)> {
+pub(crate) fn component_stem(path: &str) -> Option<(&str, usize)> {
     let (stem, last) = path.rsplit_once('.')?;
     let index = match last {
         "x" | "r" => 0,
@@ -2338,6 +2338,10 @@ impl Studio {
     fn click_dock_row(&mut self, kind: &RowKind, cx: &mut Context<Self>) {
         match kind {
             RowKind::Object(id) => {
+                // The value being typed belongs to what is selected now.
+                if !self.settle_field(cx) {
+                    return;
+                }
                 self.select_objects([*id].into_iter().collect(), Some(*id));
                 self.invalidate(false, cx);
             }
@@ -2389,6 +2393,10 @@ impl Studio {
     ) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        // The value being typed belongs to the frame shown now.
+        if !self.settle_field(cx) {
+            return;
+        }
         self.end_live_tool(cx);
         self.anim.dock.menu = false;
         let (map, bounds) = self.track_map();
@@ -3056,13 +3064,76 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
 mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
-        KeyRef, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
-        live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
-        value_range, value_step,
+        KeyRef, NAMES_W, ROW, RULER_H, RowKind, TimelineDockState, dock_rows, drag_handle,
+        frame_id, grid_number, live_handles, move_keys, row_curves, row_keys_at, row_marks,
+        shown_paths, tick_step, value_range, value_step,
     };
+    use crate::app::Field;
+    use crate::testing::TestStudio;
+    use glam::Vec2;
     use std::collections::BTreeSet;
     use supersolid_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use supersolid_core::{Primitive, Scene};
+
+    /// A row selects another object and the ruler shows another frame. What
+    /// was being typed belongs to the ones shown before the press.
+    #[test]
+    fn a_typed_value_is_applied_before_the_timeline_moves_on() {
+        const Y: &str = "transform.translation.y";
+        let mut scene = Scene::empty();
+        let [a, b] = [(); 2].map(|()| scene.add(Primitive::Cube));
+        for id in [a, b] {
+            for frame in [1., 48.] {
+                animation::insert_key(&mut scene, id, Y, frame, 1., KeyOptions::default()).unwrap();
+            }
+        }
+        let mut test = TestStudio::open(scene);
+        let type_height = |test: &mut TestStudio, text: &str| {
+            test.update(|s, w, cx| {
+                s.select_objects([a].into(), Some(a));
+                s.begin_field(Field::Translation(1), w, cx);
+            });
+            test.keys(text);
+        };
+        let heights = |test: &mut TestStudio| {
+            test.update(|s, _, _| {
+                [a, b].map(|id| s.scene.object(id).unwrap().transform.translation.y)
+            })
+        };
+        test.update(|s, _, cx| s.go_to_frame(11., cx));
+        let (row, ruler) = test.update(|s, _, _| {
+            let index = dock_rows(&s.scene, &s.anim.dock)
+                .iter()
+                .position(|row| *row == RowKind::Object(b))
+                .unwrap();
+            let (map, track) = s.track_map();
+            let (left, top) = (f32::from(track.left()), f32::from(track.top()));
+            let row = Vec2::new(
+                left - NAMES_W * 0.5,
+                top + RULER_H + ROW * (index as f32 + 0.5),
+            );
+            (row, Vec2::new(map.x(20.), top + 4.))
+        });
+
+        type_height(&mut test, "5");
+        test.click(row);
+        test.update(|s, _, _| assert_eq!(s.selected, Some(b), "the row was clicked"));
+        assert_eq!(heights(&mut test), [5., 1.]);
+
+        test.update(|s, _, _| s.anim.autokey = true);
+        type_height(&mut test, "7");
+        test.click(ruler);
+        test.update(|s, _, _| {
+            assert_eq!(s.scene.animation.frame, 20., "the ruler was pressed");
+            assert!(s.active_field.is_none());
+            let curve = s.scene.animation.curve(a, Y).unwrap();
+            assert_eq!(
+                curve.key_at(11.).map(|index| curve.keys[index].value),
+                Some(7.)
+            );
+            assert!(curve.key_at(20.).is_none());
+        });
+    }
 
     fn keyed() -> (Scene, u64) {
         let mut scene = Scene::empty();
