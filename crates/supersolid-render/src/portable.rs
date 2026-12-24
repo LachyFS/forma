@@ -407,10 +407,10 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(label),
-                    source: shader_source(
+                    source: portable_source(
                         &self.device,
                         specialized_wgsl_source(codes, self.active_traversal(), features),
-                    ),
+                    )?,
                 }))
         })
     }
@@ -1295,14 +1295,14 @@ impl Kernels {
             // leaves out every optional path tracer feature (`ShaderFeatures`).
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Supersolid viewport and path tracer"),
-                source: shader_source(
+                source: portable_source(
                     device,
                     format!(
                         "{}\n{}",
                         specialized_wgsl_source(&[], traversal, ShaderFeatures::default()),
                         gpu_denoise::SOURCE
                     ),
-                ),
+                )?,
             });
             let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Supersolid scene and film bindings"),
@@ -1331,10 +1331,21 @@ impl Kernels {
                 bind_group_layouts: &[Some(&bindings), Some(&preview_resources.bindings)],
                 immediate_size: 0,
             });
+            // Large kernels take seconds to compile the first time; the two
+            // compile side by side.
+            let compile = |layout, entry| {
+                checked_gpu(device, "Initialize Supersolid shaders", || {
+                    Ok(pipeline(device, &module, layout, entry))
+                })
+            };
+            let (render, preview) = side_by_side(
+                || compile(&render_layout, "render_main"),
+                || compile(&preview_layout, "preview_main"),
+            );
             Ok(Self {
                 traversal,
-                render: pipeline(device, &module, &render_layout, "render_main"),
-                preview: pipeline(device, &module, &preview_layout, "preview_main"),
+                render: render?,
+                preview: preview?,
                 module,
                 bindings,
             })
@@ -1528,12 +1539,30 @@ pub(super) fn checked_gpu<T>(
     }
 }
 
+/// Runs both, on two threads where there are threads.
+fn side_by_side<T: Send>(first: impl FnOnce() -> T, second: impl FnOnce() -> T + Send) -> (T, T) {
+    #[cfg(not(target_family = "wasm"))]
+    return std::thread::scope(|scope| {
+        let second = scope.spawn(second);
+        let first = first();
+        match second.join() {
+            Ok(second) => (first, second),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    });
+    #[cfg(target_family = "wasm")]
+    (first(), second())
+}
+
 /// WGSL as `device` should compile it; every shader module goes through here.
 #[cfg(not(target_family = "wasm"))]
-pub(super) use crate::inline::shader_source;
+pub(super) use crate::inline::portable_source;
 #[cfg(target_family = "wasm")]
-pub(super) fn shader_source(_: &wgpu::Device, source: String) -> wgpu::ShaderSource<'static> {
-    wgpu::ShaderSource::Wgsl(source.into())
+pub(super) fn portable_source(
+    _: &wgpu::Device,
+    source: String,
+) -> Result<wgpu::ShaderSource<'static>> {
+    Ok(wgpu::ShaderSource::Wgsl(source.into()))
 }
 
 pub(super) fn pipeline(

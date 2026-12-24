@@ -11,14 +11,18 @@ const SHADER: &str = "
 var<private> visits: u32;
 
 struct Pair { a: u32, b: u32 }
+const OFF: bool = false;
+const ON: bool = true;
 
 fn step(state: ptr<function, u32>) -> u32 {
     *state = *state * 1664525u + 1013904223u;
     return *state >> 16u;
 }
 fn branches(x: u32) -> u32 {
+    if OFF { return 5u; }
     if x % 7u == 0u { return 1u; }
     var y = x;
+    if ON { y += 0u; } else { return 6u; }
     var scale = vec2(9u, 1u);
     scale.x += scale.y;
     if x % 5u == 0u { y += 3u; if y % 2u == 0u { return y; } y *= 2u; }
@@ -32,7 +36,8 @@ fn loops(x: u32) -> Pair {
         var fresh: u32;
         fresh += i;
         for (var j = 0u; j < 9u; j += 1u) {
-            if j == 7u { break; }
+            if OFF { continue; }
+            if j == 7u { if ON { break; } total += 1000u; }
             if (i * j) % 4u == 3u { continue; }
             total += fresh + j;
             if total > x { return Pair(total, i * 16u + j); }

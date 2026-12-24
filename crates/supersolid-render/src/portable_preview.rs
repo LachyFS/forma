@@ -11,7 +11,8 @@ use crate::{
     },
     lights::EnvironmentMap,
     portable::{
-        buffer_layout, checked_gpu, pipeline, shader_source, storage_texture_layout, texture_layout,
+        buffer_layout, checked_gpu, pipeline, portable_source, storage_texture_layout,
+        texture_layout,
     },
 };
 
@@ -69,7 +70,7 @@ impl PreviewResources {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Supersolid IBL preparation"),
-            source: shader_source(
+            source: portable_source(
                 device,
                 format!(
                     "{}\n{}\n{}\n{}",
@@ -79,7 +80,7 @@ impl PreviewResources {
                     // Unused by the bake, but shader.wgsl calls trace_scene.
                     include_str!("traverse_binary.wgsl")
                 ),
-            ),
+            )?,
         });
         Ok(Self {
             bindings,

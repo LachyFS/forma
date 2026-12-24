@@ -705,7 +705,9 @@ fn coat_transmittance(c: Closure, mu_o: f32, mu_i: f32) -> vec3<f32> {
     return pow(max(c.coat_color, vec3(1e-6)), vec3(0.5 * (1.0 / co + 1.0 / ci)));
 }
 fn film_mix(f: vec3<f32>, c: Closure, mu: f32, base_f0: vec3<f32>) -> vec3<f32> {
-    if !MM_THIN_FILM || c.film_weight <= 0.0 { return f; }
+    // Apart, so that expanding calls for Metal drops the film with its flag.
+    if !MM_THIN_FILM { return f; }
+    if c.film_weight <= 0.0 { return f; }
     return mix(f, thin_film_fresnel(mu, c.film_ior, c.film_thickness, base_f0), c.film_weight);
 }
 fn dispersive_ior(nd: f32, abbe: f32, wavelength: f32) -> f32 {

@@ -2,19 +2,18 @@
 //!
 //! Apple's GPU compiler (AGXMetalG16X on macOS 27.3, an M4 Pro) generates
 //! wrong code for a kernel this large once it keeps some of its functions as
-//! calls: values that live across a call come back changed. Pixels, outlines
-//! and whole lobes came out wrong, a changed loop variable could hang the
-//! GPU and with it the desktop, and some shapes of the same kernel crash the
-//! compiler. What stays a call depends on inlining heuristics, so harmless
-//! edits moved the damage around. The same kernel with every function
-//! inlined is right.
+//! calls. Whole lobes, outlines and traversals came out wrong; some builds
+//! never finished, and a hung GPU takes the desktop down with it; some
+//! crashed the compiler. What stays a call depends on inlining heuristics,
+//! so harmless edits moved the damage around. The same kernel with every
+//! function inlined is right, and no slower.
 //!
-//! wgpu cannot ask Metal to inline, so `shader_source` does it first: it
+//! wgpu cannot ask Metal to inline, so `portable_source` does it first: it
 //! expands every call in naga's IR and gives wgpu the result. wgpu still
 //! validates it and adds its bounds and loop checks. Other backends compile
 //! the WGSL as written; `SUPERSOLID_INLINE_SHADERS=1` expands it there too,
 //! to test the expansion against drivers that do not need it.
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use naga::{
     Arena, Block, Expression, Function, Handle, Literal, LocalVariable, Module, RayQueryFunction,
@@ -26,19 +25,23 @@ use naga::{
 /// a custom surface that calls helpers in helpers grows exponentially.
 const MAX_EXPRESSIONS: usize = 2_000_000;
 
-/// `source` ready for `device`: without function calls on Metal.
-pub(crate) fn shader_source(device: &wgpu::Device, source: String) -> wgpu::ShaderSource<'static> {
+/// `source` ready for `device`: without function calls on Metal. A shader
+/// that cannot be expanded is an error there, not a risk to take.
+pub(crate) fn portable_source(
+    device: &wgpu::Device,
+    source: String,
+) -> anyhow::Result<wgpu::ShaderSource<'static>> {
     let wanted = device.adapter_info().backend == wgpu::Backend::Metal
         || std::env::var("SUPERSOLID_INLINE_SHADERS").is_ok_and(|value| value == "1");
     if wanted {
         match inlined_module(&source) {
-            Ok(module) => return wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+            Ok(module) => return Ok(wgpu::ShaderSource::Naga(Cow::Owned(module))),
             // wgpu reports the errors of the text itself, quoting it.
             Err(INVALID) => {}
-            Err(reason) => eprintln!("Supersolid: shader calls stay calls: {reason}"),
+            Err(reason) => anyhow::bail!("Cannot expand the shader's functions: {reason}"),
         }
     }
-    wgpu::ShaderSource::Wgsl(source.into())
+    Ok(wgpu::ShaderSource::Wgsl(source.into()))
 }
 
 /// What an expansion makes, or why it cannot.
@@ -190,9 +193,7 @@ impl<'a> Expander<'a> {
         };
         self.declare(&mut frame, Some(arguments), out)?;
         if let Some((value, statements)) = single {
-            for statement in statements {
-                self.statement(&mut frame, statement, false, out)?;
-            }
+            self.block(&mut frame, statements, false, out)?;
             return frame.map_option(value);
         }
         let returns = shared.returns.expect("set for functions that return early");
@@ -365,6 +366,16 @@ impl<'a> Expander<'a> {
     ) -> Expanded<()> {
         for (index, statement) in block.iter().enumerate() {
             let rest = &block[index + 1..];
+            // A branch on a feature constant (ShaderFeatures) has one side.
+            if let Some(taken) = self.taken(frame.function, statement)
+                && (leaves(taken) || !taken.iter().any(may_return))
+            {
+                self.block(frame, taken, breaks, out)?;
+                if leaves(taken) {
+                    return Ok(());
+                }
+                continue;
+            }
             let returned = match &frame.returns {
                 Some(returns) if may_return(statement) => returns.returned,
                 _ => {
@@ -423,6 +434,30 @@ impl<'a> Expander<'a> {
             return Ok(());
         }
         Ok(())
+    }
+
+    /// The side a branch on a constant always takes.
+    fn taken(&self, function: &Function, statement: &'a Statement) -> Option<&'a Block> {
+        let Statement::If {
+            condition,
+            accept,
+            reject,
+        } = statement
+        else {
+            return None;
+        };
+        let value = match function.expressions[*condition] {
+            Expression::Literal(Literal::Bool(value)) => value,
+            Expression::Constant(constant) => {
+                let init = self.module.constants[constant].init;
+                match self.module.global_expressions[init] {
+                    Expression::Literal(Literal::Bool(value)) => value,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(if value { accept } else { reject })
     }
 
     fn branch(
@@ -791,6 +826,11 @@ fn may_return(statement: &Statement) -> bool {
         Statement::Loop { body, .. } => body.iter().any(may_return),
         _ => false,
     }
+}
+
+/// Whether nothing after the block runs. False when unsure.
+fn leaves(block: &[Statement]) -> bool {
+    always_returns(block) || matches!(block.last(), Some(Statement::Break | Statement::Continue))
 }
 
 /// Whether every path through the block returns. False when unsure.

@@ -4,7 +4,7 @@ use bytemuck::Pod;
 
 use crate::{
     live::Patch,
-    portable::{buffer_layout, checked_gpu, pipeline, shader_source},
+    portable::{buffer_layout, checked_gpu, pipeline, portable_source},
 };
 
 /// Threads per row of a patch dispatch (65535 workgroups of 64).
@@ -61,7 +61,7 @@ impl Patcher {
         checked_gpu(device, "Prepare live mesh updates", || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Supersolid live mesh patch"),
-                source: shader_source(device, include_str!("patch.wgsl").into()),
+                source: portable_source(device, include_str!("patch.wgsl").into())?,
             });
             let read = wgpu::BufferBindingType::Storage { read_only: true };
             let write = wgpu::BufferBindingType::Storage { read_only: false };

@@ -13,6 +13,12 @@ fn trace_scene(ray: Ray, limit: f32, any_hit: bool, selected_only: bool) -> Hit 
     var hit = Hit(limit, vec2(0.0), NO_HIT);
     // triangle_hit's minimum distance; a shorter interval holds no hit.
     if u.scene.x == 0u || !(limit > 1e-7) { return hit; }
+    // Queries skip an invalid ray, and the variable would still hold the hit
+    // of the ray before it once calls are expanded (inline.rs).
+    let infinite = vec3(0x7f800000u);
+    if any((bitcast<vec3<u32>>(ray.origin) & infinite) == infinite)
+        || any((bitcast<vec3<u32>>(ray.direction) & infinite) == infinite)
+        || all(ray.direction == vec3(0.0)) { return hit; }
     var flags = select(RAY_FLAG_FORCE_OPAQUE, RAY_FLAG_FORCE_NO_OPAQUE, selected_only);
     if any_hit { flags |= RAY_FLAG_TERMINATE_ON_FIRST_HIT; }
     var query: ray_query;
