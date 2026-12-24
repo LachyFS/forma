@@ -15,6 +15,7 @@ use crate::{Mesh, MeshTopology};
 use anyhow::{Result, ensure};
 use glam::DVec2;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 impl UnwrapOptions {
     fn check(&self) -> Result<()> {
@@ -73,6 +74,18 @@ impl Mesh {
         faces: &BTreeSet<usize>,
         options: &UnwrapOptions,
     ) -> Result<UnwrapReport> {
+        self.unwrap_cancellable(faces, options, &AtomicBool::new(false))
+    }
+
+    /// [`Mesh::unwrap`] for a background thread: large charts take seconds,
+    /// and setting `cancel` makes it fail soon after, without changing the
+    /// mesh.
+    pub fn unwrap_cancellable(
+        &mut self,
+        faces: &BTreeSet<usize>,
+        options: &UnwrapOptions,
+        cancel: &AtomicBool,
+    ) -> Result<UnwrapReport> {
         options.check()?;
         self.validate()?;
         let targets = target_faces(self, faces)?;
@@ -111,6 +124,7 @@ impl Mesh {
                 &partners,
                 &mut cut,
                 options,
+                cancel,
             )?;
             for (index, &face) in chart.faces.iter().enumerate() {
                 let start = chart.face_offsets[index];
@@ -173,6 +187,7 @@ fn unwrap_chart(
     partners: &[[u32; 2]],
     cut: &mut [bool],
     options: &UnwrapOptions,
+    cancel: &AtomicBool,
 ) -> Result<(Chart, Vec<DVec2>, ChartReport)> {
     let mut chart = Chart::build(mesh, topology, faces.clone(), slot, partners, cut)?;
     let mut cut_edges = 0;
@@ -246,10 +261,14 @@ fn unwrap_chart(
     let mut done = false;
     if options.method == UnwrapMethod::AngleBased {
         let interior: Vec<bool> = boundary.iter().map(|b| !b).collect();
-        if let Some(solution) =
-            abf::solve(&filled, &angles_3d, &interior, options.iterations as usize)
-        {
-            let (uv, _) = solve_from_angles(&filled, &solution.angles, pins, &initial);
+        if let Some(solution) = abf::solve(
+            &filled,
+            &angles_3d,
+            &interior,
+            options.iterations as usize,
+            cancel,
+        ) {
+            let (uv, _) = solve_from_angles(&filled, &solution.angles, pins, &initial, cancel);
             let flipped = count_flips(&triangles, &uv);
             done = consider(
                 Flattened {
@@ -263,7 +282,7 @@ fn unwrap_chart(
         }
     }
     if !done {
-        let (uv, stats) = solve_from_angles(&filled, &angles_3d, pins, &initial);
+        let (uv, stats) = solve_from_angles(&filled, &angles_3d, pins, &initial, cancel);
         let flipped = count_flips(&triangles, &uv);
         done = consider(
             Flattened {
@@ -277,7 +296,8 @@ fn unwrap_chart(
     }
     if !done {
         let disc_angles = angles(&all_filled);
-        if let Some((uv, stats)) = convex_layout(&all_filled, &disc_angles, positions, &outer_loop)
+        if let Some((uv, stats)) =
+            convex_layout(&all_filled, &disc_angles, positions, &outer_loop, cancel)
         {
             let flipped = count_flips(&triangles, &uv);
             consider(
@@ -291,6 +311,8 @@ fn unwrap_chart(
             );
         }
     }
+    // The solvers stop where they are, so what they returned is not a result.
+    ensure!(!cancel.load(Relaxed), "Unwrap cancelled");
     let flattened = best.ok_or_else(|| anyhow::anyhow!("UV chart could not be flattened"))?;
     let mut uv = flattened.uv;
     ensure!(
@@ -345,6 +367,9 @@ mod tests {
     use super::*;
     use crate::Primitive;
 
+    /// Never called off.
+    static RUN: AtomicBool = AtomicBool::new(false);
+
     /// The single chart of `mesh` (all faces), cut into a disc.
     fn disc_chart(mesh: &Mesh) -> (Chart, Vec<[u32; 3]>, Vec<[f64; 3]>) {
         let topology = MeshTopology::new(mesh);
@@ -380,7 +405,8 @@ mod tests {
             let (chart, triangles, angles) = disc_chart(&mesh);
             assert_eq!(chart.loops.len(), 1);
             let (uv, stats) =
-                convex_layout(&triangles, &angles, &chart.positions, &chart.loops[0]).unwrap();
+                convex_layout(&triangles, &angles, &chart.positions, &chart.loops[0], &RUN)
+                    .unwrap();
             assert!(stats.converged, "{primitive:?}");
             assert_eq!(count_flips(&triangles, &uv), 0, "{primitive:?}");
             for t in &triangles {
@@ -401,7 +427,7 @@ mod tests {
                     interior[v as usize] = false;
                 }
             }
-            let solution = abf::solve(&triangles, &angles, &interior, 20).unwrap();
+            let solution = abf::solve(&triangles, &angles, &interior, 20, &RUN).unwrap();
             assert!(solution.iterations > 0 && solution.iterations <= 20);
             let mut sums = vec![0.0; interior.len()];
             for (t, a) in triangles.iter().zip(&solution.angles) {
@@ -423,7 +449,7 @@ mod tests {
         let mesh = Mesh::primitive(Primitive::Plane);
         let (chart, triangles, angles) = disc_chart(&mesh);
         let interior = vec![false; chart.positions.len()];
-        let solution = abf::solve(&triangles, &angles, &interior, 20).unwrap();
+        let solution = abf::solve(&triangles, &angles, &interior, 20, &RUN).unwrap();
         assert_eq!(solution.iterations, 0);
     }
 }

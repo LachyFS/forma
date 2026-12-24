@@ -20,6 +20,7 @@
 //! in the paper. Steps are capped at 0.25 rad per angle.
 use super::sparse::pcg;
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Smallest and largest optimal angle (Blender clamps to 1 and 179 degrees).
 const MIN_BETA: f64 = PI / 180.0;
@@ -76,6 +77,7 @@ pub(crate) fn solve(
     angles_3d: &[[f64; 3]],
     interior: &[bool],
     max_iterations: usize,
+    cancel: &AtomicBool,
 ) -> Option<AbfSolution> {
     let corner_count = triangles.len() * 3;
     let vertex_count = interior.len();
@@ -123,6 +125,9 @@ pub(crate) fn solve(
     let mut converged = false;
     let mut residual: f64;
     loop {
+        if cancel.load(Relaxed) {
+            return None;
+        }
         // Jacobian entries and constraint values at the current angles.
         constraint.iter_mut().for_each(|c| *c = 0.0);
         for (t, triangle) in triangles.iter().enumerate() {
@@ -260,7 +265,15 @@ pub(crate) fn solve(
                 }
             };
             let cap = (500 + 2 * row_count).min(20_000);
-            pcg(apply, &diagonal, &rhs, &mut delta_lambda, cap, 1.0e-9);
+            pcg(
+                apply,
+                &diagonal,
+                &rhs,
+                &mut delta_lambda,
+                cap,
+                1.0e-9,
+                cancel,
+            );
         }
         // Back-substitute the triangle multipliers and the angle step.
         let mut delta_alpha = vec![0.0; corner_count];
