@@ -392,7 +392,7 @@ impl Studio {
     pub(crate) fn execute_anim(
         &mut self,
         command: AnimCommand,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let frame = self.scene.animation.frame;
@@ -434,8 +434,11 @@ impl Studio {
                 cx.notify();
             }
             AnimCommand::InsertKey => self.key_selection(cx),
-            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), cx),
-            AnimCommand::ClearKeys => self.delete_selection_keys(None, cx),
+            AnimCommand::DeleteKey => {
+                let field = self.field_under_pointer(window);
+                self.delete_selection_keys(Some(frame), field, cx);
+            }
+            AnimCommand::ClearKeys => self.delete_selection_keys(None, None, cx),
             AnimCommand::Ease(preset) => {
                 let (interpolation, easing) = preset.interpolation();
                 self.retime_keys(
@@ -590,17 +593,33 @@ impl Studio {
         self.reevaluate(cx);
     }
 
-    /// Delete the selection's keys at `frame` (all keys with `None`), or the
-    /// hovered field's.
-    fn delete_selection_keys(&mut self, frame: Option<f32>, cx: &mut Context<Self>) {
-        let hovered = frame
-            .and(self.anim.hovered_field)
-            .and_then(|field| self.key_group(field));
+    /// The inspector field the pointer is over. A row that went away under
+    /// the pointer never said so, which the viewport check makes up for.
+    fn field_under_pointer(&self, window: &Window) -> Option<Field> {
+        let in_viewport = self.bounds.get().contains(&window.mouse_position());
+        self.anim.hovered_field.filter(|_| !in_viewport)
+    }
+
+    /// Delete the selection's keys at `frame` (all keys with `None`), or only
+    /// those of `field`.
+    fn delete_selection_keys(
+        &mut self,
+        frame: Option<f32>,
+        field: Option<Field>,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = match field.map(|field| self.key_group(field)) {
+            Some(Some(group)) => vec![group.to_owned()],
+            // No channels would mean every channel below.
+            Some(None) => {
+                self.status = "That value cannot be keyed".into();
+                cx.notify();
+                return;
+            }
+            None => Vec::new(),
+        };
         let ids = self.selected_ids();
         let before = self.scene.clone();
-        let keys: Vec<String> = hovered
-            .map(|group| vec![group.to_owned()])
-            .unwrap_or_default();
         let removed: usize = ids
             .iter()
             .map(|id| animation::delete_keys(&mut self.scene, *id, &keys, frame))
@@ -786,8 +805,7 @@ impl Studio {
             "i" if mods.alt && self.edit_mode == EditMode::Object => Some(AnimCommand::DeleteKey),
             "i" if !mods.shift && self.edit_mode == EditMode::Object => {
                 // Over the viewport, I keys the selection's transform.
-                let in_viewport = self.bounds.get().contains(&window.mouse_position());
-                if let Some(field) = self.anim.hovered_field.filter(|_| !in_viewport) {
+                if let Some(field) = self.field_under_pointer(window) {
                     if !self.key_field(field, cx) {
                         self.status = "That value cannot be keyed".into();
                         cx.notify();
@@ -1102,6 +1120,50 @@ mod tests {
             s.commit_prop(Prop::Light(LightProp::Power), "250 W", cx);
             assert_eq!(keys(s, lamp, "light.energy"), [(11., 250.)]);
         });
+    }
+
+    /// Deleting the key of a value that has none must not take the keys of
+    /// everything else on that frame with it.
+    #[test]
+    fn deleting_a_key_over_a_value_without_one_deletes_nothing() {
+        const X: &str = "transform.translation.x";
+        const TILING: &str = "material.texture_scale.x";
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        for path in [X, TILING, ROUGHNESS] {
+            animation::insert_key(&mut scene, id, path, 11., 0.5, KeyOptions::default()).unwrap();
+        }
+        let mut test = animated(scene, id, ROUGHNESS);
+        let delete_over = |test: &mut TestStudio, field: Option<Field>| {
+            test.update(|s, w, cx| {
+                s.anim.hovered_field = field;
+                s.execute(Command::Anim(AnimCommand::DeleteKey), w, cx);
+                let at_11 = |path| keys(s, id, path).iter().any(|(frame, _)| *frame == 11.);
+                (s.status.clone(), [X, TILING, ROUGHNESS].map(at_11))
+            })
+        };
+        test.update(|s, w, cx| {
+            s.execute(Command::Prop(PropCommand::Slot(SlotCommand::Add)), w, cx);
+            assert_eq!(s.active_slot(), 1);
+        });
+        let refused = "That value cannot be keyed".to_owned();
+        for field in [
+            Field::TextureScale(0),
+            Field::Prop(Prop::Material(MaterialProp::Roughness)),
+            Field::Exposure,
+        ] {
+            let after = delete_over(&mut test, Some(field));
+            assert_eq!(after, (refused.clone(), [true; 3]), "{field:?}");
+        }
+        test.update(|s, w, cx| {
+            let first = Command::Prop(PropCommand::Slot(SlotCommand::Activate(0)));
+            s.execute(first, w, cx);
+        });
+        let after = delete_over(&mut test, Some(Field::TextureScale(0)));
+        assert_eq!(after, ("Deleted 1 key".to_owned(), [true, false, true]));
+        // Over no field, the whole selection.
+        let after = delete_over(&mut test, None);
+        assert_eq!(after, ("Deleted 2 keys".to_owned(), [false; 3]));
     }
 
     /// Material channels name the first slot, so an edit to the second must
