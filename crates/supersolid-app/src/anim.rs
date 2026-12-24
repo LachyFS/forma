@@ -8,6 +8,7 @@
 //! playhead with no extra plumbing. Moving the playhead re-evaluates and is
 //! not an undo step; keys and the frame range are part of the document.
 use crate::app::{Command, EditMode, Field, Studio, Tool, TransformDrag};
+use crate::cad::CadCommand;
 use crate::platform::Instant;
 use crate::ui::timeline_dock::TimelineDockState;
 use gpui::{Context, KeyDownEvent, Window};
@@ -114,7 +115,8 @@ pub(crate) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
 }
 
 struct Playback {
-    started: Instant,
+    /// When `from` was shown: the first display frame after Play.
+    started: Option<Instant>,
     from: f32,
 }
 
@@ -264,6 +266,24 @@ fn changed_groups(tool: Tool, now: Transform, then: Transform) -> Vec<&'static s
     .collect()
 }
 
+/// The frame to show `elapsed` after `from`, looping over the range. Half a
+/// display refresh is added before rounding down: a clip at the display's
+/// own rate changes frame just as the display does, where the least jitter
+/// would show one frame twice and skip the next.
+fn playback_frame(
+    animation: &Animation,
+    from: f32,
+    elapsed: Duration,
+    refresh: Option<Duration>,
+) -> f32 {
+    let refresh = refresh.unwrap_or(Duration::from_secs(1) / 60);
+    let seconds = (elapsed + refresh / 2).as_secs_f64();
+    let start = animation.frame_start as f32;
+    let length = (animation.frame_end - animation.frame_start + 1).max(1) as f32;
+    let passed = (seconds * f64::from(animation.fps)).floor() as f32;
+    start + (from - start + passed).rem_euclid(length)
+}
+
 impl Studio {
     /// Whether the timeline strip shows: the user's choice, else whenever
     /// the scene has keys.
@@ -306,7 +326,38 @@ impl Studio {
         self.anim.playback_id += 1;
     }
 
-    fn toggle_play(&mut self, cx: &mut Context<Self>) {
+    /// Forget what belonged to the document being replaced: playback would
+    /// carry on in the new one, and recording would key its first edits.
+    pub(crate) fn reset_animation_state(&mut self) {
+        self.stop_playback();
+        self.anim.autokey = false;
+        self.anim.dock.forget_document();
+    }
+
+    /// Pause for a file command. Every frame of playback counts as a change
+    /// to the scene, and a file dialog's answer or a loaded project is
+    /// refused once the scene has changed since the command.
+    pub(crate) fn anim_before_command(&mut self, command: Command) {
+        if matches!(
+            command,
+            Command::New
+                | Command::Open
+                | Command::Save
+                | Command::SaveAs
+                | Command::ImportObj
+                | Command::ImportStl
+                | Command::ImportGltf
+                | Command::ExportObj
+                | Command::ExportStl
+                | Command::ExportGltf
+                | Command::ExportImage
+                | Command::Cad(CadCommand::ImportStep | CadCommand::ExportStep)
+        ) {
+            self.stop_playback();
+        }
+    }
+
+    fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.anim.playback.take().is_some() {
             self.anim.playback_id += 1;
             self.status = format!("Paused at frame {}", self.scene.animation.frame);
@@ -321,43 +372,43 @@ impl Studio {
         }
         self.anim.playback_id += 1;
         self.anim.playback = Some(Playback {
-            started: Instant::now(),
+            started: None,
             from,
         });
         self.go_to_frame(from, cx);
         self.status = "Playing · Space to pause".into();
-        let id = self.anim.playback_id;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(5))
-                    .await;
-                let playing = this
-                    .update(cx, |s, cx| s.playback_tick(id, cx))
-                    .unwrap_or(false);
-                if !playing {
-                    break;
-                }
-            }
-        })
-        .detach();
+        self.schedule_playback(self.anim.playback_id, window, cx);
         cx.notify();
+    }
+
+    /// Advance playback at the next display frame, and at every one after it
+    /// while it runs. Display frames without a new animation frame repaint
+    /// nothing.
+    fn schedule_playback(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, move |s, window, cx| {
+            if s.playback_tick(id, window.refresh_interval(cx), cx) {
+                s.schedule_playback(id, window, cx);
+            }
+        });
     }
 
     /// Advance playback to the frame the clock has reached, looping over the
     /// range. Frames the viewport cannot keep up with are skipped.
-    fn playback_tick(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+    fn playback_tick(
+        &mut self,
+        id: u64,
+        refresh: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.anim.playback_id != id {
             return false;
         }
-        let Some(playback) = &self.anim.playback else {
+        let Some(playback) = &mut self.anim.playback else {
             return false;
         };
-        let animation = &self.scene.animation;
-        let start = animation.frame_start as f32;
-        let length = (animation.frame_end - animation.frame_start + 1).max(1) as f32;
-        let elapsed = playback.started.elapsed().as_secs_f32() * animation.fps;
-        let frame = start + (playback.from - start + elapsed.floor()).rem_euclid(length);
+        let now = Instant::now();
+        let started = *playback.started.get_or_insert(now);
+        let frame = playback_frame(&self.scene.animation, playback.from, now - started, refresh);
         self.go_to_frame(frame, cx);
         true
     }
@@ -400,12 +451,12 @@ impl Studio {
     pub(crate) fn execute_anim(
         &mut self,
         command: AnimCommand,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let frame = self.scene.animation.frame;
         match command {
-            AnimCommand::TogglePlay => self.toggle_play(cx),
+            AnimCommand::TogglePlay => self.toggle_play(window, cx),
             AnimCommand::Step(step) => self.step_to(frame.round() + step as f32, cx),
             AnimCommand::JumpStart => {
                 self.step_to(self.scene.animation.frame_start as f32, cx);
@@ -994,5 +1045,58 @@ mod tests {
             changed_groups(Tool::Rotate, orbited, then),
             ["transform.translation", "transform.rotation"]
         );
+    }
+
+    /// Frames shown over ten seconds of display refreshes, each callback up
+    /// to 2 ms early or late.
+    fn shown(fps: f32, refresh_hz: f64) -> Vec<f32> {
+        let animation = Animation {
+            fps,
+            frame_start: 1,
+            frame_end: 100_000,
+            ..Default::default()
+        };
+        let refresh = Duration::from_secs_f64(1. / refresh_hz);
+        (0..(refresh_hz * 10.) as u32)
+            .map(|tick| {
+                let jitter = f64::from(tick * 7 % 5) * 0.001;
+                let elapsed = Duration::from_secs_f64(f64::from(tick) / refresh_hz + jitter);
+                let late = Duration::from_millis(2);
+                playback_frame(&animation, 1., elapsed.saturating_sub(late), Some(refresh))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn playback_shows_every_frame_once_at_the_displays_own_rate() {
+        for (tick, frame) in shown(60., 60.).into_iter().enumerate() {
+            assert_eq!(frame, tick as f32 + 1.);
+        }
+        // Half the rate holds each frame for two refreshes, none skipped.
+        for (tick, frame) in shown(30., 60.).into_iter().enumerate() {
+            assert_eq!(frame, (tick / 2) as f32 + 1.);
+        }
+    }
+
+    #[test]
+    fn playback_loops_over_the_range() {
+        let animation = Animation {
+            fps: 24.,
+            frame_start: 10,
+            frame_end: 19,
+            ..Default::default()
+        };
+        let at = |seconds| {
+            playback_frame(
+                &animation,
+                15.,
+                Duration::from_secs_f64(seconds),
+                Some(Duration::from_secs_f64(1. / 120.)),
+            )
+        };
+        assert_eq!(at(0.), 15.);
+        assert_eq!(at(4.1 / 24.), 19.);
+        assert_eq!(at(5.1 / 24.), 10.);
+        assert_eq!(at(25.1 / 24.), 10.);
     }
 }

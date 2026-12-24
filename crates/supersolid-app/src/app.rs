@@ -1082,6 +1082,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.anim_before_command(command);
         match command {
             Command::CheckForUpdates
             | Command::ToggleUpdates
@@ -1708,6 +1709,7 @@ impl Studio {
         self.preview_loading = false;
         self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_animation_state();
         self.scene = crate::startup::studio_scene();
         self.history = History::default();
         self.restore_render_preferences();
@@ -1933,6 +1935,8 @@ impl Studio {
             return;
         }
         self.loading = true;
+        // A dropped file gets here without a command.
+        self.stop_playback();
         let import = format.is_some();
         self.status = match format {
             Some(MeshImport::Obj) => "Importing OBJ…",
@@ -2009,6 +2013,7 @@ impl Studio {
                     Ok((scene, None)) => {
                         s.project_epoch += 1;
                         s.reset_cad_tools();
+                        s.reset_animation_state();
                         s.scene = scene;
                         s.restore_render_preferences();
                         s.history = History::default();

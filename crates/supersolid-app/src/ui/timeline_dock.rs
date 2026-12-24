@@ -138,6 +138,19 @@ pub(crate) struct TimelineDockState {
 }
 
 impl TimelineDockState {
+    /// Forget what names objects and keys of a document being replaced. The
+    /// copied keys stay, so they can be pasted into the next one.
+    pub(crate) fn forget_document(&mut self) {
+        self.expanded.clear();
+        self.groups.clear();
+        self.selection.clear();
+        self.channel = None;
+        self.range_lock = None;
+        self.menu = false;
+        self.drag = None;
+        self.scroll = 0;
+    }
+
     /// Drop selected keys that no longer exist.
     pub(crate) fn forget_missing_keys(&mut self, scene: &Scene) {
         self.selection.retain(|key| {
