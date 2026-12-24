@@ -4,8 +4,10 @@
 //! Results are SI: metres, radians or plain numbers. A bare number in a length
 //! means the document unit, and in an angle it means degrees:
 //!
-//! * a single unit at the end covers a whole plain expression: `1/8in`, `2+3cm`;
-//! * a fraction keeps its unit inside a sum: `1/8in + 2mm`;
+//! * a single unit at the end covers a whole plain expression, in brackets or
+//!   not: `1/8in`, `2+3cm`, `(2+3cm)`;
+//! * a plain number over one with a unit is a fraction of that unit wherever it
+//!   stands: `1/8in + 2mm`, `1/8in*2`. One over eight inches is `1/(8in)`;
 //! * beside a length in a sum, `min` or `max`, a bare number is a length too:
 //!   `1m + 2` is 1002 mm in a millimetre document;
 //! * `*` and `/` leave numbers plain: `wall*2 + 1` is twice wall plus 1 mm;
@@ -13,7 +15,6 @@
 //!
 //! Stored formulas keep the unit their bare numbers were typed in (see
 //! [`Expression`]), so switching the document unit never changes a model.
-use crate::FxHashMap;
 use crate::units::{AngleUnit, LengthUnit, Units};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -25,6 +26,10 @@ pub const MAX_EXPRESSION_BYTES: usize = 256;
 pub const MAX_NAME_BYTES: usize = 64;
 /// Bracket nesting limit, which also bounds recursion.
 const MAX_DEPTH: usize = 32;
+/// A sum this small beside its terms is what rounding left of a zero, as in
+/// `0.3 - 0.2 - 0.1`. Shown, it would read -2.8e-17 mm, and dividing by it would
+/// give an enormous size. Values end up with seven digits, so none is lost.
+const SUM_NOISE: f64 = 1.0e-12;
 
 /// What a field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -231,7 +236,7 @@ pub struct Parsed {
 
 /// Read `text` as a `want`.
 pub fn parse(text: &str, want: Quantity, cx: &ParseContext) -> Result<Parsed, ExprError> {
-    let tree = Tree::parse(text)?;
+    let tree = Tree::parse(text).map_err(|error| error.explain_marks(want))?;
     let result = evaluate(text, &tree, Some(want), cx)?;
     Ok(Parsed {
         value: result.value.si,
@@ -241,7 +246,13 @@ pub fn parse(text: &str, want: Quantity, cx: &ParseContext) -> Result<Parsed, Ex
 
 /// Read `text` as whatever it works out to. A plain result stays plain.
 pub fn measure(text: &str, cx: &ParseContext) -> Result<Value, ExprError> {
-    let tree = Tree::parse(text)?;
+    let tree = Tree::parse(text).map_err(|error| {
+        error.explain_marks(if text.contains('°') {
+            Quantity::Angle
+        } else {
+            Quantity::Length
+        })
+    })?;
     evaluate(text, &tree, None, cx).map(|result| result.value)
 }
 
@@ -270,13 +281,27 @@ pub fn parse_with_suffix(
 
 /// Characters of a number with units, without the axis keys x, y and z, which
 /// stay free to constrain a running transform.
+///
+/// The decimal comma and the feet and inch marks are let in although [`parse`]
+/// refuses them. It says what to write instead, while a field that swallowed the
+/// key would turn `2,5` into 25 and `6"` into 6 mm.
 pub fn numeric_input_char(c: char) -> bool {
-    c.is_ascii_digit() || ".+-*/() ".contains(c) || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
+    c.is_ascii_digit()
+        || ".,+-−*/() °".contains(c)
+        || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
+        || is_mark(c)
 }
 
-/// Characters a formula field accepts.
+/// Characters a formula field accepts, with the same exceptions as
+/// [`numeric_input_char`].
 pub fn formula_input_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || " _.,+-−*/^()=°".contains(c)
+    c.is_ascii_alphanumeric() || " _.,+-−*/^()=°".contains(c) || is_mark(c)
+}
+
+/// Marks for feet and inches, or for minutes and seconds of an angle, straight
+/// or as a keyboard curls them.
+fn is_mark(c: char) -> bool {
+    "'\"′″‘’“”".contains(c)
 }
 
 /// What was typed into a field that accepts formulas.
@@ -318,6 +343,11 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if unit_named(name).is_some() {
         return Err(format!("{name} is a unit. Choose another name."));
     }
+    if name.eq_ignore_ascii_case("e") {
+        return Err(format!(
+            "{name} is kept for numbers like 1e3. Choose another name."
+        ));
+    }
     if Function::named(name).is_some() || is_constant(name) {
         return Err(format!(
             "{name} already means something in formulas. Choose another name."
@@ -327,7 +357,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
 }
 
 fn is_constant(name: &str) -> bool {
-    name.eq_ignore_ascii_case("pi") || name.eq_ignore_ascii_case("e")
+    name.eq_ignore_ascii_case("pi")
 }
 
 fn is_name_byte(c: u8) -> bool {
@@ -366,14 +396,33 @@ impl Expression {
         name_spans(&self.text).any(|span| self.text[span].eq_ignore_ascii_case(name))
     }
 
-    /// Follow a rename. Returns whether anything changed.
-    pub fn rename(&mut self, from: &str, to: &str) -> bool {
-        self.substitute(from, |_, _| to.to_owned())
+    /// Follow a rename. Returns whether anything changed. A formula that would
+    /// get too long for a file is left alone and reported, so the rename can be
+    /// refused as a whole.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<bool, ExprError> {
+        let Some(text) = self.substitute(from, |_, _| to.to_owned()) else {
+            return Ok(false);
+        };
+        if text.len() > MAX_EXPRESSION_BYTES {
+            return error(ExprErrorKind::TooLong, 0..self.text.len());
+        }
+        self.text = text;
+        Ok(true)
     }
 
-    /// Write out the value of `name`, for when it is deleted. The formula
-    /// works out to the same value as before.
-    pub fn replace_name(&mut self, name: &str, want: Quantity, names: &dyn NameLookup) -> bool {
+    /// Write out the value of `name`, for when it is deleted. Returns whether
+    /// anything changed. The formula works out to the same value as before, and
+    /// one that is broken stays broken for the same reason.
+    ///
+    /// `kept` is the number in use now. It replaces the formula where writing
+    /// the value out would make it too long for a file.
+    pub fn replace_name(
+        &mut self,
+        name: &str,
+        want: Quantity,
+        kept: f64,
+        names: &dyn NameLookup,
+    ) -> bool {
         let Some(value) = names.lookup(name) else {
             return false;
         };
@@ -382,27 +431,39 @@ impl Expression {
         // Inside a larger formula a unit at the very end would cover all of it,
         // and a sign would bind to the wrong operator.
         let safe = value.dimension == Dimension::NONE && value.si >= 0.0;
-        let changed = self.substitute(name, |text, span| {
+        let Some(text) = self.substitute(name, |text, span| {
             if safe || text.trim().len() == span.len() {
                 literal.clone()
             } else {
                 format!("({literal})")
             }
-        });
-        if let Ok(before) = before
-            && changed
-        {
-            let same = self
-                .evaluate(want, names)
-                .is_ok_and(|after| (after - before).abs() <= before.abs() * 1.0e-12);
-            if !same {
+        }) else {
+            return false;
+        };
+        self.text = text;
+        let same = self.text.len() <= MAX_EXPRESSION_BYTES
+            && before.as_ref().is_ok_and(|before| {
+                self.evaluate(want, names)
+                    .is_ok_and(|after| (after - before).abs() <= before.abs() * 1.0e-12)
+            });
+        match before {
+            Ok(before) if !same => {
                 self.text = self::literal(Value::new(before, want), self.unit);
             }
+            Err(_) if self.text.len() > MAX_EXPRESSION_BYTES => {
+                self.text = self::literal(Value::new(kept, want), self.unit);
+            }
+            _ => {}
         }
-        changed
+        true
     }
 
-    fn substitute(&mut self, name: &str, with: impl Fn(&str, &Range<usize>) -> String) -> bool {
+    /// The text with every `name` replaced, or `None` when it has none.
+    fn substitute(
+        &self,
+        name: &str,
+        with: impl Fn(&str, &Range<usize>) -> String,
+    ) -> Option<String> {
         let mut out = String::with_capacity(self.text.len());
         let mut copied = 0;
         for span in name_spans(&self.text) {
@@ -413,11 +474,10 @@ impl Expression {
             }
         }
         if copied == 0 {
-            return false;
+            return None;
         }
         out.push_str(&self.text[copied..]);
-        self.text = out;
-        true
+        Some(out)
     }
 }
 
@@ -463,6 +523,7 @@ fn name_spans(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
                     if unit_named(word).is_none()
                         && Function::named(word).is_none()
                         && !is_constant(word)
+                        && !word.eq_ignore_ascii_case("e")
                     {
                         return Some(token.span);
                     }
@@ -504,15 +565,17 @@ pub fn evaluate_accepted(
     for (i, item) in items.iter().enumerate() {
         index.entry(item.name.to_ascii_lowercase()).or_insert(i);
     }
+    let mut last_user = vec![usize::MAX; items.len()];
     let uses: Vec<Vec<usize>> = items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(user, item)| {
             let mut uses = Vec::new();
             if let Some(expression) = item.expression {
                 for span in name_spans(&expression.text) {
                     if let Some(i) =
                         lowercase(&expression.text[span], |name| index.get(name).copied())
-                        && !uses.contains(&i)
+                        && std::mem::replace(&mut last_user[i], user) != user
                     {
                         uses.push(i);
                     }
@@ -541,53 +604,52 @@ pub fn evaluate_accepted(
     let mut results: Vec<Result<f64, ExprError>> =
         items.iter().map(|item| Ok(item.value)).collect();
     let groups = dependency_groups(&uses);
-    let mut group_of = vec![0; items.len()];
-    for (number, group) in groups.iter().enumerate() {
-        for &i in group {
-            group_of[i] = number;
-        }
-    }
+    let mut loops = LoopSearch::new(&uses, &groups);
     for group in &groups {
-        // Looking for a loop walks the whole group, so past a size nobody
-        // types by hand the members share one.
-        let shared = (group.len() > OWN_LOOP_GROUP).then(|| {
-            let path = shortest_cycle(group[0], &group_of, &uses);
-            let places: FxHashMap<usize, usize> =
-                path.iter().enumerate().map(|(at, &i)| (i, at)).collect();
-            (path, places)
-        });
-        for &i in group {
+        if let [i] = group[..]
+            && !uses[i].contains(&i)
+        {
             let Some(expression) = items[i].expression else {
                 continue;
             };
-            results[i] = if group.len() > 1 || uses[i].contains(&i) {
-                let kind = match &shared {
-                    // From this item on, if the loop passes through it.
-                    Some((path, places)) => {
-                        let start = places.get(&i).copied().unwrap_or(0);
-                        cycle(items, path[start..].iter().chain(&path[..start]))
-                    }
-                    None => cycle(items, &shortest_cycle(i, &group_of, &uses)),
-                };
-                Err(ExprError {
-                    kind,
-                    at: 0..expression.text.len(),
-                })
-            } else {
-                expression.evaluate(
-                    items[i].quantity,
-                    &Set {
-                        index: &index,
-                        values: &values,
-                        outer,
-                    },
-                )
-            };
+            results[i] = expression.evaluate(
+                items[i].quantity,
+                &Set {
+                    index: &index,
+                    values: &values,
+                    outer,
+                },
+            );
             if let Ok(value) = results[i]
                 && accepts(i, value)
             {
                 values[i].si = value;
             }
+            continue;
+        }
+        let mut found = Vec::new();
+        for &i in group {
+            // Set already when an earlier member's loop runs through this one.
+            if results[i].is_err() {
+                continue;
+            }
+            if found.is_empty() || loops.steps_left > 0 {
+                found = loops.shortest(i);
+            }
+            let mut report = |member: usize, start: usize| {
+                if results[member].is_ok() {
+                    let path = found[start..].iter().chain(&found[..start]);
+                    let end = items[member].expression.map_or(0, |e| e.text.len());
+                    results[member] = Err(ExprError {
+                        kind: ExprErrorKind::cycle(path.map(|&i| items[i].name)),
+                        at: 0..end,
+                    });
+                }
+            };
+            for (start, &member) in found.iter().enumerate() {
+                report(member, start);
+            }
+            report(i, 0);
         }
     }
     results
@@ -644,45 +706,64 @@ fn dependency_groups(uses: &[Vec<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The largest group in which every item gets a loop of its own.
-const OWN_LOOP_GROUP: usize = 32;
-
-/// The error for a loop through the items at `path`. Only the names a message
-/// shows are kept: in a long loop every member has an error of its own.
-fn cycle<'a>(items: &[Named<'_>], path: impl IntoIterator<Item = &'a usize>) -> ExprErrorKind {
-    let mut path = path.into_iter();
-    ExprErrorKind::Cycle {
-        names: path
-            .by_ref()
-            .take(MAX_CYCLE_NAMES)
-            .map(|&i| items[i].name.to_owned())
-            .collect(),
-        goes_on: path.next().is_some(),
-    }
+/// Finds loops to report among items that all lead to each other.
+struct LoopSearch<'a> {
+    uses: &'a [Vec<usize>],
+    /// The group each item is in.
+    group: Vec<usize>,
+    /// The search that last reached each item, and the item it came from.
+    reached: Vec<(usize, usize)>,
+    searches: usize,
+    /// Every member of a group gets a loop it is part of while this lasts. In a
+    /// tangle of hundreds the rest are shown the last loop found, which they
+    /// lead to as well, so an edit still takes less than a frame.
+    steps_left: usize,
 }
 
-/// The shortest way from `start` back to itself. `group_of` has the group of
-/// every item, as a loop never leaves the one it is in.
-fn shortest_cycle(start: usize, group_of: &[usize], uses: &[Vec<usize>]) -> Vec<usize> {
-    let mut came_from: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut queue = std::collections::VecDeque::from([start]);
-    while let Some(item) = queue.pop_front() {
-        for &used in &uses[item] {
-            if used == start {
-                let mut path = vec![item];
-                while let Some(&previous) = came_from.get(path.last().unwrap_or(&start)) {
-                    path.push(previous);
-                }
-                path.reverse();
-                return path;
-            }
-            if group_of[used] == group_of[start] && !came_from.contains_key(&used) {
-                came_from.insert(used, item);
-                queue.push_back(used);
+impl<'a> LoopSearch<'a> {
+    const STEPS: usize = 250_000;
+
+    fn new(uses: &'a [Vec<usize>], groups: &[Vec<usize>]) -> Self {
+        let mut group = vec![0; uses.len()];
+        for (number, members) in groups.iter().enumerate() {
+            for &i in members {
+                group[i] = number;
             }
         }
+        Self {
+            uses,
+            group,
+            reached: vec![(0, 0); uses.len()],
+            searches: 0,
+            steps_left: Self::STEPS,
+        }
     }
-    vec![start]
+
+    /// The shortest way from `start` back to itself inside its group.
+    fn shortest(&mut self, start: usize) -> Vec<usize> {
+        self.searches += 1;
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(item) = queue.pop_front() {
+            self.steps_left = self.steps_left.saturating_sub(self.uses[item].len());
+            for &used in &self.uses[item] {
+                if used == start {
+                    let mut path = vec![item];
+                    let mut last = item;
+                    while last != start {
+                        last = self.reached[last].1;
+                        path.push(last);
+                    }
+                    path.reverse();
+                    return path;
+                }
+                if self.group[used] == self.group[start] && self.reached[used].0 != self.searches {
+                    self.reached[used] = (self.searches, item);
+                    queue.push_back(used);
+                }
+            }
+        }
+        vec![start]
+    }
 }
 
 /// Why text could not be read, and where in it the trouble is.
@@ -700,6 +781,10 @@ pub enum ExprErrorKind {
     TooLong,
     TooDeep,
     Unexpected(char),
+    /// `5'6"` where a length goes.
+    FeetAndInches,
+    /// `15'` where an angle goes.
+    MinutesAndSeconds,
     BadNumber(String),
     DecimalComma,
     MissingValue,
@@ -710,6 +795,8 @@ pub enum ExprErrorKind {
     UnknownUnit(String),
     UnitTwice(String),
     UnknownName(String),
+    /// `e` used as a name.
+    ExponentName(String),
     UnknownFunction(String),
     FunctionBrackets(&'static str),
     ArgumentCount(&'static str),
@@ -727,13 +814,25 @@ pub enum ExprErrorKind {
     },
     TooLarge,
     TooSmall,
-    /// Each name uses the next, and the last uses the first.
+    /// Each name uses the next, and the last uses the first. When there are
+    /// `more`, these are the first few of a longer loop.
     Cycle {
-        /// At most [`MAX_CYCLE_NAMES`].
         names: Vec<String>,
-        /// The loop has more members between the last name and the first.
-        goes_on: bool,
+        more: bool,
     },
+}
+
+impl ExprErrorKind {
+    /// The loop through `path`, keeping the names its message shows: hundreds of
+    /// parameters can share one loop, and each reports it.
+    pub(crate) fn cycle<'a>(path: impl IntoIterator<Item = &'a str>) -> Self {
+        const SHOWN: usize = 4;
+        let mut path = path.into_iter();
+        Self::Cycle {
+            names: path.by_ref().take(SHOWN).map(str::to_owned).collect(),
+            more: path.next().is_some(),
+        }
+    }
 }
 
 impl std::error::Error for ExprError {}
@@ -746,6 +845,10 @@ impl std::fmt::Display for ExprError {
             Kind::TooLong => write!(f, "Keep formulas to {MAX_EXPRESSION_BYTES} characters."),
             Kind::TooDeep => write!(f, "Use fewer brackets inside brackets."),
             Kind::Unexpected(c) => write!(f, "Remove {c}. It has no meaning here."),
+            Kind::FeetAndInches => write!(f, "Write feet and inches as 5ft + 6in."),
+            Kind::MinutesAndSeconds => {
+                write!(f, "Write parts of a degree as decimals, for example 30.5.")
+            }
             Kind::BadNumber(text) => {
                 write!(f, "{text} is not a number. Use one point, for example 2.5.")
             }
@@ -770,6 +873,11 @@ impl std::fmt::Display for ExprError {
             Kind::UnknownName(name) => write!(
                 f,
                 "Nothing is called {name}. Check the spelling, or add it as a parameter."
+            ),
+            Kind::ExponentName(name) => write!(
+                f,
+                "{name} is kept for numbers like 1e3. Use another name, or type 2.71828 for \
+                 the constant."
             ),
             Kind::UnknownFunction(name) => write!(
                 f,
@@ -832,19 +940,12 @@ impl std::fmt::Display for ExprError {
                 f,
                 "That number is too close to zero. Use 0 or a larger one."
             ),
-            Kind::Cycle { names, goes_on } => write_cycle(f, names, *goes_on),
+            Kind::Cycle { names, more } => write_cycle(f, names, *more),
         }
     }
 }
 
-/// Names a message about a loop has room for.
-pub const MAX_CYCLE_NAMES: usize = 4;
-
-fn write_cycle(
-    f: &mut std::fmt::Formatter<'_>,
-    names: &[String],
-    goes_on: bool,
-) -> std::fmt::Result {
+fn write_cycle(f: &mut std::fmt::Formatter<'_>, names: &[String], more: bool) -> std::fmt::Result {
     let Some(first) = names.first() else {
         return write!(f, "This uses itself. Change it.");
     };
@@ -854,18 +955,17 @@ fn write_cycle(
             "{first} uses itself. Take {first} out of its own formula."
         );
     }
-    // What the last name uses is only known when the loop closes there.
-    let shown = names.len() - usize::from(goes_on);
-    for (i, name) in names.iter().take(shown).enumerate() {
+    let links = names.len() - usize::from(more);
+    for (i, name) in names.iter().take(links).enumerate() {
         let used = &names[(i + 1) % names.len()];
         let lead = match i {
             0 => "",
-            _ if i + 1 == names.len() => ", and ",
+            _ if i + 1 == links && !more => ", and ",
             _ => ", ",
         };
         write!(f, "{lead}{name} uses {used}")?;
     }
-    if goes_on {
+    if more {
         write!(f, ", and so on back to {first}")?;
     }
     write!(f, ". Change one of them.")
@@ -882,6 +982,21 @@ impl ExprError {
             }
             _ => format!("{label} kept at {kept}. {self}"),
         }
+    }
+
+    /// Without its mark, `6"` is 6 in the document unit, so say what to write
+    /// instead of asking to remove it. In a plain number it has to go.
+    fn explain_marks(mut self, want: Quantity) -> Self {
+        if let ExprErrorKind::Unexpected(c) = self.kind
+            && is_mark(c)
+        {
+            match want {
+                Quantity::Length => self.kind = ExprErrorKind::FeetAndInches,
+                Quantity::Angle => self.kind = ExprErrorKind::MinutesAndSeconds,
+                Quantity::Number => {}
+            }
+        }
+        self
     }
 }
 
@@ -1118,6 +1233,23 @@ impl Tree {
         }
     }
 
+    /// The expression inside any signs and brackets around all of it.
+    fn bare(&self) -> &Self {
+        match &self.node {
+            Node::Group(inner) | Node::Negate(inner) => inner.bare(),
+            _ => self,
+        }
+    }
+
+    /// The unit of a number written with one, such as `8in` or `-8in`.
+    fn written_unit(&self) -> Option<Unit> {
+        match &self.node {
+            Node::Unit(_, unit, _) => Some(*unit),
+            Node::Negate(inner) => inner.written_unit(),
+            _ => None,
+        }
+    }
+
     /// The unit that ends the expression, if it is the only one in it.
     fn sole_trailing_unit(&self) -> Option<Unit> {
         fn count(tree: &Tree, last: &mut Option<(usize, Unit)>) -> usize {
@@ -1282,8 +1414,11 @@ impl Parser<'_> {
             if unit_named(word).is_some() {
                 return error(ExprErrorKind::NumberBeforeUnit(word.to_owned()), token.span);
             }
+            if word.eq_ignore_ascii_case("e") {
+                return error(ExprErrorKind::ExponentName(word.to_owned()), token.span);
+            }
             return Ok(Tree {
-                node: if word.eq_ignore_ascii_case("pi") {
+                node: if is_constant(word) {
                     Node::Pi
                 } else {
                     Node::Name
@@ -1345,7 +1480,11 @@ fn evaluate(
 ) -> Result<Evaluation, ExprError> {
     // `1/8in` is an eighth of an inch: read the expression without its unit,
     // and if it is plain, the unit covers all of it.
-    if let Some(unit) = tree.sole_trailing_unit() {
+    let whole = match cx.bare {
+        BareNumbers::TakeUnit => tree.bare(),
+        BareNumbers::AllOrNone => tree,
+    };
+    if let Some(unit) = whole.sole_trailing_unit() {
         let mut evaluator = Evaluator::new(text, cx, want, true);
         if let Ok(value) = evaluator.evaluate(tree)
             && value.dimension == Dimension::NONE
@@ -1508,14 +1647,28 @@ impl<'a> Evaluator<'a> {
                 } else {
                     b.si
                 };
-                (a.si + b, Some(a.dimension))
+                let sum = a.si + b;
+                let noise = sum.abs() <= SUM_NOISE * a.si.abs().max(b.abs());
+                (if noise { 0.0 } else { sum }, Some(a.dimension))
             }
             Operator::Multiply => (a.si * b.si, a.dimension.times(b.dimension, 1)),
             Operator::Divide => {
                 if b.si == 0.0 {
                     return error(ExprErrorKind::DivideByZero, right.span.clone());
                 }
-                (a.si / b.si, a.dimension.times(b.dimension, -1))
+                match right.written_unit() {
+                    // `1/8in` is an eighth of an inch. Read strictly it is one
+                    // over eight inches, which nobody types this way.
+                    Some(unit)
+                        if self.cx.bare == BareNumbers::TakeUnit
+                            && a.dimension == Dimension::NONE
+                            && b.dimension == unit.dimension() =>
+                    {
+                        let factor = unit.factor();
+                        (a.si / (b.si / factor) * factor, Some(b.dimension))
+                    }
+                    _ => (a.si / b.si, a.dimension.times(b.dimension, -1)),
+                }
             }
             Operator::Power => {
                 if b.dimension != Dimension::NONE {
@@ -1554,19 +1707,6 @@ impl<'a> Evaluator<'a> {
     }
 
     fn match_all(&self, values: &mut [(&Tree, &mut Value)]) -> Result<(), ExprError> {
-        if self.cx.bare == BareNumbers::TakeUnit {
-            for (tree, value) in values.iter_mut() {
-                // `1/8in` in a sum is an eighth of an inch. Read strictly it is
-                // one over eight inches, which no sum of lengths can use.
-                if let Node::Binary(Operator::Divide, sides) = &tree.node
-                    && let Node::Unit(_, unit, _) = &sides[1].node
-                    && Dimension::NONE.times(unit.dimension(), -1) == Some(value.dimension)
-                {
-                    value.si *= unit.factor() * unit.factor();
-                    value.dimension = unit.dimension();
-                }
-            }
-        }
         let Some(dimension) = values
             .iter()
             .map(|(_, value)| value.dimension)
@@ -1678,17 +1818,35 @@ impl<'a> Evaluator<'a> {
                     Dimension::NONE => first.si * Units::ANGLE.radians(),
                     _ => return error(ExprErrorKind::NotAnAngle(name), tree.span.clone()),
                 };
-                let (sin, cos) = radians.sin_cos();
+                let (sin, cos) = sin_cos(radians);
                 Value::plain(match function {
                     Function::Sin => sin,
                     Function::Cos => cos,
-                    _ if cos.abs() < 1.0e-12 => {
+                    _ if cos == 0.0 => {
                         return error(ExprErrorKind::NoValue(name), tree.span.clone());
                     }
                     _ => sin / cos,
                 })
             }
         })
+    }
+}
+
+/// Exact at quarter turns, which binary pi just misses: `cos(90)` would come out
+/// as 6e-17 rather than 0.
+fn sin_cos(radians: f64) -> (f64, f64) {
+    let turned = radians / std::f64::consts::FRAC_PI_2;
+    let quarters = turned.round();
+    // A large angle is only as exact as its last digit.
+    let noise = 1.0e-12 + 1.0e-15 * quarters.abs();
+    if quarters == 0.0 || (turned - quarters).abs() > noise {
+        return radians.sin_cos();
+    }
+    match quarters.rem_euclid(4.0) as u8 {
+        0 => (0.0, 1.0),
+        1 => (1.0, 0.0),
+        2 => (0.0, -1.0),
+        _ => (-1.0, 0.0),
     }
 }
 
@@ -1840,6 +1998,9 @@ mod tests {
                 .chars()
                 .all(numeric_input_char)
         );
+        // Copied from a label, or explained by the parser rather than dropped,
+        // which would leave 25 of `2,5` and 6 mm of `6"`.
+        assert!("−45° 2,5 5'6\" 5′6″ 5’6”".chars().all(numeric_input_char));
         for c in "xyzXYZ;\n".chars() {
             assert!(!numeric_input_char(c));
         }
@@ -1895,6 +2056,29 @@ mod tests {
             ("1/8in + 2mm", 5.175),
             ("2mm + 1/8in + 3/4in", 24.225),
             ("(1/8in + 1/8in) * 2", 12.7),
+            // Brackets and signs around all of it change nothing.
+            ("(2+3cm)", 50.0),
+            ("((2+3cm) )", 50.0),
+            ("-(2+3cm)", -50.0),
+            ("(1/8in)", 3.175),
+            ("-(1/8in)", -3.175),
+            // They do hold a unit back from what is outside them.
+            ("2+(3cm)", 32.0),
+            ("2 * (2+3cm)", 64.0),
+            // A fraction is one wherever it stands.
+            ("1/8in*2", 6.35),
+            ("2*1/8in", 6.35),
+            ("1/8in/2", 1.5875),
+            ("1cm + 1/8in*2", 16.35),
+            ("1cm - 1/8in/2", 8.4125),
+            ("1cm - (1/8in)", 6.825),
+            ("1cm + 1/-8in", 6.825),
+            ("1cm + -(1/8in)", 6.825),
+            ("abs(1/8in)", 3.175),
+            ("max(1/8in*2, 3)", 6.35),
+            ("round(1/8in*2, 1/16in)", 6.35),
+            ("sqrt((3/8in)^2 + (4/8in)^2)", 15.875),
+            ("3cm * 2cm / (1/2in) * 1cm / 1in", 18.600_037_200_074_4),
             ("3in", 76.2),
             ("3 in", 76.2),
             ("(1m - 2) * 3", 2994.0),
@@ -1932,6 +2116,63 @@ mod tests {
         close(angle("90°"), std::f64::consts::FRAC_PI_2);
         close(angle("90deg + 2"), 92f64.to_radians());
         close(angle("round(1rad)"), 57f64.to_radians());
+        close(angle("1/8rad*2"), 0.25);
+        let number = |text| parse(text, Quantity::Number, &inches).unwrap().value;
+        close(number("10cm / (1/8in)"), 0.1 / 0.003175);
+        close(number("(1/8in) / (1/4cm)"), 1.27);
+        // One over a length is still there for whoever means it.
+        close(number("10cm * 1/(8in)"), 0.1 / 0.2032);
+    }
+
+    #[test]
+    fn what_should_be_zero_is_zero() {
+        let table = table();
+        let cx = ParseContext::with_names(MM, &table);
+        for text in [
+            "0.3 - 0.2 - 0.1",
+            "0.3 - 0.1*3",
+            "100 - 99.9 - 0.1",
+            "wall - 3",
+            "wall/3 - 1",
+            "1in - 25.4",
+            "10 * cos(90)",
+            "10 * cos(-270)",
+            "10 * sin(180)",
+            "10 * sin(tilt * 6)",
+            "10 * sin(36000)",
+            "10 * tan(180)",
+            "sin(90) - 1",
+            "cos(180) + 1",
+            "cos(360) - 1",
+        ] {
+            assert_eq!(
+                parse(text, Quantity::Length, &cx).unwrap().value,
+                0.0,
+                "{text}"
+            );
+        }
+        for text in ["1/(0.3-0.1*3)", "1/cos(90)", "wall/(0.3-0.2-0.1)"] {
+            assert_eq!(
+                message(text, Quantity::Length),
+                "This divides by zero. Change the value after /.",
+                "{text}"
+            );
+        }
+        assert!(message("tan(-90)", Quantity::Length).starts_with("tan has no value here."));
+        // Small on purpose is not noise.
+        for (text, expected) in [
+            ("10000 - 9999.999999", 1.0e-6),
+            ("1e-9 - 5e-10", 5.0e-10),
+            ("sin(1e-9)", 1.0e-9_f64.to_radians()),
+            ("sin(180.0001)", -0.0001_f64.to_radians().sin()),
+            ("cos(89.9999)", 0.0001_f64.to_radians().sin()),
+        ] {
+            let value = parse(text, Quantity::Length, &cx).unwrap().value * 1000.0;
+            assert!(
+                (value - expected).abs() <= expected.abs() * 1.0e-5,
+                "{text}: {value}"
+            );
+        }
     }
 
     #[test]
@@ -2003,6 +2244,20 @@ mod tests {
             ("2+3)", "Remove this ), or add a ( before it."),
             ("2(3)", "Put +, -, * or / between these two values."),
             ("2;", "Remove ;. It has no meaning here."),
+            ("6\"", "Write feet and inches as 5ft + 6in."),
+            ("5'", "Write feet and inches as 5ft + 6in."),
+            ("5'6\"", "Write feet and inches as 5ft + 6in."),
+            ("5′6″", "Write feet and inches as 5ft + 6in."),
+            ("wall + 6”", "Write feet and inches as 5ft + 6in."),
+            (
+                "e * 2",
+                "e is kept for numbers like 1e3. Use another name, or type 2.71828 for the \
+                 constant.",
+            ),
+            (
+                "1/8in * wall",
+                "That works out to an area. This field needs a length.",
+            ),
             ("mm", "Put a number before mm, for example 1mm."),
             ("sqrt 4", "Put brackets after sqrt, for example sqrt(4)."),
             ("wall mm", "This already has a unit. Remove mm."),
@@ -2071,6 +2326,28 @@ mod tests {
         ] {
             assert_eq!(message(input, Quantity::Length), expected, "{input}");
         }
+        assert_eq!(
+            message("30° + 15'", Quantity::Angle),
+            "Write parts of a degree as decimals, for example 30.5."
+        );
+        assert_eq!(
+            message("6\"", Quantity::Number),
+            "Remove \". It has no meaning here."
+        );
+        for (text, expected) in [
+            ("6\"", "Write feet and inches as 5ft + 6in."),
+            (
+                "30° + 15'",
+                "Write parts of a degree as decimals, for example 30.5.",
+            ),
+        ] {
+            let error = measure(text, &ParseContext::new(MM)).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+        assert_eq!(
+            check_name("e").unwrap_err(),
+            "e is kept for numbers like 1e3. Choose another name."
+        );
         assert_eq!(
             message("wall", Quantity::Number),
             "That works out to a length. This field needs a plain number."
@@ -2184,9 +2461,9 @@ mod tests {
     fn renames_and_deletions_rewrite_whole_names_only() {
         let mut formula = Expression::new("wall*2 + wall_2 - Wall", MM);
         assert!(formula.uses("WALL") && !formula.uses("wal"));
-        assert!(formula.rename("wall", "side"));
+        assert_eq!(formula.rename("wall", "side"), Ok(true));
         assert_eq!(formula.text, "side*2 + wall_2 - side");
-        assert!(!formula.rename("wall", "side"));
+        assert_eq!(formula.rename("wall", "side"), Ok(false));
 
         let table = table();
         for (text, expected) in [
@@ -2204,7 +2481,7 @@ mod tests {
             for units in [MM, IN] {
                 let mut formula = Expression::new(text, units);
                 let before = formula.evaluate(Quantity::Length, &table).unwrap();
-                assert!(formula.replace_name(name, Quantity::Length, &table));
+                assert!(formula.replace_name(name, Quantity::Length, before, &table));
                 close(formula.evaluate(Quantity::Length, &table).unwrap(), before);
                 if units == MM {
                     assert_eq!(formula.text, expected);
@@ -2215,8 +2492,34 @@ mod tests {
         // covers, so the value is written out instead.
         let mut formula = Expression::new("count + wall/wall + 2in", MM);
         let before = formula.evaluate(Quantity::Length, &table).unwrap();
-        formula.replace_name("wall", Quantity::Length, &table);
+        formula.replace_name("wall", Quantity::Length, before, &table);
         close(formula.evaluate(Quantity::Length, &table).unwrap(), before);
+    }
+
+    #[test]
+    fn formulas_stay_short_enough_to_save() {
+        let table: NameTable = [("a", Value::new(0.012_345_678, Quantity::Length))]
+            .into_iter()
+            .collect();
+        let sum = "a+".repeat(120);
+        let works = Expression::new(&format!("{sum}1"), MM);
+        let mut formula = works.clone();
+        let error = formula.rename("a", "long_name").unwrap_err();
+        assert_eq!(error.to_string(), "Keep formulas to 256 characters.");
+        assert_eq!(formula, works, "left as it was");
+        let value = works.evaluate(Quantity::Length, &table).unwrap();
+        assert!(formula.replace_name("a", Quantity::Length, 7.0, &table));
+        assert!(formula.text.len() < 32, "{}", formula.text);
+        close(formula.evaluate(Quantity::Length, &NoNames).unwrap(), value);
+
+        // Broken already, so what it kept is all there is to write out.
+        let mut broken = Expression::new(&format!("{sum}zzz"), MM);
+        assert!(broken.replace_name("a", Quantity::Length, 0.0254, &table));
+        assert_eq!(broken.text, "25.4mm");
+        // With room for the value, the reason it is broken stays in sight.
+        let mut broken = Expression::new("a + zzz", MM);
+        assert!(broken.replace_name("a", Quantity::Length, 0.0254, &table));
+        assert_eq!(broken.text, "(12.345678mm) + zzz");
     }
 
     #[test]
@@ -2332,6 +2635,42 @@ mod tests {
             evaluate(&expressions)[7].as_ref().unwrap_err().to_string(),
             "p7 uses p8, p8 uses p9, p9 uses p10, and so on back to p7. Change one of them."
         );
+    }
+
+    /// Everything a document can hold, tied into loops as badly as it can be.
+    #[test]
+    fn loops_are_reported_within_a_frame() {
+        let names: Vec<String> = (0..500).map(|i| format!("p{i}")).collect();
+        let ring: Vec<String> = (0..500)
+            .map(|i| format!("p{} + 1", (i + 1) % 500))
+            .collect();
+        // Eight layers, each of which uses all of the next.
+        let layers: Vec<String> = (0..480)
+            .map(|i| {
+                let next = (i / 60 + 1) % 8 * 60;
+                names[next..next + 60].join("+")
+            })
+            .collect();
+        for texts in [ring, layers] {
+            let expressions: Vec<Expression> =
+                texts.iter().map(|text| Expression::new(text, MM)).collect();
+            let items: Vec<Named> = names
+                .iter()
+                .zip(&expressions)
+                .map(|(name, expression)| named(name, expression, 0.0))
+                .collect();
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..10 {
+                let started = std::time::Instant::now();
+                let results = evaluate_all(&items, &NoNames);
+                best = best.min(started.elapsed());
+                for result in &results {
+                    let message = result.as_ref().unwrap_err().to_string();
+                    assert!(message.contains(", and so on back to p"), "{message}");
+                }
+            }
+            assert!(best.as_micros() < 8_300, "{best:?}");
+        }
     }
 
     #[test]

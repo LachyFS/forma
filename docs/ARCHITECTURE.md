@@ -762,7 +762,9 @@ and the same scene always gives the same bytes. Open edges are reported, never
 refused. `print_check::check` reads that same mesh and looks for open edges,
 separate pieces, sealed hollows, thin walls, overhangs, a small footprint, a
 size the printer cannot take and a size that suggests the wrong unit. It
-returns a message and a place in the scene for each.
+returns a message and a place in the scene for each. Material is counted along
+a ray, so solids that overlap are as thick as both, and an inside-out piece is a
+sealed hollow only when a solid surrounds it.
 
 ## Units and formulas
 
@@ -776,12 +778,13 @@ goes out:
   `{len:<metres>}`, which `show_lengths` writes out.
 - `expression` is the one parser: arithmetic in `f64` with units, functions and
   names, checked for dimensions. A bare number in a length means the document
-  unit. A stored `Expression` keeps the unit it was typed in, so changing the
-  document unit never changes a model. `evaluate_all` orders a set by what it
-  uses and names the members of a loop. Past 32 items that depend on each
-  other the messages share one loop, so a broken file cannot stall evaluation.
+  unit. `1/8in` is an eighth of an inch wherever it stands, and `1/(8in)` is one
+  over eight inches. A stored `Expression` keeps the unit it was typed in, so
+  changing the document unit never changes a model. `evaluate_all` orders a set
+  by what it uses and names the members of a loop.
 - `params` holds the named parameters of a document. A formula that stops
-  working keeps its last good value and reports why.
+  working keeps its last good value and reports why. An edit, a new parameter or
+  a rename that would stop a working formula is refused.
 - `Scene::evaluate_parameters` applies them: parameters first, then the formulas
   of sketch dimensions and features. It returns what failed and why, the parts
   whose stamp moved and the sketches whose dimensions changed. A value the
