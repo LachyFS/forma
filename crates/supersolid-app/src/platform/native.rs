@@ -46,8 +46,16 @@ pub(crate) fn file_exists(path: &Path) -> bool {
     path.exists()
 }
 
+/// Written beside the target and then renamed, so a file that was there
+/// survives a write that fails or is cut short.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", process_id()));
+    let result = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Compile a scene's custom shaders off the UI thread.
