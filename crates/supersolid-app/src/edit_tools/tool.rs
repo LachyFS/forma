@@ -130,8 +130,8 @@ impl ToolKind {
         }
     }
 
-    /// The value the pointer drives and typing replaces.
-    pub(crate) fn primary(self) -> Option<ToolParam> {
+    /// The value the tool starts with; see [`ActiveTool::primary`].
+    fn primary(self) -> Option<ToolParam> {
         self.params().first().copied()
     }
 }
@@ -227,7 +227,8 @@ impl ToolParam {
             Self::Cuts | Self::Segments => value.round().clamp(1., 64.),
             Self::BridgeCuts => value.round().clamp(0., 63.),
             Self::Twist => value.round().clamp(-64., 64.),
-            Self::Slide => value.clamp(-1., 1.),
+            // The cut needs some width on both sides of the loop.
+            Self::Slide => value.clamp(-0.999, 0.999),
             Self::Smoothness => value.clamp(-4., 4.),
             Self::Profile => value.clamp(0., 1.),
             Self::Width | Self::Thickness => value.clamp(0., 1.0e4),
@@ -400,6 +401,7 @@ pub(crate) enum Phase {
         start: Vec2,
         /// Screen vector of the picked edge, from its first vertex.
         along: Vec2,
+        /// The slide with the pointer at `start`.
         slide: f32,
     },
     /// Knife: placing points.
@@ -442,6 +444,10 @@ pub(crate) struct ActiveTool {
     pub mode_before: EditMode,
     pub params: Params,
     pub phase: Phase,
+    /// The view `phase` measures pointer travel in. Unset, or no longer the
+    /// current one after an orbit, the next pointer move starts measuring
+    /// again from where it is and from the value reached.
+    pub anchor: Option<Camera>,
     pub preview: Option<LoopPreview>,
     /// The ring edge a loop cut applies to: the one under the pointer until
     /// it is clicked.
@@ -457,6 +463,14 @@ pub(crate) struct ActiveTool {
 }
 
 impl ActiveTool {
+    /// The value the pointer drives and typing replaces.
+    pub(crate) fn primary(&self) -> Option<ToolParam> {
+        match self.phase {
+            Phase::Slide { .. } => Some(ToolParam::Slide),
+            _ => self.kind.primary(),
+        }
+    }
+
     /// The value the wheel steps, if any.
     pub(crate) fn wheel_param(&self) -> Option<ToolParam> {
         match (self.kind, self.phase) {
@@ -812,8 +826,14 @@ impl Studio {
             ToolKind::LoopCut => Phase::Hover,
             ToolKind::Knife => Phase::Points,
             ToolKind::Bridge => Phase::Adjust,
-            _ => self.drag_phase(kind, pointer),
+            _ => self.drag_phase(kind, pointer, &self.model.params),
         };
+        // Started from a panel, the way back to the viewport does not count.
+        let anchor = self
+            .bounds
+            .get()
+            .contains(&crate::sketch::overlay::to_point(pointer))
+            .then_some(self.scene.camera);
         self.model.tool = Some(ActiveTool {
             kind,
             object,
@@ -822,6 +842,7 @@ impl Studio {
             mode_before: self.edit_mode,
             params: self.model.params.clone(),
             phase,
+            anchor,
             preview: None,
             edge: None,
             points: Vec::new(),
@@ -866,7 +887,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn drag_phase(&self, kind: ToolKind, pointer: Vec2) -> Phase {
+    fn drag_phase(&self, kind: ToolKind, pointer: Vec2, params: &Params) -> Phase {
         let center = self
             .selection_center()
             .and_then(|c| self.world_to_screen(c))
@@ -875,15 +896,46 @@ impl Studio {
             .selection_center()
             .map(|c| self.world_per_pixel(c))
             .unwrap_or(0.005);
-        let value = kind
-            .primary()
-            .map(|p| self.model.params.get(p))
-            .unwrap_or_default();
+        let value = kind.primary().map(|p| params.get(p)).unwrap_or_default();
         Phase::Drag {
             start: pointer,
             center,
             value,
             pixel,
+        }
+    }
+
+    /// The screen vector of ring edge `edge`, from its first vertex.
+    fn ring_edge_on_screen(&self, edge: [u32; 2]) -> Option<Vec2> {
+        let cage = self.selected_cage()?;
+        let [a, b] = edge.map(|i| {
+            cage.world_transform
+                .transform_point3(cage.mesh.positions[i as usize])
+        });
+        Some(self.world_to_screen(b)? - self.world_to_screen(a)?)
+    }
+
+    /// Measure the running tool's value from `position` on.
+    fn anchor_tool(&mut self, position: Vec2) {
+        let Some(tool) = self.model.tool.as_ref() else {
+            return;
+        };
+        let phase = match tool.phase {
+            Phase::Slide { along, .. } => Phase::Slide {
+                start: position,
+                along: tool
+                    .edge
+                    .and_then(|edge| self.ring_edge_on_screen(edge))
+                    .unwrap_or(along),
+                slide: tool.params.slide,
+            },
+            Phase::Drag { .. } => self.drag_phase(tool.kind, position, &tool.params),
+            other => other,
+        };
+        let camera = self.scene.camera;
+        if let Some(tool) = self.model.tool.as_mut() {
+            tool.phase = phase;
+            tool.anchor = Some(camera);
         }
     }
 
@@ -951,12 +1003,8 @@ impl Studio {
     pub(crate) fn set_tool_param(&mut self, param: ToolParam, value: f32, cx: &mut Context<Self>) {
         if let Some(tool) = self.model.tool.as_mut() {
             tool.params.set(param, value);
-            if let Phase::Drag { value: start, .. } = &mut tool.phase
-                && tool.kind.primary() == Some(param)
-            {
-                // Typed values become the new drag origin.
-                *start = tool.params.get(param);
-            }
+            // The pointer goes on from this value, wherever it is by then.
+            tool.anchor = None;
             self.model.params = tool.params.clone();
             match (tool.kind, tool.phase) {
                 (ToolKind::LoopCut, Phase::Hover) => {
@@ -1048,7 +1096,7 @@ impl Studio {
         let Some(mut tool) = self.model.tool.take() else {
             return;
         };
-        if tool.kind == ToolKind::LoopCut && !tool.applied {
+        if tool.phase == Phase::Hover && !tool.applied {
             // Return while hovering cuts at the center.
             if let Some(preview) = tool.preview.as_ref() {
                 tool.edge = Some(preview.edge);
@@ -1140,6 +1188,24 @@ impl Studio {
         self.status = format!("{} cancelled", tool.kind.label());
     }
 
+    /// Take back the knife's last point. Returns whether there was one.
+    pub(super) fn remove_knife_point(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(tool) = self
+            .model
+            .tool
+            .as_mut()
+            .filter(|tool| tool.kind == ToolKind::Knife)
+        else {
+            return false;
+        };
+        let removed = tool.points.pop().is_some();
+        if removed {
+            self.status = knife_status(tool.points.len());
+        }
+        cx.notify();
+        removed
+    }
+
     /// Step the wheel's value by `steps`.
     pub(crate) fn step_wheel_param(&mut self, steps: i32, cx: &mut Context<Self>) {
         let Some(param) = self.model.tool.as_ref().and_then(|t| t.wheel_param()) else {
@@ -1158,7 +1224,8 @@ impl Studio {
     }
 
     /// Keys while a tool runs. The tool owns the keyboard except for
-    /// command shortcuts (undo and friends end it first).
+    /// command shortcuts, which mostly end it first (see
+    /// `model_before_command`).
     pub(crate) fn model_tool_key(
         &mut self,
         event: &KeyDownEvent,
@@ -1174,21 +1241,19 @@ impl Studio {
             return false;
         };
         let kind = tool.kind;
-        let hovering = kind == ToolKind::LoopCut && tool.phase == Phase::Hover;
+        let primary = tool.primary();
+        let hovering = tool.phase == Phase::Hover;
         let toggle = |t: ToolToggle| kind.toggles().contains(&t).then_some(t);
         match key {
             "escape" => self.cancel_model_tool(cx),
             "enter" => self.finish_model_tool(cx),
             "tab" => {
-                if let Some(param) = kind.primary() {
+                if let Some(param) = primary {
                     self.begin_field(Field::Model(super::ModelField::Tool(param)), window, cx);
                 }
             }
             "backspace" | "delete" if kind == ToolKind::Knife => {
-                if let Some(tool) = self.model.tool.as_mut() {
-                    tool.points.pop();
-                }
-                cx.notify();
+                self.remove_knife_point(cx);
             }
             "=" | "+" if hovering => self.step_wheel_param(1, cx),
             "-" if hovering => self.step_wheel_param(-1, cx),
@@ -1240,7 +1305,7 @@ impl Studio {
                     && chars
                         .chars()
                         .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-                    && let Some(param) = kind.primary()
+                    && let Some(param) = primary
                 {
                     let field = Field::Model(super::ModelField::Tool(param));
                     self.begin_field(field, window, cx);
@@ -1261,6 +1326,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         let _ = window;
+        let camera = self.scene.camera;
         if button == MouseButton::Right {
             self.cancel_model_tool(cx);
             return true;
@@ -1279,18 +1345,7 @@ impl Studio {
                     cx.notify();
                     return true;
                 };
-                let along = self
-                    .selected_cage()
-                    .and_then(|cage| {
-                        let a = cage
-                            .world_transform
-                            .transform_point3(cage.mesh.positions[edge[0] as usize]);
-                        let b = cage
-                            .world_transform
-                            .transform_point3(cage.mesh.positions[edge[1] as usize]);
-                        Some(self.world_to_screen(b)? - self.world_to_screen(a)?)
-                    })
-                    .unwrap_or(Vec2::X * 100.);
+                let along = self.ring_edge_on_screen(edge).unwrap_or(Vec2::X * 100.);
                 let tool = self.model.tool.as_mut().unwrap();
                 tool.edge = Some(edge);
                 tool.params.slide = 0.;
@@ -1299,6 +1354,7 @@ impl Studio {
                     along,
                     slide: 0.,
                 };
+                tool.anchor = Some(camera);
                 self.rerun_tool(cx);
                 self.status =
                     "Slide · Move along the ring · E even · F flip · Click applies".into();
@@ -1373,10 +1429,21 @@ impl Studio {
 
     /// Pointer motion while a tool runs.
     pub(crate) fn tool_pointer(&mut self, position: Vec2, cx: &mut Context<Self>) {
+        let camera = self.scene.camera;
         let Some(tool) = self.model.tool.as_mut() else {
             return;
         };
         tool.pointer = position;
+        let drives_value = matches!(tool.phase, Phase::Slide { .. } | Phase::Drag { .. });
+        if drives_value && self.active_field.is_some() {
+            // A value is being typed.
+            return;
+        }
+        if drives_value && tool.anchor != Some(camera) {
+            self.anchor_tool(position);
+            cx.notify();
+            return;
+        }
         match (tool.kind, tool.phase) {
             (ToolKind::LoopCut, Phase::Hover) => {
                 let picked = self.pick_cage_edge(position).map(|(edge, _)| sorted(edge));
@@ -1400,19 +1467,19 @@ impl Studio {
                 }
                 cx.notify();
             }
-            (ToolKind::LoopCut, Phase::Slide { start, along, .. }) => {
-                let length = along.length().max(1.);
-                let mut slide =
-                    ((position - start).dot(along / length) / (length * 0.5)).clamp(-1., 1.);
-                if !slide.is_finite() {
-                    slide = 0.;
-                }
-                tool.params.slide = slide;
-                tool.phase = Phase::Slide {
+            (
+                ToolKind::LoopCut,
+                Phase::Slide {
                     start,
                     along,
                     slide,
-                };
+                },
+            ) => {
+                let length = along.length().max(1.);
+                let travel = (position - start).dot(along / length) / (length * 0.5);
+                if travel.is_finite() {
+                    tool.params.set(ToolParam::Slide, slide + travel);
+                }
                 self.rerun_tool(cx);
             }
             (ToolKind::Knife, _) => {
@@ -1432,9 +1499,6 @@ impl Studio {
                 let Some(param) = kind.primary() else {
                     return;
                 };
-                if self.active_field.is_some() {
-                    return;
-                }
                 let moved = position.distance(center) - start.distance(center);
                 let new = match param {
                     ToolParam::SpinAngle => value + (position.x - start.x) * 0.5,
@@ -1606,8 +1670,9 @@ mod tests {
         let mut params = Params::default();
         params.set(ToolParam::Cuts, 400.);
         assert_eq!(params.cuts, 64);
+        // Just inside the range the cut accepts.
         params.set(ToolParam::Slide, -3.);
-        assert_eq!(params.slide, -1.);
+        assert_eq!(params.slide, -0.999);
         assert_eq!(ToolParam::Slide.group(), ToolKind::LoopCut.params());
         assert_eq!(ToolParam::Segments.group(), ToolKind::Bevel.params());
         assert_eq!(ToolParam::Cuts.format(2.), "2");

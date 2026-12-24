@@ -100,6 +100,7 @@ pub(crate) fn merge(
 impl Studio {
     /// The object and cage mesh the edit menus act on, or why not.
     fn menu_target(&mut self, cx: &mut Context<Self>) -> Option<(u64, Mesh)> {
+        self.end_live_tool(cx);
         if !self.mesh_editing() {
             self.status = "Edit a mesh first · Tab enters Edit mode".into();
             cx.notify();

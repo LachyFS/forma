@@ -2693,6 +2693,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_live_tool_for(field, cx);
         if let Field::CadAdjust(param) = field {
             // Amends the last operation within its own undo step.
             self.commit_adjust(param, &text, cx);
@@ -3314,6 +3315,7 @@ impl Studio {
                     None
                 }
                 "g" | "r" | "s" => {
+                    self.find_pointer(window);
                     self.start_transform(
                         match key {
                             "g" => Tool::Move,

@@ -775,6 +775,7 @@ impl Studio {
                 return;
             }
         }
+        self.end_live_tool_for(field, cx);
         let Some(start) = self.field_numeric_value(field) else {
             return;
         };

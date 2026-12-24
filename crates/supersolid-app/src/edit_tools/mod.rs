@@ -24,7 +24,6 @@
 //! - `ModelField` through `Field::Model` (value, commit, scrub, Tab order).
 pub(crate) mod cage;
 #[cfg(not(target_family = "wasm"))]
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod hud;
 pub(crate) mod menus;
@@ -276,6 +275,32 @@ pub enum ModelCommand {
     NodeInputToggle(u8, u8),
 }
 
+impl ModelCommand {
+    /// Commands of the running tool itself, and those that only change what
+    /// is shown or how the next edit behaves. The rest edit the document.
+    fn keeps_tool(self) -> bool {
+        matches!(
+            self,
+            // Starting a tool ends the running one itself.
+            Self::Tool(_)
+                | Self::ToolDone
+                | Self::ToolCancel
+                | Self::Toggle(_)
+                | Self::Menu(_)
+                | Self::SelectShortestPath
+                | Self::ToggleProportional
+                | Self::ToggleConnected
+                | Self::SetFalloff(_)
+                | Self::ToggleUvEditor
+                | Self::ToggleUvChecker
+                | Self::ToggleUvSync
+                | Self::ExpandModifier(_)
+                | Self::CollapseModifiers
+                | Self::EditNodeGraph(_)
+        )
+    }
+}
+
 /// Numeric values the modelling UI edits through the shared field machinery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelField {
@@ -380,6 +405,32 @@ impl Studio {
         self.set_components(elements);
     }
 
+    /// Note where the pointer is before something starts to follow it: the
+    /// viewport does not see it move over the palette or a panel.
+    pub(crate) fn find_pointer(&mut self, window: &Window) {
+        self.last_mouse = crate::viewport::mouse_point(window.mouse_position());
+    }
+
+    /// End a running tool, or keep the ⌘B modifier being dragged, before
+    /// something else edits the document. The edit then starts from the real
+    /// scene instead of a preview, and undo steps stay in order.
+    pub(crate) fn end_live_tool(&mut self, cx: &mut Context<Self>) {
+        self.cancel_model_tool(cx);
+        self.finish_width_drag(false, cx);
+    }
+
+    /// [`Self::end_live_tool`] before `field` changes, unless it belongs to
+    /// what is running.
+    pub(crate) fn end_live_tool_for(&mut self, field: Field, cx: &mut Context<Self>) {
+        let own = match field {
+            Field::Model(ModelField::Modifier(index, _)) => self.drags_width_of(index as usize),
+            _ => owns_undo(field),
+        };
+        if !own {
+            self.end_live_tool(cx);
+        }
+    }
+
     /// Run `command` if it belongs to the modelling tools; otherwise end a
     /// running tool before a command that changes the document.
     pub(crate) fn model_before_command(
@@ -388,16 +439,39 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(
+            command,
+            Command::Extrude
+                | Command::Inset
+                | Command::Bevel
+                | Command::Duplicate
+                | Command::Model(ModelCommand::Tool(_))
+        ) {
+            self.find_pointer(window);
+        }
         if let Command::Model(command) = command {
             self.model.menu = None;
+            if !command.keeps_tool() {
+                self.end_live_tool(cx);
+            }
             self.model_command(command, window, cx);
             return true;
         }
-        if self.model.tool.is_some() && !keeps_tool(command) {
-            self.cancel_model_tool(cx);
+        if matches!(command, Command::Undo | Command::Redo)
+            && (self.model.tool.is_some() || self.model.modifiers.width_drag.is_some())
+        {
+            // Undo while a tool runs is about the tool, never the edit before
+            // it: the knife gives back its last point, the others cancel.
+            if command == Command::Redo {
+                self.status = "Finish or cancel the tool first, then redo".into();
+            } else if !self.remove_knife_point(cx) {
+                self.cancel_model_tool(cx);
+                self.finish_width_drag(true, cx);
+            }
+            return true;
         }
-        if self.model.modifiers.width_drag.is_some() && !keeps_tool(command) {
-            self.finish_width_drag(false, cx);
+        if !keeps_tool(command) {
+            self.end_live_tool(cx);
         }
         self.model.menu = None;
         false

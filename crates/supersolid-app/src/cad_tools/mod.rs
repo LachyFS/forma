@@ -379,6 +379,13 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(
+            command,
+            Command::Extrude | Command::CadTool(ToolCommand::PushPull)
+        ) {
+            // Selected faces follow the pointer at once.
+            self.find_pointer(window);
+        }
         let view_only = matches!(
             command,
             Command::ViewFront

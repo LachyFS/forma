@@ -702,6 +702,7 @@ impl Studio {
                     .map(|brush| SculptCommand::Brush(*brush))
             }
             "f" if !mods.alt => {
+                self.find_pointer(window);
                 self.begin_sculpt_adjust(mods.shift, cx);
                 return true;
             }

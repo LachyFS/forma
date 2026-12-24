@@ -376,6 +376,7 @@ impl Studio {
         if target.get(self).is_none() {
             return;
         }
+        self.end_live_tool(cx);
         self.panels.props.color.drag = Some(PickerDrag {
             target,
             part,
