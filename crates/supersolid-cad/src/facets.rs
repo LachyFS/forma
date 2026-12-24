@@ -384,7 +384,7 @@ fn guide_parameters(guide: &truck_modeling::Leader) -> Vec<f64> {
 /// points solved for from it jump to and fro. Crossings turn a corner there,
 /// a right angle where two round holes of one size meet, so anything sharper
 /// is such a jump.
-fn onward(samples: Vec<(f64, DVec3)>) -> Vec<(f64, DVec3)> {
+pub(crate) fn onward(samples: Vec<(f64, DVec3)>) -> Vec<(f64, DVec3)> {
     let mut kept: Vec<(f64, DVec3)> = Vec::with_capacity(samples.len());
     for sample in samples {
         while let [.., (_, a), (_, b)] = kept[..] {

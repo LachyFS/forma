@@ -18,7 +18,7 @@
 //! * `size` is the diagonal of the body. Tolerances are fractions of it.
 use crate::geom::{dvec, dvec_v, point, vector};
 use glam::{DMat3, DVec3};
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use truck_modeling::{
     BoundedCurve, Curve, Line, ParametricCurve, ParametricSurface3D, Plane, Point3, Processor,
     RevolutedCurve, Surface, Transformed, Vector3, builder,
@@ -727,6 +727,71 @@ pub(crate) fn revolved(
         point(origin),
         vector(axis),
     )))
+}
+
+/// Whether a placement keeps circles circular: turns, moves, mirrors and one
+/// scale for all directions do.
+pub(crate) fn evenly_scaled(place: &truck_modeling::Matrix4) -> bool {
+    let axes = [place.x, place.y, place.z].map(|c| dvec_v(c.truncate()));
+    let scale = axes[0].length();
+    // truck's STEP writer compares scales with an absolute tolerance.
+    let slack = (scale * 1.0e-7).min(5.0e-7);
+    let [x, y, z] = axes;
+    axes.iter()
+        .all(|axis| (axis.length() - scale).abs() <= slack)
+        && [x.dot(y), y.dot(z), z.dot(x)]
+            .iter()
+            .all(|dot| dot.abs() <= slack * scale)
+}
+
+/// A turned surface as a rational spline with the same normal. It keeps its
+/// shape exactly under any placement, also one that makes circles elliptic.
+/// `None` if the turned curve is no spline itself.
+pub(crate) fn turned_spline(
+    surface: &Processor<RevolutedCurve<Curve>, truck_modeling::Matrix4>,
+) -> Option<Surface> {
+    use truck_modeling::{BSplineSurface, Invertible, KnotVec, NurbsSurface, Transform, Vector4};
+    let turned = surface.entity();
+    if matches!(turned.entity_curve(), Curve::IntersectionCurve(_)) {
+        return None;
+    }
+    let curve = turned.entity_curve().clone().lift_up();
+    let origin = dvec(turned.origin());
+    let axis = dvec_v(turned.axis()).try_normalize()?;
+    let place = surface.transform();
+    // Four quarter circles, each with a corner between its ends whose weight
+    // is the cosine of half of its turn.
+    let around = |p: &Vector4, k: usize| {
+        let weight = p.w;
+        let q = DVec3::new(p.x, p.y, p.z) - origin * weight;
+        let along = axis * q.dot(axis);
+        let aside = glam::DQuat::from_axis_angle(axis, PI * 0.25 * k as f64) * (q - along);
+        let share = if k % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+        let (q, weight) = ((origin * weight + along) * share + aside, weight * share);
+        if weight.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
+        let q = place.transform_point(point(q / weight));
+        Some(Vector4::new(
+            q.x * weight,
+            q.y * weight,
+            q.z * weight,
+            weight,
+        ))
+    };
+    let points = curve
+        .control_points()
+        .iter()
+        .map(|p| (0..=8).map(|k| around(p, k)).collect())
+        .collect::<Option<Vec<Vec<Vector4>>>>()?;
+    let quarters = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4];
+    let knots = KnotVec::from(quarters.map(|k| f64::from(k) * 0.25).to_vec());
+    let spline = BSplineSurface::try_new((curve.knot_vec().clone(), knots), points).ok()?;
+    let mut surface_out = Surface::NurbsSurface(NurbsSurface::new(spline));
+    if !surface.orientation() {
+        surface_out.invert();
+    }
+    Some(surface_out)
 }
 
 /// A turn around an axis.
