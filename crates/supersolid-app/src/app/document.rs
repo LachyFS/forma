@@ -226,7 +226,7 @@ impl Studio {
 
     /// [`accepts_document_result`](Self::accepts_document_result), telling
     /// the user when the answer is no: a file they chose never just vanishes.
-    pub(super) fn accepts_choice(&mut self, epoch: u64, what: &str) -> bool {
+    pub(crate) fn accepts_choice(&mut self, epoch: u64, what: &str) -> bool {
         if self.accepts_document_result(epoch) {
             return true;
         }
