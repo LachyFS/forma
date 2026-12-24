@@ -37,6 +37,7 @@ use crate::{Mesh, WeightLayer, boolean::predicates::orient2d};
 use anyhow::{Context, Result, bail, ensure};
 use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Most vertices and faces a mesh may have.
 const ELEMENT_LIMIT: usize = 2_000_000;
@@ -89,6 +90,17 @@ impl Mesh {
     /// plane), when the grid would exceed `max_voxels`, or when the result
     /// would exceed two million vertices or faces.
     pub fn remeshed_voxel(&self, options: &VoxelRemeshOptions) -> Result<Mesh> {
+        self.remeshed_voxel_cancellable(options, &AtomicBool::new(false))
+    }
+
+    /// [`Mesh::remeshed_voxel`], which fails soon after another thread sets
+    /// `cancelled`. A fine grid takes many seconds and most of a core, which
+    /// is wasted once nobody wants the result.
+    pub fn remeshed_voxel_cancellable(
+        &self,
+        options: &VoxelRemeshOptions,
+        cancelled: &AtomicBool,
+    ) -> Result<Mesh> {
         ensure!(
             options.voxel_size.is_finite() && options.voxel_size > 0.0,
             "Voxel size must be a positive number"
@@ -107,7 +119,8 @@ impl Mesh {
             .iter()
             .map(|t| t.map(|v| self.positions[v as usize].as_dvec3()))
             .collect();
-        let grid = Grid::new(self, f64::from(options.voxel_size), options.max_voxels)?;
+        let h = f64::from(options.voxel_size);
+        let grid = Grid::new(self, h, options.max_voxels, cancelled)?;
         let (inside, crossings) = grid.classify(&triangles)?;
         let mut mesh = grid.surface(&inside, &crossings)?;
         if options.adaptivity > 0.0 {
@@ -123,12 +136,13 @@ impl Mesh {
     }
 }
 
-struct Grid {
+struct Grid<'a> {
     h: f64,
     /// Integer coordinate of the first grid vertex on each axis.
     low: [i64; 3],
     /// Grid vertex count per axis.
     n: [usize; 3],
+    cancelled: &'a AtomicBool,
 }
 
 /// Sorted crossing coordinates of every grid line along one axis.
@@ -137,8 +151,8 @@ struct Crossings {
     values: Vec<f64>,
 }
 
-impl Grid {
-    fn new(mesh: &Mesh, h: f64, budget: u64) -> Result<Self> {
+impl<'a> Grid<'a> {
+    fn new(mesh: &Mesh, h: f64, budget: u64, cancelled: &'a AtomicBool) -> Result<Self> {
         let (min, max) = mesh.positions.iter().fold(
             (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
             |(lo, hi), p| (lo.min(p.as_dvec3()), hi.max(p.as_dvec3())),
@@ -167,7 +181,20 @@ impl Grid {
             low[axis] = first as i64 - PADDING;
             n[axis] = (last as i64 + PADDING - low[axis] + 1) as usize;
         }
-        Ok(Self { h, low, n })
+        Ok(Self {
+            h,
+            low,
+            n,
+            cancelled,
+        })
+    }
+
+    /// Fails once the remesh is no longer wanted. Each loop over triangles,
+    /// grid lines or layers asks as it goes.
+    #[inline]
+    fn wanted(&self) -> Result<()> {
+        ensure!(!self.cancelled.load(Ordering::Relaxed), "Remesh cancelled");
+        Ok(())
     }
 
     /// Coordinate of grid index `i` on `axis`, rounded to `f32` so the exact
@@ -193,6 +220,7 @@ impl Grid {
             let (b, c) = ((a + 1) % 3, (a + 2) % 3);
             entries.clear();
             for triangle in triangles {
+                self.wanted()?;
                 let p = triangle.map(|v| DVec2::new(v[b], v[c]));
                 let area = orient2d(p[0], p[1], p[2]);
                 if area == 0.0 {
@@ -249,6 +277,7 @@ impl Grid {
                 offsets[i + 1] += offsets[i];
             }
             for line in 0..lines {
+                self.wanted()?;
                 let slice = &entries[offsets[line] as usize..offsets[line + 1] as usize];
                 let total: i32 = slice.iter().map(|e| i32::from(e.2)).sum();
                 let parity = if total == 0 {
@@ -323,6 +352,7 @@ impl Grid {
         let mut cells: Vec<(u64, [u32; 12])> = Vec::new();
         let mut positions: Vec<Vec3> = Vec::new();
         for z in 0..nz - 1 {
+            self.wanted()?;
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
                     let mut mask = 0usize;
@@ -394,6 +424,7 @@ impl Grid {
         let mut faces: Vec<Vec<u32>> = Vec::new();
         for axis in 0..3 {
             for z in 1..nz - 1 {
+                self.wanted()?;
                 for y in 1..ny - 1 {
                     for x in 1..nx - 1 {
                         let mut next = [x, y, z];
