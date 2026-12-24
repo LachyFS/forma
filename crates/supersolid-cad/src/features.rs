@@ -11,8 +11,8 @@
 //! Hashes cover the stored features, so they do not depend on kernel units.
 use crate::KernelError;
 use crate::body::{
-    Body, Geometry, extrude_face, extrude_profiles, guard, orient_outward, primitive,
-    revolve_profiles, sketch_profiles,
+    Body, Geometry, extrude_face, extrude_profiles, finish, guard, primitive, revolve_profiles,
+    sketch_profiles,
 };
 use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
 use crate::facets::{Detail, Facets};
@@ -604,7 +604,7 @@ fn push_pull_face(body: &Body, feature: &PushPullFeature) -> Result<Body, Kernel
         vector(normal * if distance > 0.0 { -overlap } else { overlap }),
     );
     let sweep = normal * (distance + overlap * distance.signum());
-    let tool = orient_outward(extrude_face(&start, vector(sweep)), body.min_radius)?;
+    let tool = finish(extrude_face(&start, vector(sweep)), body.min_radius)?;
     let op = if distance > 0.0 {
         BoolOp::Union
     } else {
@@ -715,7 +715,7 @@ fn prism_push_pull(
             .cloned()
             .ok_or_else(|| KernelError::new("the base face disappeared", ""))?;
         let solid = extrude_face(&cap, vector(normal * new_height));
-        let rebuilt = orient_outward(solid, body.min_radius)?;
+        let rebuilt = finish(solid, body.min_radius)?;
         // Swept approximations of intersection curves occasionally defeat
         // truck's tessellator; prefer the general path over a hole in the part.
         let detail = Detail::within(rebuilt.tolerance(4.0e-3, 0.4));
@@ -902,7 +902,7 @@ fn chamfer_wedge(
     let face = builder::try_attach_plane(&[wire])
         .map_err(|_| KernelError::new("could not build the chamfer wedge", ""))?;
     let solid = extrude_face(&face, vector(e * (length + margin * 2.0)));
-    orient_outward(solid, f64::INFINITY)
+    finish(solid, f64::INFINITY)
 }
 
 #[cfg(test)]

@@ -524,4 +524,56 @@ mod tests {
         // Welded: every edge is shared by exactly two polygons.
         assert!(crate::convert::check_closed_manifold(&mesh).is_ok());
     }
+    #[test]
+    fn smooth_neighbours_are_separate_faces_without_a_visible_seam() {
+        use supersolid_core::{Sketch, SketchCurve, SketchPlane};
+        // A slot shape: two flat and two round sides that run into each other.
+        let at = |x: f32, y: f32| glam::Vec2::new(x, y) * 0.001;
+        let half_turn = std::f32::consts::PI;
+        let arc = |x: f32, start_angle: f32| SketchCurve::Arc {
+            center: at(x, 0.0),
+            radius: 0.004,
+            start_angle,
+            sweep: half_turn,
+        };
+        let mut sketch = Sketch::new(SketchPlane::ground());
+        sketch.entities = vec![
+            SketchCurve::Line {
+                start: at(-10.0, -4.0),
+                end: at(10.0, -4.0),
+            }
+            .into(),
+            arc(10.0, -half_turn * 0.5).into(),
+            SketchCurve::Line {
+                start: at(10.0, 4.0),
+                end: at(-10.0, 4.0),
+            }
+            .into(),
+            arc(-10.0, half_turn * 0.5).into(),
+        ];
+        let profiles = crate::body::sketch_profiles(&sketch, &[]).unwrap();
+        let body = crate::body::extrude_profiles(&sketch.plane, &profiles, 0.0, 6.0).unwrap();
+        let tessellation = tessellate(&body, TessellationQuality::Medium).unwrap();
+        assert_eq!(tessellation.faces.len(), 6);
+        let planar = |face: &FaceInfo| face.kind == SurfaceKind::Planar;
+        assert_eq!(tessellation.faces.iter().filter(|f| planar(f)).count(), 4);
+        // The sides share their vertices along the seams, and only there.
+        let mesh = &tessellation.mesh;
+        let mut groups: Vec<std::collections::BTreeSet<u32>> =
+            vec![Default::default(); mesh.positions.len()];
+        for (face, group) in mesh.faces.iter().zip(&mesh.groups) {
+            face.iter().for_each(|v| {
+                groups[*v as usize].insert(*group);
+            });
+        }
+        let shared = groups.iter().filter(|groups| groups.len() == 2).count();
+        assert_eq!(shared, 8, "two ends of four seams");
+        assert!(groups.iter().all(|groups| groups.len() <= 2));
+        // The two caps are drawn around, and the seams once.
+        let upright = mesh.display_edges().into_iter().filter(|[a, b]| {
+            let [a, b] = [a, b].map(|v| mesh.positions[*v as usize]);
+            (a.y - b.y).abs() > 1.0e-4
+        });
+        assert_eq!(upright.count(), 4);
+    }
 }

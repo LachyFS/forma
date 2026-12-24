@@ -10,6 +10,7 @@
 //! Lengths are millimetres; functions taking `supersolid_core` types convert
 //! them from metres (see [`crate::units`]).
 use crate::KernelError;
+use crate::brep;
 use crate::facets::{Detail, Facets};
 use crate::geom::{Bounds, TriMesh, dvec, point, vector};
 use crate::units::{Frame, mm, mm2, mm3};
@@ -148,8 +149,11 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, KernelError>) -> Result<T, 
     }
 }
 
-/// Make a solid outward facing by its tessellated volume.
-pub(crate) fn orient_outward(mut solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
+/// Turn a freshly built solid into a body: facing outward, with the flat ends
+/// that truck makes from sectors meeting on an axis merged into single faces
+/// that later features can cut through, and with surfaces that are quick to
+/// search (see [`brep::standardize`]).
+pub(crate) fn finish(mut solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
     let body = Body::solid(solid.clone(), min_radius);
     let tolerance = body.tolerance(4.0e-3, 0.4);
     let volume = body.volume(tolerance)?;
@@ -162,7 +166,21 @@ pub(crate) fn orient_outward(mut solid: Solid, min_radius: f64) -> Result<Body, 
     if volume < 0.0 {
         solid.not();
     }
-    Ok(Body::solid(solid, min_radius))
+    let body = Body::solid(solid, min_radius);
+    let flat = |face: &Face| matches!(face.surface(), Surface::Plane(_));
+    if body
+        .as_solid()
+        .is_none_or(|solid| solid.face_iter().all(flat))
+    {
+        return Ok(body);
+    }
+    let size = body.size();
+    let mut shells = brep::open(&body, tolerance)?;
+    for shell in &mut shells {
+        brep::merge_flat_faces(shell, size);
+        brep::standardize(shell, size);
+    }
+    brep::close(shells, min_radius)
 }
 
 // ---------------------------------------------------------------------------
@@ -191,7 +209,7 @@ pub(crate) fn primitive(shape: &PrimitiveShape) -> Result<Body, KernelError> {
 pub(crate) fn box_body(size: DVec3) -> Result<Body, KernelError> {
     let face = rectangle_face(-size * 0.5, size)?;
     let solid = extrude_face(&face, Vector3::new(0.0, size.y, 0.0));
-    orient_outward(solid, f64::INFINITY)
+    finish(solid, f64::INFINITY)
 }
 
 /// A cylinder centered on the origin along Y.
@@ -199,7 +217,7 @@ pub(crate) fn cylinder_body(radius: f64, height: f64) -> Result<Body, KernelErro
     let base = DVec3::new(0.0, -height * 0.5, 0.0);
     let face = attach(&[circle_wire(base, DVec3::Y, DVec3::X, radius)])?;
     let solid = extrude_face(&face, Vector3::new(0.0, height, 0.0));
-    orient_outward(solid, radius)
+    finish(solid, radius)
 }
 
 /// A sphere centered on the origin with its poles on Y.
@@ -208,7 +226,7 @@ pub(crate) fn sphere_body(radius: f64) -> Result<Body, KernelError> {
     let south = builder::vertex(Point3::new(0.0, -radius, 0.0));
     let arc = builder::circle_arc(&north, &south, Point3::new(radius, 0.0, 0.0));
     let shell = builder::cone(&Wire::from(vec![arc]), Vector3::unit_y(), Rad(TAU));
-    orient_outward(Solid::new(vec![shell]), radius)
+    finish(Solid::new(vec![shell]), radius)
 }
 
 /// A cone or frustum centered on the origin along Y. A `top` radius of zero
@@ -233,23 +251,7 @@ pub(crate) fn cone_body(bottom: f64, top: f64, height: f64) -> Result<Body, Kern
     } else {
         top.min(bottom)
     };
-    merge_ends(orient_outward(Solid::new(vec![shell]), tightest)?)
-}
-
-/// Turn the flat ends of a turned solid, which `builder::cone` makes from
-/// sectors meeting on the axis, into single faces that later features can
-/// cut through.
-fn merge_ends(body: Body) -> Result<Body, KernelError> {
-    let mut shells = crate::brep::open(&body, body.tolerance(2.0e-4, 0.05))?;
-    let size = body.size();
-    let merged: usize = shells
-        .iter_mut()
-        .map(|shell| crate::brep::merge_flat_faces(shell, size))
-        .sum();
-    if merged == 0 {
-        return Ok(body);
-    }
-    crate::brep::close(shells, body.min_radius)
+    finish(Solid::new(vec![shell]), tightest)
 }
 
 /// A torus centered on the origin around Y.
@@ -261,7 +263,7 @@ pub(crate) fn torus_body(major: f64, minor: f64) -> Result<Body, KernelError> {
         Vector3::unit_y(),
         Rad(TAU),
     );
-    orient_outward(solid, minor)
+    finish(solid, minor)
 }
 
 /// Axis-aligned box face at `min.y`, spanning `size.x` by `size.z`.
@@ -553,7 +555,7 @@ pub(crate) fn extrude_profiles(
             face = builder::translated(&face, vector(normal * start));
         }
         let solid = extrude_face(&face, vector(normal * (end - start)));
-        let body = orient_outward(solid, wires.min_radius)?;
+        let body = finish(solid, wires.min_radius)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }
@@ -627,7 +629,7 @@ pub(crate) fn revolve_profiles(
             let face = profile_face(&wires)?;
             builder::rsweep(&face, point(origin), vector(axis), Rad(angle))
         };
-        let body = merge_ends(orient_outward(solid, min_radius)?)?;
+        let body = finish(solid, min_radius)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }

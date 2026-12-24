@@ -10,7 +10,7 @@
 //! its surface normal points out of the material and its loops run
 //! counter-clockwise seen from outside. Added faces must keep to that.
 use crate::KernelError;
-use crate::analytic::{CurveShape, Shape, line_curve, recognize, recognize_curve};
+use crate::analytic::{CurveShape, Shape, line_curve, move_seam, recognize, recognize_curve};
 use crate::body::{Body, guard};
 use crate::boolean::bake_intersection_curves;
 use crate::geom::dvec;
@@ -188,6 +188,81 @@ pub(crate) fn compact(shell: &mut Shell) -> Vec<usize> {
     shell.edges = edges;
     shell.vertices = vertices;
     edge_map
+}
+
+/// Give faces surfaces that truck can search quickly and without surprises:
+/// flat ones a plane, round ones a line or arc turned around their axis, with
+/// the seam on the far side of the face. truck makes extruded arcs splines,
+/// on which finding a point takes thousands of evaluations instead of one
+/// division, and starts turned faces at their seam, where the two ends of the
+/// turn are confused by rounding. The solid does not change.
+pub(crate) fn standardize(shell: &mut Shell, size: f64) {
+    let shapes = face_shapes(shell, size);
+    for (index, shape) in shapes.into_iter().enumerate() {
+        let face = &shell.faces[index];
+        if matches!(face.surface, Surface::Plane(_)) {
+            continue;
+        }
+        let points: Vec<DVec3> = face
+            .boundaries
+            .iter()
+            .flatten()
+            .flat_map(|used| sample(&shell.edges[used.index].curve, 8))
+            .collect();
+        let average = points.iter().sum::<DVec3>() / points.len() as f64;
+        // The middle of the face around an axis, if it leaves a side free.
+        let middle = |o: DVec3, a: DVec3| {
+            let aside = |p: &DVec3| (*p - o).reject_from(a).normalize_or_zero();
+            let toward = points.iter().map(aside).sum::<DVec3>();
+            let toward =
+                (toward.length() > points.len() as f64 * 0.02).then(|| toward.normalize())?;
+            points
+                .iter()
+                .all(|p| aside(p).dot(toward) > -0.94)
+                .then_some(toward)
+        };
+        let surface = match (&face.surface, shape) {
+            (_, Shape::Plane { n, d }) => shape.surface(average - n * (n.dot(average) - d), size),
+            (Surface::RevolutedCurve(revolved), _) => {
+                use truck_modeling::Transform;
+                let entity = revolved.entity();
+                let place = revolved.transform();
+                let o = dvec(place.transform_point(entity.origin()));
+                let a = crate::geom::dvec_v(place.transform_vector(entity.axis()));
+                a.try_normalize().and_then(|a| {
+                    let toward = middle(o, a)?;
+                    move_seam(revolved, o + toward)
+                })
+            }
+            (_, Shape::Cylinder { o, a, r, .. }) => middle(o, a).and_then(|toward| {
+                let foot = o + a * (average - o).dot(a);
+                shape.surface(foot + toward * r, size)
+            }),
+            (
+                _,
+                Shape::Cone {
+                    apex,
+                    a,
+                    half_angle,
+                    ..
+                },
+            ) => middle(apex, a).and_then(|toward| {
+                let height = (average - apex).dot(a);
+                let probe = apex + (a + toward * half_angle.tan()) * height;
+                shape.surface(probe, size)
+            }),
+            _ => None,
+        };
+        if let Some(mut surface) = surface {
+            // Shapes face out of the material, and so must the surface.
+            if !shell.faces[index].orientation
+                && !matches!(face.surface, Surface::RevolutedCurve(_))
+            {
+                surface.invert();
+            }
+            shell.faces[index].surface = surface;
+        }
+    }
 }
 
 /// Merge neighbouring faces that lie in one plane into single faces, and the

@@ -690,6 +690,12 @@ pub(crate) fn polyline_curve(points: &[DVec3]) -> Curve {
     ))
 }
 
+/// Where on a revolved surface the middle of a patch belongs, as a turn from
+/// its curve: opposite the seam, so that no patch runs across that. truck
+/// measures turns with an arc cosine, which loses half of its digits at
+/// exactly half a turn, and middles are where symmetric parts have vertices.
+pub(crate) const PATCH_TURN: f64 = PI + 0.1;
+
 /// `curve` turned around an axis into a surface whose normal at `probe`
 /// agrees with `normal`. The curve must pass through the probe; the seam then
 /// lies on the opposite side of the axis.
@@ -716,14 +722,49 @@ pub(crate) fn revolved(
     } else {
         axis
     };
-    let half_turn = glam::DMat4::from_translation(origin)
-        * glam::DMat4::from_axis_angle(axis, PI)
-        * glam::DMat4::from_translation(-origin);
     Surface::RevolutedCurve(Processor::new(RevolutedCurve::by_revolution(
-        curve.transformed(crate::geom::matrix_d(half_turn)),
+        curve.transformed(turned(origin, axis, -PATCH_TURN)),
         point(origin),
         vector(axis),
     )))
+}
+
+/// A turn around an axis.
+fn turned(origin: DVec3, axis: DVec3, angle: f64) -> truck_modeling::Matrix4 {
+    crate::geom::matrix_d(
+        glam::DMat4::from_translation(origin)
+            * glam::DMat4::from_axis_angle(axis, angle)
+            * glam::DMat4::from_translation(-origin),
+    )
+}
+
+/// The same revolved surface with its seam opposite `middle`, a point of the
+/// patch that uses it. `None` if the middle is on the axis.
+pub(crate) fn move_seam(
+    surface: &Processor<RevolutedCurve<Curve>, truck_modeling::Matrix4>,
+    middle: DVec3,
+) -> Option<Surface> {
+    use truck_modeling::{SquareMatrix, Transform};
+    let revolved = surface.entity();
+    let (origin, axis) = (dvec(revolved.origin()), dvec_v(revolved.axis()));
+    let aside = |p: DVec3| (p - origin).reject_from(axis);
+    let to = aside(dvec(
+        surface.transform().invert()?.transform_point(point(middle)),
+    ))
+    .try_normalize()?;
+    // The end of the curve may lie on the axis.
+    let curve = revolved.entity_curve();
+    let (t0, t1) = curve.range_tuple();
+    let from = [0.5, 0.0, 1.0]
+        .map(|k| aside(dvec(curve.subs(t0 + (t1 - t0) * k))))
+        .into_iter()
+        .max_by(|x, y| x.length().total_cmp(&y.length()))?
+        .try_normalize()?;
+    let turn = from.cross(to).dot(axis).atan2(from.dot(to));
+    let curve = curve.transformed(turned(origin, axis, turn - PATCH_TURN));
+    Some(Surface::RevolutedCurve(surface.clone().map(|_| {
+        RevolutedCurve::by_revolution(curve, point(origin), vector(axis))
+    })))
 }
 
 /// A sphere around `c` for a patch around the direction `toward`. Its poles
