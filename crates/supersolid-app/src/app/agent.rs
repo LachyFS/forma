@@ -776,13 +776,13 @@ mod tests {
             }
             f.cx.run_until_parked();
             f.update(|s, _, cx| {
-                // What still runs for the old project, such as a save, must
-                // not reach this one either.
-                assert_ne!(s.project_epoch, epoch);
                 assert!(!s.code_draft_pending(cx));
                 let text = &s.shader_editor.as_ref().unwrap().read(cx).text;
                 assert!(!text.starts_with("surface.roughness"));
                 assert_eq!(s.authoring().unwrap().shader, ShaderKind::Pbr);
+                // What still runs for the old project, such as a save, must
+                // not reach this one either.
+                assert_ne!(s.project_epoch, epoch);
             });
         }
     }
