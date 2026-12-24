@@ -1333,6 +1333,36 @@ fn undo_never_selects_an_object_nobody_chose(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_keeps_the_selected_faces_while_the_mesh_has_them(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    edit_faces(window, cx);
+    let one = supersolid_core::MeshElement::Face(1);
+    let chosen = |cx: &mut TestAppContext| get(window, cx, |s| s.component_elements());
+    let center = |cx: &mut TestAppContext| get(window, cx, |s| s.shown_center());
+    window
+        .update(cx, |s, _, _| s.set_components([one].into()))
+        .unwrap();
+    let start = center(cx).unwrap();
+    window
+        .update(cx, |s, _, cx| s.move_selection_median(0, start.x + 0.5, cx))
+        .unwrap();
+    let moved = center(cx).unwrap();
+    assert!((moved.x - start.x - 0.5).abs() < 1e-5);
+    run(window, cx, Command::Undo);
+    assert_eq!(chosen(cx), [one].into());
+    assert_eq!(center(cx), Some(start));
+    run(window, cx, Command::Redo);
+    assert_eq!(chosen(cx), [one].into());
+    assert_eq!(center(cx), Some(moved));
+    // The numbers of other faces say nothing about these.
+    run(window, cx, Command::Triangulate);
+    assert_eq!(chosen(cx).len(), 2);
+    run(window, cx, Command::Undo);
+    assert!(chosen(cx).is_empty());
+    assert_eq!(center(cx), None);
+}
+
+#[gpui::test]
 fn undo_leaves_the_view_where_it_is(cx: &mut TestAppContext) {
     let window = studio(cx);
     run(window, cx, Command::Add(Primitive::Cube));

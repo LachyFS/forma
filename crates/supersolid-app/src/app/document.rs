@@ -342,12 +342,31 @@ impl Studio {
         Some(restored)
     }
 
+    /// What tells whether a step left the edited mesh with the same faces,
+    /// so that the selected ones are still those the user chose. `None` with
+    /// nothing selected, and for a part, whose faces the kernel makes anew.
+    fn edited_faces(&self) -> Option<(u64, usize, u64)> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.components.is_empty() && self.selected_element().is_none() {
+            return None;
+        }
+        let object = self.scene.object(self.selected?)?;
+        if object.is_part() {
+            return None;
+        }
+        let mesh = self.selected_object()?.mesh;
+        let mut faces = DefaultHasher::new();
+        mesh.faces.hash(&mut faces);
+        Some((object.id, mesh.positions.len(), faces.finish()))
+    }
+
     pub(super) fn undo_or_redo(&mut self, redo: bool, cx: &mut Context<Self>) {
         let is_part = |s: &Self| {
             let object = s.selected.and_then(|id| s.scene.object(id));
             object.map(|object| object.is_part())
         };
         let kind = is_part(self);
+        let faces = self.edited_faces();
         let before: BTreeSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
         if self.step_history(redo).is_none() {
             self.status = if redo {
@@ -359,7 +378,9 @@ impl Studio {
             return;
         }
         self.restore_render_preferences();
-        self.clear_components();
+        if faces.is_none() || self.edited_faces() != faces {
+            self.clear_components();
+        }
         if self.edit_mode.is_component() && is_part(self) != kind {
             // What was being edited is gone, or no longer the kind of thing
             // these tools edit.
