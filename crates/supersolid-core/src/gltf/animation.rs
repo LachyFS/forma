@@ -12,7 +12,8 @@
 //! other curve (automatic Bezier handles, easing presets, rotations whose
 //! Euler interpolation is not a slerp) is sampled at every frame, as
 //! Blender's exporter does.
-use crate::animation::{FCurve, HandleType, Interpolation, Keyframe};
+use crate::animation::{FCurve, HandleType, Interpolation, Keyframe, MAX_KEYS_PER_CURVE};
+use anyhow::{Result, ensure};
 use glam::{EulerRot, Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -205,14 +206,15 @@ pub(super) fn vec3_keys(
 }
 
 /// Rotation keys (XYZ Euler, one list per axis) for a quaternion track,
-/// with `correction` applied on the right of every key.
+/// with `correction` applied on the right of every key. Fails when the
+/// Euler curves need more keys than a curve holds.
 pub(super) fn rotation_keys(
     track: &Track,
     fps: f32,
     origin: f32,
     correction: Quat,
     baked: &mut bool,
-) -> [Vec<Keyframe>; 3] {
+) -> Result<[Vec<Keyframe>; 3]> {
     let count = track.times.len();
     let mut samples: Vec<(f32, Quat, Interpolation)> = Vec::new();
     match track.interpolation {
@@ -244,7 +246,7 @@ pub(super) fn rotation_keys(
                 if k + 1 < count {
                     let t1 = track.times[k + 1];
                     let mut frame = (t0 * fps).floor() + 1.0;
-                    while frame / fps < t1 - 1.0e-6 {
+                    while frame / fps < t1 - 1.0e-6 && samples.len() <= MAX_KEYS_PER_CURVE {
                         let t = frame / fps;
                         if t > t0 + 1.0e-6 {
                             samples.push((t, track.spline_quat(t), Interpolation::Linear));
@@ -255,6 +257,10 @@ pub(super) fn rotation_keys(
             }
         }
     }
+    ensure!(
+        samples.len() <= MAX_KEYS_PER_CURVE,
+        "its rotation needs more than {MAX_KEYS_PER_CURVE} keys"
+    );
     let mut previous = Vec3::ZERO;
     let mut keys: [Vec<Keyframe>; 3] = Default::default();
     for (index, (time, q, interpolation)) in samples.into_iter().enumerate() {
@@ -270,11 +276,12 @@ pub(super) fn rotation_keys(
             keys.push(key(frame, e[axis], interpolation));
         }
     }
-    keys
+    Ok(keys)
 }
 
 /// Insert slerp samples between two keys until interpolating their Euler
-/// angles stays on the slerp path.
+/// angles stays on the slerp path. Stops once there are more samples than a
+/// curve holds: one segment can ask for 255, and the track is refused then.
 fn subdivide(
     (t0, q0): (f32, Quat),
     (t1, q1): (f32, Quat),
@@ -282,6 +289,9 @@ fn subdivide(
     depth: u32,
     samples: &mut Vec<(f32, Quat, Interpolation)>,
 ) {
+    if samples.len() > MAX_KEYS_PER_CURVE {
+        return;
+    }
     let e0 = euler((q0 * correction).normalize());
     let e1 = compatible_euler((q1 * correction).normalize(), e0);
     let deviation = [0.25_f32, 0.5, 0.75]

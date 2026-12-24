@@ -25,7 +25,7 @@
 //! baked into the pixels on import and the material keeps factor 1.
 use super::document::{MaterialDef, PbrDef, TextureInfo};
 use crate::shader_graph::ShaderGraph;
-use crate::{Material, ShaderKind, TextureImage, TextureSlot};
+use crate::{Material, ShaderKind, TextureImage, TextureMapping, TextureSlot};
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde_json::{Map, Value, json};
@@ -101,6 +101,9 @@ fn triple(object: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
             std::array::from_fn(|i| values[i].as_f64().unwrap_or(f64::from(default[i])) as f32)
         })
 }
+
+/// Why a texture that no longer fits is left out.
+pub(super) const BUDGET_FULL: &str = "the scene's 64 MiB texture budget is full";
 
 /// Texture images the importer can decode, by glTF texture index.
 pub(super) trait TextureSource {
@@ -225,6 +228,9 @@ fn import_textures(
     textures: &mut dyn TextureSource,
     notes: &mut Vec<String>,
 ) {
+    // An unlit surface shows its base color as it is; the extension has
+    // every other texture ignored.
+    let unlit = def.extensions.contains_key("KHR_materials_unlit");
     // Textures in extensions (clearcoat, sheen, transmission ...) and
     // occlusion have no Supersolid slot.
     let extension_textures: usize = def
@@ -239,7 +245,7 @@ fn import_textures(
         })
         .sum();
     let skipped_slots = extension_textures + usize::from(def.occlusion_texture.is_some());
-    if skipped_slots > 0 {
+    if skipped_slots > 0 && !unlit {
         textures.skip(
             skipped_slots,
             "occlusion and extension textures have no Supersolid slot",
@@ -256,6 +262,18 @@ fn import_textures(
         Some(info.index)
     };
     let base_index = pbr.base_color_texture.as_ref().and_then(&mut check);
+    if unlit {
+        if let Some(index) = base_index
+            && let Some(image) = textures.image(index)
+        {
+            let image = scale_srgb(&image, m.base_color, "emission");
+            if place(m, TextureSlot::Emission, image, textures) {
+                m.set_emission(Vec3::ONE);
+            }
+        }
+        wire_textures(m);
+        return;
+    }
     let mr_index = pbr.metallic_roughness_texture.as_ref().and_then(&mut check);
     let normal = def
         .normal_texture
@@ -287,16 +305,24 @@ fn import_textures(
         m.normal_strength = scale.unwrap_or(1.0).clamp(0.0, 4.0);
         place(m, TextureSlot::Normal, (*image).clone(), textures);
     }
-    if let Some(index) = emissive_index
+    if m.emission_luminance > 0.0
+        && let Some(index) = emissive_index
         && let Some(image) = textures.image(index)
     {
         let tint = m.emission_color;
         let image = scale_srgb(&image, tint, "emission");
-        if m.emission_luminance > 0.0 && place(m, TextureSlot::Emission, image, textures) {
+        if place(m, TextureSlot::Emission, image, textures) {
             m.emission_color = Vec3::ONE;
         }
     }
+    wire_textures(m);
+}
+
+/// Place the images by the mesh's UV map, as glTF does, and wire them into
+/// the material's graph.
+fn wire_textures(m: &mut Material) {
     if m.textures.iter().any(Option::is_some) {
+        m.mapping = TextureMapping::Uv;
         m.graph = Some(ShaderGraph::from_material(m));
         if m.sync_graph().is_err() {
             m.graph = None;
@@ -316,7 +342,7 @@ fn place(
         m.textures[slot as usize] = Some(Arc::new(image));
         true
     } else {
-        textures.skip(1, "the scene's 64 MiB texture budget is full");
+        textures.skip(1, BUDGET_FULL);
         false
     }
 }
@@ -357,9 +383,8 @@ fn channel(image: &TextureImage, channel: usize, factor: f32, what: &str) -> Tex
     }
 }
 
-/// Decode a PNG or JPEG into an RGBA texture no larger than Supersolid's
-/// four-megapixel limit (larger images are scaled down).
-pub(super) fn decode_image(bytes: &[u8], name: &str) -> Result<(TextureImage, bool)> {
+/// A reader for a PNG or JPEG file, the formats glTF allows.
+fn image_reader(bytes: &[u8]) -> Result<image::ImageReader<std::io::Cursor<&[u8]>>> {
     use image::{ImageFormat, ImageReader, Limits};
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -373,19 +398,44 @@ pub(super) fn decode_image(bytes: &[u8], name: &str) -> Result<(TextureImage, bo
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
-    let decoded = reader.decode().context("Could not decode the image")?;
-    let mut rgba = decoded.into_rgba8();
-    let pixels = u64::from(rgba.width()) * u64::from(rgba.height());
+    Ok(reader)
+}
+
+/// The size an image of `width` by `height` is imported at: its own, or the
+/// largest within Supersolid's texture limits.
+fn fitted_size(width: u32, height: u32) -> (u32, u32) {
+    let pixels = u64::from(width) * u64::from(height);
     let limit = crate::MAX_TEXTURE_PIXELS as u64;
-    let mut scaled = false;
-    if pixels > limit || rgba.width() > 8192 || rgba.height() > 8192 {
-        let factor = ((limit as f64 / pixels as f64).sqrt())
-            .min(8192.0 / f64::from(rgba.width()))
-            .min(8192.0 / f64::from(rgba.height()));
-        let width = ((f64::from(rgba.width()) * factor).floor() as u32).max(1);
-        let height = ((f64::from(rgba.height()) * factor).floor() as u32).max(1);
+    if pixels <= limit && width <= 8192 && height <= 8192 {
+        return (width, height);
+    }
+    let factor = ((limit as f64 / pixels as f64).sqrt())
+        .min(8192.0 / f64::from(width))
+        .min(8192.0 / f64::from(height));
+    let fit = |side: u32| ((f64::from(side) * factor).floor() as u32).max(1);
+    (fit(width), fit(height))
+}
+
+/// Bytes [`decode_image`] would return for this file, from its header alone.
+pub(super) fn decoded_size(bytes: &[u8]) -> Result<usize> {
+    let (width, height) = image_reader(bytes)?
+        .into_dimensions()
+        .context("Could not read the image's size")?;
+    let (width, height) = fitted_size(width, height);
+    Ok(width as usize * height as usize * 4)
+}
+
+/// Decode a PNG or JPEG into an RGBA texture no larger than Supersolid's
+/// four-megapixel limit (larger images are scaled down).
+pub(super) fn decode_image(bytes: &[u8], name: &str) -> Result<(TextureImage, bool)> {
+    let decoded = image_reader(bytes)?
+        .decode()
+        .context("Could not decode the image")?;
+    let mut rgba = decoded.into_rgba8();
+    let (width, height) = fitted_size(rgba.width(), rgba.height());
+    let scaled = (width, height) != rgba.dimensions();
+    if scaled {
         rgba = image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle);
-        scaled = true;
     }
     let texture = TextureImage {
         name: name
@@ -648,12 +698,16 @@ fn export_textures(
             def.emissive_texture = Some(info(images.texture(image)?));
         }
     }
-    if material.mapping != crate::TextureMapping::Box
-        || material.texture_scale != glam::Vec2::ONE
-        || material.texture_offset != glam::Vec2::ZERO
-    {
+    // glTF places every texture by the mesh's UV map.
+    if material.mapping != TextureMapping::Uv {
         notes.push(format!(
-            "Material `{name}`: texture projection, scale and offset are not exported; glTF maps textures by UV"
+            "Material `{name}`: {} texture mapping is not exported; other apps place its textures by the mesh's UV map",
+            material.mapping.label()
+        ));
+    }
+    if material.texture_scale != glam::Vec2::ONE || material.texture_offset != glam::Vec2::ZERO {
+        notes.push(format!(
+            "Material `{name}`: texture scale and offset are not exported"
         ));
     }
     Ok(())
