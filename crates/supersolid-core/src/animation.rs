@@ -1239,6 +1239,28 @@ pub fn evaluate(scene: &Scene, frame: f32) -> Scene {
 /// visibility channels are written directly; material, light, camera and
 /// empty channels go through serde, one round trip per animated block.
 pub fn apply(scene: &mut Scene) -> Evaluation {
+    apply_where(scene, |_, _| true)
+}
+
+/// [`apply`] for the curves that differ from `before`, for use after keys
+/// changed. An edit nobody keyed yet lives only in the scene, so evaluating
+/// the other curves as well would throw it away.
+pub fn apply_changed(scene: &mut Scene, before: &Animation) -> Evaluation {
+    let before: std::collections::HashMap<u64, &Action> = before
+        .actions
+        .iter()
+        .map(|action| (action.object, action))
+        .collect();
+    apply_where(scene, |object, curve| {
+        before
+            .get(&object)
+            .and_then(|action| action.curve(&curve.path))
+            != Some(curve)
+    })
+}
+
+/// [`apply`] for the curves of the objects that `include` accepts.
+pub(crate) fn apply_where(scene: &mut Scene, include: impl Fn(u64, &FCurve) -> bool) -> Evaluation {
     let mut report = Evaluation::default();
     if scene.animation.actions.is_empty() {
         return report;
@@ -1258,7 +1280,7 @@ pub fn apply(scene: &mut Scene) -> Evaluation {
         };
         let object = &mut objects[index];
         for curve in &action.curves {
-            if curve.muted || curve.keys.is_empty() {
+            if curve.muted || curve.keys.is_empty() || !include(action.object, curve) {
                 continue;
             }
             let value = curve.evaluate(frame);
