@@ -1150,7 +1150,11 @@ impl Studio {
                 tool.params.slide = 0.;
                 self.model.tool = Some(tool);
                 self.rerun_tool(cx);
-                tool = self.model.tool.take().unwrap();
+                // Running it again ends a tool whose object is gone.
+                let Some(cut) = self.model.tool.take() else {
+                    return;
+                };
+                tool = cut;
             }
         }
         if tool.kind == ToolKind::Knife && !tool.applied {
@@ -1162,7 +1166,10 @@ impl Studio {
             }
             self.model.tool = Some(tool);
             self.rerun_tool(cx);
-            tool = self.model.tool.take().unwrap();
+            let Some(cut) = self.model.tool.take() else {
+                return;
+            };
+            tool = cut;
         }
         if let Some(error) = tool.error.clone().filter(|_| !tool.applied) {
             self.model.tool = Some(tool);

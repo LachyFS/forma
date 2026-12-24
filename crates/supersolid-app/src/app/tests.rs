@@ -905,6 +905,54 @@ fn dropping_a_project_ends_a_running_mesh_tool(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_agent_removing_the_object_ends_the_tool_on_it(cx: &mut TestAppContext) {
+    use crate::edit_tools::{ModelCommand, tool::ToolKind};
+    for kind in [ToolKind::Knife, ToolKind::LoopCut] {
+        let window = studio(cx);
+        let id = edit_faces(window, cx);
+        run(window, cx, Command::Model(ModelCommand::Tool(kind)));
+        window
+            .update(cx, |s, _, cx| {
+                if kind == ToolKind::Knife {
+                    let points = &mut s.model.tool.as_mut().unwrap().points;
+                    points.extend([glam::Vec3::ZERO, glam::Vec3::X]);
+                    return;
+                }
+                let cage = s.selected_cage().unwrap();
+                let at = |v: u32| {
+                    let position = cage.mesh.positions[v as usize];
+                    cage.world_transform.transform_point3(position)
+                };
+                let edges = cage.mesh.edges();
+                let middles: Vec<_> = edges
+                    .iter()
+                    .filter_map(|edge| s.world_to_screen((at(edge[0]) + at(edge[1])) / 2.))
+                    .collect();
+                for middle in middles {
+                    s.tool_pointer(middle, cx);
+                    if s.model.tool.as_ref().unwrap().preview.is_some() {
+                        return;
+                    }
+                }
+                panic!("no edge ring under the pointer");
+            })
+            .unwrap();
+        let handle = crate::agent::StudioHandle::new(window);
+        let op = supersolid_core::ops::Op::Remove(supersolid_core::ops::RemoveOp {
+            target: format!("#{id}"),
+            ..Default::default()
+        });
+        cx.update(|cx| handle.apply(cx, &[op])).unwrap();
+        press(window, cx, "enter");
+        get(window, cx, |s| {
+            assert!(s.model.tool.is_none());
+            assert!(s.scene.object(id).is_none());
+            assert!(s.status.ends_with("cancelled"), "{}", s.status);
+        });
+    }
+}
+
+#[gpui::test]
 fn dropping_a_project_ends_sculpt_and_draw(cx: &mut TestAppContext) {
     let folder = Folder::new("drop-modes");
     let window = studio(cx);
