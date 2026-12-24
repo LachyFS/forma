@@ -31,12 +31,22 @@ async fn pointer(
     at: Vec2,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    pointer_with(window, kind, at, Modifiers::default(), cx).await
+}
+
+async fn pointer_with(
+    window: WindowHandle<Studio>,
+    kind: Pointer,
+    at: Vec2,
+    modifiers: Modifiers,
+    cx: &mut AsyncApp,
+) -> Result<()> {
     let position = point(px(at.x), px(at.y));
     window.update(cx, |s, w, cx| match kind {
         Pointer::Move | Pointer::Drag => s.mouse_move(
             &MouseMoveEvent {
                 position,
-                modifiers: Modifiers::default(),
+                modifiers,
                 pressed_button: matches!(kind, Pointer::Drag).then_some(MouseButton::Left),
             },
             w,
@@ -46,6 +56,7 @@ async fn pointer(
             &MouseDownEvent {
                 button: MouseButton::Left,
                 position,
+                modifiers,
                 click_count: 1,
                 ..Default::default()
             },
@@ -56,8 +67,8 @@ async fn pointer(
             let event = MouseUpEvent {
                 button: MouseButton::Left,
                 position,
+                modifiers,
                 click_count: 1,
-                ..Default::default()
             };
             s.draw_mouse_up(&event, cx);
             s.cad_tool_mouse_up(&event, cx);
@@ -96,9 +107,14 @@ fn sketch_screen(s: &Studio, world: Vec3) -> Result<Vec2> {
         .context("sketch point behind the camera")
 }
 
+/// Click a point of the active sketch plane without snapping: how fine the
+/// grid is depends on the size of the window.
 async fn sketch_click(window: WindowHandle<Studio>, world: Vec3, cx: &mut AsyncApp) -> Result<()> {
     let at = window.update(cx, |s, _, _| sketch_screen(s, world))??;
-    click(window, at, cx).await
+    let free = cx.update(|cx| Modifiers::secondary_key(cx));
+    pointer_with(window, Pointer::Move, at, free, cx).await?;
+    pointer_with(window, Pointer::Down, at, free, cx).await?;
+    pointer_with(window, Pointer::Up, at, free, cx).await
 }
 
 fn volume(s: &Studio, object: u64) -> f64 {
