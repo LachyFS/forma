@@ -11,6 +11,10 @@ pub(crate) struct PinchMonitor(Retained<AnyObject>);
 
 impl PinchMonitor {
     pub(crate) fn install(window: &Window, cx: &mut Context<Studio>) -> Option<Self> {
+        // GPUI's test window has no AppKit view behind it.
+        if cfg!(test) {
+            return None;
+        }
         let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
         else {
             return None;
