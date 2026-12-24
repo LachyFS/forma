@@ -30,6 +30,8 @@ pub(crate) struct Tessellation {
     pub faces: Vec<FaceInfo>,
     /// B-rep faces the kernel could not tessellate.
     pub missing_faces: usize,
+    /// Edges of the mesh with a face on one side only.
+    pub open_edges: usize,
 }
 
 /// Tessellate for display, with face groups.
@@ -226,6 +228,7 @@ fn group_faces(facets: &Facets) -> Result<Tessellation, KernelError> {
         mesh,
         faces: infos,
         missing_faces: facets.missing,
+        open_edges: facets.open,
     })
 }
 

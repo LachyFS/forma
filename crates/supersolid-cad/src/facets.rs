@@ -9,13 +9,16 @@
 //! nothing along it, however its outline was cut, and spreads points only
 //! over surfaces that curve both ways.
 //!
-//! truck's own tessellator handles what this one does not: imported STEP
-//! shells, and solids with a face whose outline closes only around its
-//! surface.
+//! Straight pieces can cross where the curves they stand for come close to
+//! each other, such as the rims of two holes that nearly touch. The edges of
+//! such a face are divided more finely until they no longer do. truck's own
+//! tessellator takes over for a single face that cannot be laid flat, between
+//! the same points. What is still open after all that is counted, so that it
+//! can be reported.
 use crate::KernelError;
 use crate::analytic::{CurveShape, Shape, recognize, recognize_curve};
-use crate::body::{Body, Geometry, StepShell, guard};
-use crate::brep::{self, Shell};
+use crate::body::{Body, Geometry, guard};
+use crate::brep::{self, EdgeUse, Face, Shell};
 use crate::geom::{TriMesh, dvec, dvec_v, point};
 use glam::{DVec2, DVec3};
 use spade::{ConstrainedDelaunayTriangulation, Triangulation as _};
@@ -26,7 +29,15 @@ use truck_modeling::{
     BoundedCurve, Curve, Invertible, ParametricCurve, ParametricSurface, ParametricSurface3D,
     SearchParameter, Solid, Surface,
 };
-use truck_polymesh::PolygonMesh;
+use truck_polymesh::{PolygonMesh, PolylineCurve};
+use truck_topology::compress::{CompressedEdge, CompressedFace, CompressedShell};
+
+/// Closer than this, in millimetres, points of a mesh are of no use.
+const LEAST_CHORD: f64 = 2.0e-6;
+/// How often the edges of a face are divided more finely when their straight
+/// pieces cross. 32 times as many points tell curves apart that are a
+/// thousandth of the first distance from each other.
+const ROUNDS: i32 = 5;
 
 /// How closely triangles follow the surfaces.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +53,14 @@ impl Detail {
     /// Only the distance matters. Curves still keep a recognizable shape.
     pub fn within(chord: f64) -> Self {
         Self { chord, angle: 0.8 }
+    }
+
+    /// Twice as many points on curves for every round.
+    fn finer(self, rounds: i32) -> Self {
+        Self {
+            chord: (self.chord * 0.25_f64.powi(rounds)).max(LEAST_CHORD),
+            angle: self.angle * 0.5_f64.powi(rounds),
+        }
     }
 
     /// The turn around a curve of radius `r` that keeps to both limits.
@@ -64,12 +83,14 @@ pub(crate) struct Facets {
     normals: HashMap<(u32, u32), DVec3>,
     /// Faces that have no triangles because no method could divide them.
     pub missing: usize,
+    /// Edges of triangles without a neighbour on the other side.
+    pub open: usize,
 }
 
 impl Facets {
     pub fn new(body: &Body, detail: Detail) -> Result<Self, KernelError> {
         let detail = Detail {
-            chord: detail.chord.max(2.0e-6),
+            chord: detail.chord.max(LEAST_CHORD),
             ..detail
         };
         let size = body.size();
@@ -78,19 +99,28 @@ impl Facets {
                 let direct = guard(|| {
                     let mut facets = Self::default();
                     for shell in solid.boundaries() {
-                        let shell = shell.compress();
-                        if !facets.add_shell(&shell, detail, size) {
-                            return Ok(None);
-                        }
+                        facets.add_shell(&shell.compress(), detail, size);
                     }
-                    Ok(Some(facets))
+                    Ok(facets)
                 });
+                let whole = |facets: &Self| (facets.missing, facets.open);
                 match direct {
-                    Ok(Some(facets)) => Ok(facets),
-                    _ => Self::by_truck_solid(solid, detail, size),
+                    Ok(facets) if whole(&facets) == (0, 0) => Ok(facets),
+                    direct => match (direct, Self::by_truck_solid(solid, detail, size)) {
+                        (Ok(ours), Ok(other)) if whole(&ours) <= whole(&other) => Ok(ours),
+                        (Ok(ours), Err(_)) => Ok(ours),
+                        (_, other) => other,
+                    },
                 }
             }
-            Geometry::Step(shells) => Self::by_truck_step(shells, detail, size),
+            Geometry::Step(imported) => guard(|| {
+                let mut facets = Self::default();
+                for shell in &imported.shells {
+                    facets.add_shell(shell, detail, size);
+                }
+                facets.missing += imported.missing;
+                Ok(facets)
+            }),
         }
     }
 
@@ -138,11 +168,10 @@ impl Facets {
         mesh
     }
 
-    /// Divide every face of a shell. False when one of them needs truck.
-    fn add_shell(&mut self, shell: &Shell, detail: Detail, size: f64) -> bool {
+    /// Divide every face of a shell.
+    fn add_shell(&mut self, shell: &Shell, detail: Detail, size: f64) {
         let shapes = brep::face_shapes(shell, size);
-        let base = self.points.len() as u32;
-        self.points.extend(shell.vertices.iter().map(|p| dvec(*p)));
+        let uses = brep::edge_faces(shell);
         // A line and an arc can make a whole loop. It needs a third point.
         let mut least = vec![1; shell.edges.len()];
         for wire in shell.faces.iter().flat_map(|face| &face.boundaries) {
@@ -150,111 +179,437 @@ impl Facets {
                 wire.iter().for_each(|used| least[used.index] = 2);
             }
         }
-        let mut edges: Vec<Vec<u32>> = Vec::with_capacity(shell.edges.len());
-        for ((edge, faces), least) in shell.edges.iter().zip(brep::edge_faces(shell)).zip(least) {
-            let beside: Vec<Shape> = faces.iter().map(|(face, _)| shapes[*face]).collect();
-            let Some(inner) = divide(&edge.curve, &beside, detail, size, least) else {
-                return false;
-            };
-            let mut line = Vec::with_capacity(inner.len() + 2);
-            line.push(base + edge.vertices.0 as u32);
-            for p in inner {
-                line.push(self.points.len() as u32);
-                self.points.push(p);
+        let cut = |edge: usize, rounds: i32| {
+            let beside: Vec<Shape> = uses[edge].iter().map(|(face, _)| shapes[*face]).collect();
+            let curve = &shell.edges[edge].curve;
+            divide(curve, &beside, detail.finer(rounds), size, least[edge])
+        };
+        let mut lines: Vec<Option<Vec<DVec3>>> =
+            (0..shell.edges.len()).map(|edge| cut(edge, 0)).collect();
+        let mut patches: Vec<Option<Patch>> = Vec::new();
+        patches.resize_with(shell.faces.len(), || None);
+        let mut pending: Vec<usize> = (0..shell.faces.len()).collect();
+        for round in 1..=ROUNDS + 1 {
+            let mut finer = vec![false; shell.edges.len()];
+            for index in pending {
+                let face = &shell.faces[index];
+                patches[index] = None;
+                let Some(loops) = outline(shell, face, &lines) else {
+                    continue;
+                };
+                match Patch::new(shapes[index], face, &loops, detail) {
+                    Ok(patch) => patches[index] = Some(patch),
+                    Err(Undivided::Crossed) => {
+                        let uses = face.boundaries.iter().flatten();
+                        uses.for_each(|used| finer[used.index] = true);
+                    }
+                    Err(Undivided::NotFlat) => {}
+                }
             }
-            line.push(base + edge.vertices.1 as u32);
-            edges.push(line);
+            if round > ROUNDS {
+                break;
+            }
+            for edge in 0..finer.len() {
+                // Straight edges have nothing to add.
+                finer[edge] = finer[edge] && lines[edge].as_ref().is_some_and(|l| !l.is_empty());
+                if finer[edge] {
+                    lines[edge] = cut(edge, round);
+                }
+            }
+            let changed = |face: &usize| {
+                let mut uses = shell.faces[*face].boundaries.iter().flatten();
+                uses.any(|used| finer[used.index])
+            };
+            pending = (0..shell.faces.len()).filter(changed).collect();
+            if pending.is_empty() {
+                break;
+            }
         }
-        for (face, shape) in shell.faces.iter().zip(&shapes) {
-            let loops: Vec<Vec<u32>> = face
+        let mut whole = uses.iter().all(|faces| {
+            let forward = faces.iter().filter(|(_, forward)| *forward).count();
+            forward * 2 == faces.len()
+        });
+        for (index, patch) in patches.iter_mut().enumerate() {
+            if patch.is_none() {
+                let face = &shell.faces[index];
+                *patch = outline(shell, face, &lines)
+                    .and_then(|loops| Patch::by_truck(face, &loops, detail));
+                whole = false;
+            }
+        }
+        // Vertices first, then the points along each edge, then those inside
+        // of the faces.
+        let base = self.points.len() as u32;
+        self.points.extend(shell.vertices.iter().map(|p| dvec(*p)));
+        let mut first = Vec::with_capacity(lines.len());
+        for line in &lines {
+            first.push(self.points.len() as u32);
+            self.points.extend(line.iter().flatten());
+        }
+        for ((face, shape), patch) in shell.faces.iter().zip(shapes).zip(patches) {
+            let index = self.shapes.len() as u32;
+            self.shapes.push(shape);
+            let Some(patch) = patch else {
+                self.missing += 1;
+                continue;
+            };
+            let around: Vec<u32> = face
                 .boundaries
                 .iter()
-                .map(|wire| {
-                    let mut around = Vec::new();
-                    for used in wire {
-                        let line = &edges[used.index];
-                        let n = line.len();
-                        around.extend(
-                            (0..n - 1).map(|k| line[if used.orientation { k } else { n - 1 - k }]),
-                        );
-                    }
-                    // Loops follow the surface; ours follow the outside.
-                    if !face.orientation {
-                        around.reverse();
-                    }
-                    around
+                .flat_map(|wire| stops(shell, wire, face.orientation, &lines))
+                .map(|stop| match stop {
+                    Stop::Corner(vertex) => base + vertex as u32,
+                    Stop::Along(edge, k) => first[edge] + k as u32,
                 })
                 .collect();
-            let index = self.shapes.len() as u32;
-            self.shapes.push(*shape);
-            if !self.add_face(index, &face.surface, face.orientation, &loops, detail) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn add_face(
-        &mut self,
-        index: u32,
-        surface: &Surface,
-        orientation: bool,
-        loops: &[Vec<u32>],
-        detail: Detail,
-    ) -> bool {
-        if loops.iter().any(|wire| wire.len() < 3) {
-            return false;
-        }
-        let shape = self.shapes[index as usize];
-        let Some(chart) = Chart::new(shape, surface, orientation, loops, &self.points, detail)
-        else {
-            return false;
-        };
-        let mut outline = Vec::with_capacity(loops.len());
-        for wire in loops {
-            let Some(flat) = chart.flatten(wire, &self.points) else {
-                return false;
+            let inner = self.points.len() as u32;
+            let vertex = |k: usize| match around.get(k) {
+                Some(vertex) => *vertex,
+                None => inner + (k - around.len()) as u32,
             };
-            outline.push(flat);
-        }
-        let Some(patch) = triangulate(&chart, &outline) else {
-            return false;
-        };
-        let first_inner = self.points.len() as u32;
-        self.points
-            .extend(patch.inner.iter().map(|q| chart.lift(*q)));
-        if let Chart::Free { flip, .. } = &chart {
-            let side = if *flip { -1.0 } else { 1.0 };
-            let inner = patch.inner.iter().enumerate();
-            let inner = inner.map(|(k, q)| (*q, first_inner + k as u32));
-            for (q, vertex) in outline.iter().flatten().copied().chain(inner) {
-                let (u, v) = chart.parameters(q);
-                let normal = dvec_v(surface.normal(u, v)) * side;
-                if normal.is_finite() {
-                    self.normals
-                        .insert((index, vertex), normal.normalize_or_zero());
+            self.points.extend(patch.inner);
+            for (k, normal) in patch.normals {
+                self.normals.insert((index, vertex(k)), normal);
+            }
+            for triangle in patch.triangles {
+                let [a, b, c] = triangle.map(vertex);
+                // Around a pole two corners are the same point.
+                if a != b && b != c && a != c {
+                    self.triangles.push((index, [a, b, c]));
                 }
             }
         }
-        let vertices: Vec<u32> = outline
-            .iter()
-            .flatten()
-            .map(|(_, vertex)| *vertex)
-            .collect();
-        let vertex = |k: usize| {
-            vertices
-                .get(k)
-                .copied()
-                .unwrap_or_else(|| first_inner + (k - vertices.len()) as u32)
-        };
-        for triangle in patch.triangles {
-            let [a, b, c] = triangle.map(vertex);
-            // Around a pole two corners are the same point.
-            if a != b && b != c && a != c {
-                self.triangles.push((index, [a, b, c]));
+        if !whole {
+            self.count_open();
+        }
+    }
+
+    /// Count the edges of triangles without a neighbour.
+    fn count_open(&mut self) {
+        let mut balance: HashMap<(u32, u32), i32> = HashMap::new();
+        for (_, corners) in &self.triangles {
+            for k in 0..3 {
+                let (a, b) = (corners[k], corners[(k + 1) % 3]);
+                *balance.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
             }
         }
-        true
+        self.open = balance.values().filter(|count| **count != 0).count();
+    }
+}
+
+/// What a loop passes: a vertex, or one of the points along an edge.
+enum Stop {
+    Corner(usize),
+    Along(usize, usize),
+}
+
+/// The stops of a loop, with the outside of the material towards the viewer.
+fn stops(
+    shell: &Shell,
+    wire: &[EdgeUse],
+    orientation: bool,
+    lines: &[Option<Vec<DVec3>>],
+) -> Vec<Stop> {
+    let mut stops = Vec::new();
+    for used in wire {
+        let count = lines[used.index].as_ref().map_or(0, Vec::len);
+        stops.push(Stop::Corner(brep::ends(shell, *used).0));
+        stops.extend((0..count).map(|k| {
+            let k = if used.orientation { k } else { count - 1 - k };
+            Stop::Along(used.index, k)
+        }));
+    }
+    // Loops follow the surface; ours follow the outside.
+    if !orientation {
+        stops.reverse();
+    }
+    stops
+}
+
+/// The points around a face. `None` if one of its edges cannot be followed.
+fn outline(shell: &Shell, face: &Face, lines: &[Option<Vec<DVec3>>]) -> Option<Vec<Vec<DVec3>>> {
+    let mut loops = Vec::with_capacity(face.boundaries.len());
+    for wire in &face.boundaries {
+        wire.iter()
+            .all(|used| lines[used.index].is_some())
+            .then_some(())?;
+        let at = |stop: Stop| match stop {
+            Stop::Corner(vertex) => Some(dvec(shell.vertices[vertex])),
+            Stop::Along(edge, k) => lines[edge].as_ref().map(|line| line[k]),
+        };
+        let points = stops(shell, wire, face.orientation, lines);
+        loops.push(points.into_iter().map(at).collect::<Option<_>>()?);
+    }
+    Some(loops)
+}
+
+/// Why a face has no triangles yet.
+enum Undivided {
+    /// Straight pieces of its outline cross or touch.
+    Crossed,
+    /// It cannot be laid flat.
+    NotFlat,
+}
+
+/// The triangles of one face. Corners below the number of points around the
+/// face are those, loop after loop, and the rest are `inner`.
+struct Patch {
+    triangles: Vec<[usize; 3]>,
+    inner: Vec<DVec3>,
+    /// Exact normals out of the material on faces without a shape.
+    normals: Vec<(usize, DVec3)>,
+}
+
+impl Patch {
+    fn new(
+        shape: Shape,
+        face: &Face,
+        loops: &[Vec<DVec3>],
+        detail: Detail,
+    ) -> Result<Self, Undivided> {
+        let around: usize = loops.iter().map(Vec::len).sum();
+        if loops.iter().any(|wire| wire.len() < 3) {
+            return Err(Undivided::Crossed);
+        }
+        let chart = Chart::new(shape, &face.surface, face.orientation, loops, detail)
+            .ok_or(Undivided::NotFlat)?;
+        let mut flat = Vec::with_capacity(loops.len());
+        let mut number = 0;
+        for wire in loops {
+            flat.push(chart.flatten(wire, number).ok_or(Undivided::NotFlat)?);
+            number += wire.len();
+        }
+        let mut inner = Vec::new();
+        if let ([(ring, gap)], Shape::Cone { apex, .. }) = (&mut flat[..], shape)
+            && *gap != DVec2::ZERO
+        {
+            // Files may leave out the tip of a cone. The ring goes on to it
+            // and back to where it started.
+            let (start, vertex) = ring[0];
+            let end = start + *gap;
+            ring.push((end, vertex));
+            ring.push((DVec2::new(end.x, 0.0), around));
+            ring.push((DVec2::new(start.x, 0.0), around));
+            *gap = DVec2::ZERO;
+            inner.push(apex);
+        }
+        let flat = Rings::new(flat).ok_or(Undivided::NotFlat)?;
+        let (outline, region) = (0..flat.ways())
+            .find_map(|way| {
+                let outline = flat.outline(way, &chart.periods());
+                let region = triangulate(&chart, &outline)?;
+                Some((outline, region))
+            })
+            .ok_or(Undivided::Crossed)?;
+        let numbers: Vec<usize> = outline.iter().flatten().map(|(_, k)| *k).collect();
+        let first = around + inner.len();
+        let vertex = |k: usize| match numbers.get(k) {
+            Some(number) => *number,
+            None => first + k - numbers.len(),
+        };
+        let mut normals = Vec::new();
+        if let Chart::Free { surface, flip, .. } = &chart {
+            let side = if *flip { -1.0 } else { 1.0 };
+            let inside = region.inner.iter().copied().zip(first..);
+            for (q, vertex) in outline.iter().flatten().copied().chain(inside) {
+                let (u, v) = chart.parameters(q);
+                let normal = dvec_v(surface.normal(u, v)) * side;
+                if normal.is_finite() {
+                    normals.push((vertex, normal.normalize_or_zero()));
+                }
+            }
+        }
+        inner.extend(region.inner.iter().map(|q| chart.lift(*q)));
+        Ok(Self {
+            triangles: region.triangles.iter().map(|t| t.map(vertex)).collect(),
+            inner,
+            normals,
+        })
+    }
+
+    /// The face divided by truck between the same points.
+    fn by_truck(face: &Face, loops: &[Vec<DVec3>], detail: Detail) -> Option<Self> {
+        let mut shell = CompressedShell {
+            vertices: Vec::new(),
+            edges: Vec::new(),
+            faces: Vec::new(),
+        };
+        let mut boundaries = Vec::with_capacity(loops.len());
+        let mut apart = f64::INFINITY;
+        for wire in loops {
+            // Two edges, because no edge ends where it starts.
+            (wire.len() > 2).then_some(())?;
+            let half = wire.len() / 2;
+            let first = shell.vertices.len();
+            let (a, b) = (first, first + 1);
+            shell.vertices.extend([point(wire[0]), point(wire[half])]);
+            let mut boundary = Vec::new();
+            for (vertices, range) in [((a, b), 0..=half), ((b, a), half..=wire.len())] {
+                let at = |k: usize| point(wire[k % wire.len()]);
+                boundary.push(EdgeUse {
+                    index: shell.edges.len(),
+                    orientation: face.orientation,
+                });
+                shell.edges.push(CompressedEdge {
+                    vertices,
+                    curve: PolylineCurve(range.map(at).collect()),
+                });
+            }
+            if !face.orientation {
+                boundary.reverse();
+            }
+            boundaries.push(boundary);
+            for (k, p) in wire.iter().enumerate() {
+                let next = p.distance(wire[(k + 1) % wire.len()]);
+                apart = if next > 0.0 { apart.min(next) } else { apart };
+            }
+        }
+        shell.faces.push(CompressedFace {
+            boundaries,
+            orientation: true,
+            surface: face.surface.clone(),
+        });
+        let mesh = guard(|| {
+            let shell = truck_topology::Shell::extract(shell)
+                .map_err(|error| KernelError::new(error.to_string(), ""))?;
+            let meshed = shell.robust_triangulation(detail.chord);
+            let mesh = meshed.face_iter().next().map(|face| face.surface());
+            Ok(mesh.and_then(|mesh| oriented(mesh, face.orientation)))
+        });
+        let mesh = mesh.ok().flatten()?;
+        // Points around the face come back a little off.
+        let mut weld = Welder::new((detail.chord * 0.05).min(apart * 0.4));
+        let mut points = Vec::new();
+        let mut number = Vec::new();
+        for (k, p) in loops.iter().flatten().enumerate() {
+            if weld.index(*p, &mut points) as usize == number.len() {
+                number.push(k);
+            }
+        }
+        let around: usize = loops.iter().map(Vec::len).sum();
+        let mut inner = Vec::new();
+        let mut normals = Vec::new();
+        let mut triangles = Vec::new();
+        for triangle in mesh.faces().triangle_iter() {
+            triangles.push(triangle.map(|v| {
+                let p = dvec(mesh.positions()[v.pos]);
+                let index = weld.index(p, &mut points) as usize;
+                if index == number.len() {
+                    number.push(around + inner.len());
+                    inner.push(p);
+                }
+                let normal = v.nor.and_then(|n| mesh.normals().get(n));
+                if let Some(normal) = normal.map(|n| dvec_v(*n)).filter(|n| n.is_finite()) {
+                    normals.push((number[index], normal));
+                }
+                number[index]
+            }));
+        }
+        (!triangles.is_empty()).then_some(Self {
+            triangles,
+            inner,
+            normals,
+        })
+    }
+}
+
+/// The loops of a face in flat coordinates. Two that run around the surface
+/// in opposite directions, such as the rims of a whole cylinder, limit it
+/// together: they become one with a line there and back between them.
+struct Rings {
+    closed: Vec<FlatLoop>,
+    pair: Option<(FlatLoop, FlatLoop, DVec2)>,
+}
+
+/// How many places are tried for the line between two rings. Holes can be in
+/// the way.
+const PLACES: usize = 12;
+
+impl Rings {
+    fn new(loops: Vec<(FlatLoop, DVec2)>) -> Option<Self> {
+        let (closed, mut rings): (Vec<_>, Vec<_>) =
+            loops.into_iter().partition(|(_, gap)| *gap == DVec2::ZERO);
+        let closed = closed.into_iter().map(|(wire, _)| wire).collect();
+        let pair = match (rings.pop(), rings.pop(), rings.pop()) {
+            (None, ..) => None,
+            (Some((b, back)), Some((a, there)), None) if (there + back).length() < 1.0e-3 => {
+                Some((a, b, there))
+            }
+            _ => return None,
+        };
+        Some(Self { closed, pair })
+    }
+
+    /// How many outlines there are to choose from.
+    fn ways(&self) -> usize {
+        match &self.pair {
+            Some((a, ..)) => a.len().min(PLACES),
+            None => 1,
+        }
+    }
+
+    fn outline(&self, way: usize, periods: &[Option<DVec2>; 2]) -> Vec<FlatLoop> {
+        let mut loops = self.closed.clone();
+        if let Some((a, b, period)) = &self.pair {
+            // From one place on a ring all around it to the same place again.
+            let around = |ring: &FlatLoop, from: usize, gap: DVec2, shift: DVec2| {
+                let count = ring.len();
+                (from..=from + count)
+                    .map(|k| {
+                        let (q, vertex) = ring[k % count];
+                        let turns = (k / count) as f64;
+                        (q + gap * turns + shift, vertex)
+                    })
+                    .collect::<FlatLoop>()
+            };
+            let from = way * a.len() / self.ways();
+            let end = a[from].0 + *period;
+            // The nearest point of the other ring, whole turns aside.
+            let unit = *period / period.length_squared();
+            let shift = |q: DVec2| *period * (end - q).dot(unit).round();
+            let near = (0..b.len()).min_by(|i, j| {
+                let [i, j] = [*i, *j].map(|k| (b[k].0 + shift(b[k].0)).distance(end));
+                i.total_cmp(&j)
+            });
+            let near = near.unwrap_or(0);
+            let mut joined = around(a, from, *period, DVec2::ZERO);
+            joined.extend(around(b, near, -*period, shift(b[near].0)));
+            loops.insert(0, joined);
+        }
+        if loops.len() > 1 {
+            into_one_turn(&mut loops, periods);
+        }
+        loops
+    }
+}
+
+/// Move holes by whole turns to where the outline of their face is.
+fn into_one_turn(loops: &mut [FlatLoop], periods: &[Option<DVec2>; 2]) {
+    if *periods == [None, None] {
+        return;
+    }
+    let area = |wire: &FlatLoop| -> f64 {
+        let next = wire.iter().cycle().skip(1);
+        wire.iter().zip(next).map(|(a, b)| a.0.perp_dot(b.0)).sum()
+    };
+    let areas: Vec<f64> = loops.iter().map(area).collect();
+    let Some(outer) = (0..loops.len()).max_by(|i, j| areas[*i].total_cmp(&areas[*j])) else {
+        return;
+    };
+    let outline = loops[outer].clone();
+    let [u, v] = periods.map(|period| match period {
+        Some(period) => vec![DVec2::ZERO, period, -period],
+        None => vec![DVec2::ZERO],
+    });
+    for (index, hole) in loops.iter_mut().enumerate() {
+        let start = hole[0].0;
+        let shift = u
+            .iter()
+            .flat_map(|u| v.iter().map(move |v| *u + *v))
+            .find(|shift| encloses(&outline, start + *shift));
+        if let Some(shift) = shift.filter(|_| index != outer) {
+            hole.iter_mut().for_each(|(q, _)| *q += shift);
+        }
     }
 }
 
@@ -491,6 +846,8 @@ enum Chart<'a> {
         flip: bool,
         steps: DVec2,
         periods: [Option<f64>; 2],
+        /// Where splines that close on themselves start again.
+        closed: [Option<(f64, f64)>; 2],
     },
 }
 
@@ -499,11 +856,10 @@ impl<'a> Chart<'a> {
         shape: Shape,
         surface: &'a Surface,
         orientation: bool,
-        loops: &[Vec<u32>],
-        points: &[DVec3],
+        loops: &[Vec<DVec3>],
         detail: Detail,
     ) -> Option<Self> {
-        let outline = || loops.iter().flatten().map(|v| points[*v as usize]);
+        let outline = || loops.iter().flatten().copied();
         let first = outline().next()?;
         // Away from the axis at the first point that is not on it.
         let aside = |o: DVec3, a: DVec3| {
@@ -571,7 +927,7 @@ impl<'a> Chart<'a> {
                 // A loop runs around the face with the face on its left, so
                 // its area points to the middle of the face even when that is
                 // more than half of the sphere.
-                let around: Vec<DVec3> = loops[0].iter().map(|v| points[*v as usize] - c).collect();
+                let around: Vec<DVec3> = loops[0].iter().map(|p| *p - c).collect();
                 let z = (crate::geom::newell(&around) * sign).try_normalize()?;
                 let x = z.any_orthonormal_vector();
                 Self::Sphere {
@@ -603,21 +959,27 @@ impl<'a> Chart<'a> {
                 }
             }
             Shape::Free => {
+                let closed = closed_ranges(surface);
+                let length = |range: Option<(f64, f64)>| range.map(|(start, end)| end - start);
                 let mut chart = Self::Free {
                     surface,
                     flip: !orientation,
                     steps: DVec2::ONE,
-                    periods: [surface.u_period(), surface.v_period()],
+                    periods: [
+                        surface.u_period().or(length(closed[0])),
+                        surface.v_period().or(length(closed[1])),
+                    ],
+                    closed,
                 };
                 let mut low = DVec2::MAX;
                 let mut high = DVec2::MIN;
                 for wire in loops {
-                    for (q, _) in chart.flatten(wire, points)? {
+                    for (q, _) in chart.flatten(wire, 0)?.0 {
                         low = low.min(q);
                         high = high.max(q);
                     }
                 }
-                let measured = probe_steps(surface, low.min(high), high, !orientation, detail)?;
+                let measured = probe_steps(&chart, low.min(high), high, detail)?;
                 if let Self::Free { steps, .. } = &mut chart {
                     *steps = measured;
                 }
@@ -626,16 +988,20 @@ impl<'a> Chart<'a> {
         })
     }
 
-    /// The loop in flat coordinates. A pole on it, where all directions meet,
-    /// becomes the two ends of a line. `None` when it does not close there.
-    fn flatten(&self, wire: &[u32], points: &[DVec3]) -> Option<Vec<(DVec2, u32)>> {
-        let at = |k: usize| points[wire[k % wire.len()] as usize];
+    /// The loop in flat coordinates, its points numbered from `number` on, and
+    /// how far from its start it ends: not zero for a loop around the surface.
+    /// A pole on it, where all directions meet, becomes the two ends of a
+    /// line. `None` if a point has no coordinates.
+    fn flatten(&self, wire: &[DVec3], number: usize) -> Option<(FlatLoop, DVec2)> {
+        let at = |k: usize| wire[k % wire.len()];
+        let vertex = |k: usize| number + k % wire.len();
         let mut flat = Vec::with_capacity(wire.len() + 1);
+        let mut gap = DVec2::ZERO;
         match self {
             Self::Plane { o, x, y, scale } => {
                 flat.extend((0..wire.len()).map(|k| {
                     let q = at(k) - *o;
-                    (DVec2::new(q.dot(*x), q.dot(*y)) * *scale, wire[k])
+                    (DVec2::new(q.dot(*x), q.dot(*y)) * *scale, vertex(k))
                 }));
             }
             Self::Sphere {
@@ -646,14 +1012,14 @@ impl<'a> Chart<'a> {
                 z,
                 step,
             } => {
-                for (k, vertex) in wire.iter().enumerate() {
-                    let q = (at(k) - *c) / *r;
+                for (k, p) in wire.iter().enumerate() {
+                    let q = (*p - *c) / *r;
                     let below = 1.0 + q.dot(*z);
                     if below < 1.0e-3 {
                         return None;
                     }
                     let q = DVec2::new(q.dot(*x), q.dot(*y)) * (2.0 / (below * step));
-                    flat.push((q, *vertex));
+                    flat.push((q, vertex(k)));
                 }
             }
             Self::Round {
@@ -678,9 +1044,9 @@ impl<'a> Chart<'a> {
                 let first = (0..wire.len()).find(|k| read(at(*k)).0.is_some())?;
                 let mut last = read(at(first)).0?;
                 let start = last;
-                let mut after_pole: Option<(u32, f64)> = None;
+                let mut after_pole: Option<(usize, f64)> = None;
                 for k in first..first + wire.len() {
-                    let vertex = wire[k % wire.len()];
+                    let vertex = vertex(k);
                     let (turn, h) = read(at(k));
                     let Some(turn) = turn else {
                         if after_pole.is_some() {
@@ -707,9 +1073,7 @@ impl<'a> Chart<'a> {
                     flat.push((DVec2::new(turn / step, h / height), pole));
                     last = turn;
                 }
-                if (near(start, last, TAU) - start).abs() > 1.0e-6 {
-                    return None;
-                }
+                gap.x = (near(start, last, TAU) - start) / step;
             }
             Self::Torus {
                 o,
@@ -732,52 +1096,74 @@ impl<'a> Chart<'a> {
                 };
                 let start = read(at(0));
                 let mut last = start;
-                for (k, vertex) in wire.iter().enumerate() {
-                    let q = read(at(k));
+                for (k, p) in wire.iter().enumerate() {
+                    let q = read(*p);
                     last = DVec2::new(near(q.x, last.x, TAU), near(q.y, last.y, TAU));
-                    flat.push((last / *steps, *vertex));
+                    flat.push((last / *steps, vertex(k)));
                 }
                 let end = DVec2::new(near(start.x, last.x, TAU), near(start.y, last.y, TAU));
-                if end.distance(start) > 1.0e-6 {
-                    return None;
-                }
+                gap = (end - start) / *steps;
             }
             Self::Free {
                 surface,
                 flip,
                 steps,
                 periods,
+                ..
             } => {
+                let side = if *flip { -1.0 } else { 1.0 };
                 let mut last: Option<(f64, f64)> = None;
                 let mut start = DVec2::ZERO;
                 for k in 0..=wire.len() {
                     let p = point(at(k));
+                    let hint = last.map(|(u, v)| self.wrapped(u, v));
                     let (mut u, mut v) = surface
-                        .search_parameter(p, last, 100)
+                        .search_parameter(p, hint, 100)
                         .or_else(|| surface.search_parameter(p, None, 100))
                         .or_else(|| {
                             use truck_modeling::SearchNearestParameter;
-                            surface.search_nearest_parameter(p, last, 100)
+                            surface.search_nearest_parameter(p, hint, 100)
                         })?;
                     if let Some((u0, v0)) = last {
                         u = periods[0].map_or(u, |period| near(u, u0, period));
                         v = periods[1].map_or(v, |period| near(v, v0, period));
                     }
                     last = Some((u, v));
-                    let q = DVec2::new(if *flip { -u } else { u }, v) / *steps;
+                    let q = DVec2::new(u * side, v) / *steps;
                     if k == 0 {
                         start = q;
                     } else if k == wire.len() {
-                        if q.distance(start) > 1.0e-3 {
-                            return None;
-                        }
+                        gap = q - start;
                         break;
                     }
-                    flat.push((q, wire[k]));
+                    flat.push((q, vertex(k)));
                 }
             }
         }
-        Some(flat)
+        if gap.length() < 1.0e-3 {
+            gap = DVec2::ZERO;
+        }
+        // Around the surface means a whole number of times, once.
+        let turns = self
+            .periods()
+            .map(|period| period.is_some_and(|period| (gap.abs() - period).length() < 1.0e-3));
+        (gap == DVec2::ZERO || turns.contains(&true)).then_some((flat, gap))
+    }
+
+    /// The ways along which coordinates repeat.
+    fn periods(&self) -> [Option<DVec2>; 2] {
+        match self {
+            Self::Plane { .. } | Self::Sphere { .. } => [None, None],
+            Self::Round { step, .. } => [Some(DVec2::X * TAU / *step), None],
+            Self::Torus { steps, .. } => [
+                Some(DVec2::X * TAU / steps.x),
+                Some(DVec2::Y * TAU / steps.y),
+            ],
+            Self::Free { steps, periods, .. } => [
+                periods[0].map(|period| DVec2::X * period / steps.x),
+                periods[1].map(|period| DVec2::Y * period / steps.y),
+            ],
+        }
     }
 
     /// Surface parameters of a point of a free chart.
@@ -785,9 +1171,24 @@ impl<'a> Chart<'a> {
         match self {
             Self::Free { flip, steps, .. } => {
                 let q = q * *steps;
-                (if *flip { -q.x } else { q.x }, q.y)
+                self.wrapped(if *flip { -q.x } else { q.x }, q.y)
             }
             _ => (q.x, q.y),
+        }
+    }
+
+    /// Parameters moved into the range of a spline that closes on itself,
+    /// which ends where others go on.
+    fn wrapped(&self, u: f64, v: f64) -> (f64, f64) {
+        let wrap = |value: f64, range: Option<(f64, f64)>| match range {
+            Some((start, end)) if value < start || value > end => {
+                start + (value - start).rem_euclid(end - start)
+            }
+            _ => value,
+        };
+        match self {
+            Self::Free { closed, .. } => (wrap(u, closed[0]), wrap(v, closed[1])),
+            _ => (u, v),
         }
     }
 
@@ -908,16 +1309,30 @@ fn forward(angle: f64) -> f64 {
     }
 }
 
-/// Parameter steps for a free surface over part of its range, from lines
-/// across it in both directions.
-fn probe_steps(
-    surface: &Surface,
-    low: DVec2,
-    high: DVec2,
-    flip: bool,
-    detail: Detail,
-) -> Option<DVec2> {
-    let at = |p: DVec2| dvec(surface.subs(if flip { -p.x } else { p.x }, p.y));
+/// The ranges of both parameters of a surface that ends where it starts
+/// without going round again by itself, such as a spline that is a tube.
+fn closed_ranges(surface: &Surface) -> [Option<(f64, f64)>; 2] {
+    let (Some(u), Some(v)) = surface.try_range_tuple() else {
+        return [None, None];
+    };
+    let meets = |ends: [&dyn Fn(f64) -> (f64, f64); 2], along: (f64, f64)| {
+        even(along, 6).into_iter().all(|t| {
+            let [p, q] = ends.map(|end| {
+                let (u, v) = end(t);
+                dvec(surface.subs(u, v))
+            });
+            p.distance(q) < 1.0e-5
+        })
+    };
+    [
+        (surface.u_period().is_none() && meets([&|v| (u.0, v), &|v| (u.1, v)], v)).then_some(u),
+        (surface.v_period().is_none() && meets([&|u| (u, v.0), &|u| (u, v.1)], u)).then_some(v),
+    ]
+}
+
+/// Steps for a chart whose steps are still one, over part of its range, from
+/// lines across it in both directions.
+fn probe_steps(chart: &Chart, low: DVec2, high: DVec2, detail: Detail) -> Option<DVec2> {
     let span = high - low;
     (span.min_element() > 0.0 && span.is_finite()).then_some(())?;
     let count = |along: DVec2, across: DVec2| {
@@ -925,7 +1340,7 @@ fn probe_steps(
         for side in [0.02, 0.35, 0.65, 0.98] {
             let samples: Vec<(f64, DVec3)> = even((0.0, 1.0), 64)
                 .into_iter()
-                .map(|t| (t, at(low + along * t + across * side)))
+                .map(|t| (t, chart.lift(low + along * t + across * side)))
                 .collect();
             // Even steps have to be as short as the shortest needed.
             let mut last = 0.0;
@@ -944,17 +1359,19 @@ fn probe_steps(
     steps.is_finite().then_some(steps)
 }
 
-/// A divided face: corners below the number of outline points are those, in
-/// order, and the rest are `inner`.
-struct Patch {
+/// A divided region of the plane: corners below the number of outline points
+/// are those, in order, and the rest are `inner`.
+struct Region {
     triangles: Vec<[usize; 3]>,
     inner: Vec<DVec2>,
 }
 
 type Cdt = ConstrainedDelaunayTriangulation<spade::Point2<f64>>;
+/// A loop in flat coordinates with the number of each point.
+type FlatLoop = Vec<(DVec2, usize)>;
 
 /// Triangles between the loops of a face. `None` when loops touch or cross.
-fn triangulate(chart: &Chart, outline: &[Vec<(DVec2, u32)>]) -> Option<Patch> {
+fn triangulate(chart: &Chart, outline: &[FlatLoop]) -> Option<Region> {
     let corners: Vec<DVec2> = outline.iter().flatten().map(|(q, _)| *q).collect();
     if corners.len() < 3 || corners.iter().any(|q| !q.is_finite()) {
         return None;
@@ -1038,7 +1455,7 @@ fn triangulate(chart: &Chart, outline: &[Vec<(DVec2, u32)>]) -> Option<Patch> {
         .collect();
     // Euler's formula for a region with holes: anything else has a gap.
     let expected = corners.len() + 2 * inner.len() + 2 * outline.len() - 4;
-    (triangles.len() == expected).then_some(Patch { triangles, inner })
+    (triangles.len() == expected).then_some(Region { triangles, inner })
 }
 
 /// Which faces of the triangulation, by index, lie left of the outline.
@@ -1071,8 +1488,20 @@ fn fill(
     Some(inside)
 }
 
+/// Whether `q` is inside a loop.
+fn encloses(wire: &FlatLoop, q: DVec2) -> bool {
+    let mut crossings = false;
+    for (k, (a, _)) in wire.iter().enumerate() {
+        let b = wire[(k + 1) % wire.len()].0;
+        if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (b.x - a.x) * (q.y - a.y) / (b.y - a.y) {
+            crossings = !crossings;
+        }
+    }
+    crossings
+}
+
 /// Whether `q` is inside the outline and not within half a step of it.
-fn well_inside(q: DVec2, outline: &[Vec<(DVec2, u32)>]) -> bool {
+fn well_inside(q: DVec2, outline: &[FlatLoop]) -> bool {
     let mut crossings = false;
     for wire in outline {
         for (k, (a, _)) in wire.iter().enumerate() {
@@ -1137,26 +1566,6 @@ impl Facets {
         Ok(Self::joined(faces, shapes.collect(), tolerance, size))
     }
 
-    fn by_truck_step(shells: &[StepShell], detail: Detail, size: f64) -> Result<Self, KernelError> {
-        guard(|| {
-            let (mut faces, mut shapes) = (Vec::new(), Vec::new());
-            for shell in shells {
-                let meshed = shell.robust_triangulation(detail.chord);
-                for (face, meshed) in shell.face_iter().zip(meshed.face_iter()) {
-                    faces.push(oriented(meshed.surface(), meshed.orientation()));
-                    // Coordinates in files are rounded to a few digits.
-                    let shape = recognize(&face.surface(), size * 10.0);
-                    shapes.push(if face.orientation() {
-                        shape
-                    } else {
-                        shape.flipped()
-                    });
-                }
-            }
-            Ok(Self::joined(faces, shapes, detail.chord, size))
-        })
-    }
-
     /// Join separately divided faces: points on shared edges coincide, but a
     /// loop's closing point can repeat a few micrometres away. A twentieth of
     /// the tolerance is still far below what can be seen.
@@ -1194,6 +1603,7 @@ impl Facets {
                 }
             }
         }
+        facets.count_open();
         facets
     }
 }
