@@ -17,7 +17,8 @@ printf 'wait\nmove 866 20\nlook\nshot start\nquit\n' | supersolid --drive /tmp/s
 | `--open FILE` | Opens a project, as in a normal start. |
 
 The first line of output says that the app is ready and lists the commands.
-`help` lists them again. An app that hears nothing for five minutes ends.
+`help` lists them again. The last answer has `quitting`, after `quit` as after
+cmd-Q. An app that hears nothing for five minutes ends.
 
 ## What is real
 

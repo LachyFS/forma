@@ -218,6 +218,14 @@ async fn run(
             Ok(command) => driver.obey(command).await,
             Err(error) => Err(error),
         };
+        // Quit in the menu, or cmd-Q, ends the app as `quit` does.
+        if !quit && driver.scale().is_err() {
+            answer["ok"] = json!(true);
+            answer["result"] = json!("the window has closed and the app ends");
+            answer["quitting"] = json!(true);
+            say(&answer);
+            return Ok(());
+        }
         match result {
             Ok(fields) => {
                 answer["ok"] = json!(true);
