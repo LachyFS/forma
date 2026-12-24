@@ -258,12 +258,15 @@ fn feature_edges(mesh: &Mesh, topology: &Topology) -> Vec<bool> {
         .collect()
 }
 
+/// A mesh's polygons cut into triangles, as [`Mesh::triangles_with_faces`]
+/// returns them.
+type Cut = Vec<([u32; 3], usize)>;
+
 /// What follows from which vertices the polygons join, wherever those are. A
 /// drag that bends a mesh, or moves some of its vertices, keeps all of it.
 struct Topology {
     /// The mesh this describes, kept to recognise another with the same
-    /// polygons. Only a mesh of triangles is: how a larger polygon is cut
-    /// depends on its shape.
+    /// polygons.
     source: Option<SharedMesh>,
     vertices: usize,
     triangles: Vec<[u32; 3]>,
@@ -282,9 +285,8 @@ struct Topology {
 }
 
 impl Topology {
-    fn new(mesh: &Mesh, source: Option<SharedMesh>) -> Self {
-        let (triangles, polygons): (Vec<[u32; 3]>, Vec<usize>) =
-            mesh.triangles_with_faces().into_iter().unzip();
+    fn new(mesh: &Mesh, triangles: Cut, source: Option<SharedMesh>) -> Self {
+        let (triangles, polygons): (Vec<[u32; 3]>, Vec<usize>) = triangles.into_iter().unzip();
         let table = EdgeTable::new(mesh);
         let sides = table.sides(mesh);
         let displayed = table.displayed(mesh, &sides);
@@ -314,7 +316,7 @@ impl Topology {
             })
             .collect();
         Self {
-            source: source.filter(|mesh| mesh.faces.iter().all(|face| face.len() == 3)),
+            source,
             vertices,
             triangles,
             polygons,
@@ -327,9 +329,15 @@ impl Topology {
         }
     }
 
-    fn describes(&self, mesh: &Mesh) -> bool {
+    /// Whether `mesh`, cut into `triangles`, is the source in another shape.
+    /// A polygon of four or more sides can be cut another way once it bends.
+    fn describes(&self, mesh: &Mesh, triangles: &Cut) -> bool {
         self.source.as_ref().is_some_and(|source| {
             self.vertices == mesh.positions.len()
+                && self
+                    .triangles
+                    .iter()
+                    .eq(triangles.iter().map(|(corners, _)| corners))
                 && source.groups == mesh.groups
                 && source.faces == mesh.faces
         })
@@ -349,18 +357,20 @@ impl MeshGeometry {
     }
 
     pub fn new(mesh: &Mesh) -> Self {
-        Self::with(mesh, Arc::new(Topology::new(mesh, None)))
+        let topology = Topology::new(mesh, mesh.triangles_with_faces(), None);
+        Self::with(mesh, Arc::new(topology))
     }
 
     /// The same as [`MeshGeometry::new`], sooner when `mesh` is a changed
     /// version of the one `before` was made from.
     pub fn after(mesh: &SharedMesh, before: Option<&Self>) -> Self {
+        let triangles = mesh.triangles_with_faces();
         let topology = before
             .map(|before| &before.topology)
-            .filter(|topology| topology.describes(mesh))
+            .filter(|topology| topology.describes(mesh, &triangles))
             .cloned();
-        let topology =
-            topology.unwrap_or_else(|| Arc::new(Topology::new(mesh, Some(mesh.clone()))));
+        let topology = topology
+            .unwrap_or_else(|| Arc::new(Topology::new(mesh, triangles, Some(mesh.clone()))));
         Self::with(mesh, topology)
     }
 
@@ -858,12 +868,9 @@ mod tests {
     fn a_changed_mesh_is_prepared_the_same_from_its_last_version() {
         let mut mesh = Mesh::primitive(supersolid_core::Primitive::Cylinder);
         mesh.subdivide();
-        let triangles = mesh.triangles_with_faces();
-        mesh.groups = triangles
-            .iter()
-            .map(|(_, face)| u32::from(mesh.face_normal(*face).y > 0.5))
+        mesh.groups = (0..mesh.faces.len())
+            .map(|face| u32::from(mesh.face_normal(face).y > 0.5))
             .collect();
-        mesh.faces = triangles.iter().map(|(t, _)| t.to_vec()).collect();
         mesh.uv_maps.clear();
         let same = |mesh: &SharedMesh, before: &MeshGeometry, kept: bool| {
             let (after, new) = (
@@ -1026,7 +1033,7 @@ mod tests {
             mesh.faces.push((base..base + face.len() as u32).collect());
             mesh.groups.push(group as u32);
         }
-        let topology = Topology::new(&mesh, None);
+        let topology = Topology::new(&mesh, mesh.triangles_with_faces(), None);
         let drawn = brep_feature_edges(&mesh, &topology);
         let features: Vec<_> = topology
             .table
