@@ -2207,6 +2207,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A page without a graph has nothing for a key to do here.
+        if K::graph(self).is_none() {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let command = crate::command_modifier(mods);
@@ -2269,29 +2273,26 @@ impl Studio {
             cx.notify();
             return;
         }
-        let has_graph = K::graph(self).is_some();
         let pointer = self.material_editor.nodes.pointer;
         match key {
-            "a" if mods.shift && !command && has_graph => {
+            "a" if mods.shift && !command => {
                 self.open_node_search(pointer, String::new(), None, cx)
             }
-            "a" if command && has_graph => {
+            "a" if command => {
                 let ids = K::graph(self)
                     .map(|g| g.nodes.iter().map(|n| n.id).collect())
                     .unwrap_or_default();
                 self.material_editor.nodes.selected = ids;
             }
-            "d" if (command || mods.shift) && has_graph => self.duplicate_selected_nodes::<K>(cx),
-            "x" | "delete" | "backspace" if !command && has_graph => {
-                self.delete_selected_nodes::<K>(cx)
-            }
-            "h" if !command && !mods.shift && has_graph => {
+            "d" if command || mods.shift => self.duplicate_selected_nodes::<K>(cx),
+            "x" | "delete" | "backspace" if !command => self.delete_selected_nodes::<K>(cx),
+            "h" if !command && !mods.shift => {
                 let ids = self.material_editor.nodes.selected.clone();
                 if !ids.is_empty() {
                     self.toggle_collapse::<K>(ids, cx);
                 }
             }
-            "home" if has_graph => self.frame_nodes::<K>(cx),
+            "home" => self.frame_nodes::<K>(cx),
             "escape" => {
                 let view = &mut self.material_editor.nodes;
                 if view.selected.is_empty() && view.selected_wire.is_none() {
@@ -2303,8 +2304,7 @@ impl Studio {
             }
             _ => {
                 // Typing a name opens search with it.
-                if has_graph
-                    && !command
+                if !command
                     && !mods.control
                     && let Some(text) = typed.filter(|t| t.chars().all(char::is_alphabetic))
                 {
@@ -3227,10 +3227,23 @@ fn material_menu(
     .with_priority(2)
 }
 
+/// What the tab shows. The whole page takes the keyboard, not only a graph:
+/// undo can take the graph away and redo bring it back.
 fn content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> AnyElement {
-    if s.material_editor.nodes.domain == Domain::Geometry {
-        return geometry_content(t, s, window, cx);
-    }
+    let page = match s.material_editor.nodes.domain {
+        Domain::Shader => shader_content(t, s, window, cx),
+        Domain::Geometry => geometry_content(t, s, window, cx),
+    };
+    div()
+        .size_full()
+        .track_focus(&s.material_editor.nodes.focus)
+        .on_key_down(cx.listener(Studio::node_key))
+        .child(page)
+        .into_any_element()
+}
+
+/// The Shader side of the tab: the material's graph, or a way to make one.
+fn shader_content(t: Colors, s: &Studio, window: &Window, cx: &mut Context<Studio>) -> AnyElement {
     let Some(material) = s.authoring() else {
         return dock::empty(
             t,
@@ -3677,7 +3690,6 @@ fn canvas_view<K: EditorKind>(
         .overflow_hidden()
         .bg(rgb(t.sunken))
         .font_family(FONT_UI)
-        .track_focus(&view.focus)
         .cursor(match view.hover {
             Hit::Output(..) | Hit::Input(..) => CursorStyle::Crosshair,
             Hit::Value(_) => CursorStyle::ResizeLeftRight,
@@ -3685,7 +3697,6 @@ fn canvas_view<K: EditorKind>(
             Hit::Wire(_) | Hit::Toggle(..) => CursorStyle::PointingHand,
             _ => CursorStyle::Arrow,
         })
-        .on_key_down(cx.listener(Studio::node_key))
         .on_mouse_down(MouseButton::Left, cx.listener(Studio::node_mouse_down))
         .on_mouse_down(MouseButton::Middle, cx.listener(Studio::node_pan_down))
         .on_mouse_down(MouseButton::Right, cx.listener(Studio::node_context))

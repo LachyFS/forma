@@ -109,7 +109,7 @@ fn editor_hints(
             ("Esc", "Back to viewport"),
         ]);
     }
-    if s.material_editor.nodes.focus.is_focused(window) {
+    if s.material_editor.nodes.focus.is_focused(window) && s.node_graph_shown() {
         return Some(crate::material_editor::nodes::status_hints(s));
     }
     None

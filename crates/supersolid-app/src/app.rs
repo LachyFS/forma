@@ -506,6 +506,10 @@ impl Studio {
             }
         })
         .detach();
+        // What had the keyboard is no longer drawn, as when undo removes it.
+        // Keys would reach nothing until the next click.
+        cx.on_focus_lost(window, |s, w, cx| w.focus(&s.focus, cx))
+            .detach();
         cx.observe_window_bounds(window, |s, w, cx| {
             s.viewport_scale = w.scale_factor();
             s.resize_viewport(cx);

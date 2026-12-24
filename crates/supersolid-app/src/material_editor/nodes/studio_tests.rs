@@ -660,3 +660,59 @@ fn another_projects_graph_opens_with_nothing_left_over(cx: &mut TestAppContext) 
         assert!(layout(&s.material_editor.nodes, s.authoring_graph().unwrap(), node).width > 0.);
     });
 }
+
+/// Undo takes away the graph a conversion made. The page left behind hands
+/// every key on, and has the keyboard again when redo brings the graph back.
+#[gpui::test]
+fn the_keyboard_outlives_the_graph(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    let path = std::env::temp_dir().join(format!("supersolid-keys-{}", std::process::id()));
+    f.update(|s, _, _| s.path = Some(path.clone()));
+    f.show("nodes");
+    f.update(|s, _, cx| {
+        s.convert_material_to_nodes(cx);
+        s.open_node_search([20., 20.], String::new(), None, cx);
+    });
+    f.run(Command::Undo);
+    assert!(f.material(a).graph.is_none());
+    f.read(|s| assert!(s.material_editor.nodes.search.is_none()));
+
+    keys(&mut f, "cmd-shift-z");
+    assert!(f.material(a).graph.is_some(), "redo was not heard");
+    keys(&mut f, "cmd-a");
+    f.read(|s| assert!(!s.material_editor.nodes.selected.is_empty()));
+    keys(&mut f, "cmd-z");
+    assert!(f.material(a).graph.is_none());
+
+    keys(&mut f, "cmd-k");
+    assert!(f.read(|s| s.palette_open));
+    keys(&mut f, "escape");
+    assert!(!f.read(|s| s.palette_open));
+    keys(&mut f, "cmd-s");
+    f.cx.run_until_parked();
+    let saved = std::fs::remove_file(&path);
+    assert!(saved.is_ok(), "save was not heard: {saved:?}");
+    keys(&mut f, "tab");
+    assert!(f.read(|s| s.edit_mode.is_component()));
+}
+
+#[gpui::test]
+fn the_keyboard_outlives_a_geometry_graph(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let object = f.objects[0];
+    let modifiers = |f: &Fixture| f.read(|s| s.scene.object_modifiers(object).unwrap().len());
+    f.show("nodes");
+    f.update(|s, w, cx| {
+        s.add_geometry_nodes(
+            crate::material_editor::nodes::GeometryPreset::Passthrough,
+            w,
+            cx,
+        )
+    });
+    assert_eq!(modifiers(&f), 1);
+    keys(&mut f, "cmd-z");
+    assert_eq!(modifiers(&f), 0);
+    keys(&mut f, "cmd-shift-z");
+    assert_eq!(modifiers(&f), 1, "redo was not heard");
+}

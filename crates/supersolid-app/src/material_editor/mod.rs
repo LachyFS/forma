@@ -187,6 +187,14 @@ impl Studio {
         }
     }
 
+    /// Whether the node tab has a graph to show, not a page that offers one.
+    pub(crate) fn node_graph_shown(&self) -> bool {
+        match self.material_editor.nodes.domain {
+            Domain::Shader => self.authoring_graph().is_some(),
+            Domain::Geometry => self.geometry_graph().is_some(),
+        }
+    }
+
     /// Change the edited geometry nodes graph through the scene, so the
     /// modifier is validated and re-evaluated. `record` starts an undo step.
     /// Moving nodes changes only the layout, which never re-evaluates.
@@ -498,7 +506,7 @@ impl Studio {
     /// shown, so they never edit the thing that took its place.
     fn close_stale_editors(&mut self, cx: &mut Context<Self>) {
         let now = Shown {
-            graph: self.node_target(),
+            graph: self.node_target().filter(|_| self.node_graph_shown()),
             material: self.authoring_material(),
             nodes_tab: self.panels.dock.shows("nodes"),
             code_tab: self.panels.dock.shows("code"),

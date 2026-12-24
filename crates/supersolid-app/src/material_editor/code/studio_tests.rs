@@ -377,3 +377,28 @@ fn escape_closes_a_popover_before_it_leaves_the_editor(cx: &mut TestAppContext) 
     f.cx.simulate_keystrokes("escape");
     assert!(!focused(&mut f));
 }
+
+/// Without a selected material the tab shows no editor to type in.
+#[gpui::test]
+fn the_studio_has_the_keyboard_when_the_tab_has_no_code(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let palette = crate::platform_shortcut("cmd-k", "ctrl-k");
+    // The editor goes away while it has the keyboard, then never comes.
+    for shown_first in [true, false] {
+        if shown_first {
+            f.show("code");
+        }
+        f.update(|s, _, cx| {
+            s.select_objects(Default::default(), None);
+            s.invalidate(false, cx);
+        });
+        if !shown_first {
+            f.show("code");
+        }
+        f.cx.simulate_keystrokes(palette);
+        assert!(f.read(|s| s.palette_open), "shown first: {shown_first}");
+        f.cx.simulate_keystrokes("escape");
+        assert!(!f.read(|s| s.palette_open));
+        f.show("nodes");
+    }
+}
