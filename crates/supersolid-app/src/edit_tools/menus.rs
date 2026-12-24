@@ -215,13 +215,23 @@ pub(crate) fn add_modifier_items(query: &str, recent: &[ModifierType]) -> Vec<Me
 pub(crate) fn items(studio: &Studio, menu: &MenuState) -> Vec<MenuItem> {
     use ModelCommand as M;
     match menu.kind {
-        EditMenu::Merge => vec![
-            action(M::Merge(MergeKind::Center)),
-            action(M::Merge(MergeKind::First)),
-            action(M::Merge(MergeKind::Last)),
-            action(M::Merge(MergeKind::Collapse)),
-            action(M::Merge(MergeKind::Distance)),
-        ],
+        EditMenu::Merge => {
+            let mut items = vec![
+                action(M::Merge(MergeKind::Center)),
+                action(M::Merge(MergeKind::Collapse)),
+                action(M::Merge(MergeKind::Distance)),
+            ];
+            // Only where the clicks say which vertex was last or first, and
+            // at the end, so every row keeps its number.
+            let [first, last] = studio.clicked_ends();
+            if last.is_some() {
+                items.push(action(M::Merge(MergeKind::Last)));
+            }
+            if first.is_some() {
+                items.push(action(M::Merge(MergeKind::First)));
+            }
+            items
+        }
         EditMenu::Delete => vec![
             MenuItem::Heading("Delete"),
             danger(action(M::Delete(Domain::Vertices))),

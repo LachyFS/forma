@@ -623,6 +623,7 @@ impl Studio {
 
     pub(crate) fn clear_components(&mut self) {
         self.components.clear();
+        self.model.clicks.clear();
         self.selected_face = None;
         self.selected_edge = None;
         self.selected_vertex = None;
@@ -689,32 +690,11 @@ impl Studio {
     }
 
     pub(crate) fn selected_faces(&self) -> std::collections::BTreeSet<usize> {
-        let vertices: std::collections::BTreeSet<_> =
-            self.component_vertices().into_iter().collect();
-        if self.edit_mode == EditMode::Face {
-            self.component_elements()
-                .into_iter()
-                .filter_map(|e| {
-                    if let supersolid_core::MeshElement::Face(i) = e {
-                        Some(i)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            self.selected_object()
-                .map(|o| {
-                    o.mesh
-                        .faces
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.iter().all(|i| vertices.contains(i)))
-                        .map(|(i, _)| i)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
+        let Some(object) = self.selected_object() else {
+            return Default::default();
+        };
+        supersolid_core::MeshSelection::from_elements(&self.component_elements())
+            .implied_faces(object.mesh, self.select_mode())
     }
 
     pub(crate) fn component_vertices(&self) -> Vec<u32> {
@@ -1419,15 +1399,10 @@ impl Studio {
                     self.selected_vertex
                         .map(supersolid_core::MeshElement::Vertex),
                 );
-                let vertices: std::collections::BTreeSet<_> = self
-                    .selected_object()
-                    .map(|o| {
-                        stored
-                            .iter()
-                            .flat_map(|e| e.vertex_indices(o.mesh))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let covered = self.selected_cage().map(|cage| {
+                    supersolid_core::MeshSelection::from_elements(&stored)
+                        .flush(cage.mesh, previous_mode.select_mode())
+                });
                 self.edit_mode = match command {
                     Command::SetEditMode(mode) => mode,
                     _ if self.edit_mode.is_component() => EditMode::Object,
@@ -1440,19 +1415,7 @@ impl Studio {
                     && self.edit_mode.is_component()
                     && previous_mode != self.edit_mode
                 {
-                    let object = self.selected_object();
-                    let elements = self
-                        .all_components()
-                        .into_iter()
-                        .filter(|e| {
-                            object.is_some_and(|o| {
-                                e.vertex_indices(o.mesh)
-                                    .iter()
-                                    .all(|i| vertices.contains(i))
-                            })
-                        })
-                        .collect();
-                    self.set_components(elements);
+                    self.set_mesh_selection(&covered.unwrap_or_default());
                 }
                 self.box_select = None;
                 self.status = format!(

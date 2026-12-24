@@ -7,62 +7,38 @@ use gpui::Context;
 use std::collections::BTreeSet;
 use supersolid_core::{
     CubeProjectOptions, DissolveEdgesOptions, DissolveFacesOptions, DissolveVerticesOptions,
-    MergeMode, Mesh, MeshElement, MeshSelection, PackOptions, SmartProjectOptions, UnwrapMethod,
-    UnwrapOptions, WrapProjectOptions,
+    MergeMode, Mesh, MeshElement, MeshSelection, PackOptions, SelectMode, SmartProjectOptions,
+    UnwrapMethod, UnwrapOptions, WrapProjectOptions,
 };
 
 use crate::ui::format::plural;
 
-/// The elements of `domain` the selection covers: chosen ones directly, and
-/// those whose vertices are all selected.
+/// The elements of `domain` that `elements`, selected in `mode`, cover: a
+/// selected edge or face stands for itself and what it is made of, and only
+/// selected vertices stand for everything between them.
 pub(crate) fn domain_elements(
     mesh: &Mesh,
     elements: &BTreeSet<MeshElement>,
     domain: Domain,
+    mode: SelectMode,
 ) -> BTreeSet<MeshElement> {
-    let selection = MeshSelection::from_elements(elements);
-    let vertices = selection.touched_vertices(mesh);
-    match domain {
-        Domain::Vertices => vertices.into_iter().map(MeshElement::Vertex).collect(),
-        Domain::Edges => {
-            let mut edges: BTreeSet<MeshElement> = selection
-                .edges
-                .iter()
-                .map(|&e| MeshElement::Edge(e))
-                .collect();
-            edges.extend(
-                mesh.edges()
-                    .into_iter()
-                    .filter(|[a, b]| vertices.contains(a) && vertices.contains(b))
-                    .map(MeshElement::Edge),
-            );
-            edges
-        }
-        Domain::Faces => {
-            let mut faces: BTreeSet<MeshElement> = selection
-                .faces
-                .iter()
-                .map(|&f| MeshElement::Face(f))
-                .collect();
-            faces.extend(
-                mesh.faces
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, face)| face.iter().all(|v| vertices.contains(v)))
-                    .map(|(i, _)| MeshElement::Face(i)),
-            );
-            faces
-        }
-    }
+    MeshSelection::from_elements(elements)
+        .flush(mesh, mode)
+        .to_elements(match domain {
+            Domain::Vertices => SelectMode::Vertex,
+            Domain::Edges => SelectMode::Edge,
+            Domain::Faces => SelectMode::Face,
+        })
 }
 
 /// Merge the selected vertices. Returns the result and how many vertices it
-/// removed.
+/// removed. `clicked` is the first and the last vertex the user clicked,
+/// where the order is known.
 pub(crate) fn merge(
     mesh: &Mesh,
     elements: &BTreeSet<MeshElement>,
     kind: MergeKind,
-    active: Option<u32>,
+    clicked: [Option<u32>; 2],
 ) -> anyhow::Result<(Mesh, MeshSelection, usize)> {
     let selection = MeshSelection::from_elements(elements);
     let vertices = selection.touched_vertices(mesh);
@@ -79,15 +55,16 @@ pub(crate) fn merge(
         }
         _ => {
             anyhow::ensure!(vertices.len() >= 2, "Select at least two vertices to merge");
+            let end = |vertex: Option<u32>| {
+                vertex.filter(|v| vertices.contains(v)).ok_or_else(|| {
+                    anyhow::anyhow!("Click the vertices one by one to choose which one stays")
+                })
+            };
             let mode = match kind {
                 MergeKind::Center => MergeMode::Center,
                 MergeKind::Collapse => MergeMode::Collapse,
-                MergeKind::First => MergeMode::First(*vertices.first().unwrap()),
-                MergeKind::Last => MergeMode::Last(
-                    active
-                        .filter(|v| vertices.contains(v))
-                        .unwrap_or(*vertices.last().unwrap()),
-                ),
+                MergeKind::First => MergeMode::First(end(clicked[0])?),
+                MergeKind::Last => MergeMode::Last(end(clicked[1])?),
                 MergeKind::Distance => unreachable!(),
             };
             result.merge_vertices(&as_vertices, mode)?
@@ -110,7 +87,9 @@ impl Studio {
         Some((id, self.scene.object_mesh(id)?.clone()))
     }
 
-    /// Store `mesh` as one undo step and select `selection`.
+    /// Store `mesh` as one undo step and select `selection`. A mesh that
+    /// comes back unchanged only reports `status`: a step that does nothing
+    /// would erase redo and mark the file as changed.
     fn commit_mesh(
         &mut self,
         id: u64,
@@ -119,6 +98,11 @@ impl Studio {
         status: String,
         cx: &mut Context<Self>,
     ) {
+        if self.scene.object_mesh(id) == Some(&mesh) {
+            self.status = status;
+            cx.notify();
+            return;
+        }
         self.history.checkpoint(&self.scene);
         *self.scene.object_mesh_mut(id).unwrap() = mesh;
         match selection {
@@ -139,7 +123,7 @@ impl Studio {
             self.status = "Select vertices to merge".into();
             return;
         }
-        match merge(&mesh, &elements, kind, self.selected_vertex) {
+        match merge(&mesh, &elements, kind, self.clicked_ends()) {
             Ok((result, selection, removed)) => {
                 let status = if removed == 0 {
                     "Nothing to merge · No vertices were close enough".into()
@@ -149,7 +133,8 @@ impl Studio {
                         plural(removed, "vertex", "vertices")
                     )
                 };
-                if self.edit_mode != EditMode::Vertex && kind != MergeKind::Distance {
+                if removed > 0 && self.edit_mode != EditMode::Vertex && kind != MergeKind::Distance
+                {
                     self.edit_mode = EditMode::Vertex;
                 }
                 self.commit_mesh(id, result, Some(&selection), status, cx);
@@ -162,7 +147,12 @@ impl Studio {
         let Some((id, mesh)) = self.menu_target(cx) else {
             return;
         };
-        let elements = domain_elements(&mesh, &self.component_elements(), domain);
+        let elements = domain_elements(
+            &mesh,
+            &self.component_elements(),
+            domain,
+            self.select_mode(),
+        );
         if elements.is_empty() {
             self.status = "Select components to delete".into();
             return;
@@ -190,7 +180,12 @@ impl Studio {
         let Some((id, mesh)) = self.menu_target(cx) else {
             return;
         };
-        let elements = domain_elements(&mesh, &self.component_elements(), domain);
+        let elements = domain_elements(
+            &mesh,
+            &self.component_elements(),
+            domain,
+            self.select_mode(),
+        );
         if elements.is_empty() {
             self.status = "Select components to dissolve".into();
             return;
@@ -226,14 +221,9 @@ impl Studio {
         let Some((id, mesh)) = self.menu_target(cx) else {
             return;
         };
-        let edges: Vec<[u32; 2]> =
-            domain_elements(&mesh, &self.component_elements(), Domain::Edges)
-                .into_iter()
-                .filter_map(|e| match e {
-                    MeshElement::Edge(edge) => Some(edge),
-                    _ => None,
-                })
-                .collect();
+        let edges = MeshSelection::from_elements(&self.component_elements())
+            .flush(&mesh, self.select_mode())
+            .edges;
         if edges.is_empty() {
             self.status = "Select edges first".into();
             return;
@@ -441,21 +431,56 @@ mod tests {
         let mesh = Mesh::primitive(Primitive::Cube);
         let face = mesh.faces[0].clone();
         let elements: BTreeSet<_> = face.iter().map(|&v| MeshElement::Vertex(v)).collect();
-        let (merged, _, removed) = merge(&mesh, &elements, MergeKind::Center, None).unwrap();
+        let (merged, _, removed) = merge(&mesh, &elements, MergeKind::Center, [None; 2]).unwrap();
         assert_eq!(removed, 3);
         assert_eq!(merged.positions.len(), mesh.positions.len() - 3);
-        let (_, _, removed) = merge(&mesh, &elements, MergeKind::Distance, None).unwrap();
+        let (_, _, removed) = merge(&mesh, &elements, MergeKind::Distance, [None; 2]).unwrap();
         assert_eq!(removed, 0);
         let one: BTreeSet<_> = [MeshElement::Vertex(0)].into();
-        assert!(merge(&mesh, &one, MergeKind::Center, None).is_err());
+        assert!(merge(&mesh, &one, MergeKind::Center, [None; 2]).is_err());
     }
 
     #[test]
-    fn domains_follow_the_selected_vertices() {
+    fn merging_at_a_clicked_end_needs_the_order() {
         let mesh = Mesh::primitive(Primitive::Cube);
+        let pair: BTreeSet<_> = [2, 3].map(MeshElement::Vertex).into();
+        let at =
+            |kind, clicked| merge(&mesh, &pair, kind, clicked).map(|(mesh, ..)| mesh.positions);
+        let ends = [Some(3), Some(2)];
+        assert!(
+            at(MergeKind::First, ends)
+                .unwrap()
+                .contains(&mesh.positions[3])
+        );
+        assert!(
+            at(MergeKind::Last, ends)
+                .unwrap()
+                .contains(&mesh.positions[2])
+        );
+        assert!(at(MergeKind::First, [None, Some(2)]).is_err());
+        assert!(at(MergeKind::Last, [Some(3), Some(7)]).is_err());
+    }
+
+    #[test]
+    fn domains_cover_only_what_is_selected() {
+        let mesh = Mesh::primitive(Primitive::Cube);
+        let count = |elements: &BTreeSet<_>, mode| {
+            [Domain::Vertices, Domain::Edges, Domain::Faces]
+                .map(|domain| domain_elements(&mesh, elements, domain, mode).len())
+        };
         let face: BTreeSet<_> = [MeshElement::Face(0)].into();
-        assert_eq!(domain_elements(&mesh, &face, Domain::Vertices).len(), 4);
-        assert_eq!(domain_elements(&mesh, &face, Domain::Edges).len(), 4);
-        assert_eq!(domain_elements(&mesh, &face, Domain::Faces).len(), 1);
+        assert_eq!(count(&face, SelectMode::Face), [4, 4, 1]);
+        // Two opposite faces touch every vertex, but not every edge or face.
+        let caps: BTreeSet<_> = [MeshElement::Face(0), MeshElement::Face(1)].into();
+        assert_eq!(count(&caps, SelectMode::Face), [8, 8, 2]);
+        // So do four parallel edges.
+        let ring: BTreeSet<_> = mesh
+            .select_edge_ring(mesh.edges()[0])
+            .unwrap()
+            .to_elements(SelectMode::Edge);
+        assert_eq!(count(&ring, SelectMode::Edge), [8, 4, 0]);
+        // Selected vertices do stand for everything between them.
+        let corners: BTreeSet<_> = (0..8).map(MeshElement::Vertex).collect();
+        assert_eq!(count(&corners, SelectMode::Vertex), [8, 12, 6]);
     }
 }

@@ -65,6 +65,12 @@ pub(crate) struct ModelState {
     pub uv: crate::ui::uv_editor::UvState,
     /// An Alt-press that becomes a loop select if released without moving.
     pub pending: Option<PendingClick>,
+    /// The selected components in the order they were clicked, oldest first.
+    /// `None` stands for any selected before the first click. Cleared with
+    /// the component selection.
+    pub clicks: Vec<Option<MeshElement>>,
+    /// Set while an unwrap runs in the background; the flag calls it off.
+    pub unwrapping: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Wheel travel not yet turned into a step.
     pub scroll: f32,
     /// The cage wire, cached per revision, camera and viewport.
@@ -375,6 +381,17 @@ pub(crate) fn owns_undo(field: Field) -> bool {
     )
 }
 
+impl EditMode {
+    /// The core's select mode for this mode's components.
+    pub(crate) fn select_mode(self) -> supersolid_core::SelectMode {
+        match self {
+            Self::Vertex => supersolid_core::SelectMode::Vertex,
+            Self::Edge => supersolid_core::SelectMode::Edge,
+            _ => supersolid_core::SelectMode::Face,
+        }
+    }
+}
+
 impl Studio {
     /// Component editing on an editable mesh (not a CAD part).
     pub(crate) fn mesh_editing(&self) -> bool {
@@ -392,11 +409,7 @@ impl Studio {
     }
 
     pub(crate) fn select_mode(&self) -> supersolid_core::SelectMode {
-        match self.edit_mode {
-            EditMode::Vertex => supersolid_core::SelectMode::Vertex,
-            EditMode::Edge => supersolid_core::SelectMode::Edge,
-            _ => supersolid_core::SelectMode::Face,
-        }
+        self.edit_mode.select_mode()
     }
 
     /// Replace the component selection with `selection` in the current mode.

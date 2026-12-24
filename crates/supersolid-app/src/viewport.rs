@@ -1826,7 +1826,7 @@ impl Studio {
                     elements.remove(&element);
                 }
                 self.selected = Some(id);
-                self.set_components(elements);
+                self.set_clicked(elements, element);
                 self.status = self.component_summary();
             } else {
                 let mut ids = if event.modifiers.shift {
