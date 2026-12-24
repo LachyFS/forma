@@ -657,12 +657,32 @@ fn i_over_a_value_keys_that_value_however_many_keys_came_before() {
     });
 }
 
+/// The key diamond of the location row, after its last field.
+fn location_diamond(test: &mut TestStudio) -> Vec2 {
+    let last = field_bounds(test, Field::Translation(2));
+    at(last.center()) + Vec2::X * (f32::from(last.size.width) * 0.5 + 13.)
+}
+
+#[test]
+fn the_key_diamond_keeps_the_key_recording_made_of_the_typed_value() {
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| s.go_to_frame(20., cx));
+    let diamond = location_diamond(&mut test);
+    record(&mut test);
+    test.update(|s, w, cx| s.begin_field(Field::Translation(0), w, cx));
+    test.keys("5");
+    test.click(diamond);
+    test.update(|s, _, _| {
+        let keyed = keyed_at(s, id, LOCATION, 20.).map(|keyed| keyed.x);
+        assert_eq!(keyed, Some(5.), "{}", s.status);
+    });
+}
+
 #[test]
 fn the_key_diamond_keys_the_value_being_typed() {
     let (mut test, id) = animated_cube();
     test.update(|s, _, cx| s.go_to_frame(20., cx));
-    let last = field_bounds(&mut test, Field::Translation(2));
-    let diamond = at(last.center()) + Vec2::X * (f32::from(last.size.width) * 0.5 + 13.);
+    let diamond = location_diamond(&mut test);
     for (typed, value) in [("5", 5.), ("6", 6.)] {
         test.update(|s, w, cx| s.begin_field(Field::Translation(0), w, cx));
         test.keys(typed);
