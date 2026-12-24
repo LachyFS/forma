@@ -39,10 +39,10 @@ pub(crate) use hud::floating;
 pub(crate) use tool::{ToolKind, ToolParam};
 
 use crate::app::{Command, EditMode, Field, Studio};
-use crate::command_modifier;
 use crate::ui::assets::Icon;
 use crate::ui::commands::CommandInfo;
 use crate::ui::modifiers::{ModChoice, ModParam, ModToggle, ModifierType};
+use crate::{command_modifier, platform_shortcut};
 use glam::Vec2;
 use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ScrollEvent, Window};
 use std::collections::BTreeSet;
@@ -431,7 +431,11 @@ impl Studio {
             M::SelectLoop => self.select_through_active(false, cx),
             M::SelectRing => self.select_through_active(true, cx),
             M::SelectShortestPath => {
-                self.status = "Ctrl-click a second element to select the shortest path".into();
+                self.status = platform_shortcut(
+                    "⌘-click a second element to select the shortest path",
+                    "Ctrl-click a second element to select the shortest path",
+                )
+                .into();
                 cx.notify();
             }
             M::Seam(mark) => self.mark_edges(true, mark, cx),

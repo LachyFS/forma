@@ -1528,8 +1528,11 @@ impl Studio {
             }
             Command::BoxSelect => {
                 self.box_select = Some(crate::viewport::BoxSelection::default());
-                self.status =
-                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel".into();
+                self.status = platform_shortcut(
+                    "Box select · Drag to select · Shift add · ⌘ subtract · Esc cancel",
+                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel",
+                )
+                .into();
             }
             Command::Extrude | Command::Inset => {
                 self.start_mesh_tool(

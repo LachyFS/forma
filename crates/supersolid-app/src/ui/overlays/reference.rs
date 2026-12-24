@@ -101,7 +101,7 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Arc / polygon / trim", "A / P / T"),
                     ("Construction", "X"),
                     ("Exact value / next value", "0–9 / Tab"),
-                    ("Place without snapping", "Ctrl"),
+                    ("Place without snapping", platform_shortcut("⌘", "Ctrl")),
                     ("Cancel step, then finish", "Esc"),
                 ],
             ),

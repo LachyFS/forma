@@ -48,7 +48,7 @@ pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
         return vec![
             ("Drag", "Box select"),
             ("⇧", "Add"),
-            ("Ctrl", "Subtract"),
+            (platform_shortcut("⌘", "Ctrl"), "Subtract"),
             ("Esc", "Cancel"),
         ];
     }

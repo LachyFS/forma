@@ -279,7 +279,7 @@ would make millions of points fails with a message naming the node.
 Select a mesh and press `Ctrl+Tab` (or **Sculpt** in the title bar). The
 viewport switches to a matcap so the surface reads clearly.
 
-| Brush | Key | Does (`Ctrl` inverts) |
+| Brush | Key | Does (`⌘` inverts) |
 | --- | --- | --- |
 | Draw | `1` | Pushes the surface out along the average normal, or carves in. |
 | Clay Strips | `2` | Lays flat strips of clay, like a spatula. |
@@ -796,7 +796,7 @@ The in-app command panel opens with
 | Select object / component | Left click; the title bar switches Object and Edit, and the viewport filter selects Vertex, Edge, or Face; `Tab` toggles Object and the last component mode |
 | Extend selection | `Shift` + click; works on objects and mesh components |
 | All / none / invert / linked | `A` / `Alt+A` / `⌘I` / `L` (linked selects connected mesh components) |
-| Box selection | `B`, then drag; `Shift` adds and `Ctrl` subtracts |
+| Box selection | `B`, then drag; `Shift` adds and `⌘` subtracts |
 | Vertex / edge / face mode | `1` / `2` / `3` while editing components |
 | Orbit | Two-finger trackpad drag, middle/right drag, `Option` + left drag, or `Option` + wheel |
 | Pan | `Shift` + two-finger drag, `Shift` + middle/right drag, or `Shift` + wheel |
