@@ -698,6 +698,13 @@ fn export_textures(
             def.emissive_texture = Some(info(images.texture(image)?));
         }
     }
+    let written = pbr.base_color_texture.is_some()
+        || pbr.metallic_roughness_texture.is_some()
+        || def.normal_texture.is_some()
+        || def.emissive_texture.is_some();
+    if !written {
+        return Ok(());
+    }
     // glTF places every texture by the mesh's UV map.
     if material.mapping != TextureMapping::Uv {
         notes.push(format!(

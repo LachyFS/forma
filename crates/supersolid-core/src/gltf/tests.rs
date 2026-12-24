@@ -1473,6 +1473,30 @@ fn textures_use_the_uv_map_and_the_export_warns_when_they_do_not() {
 }
 
 #[test]
+fn only_written_images_bring_texture_notes() {
+    let notes = |scene: &Scene| {
+        scene
+            .export_gltf_bytes(&GltfExportOptions::default())
+            .unwrap()
+            .notes
+    };
+    // Every primitive has a UV map, and Box is the default mapping.
+    let mut scene = Scene::empty();
+    scene.add(Primitive::Cube);
+    let sphere = scene.add(Primitive::Sphere);
+    assert_eq!(notes(&scene), Vec::<String>::new());
+    let material = scene.object_material_mut(sphere).unwrap();
+    material.texture_scale = crate::Vec2::splat(2.0);
+    assert_eq!(notes(&scene), Vec::<String>::new());
+    // The image is left out here, so how it was placed does not matter.
+    let material = scene.object_material_mut(sphere).unwrap();
+    material.textures[TextureSlot::Emission as usize] = Some(four_colors().into());
+    let left_out = notes(&scene);
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(left_out[0].contains("emission is off"), "{left_out:?}");
+}
+
+#[test]
 fn unlit_textures_glow() {
     let bytes = textured_quad(
         json!({
