@@ -87,6 +87,39 @@ fn textures_custom_code_and_glass_change_both_render_modes() {
     }
 }
 
+/// Meshes keep their ray tracing structures between edits. Metal takes them out
+/// of GPU memory while a shader compiles, and an edit after that must ask for
+/// them again or every object is gone.
+#[test]
+fn objects_survive_an_edit_after_a_long_compile() {
+    let (mut scene, id) = scene();
+    let settings = settings(RenderMode::Solid);
+    let mut renderer = Renderer::new().unwrap();
+    renderer.render(&scene, &settings, 1).unwrap();
+    let before = pixels(&mut renderer);
+    // A shader that no earlier run compiled.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_micros();
+    let mut shaded = scene.clone();
+    let material = shaded.object_material_mut(id).unwrap();
+    material.shader = ShaderKind::Custom;
+    material.custom_language = language();
+    material.custom_code = code(
+        &format!("surface.emission = float3(0, 0, {unique});"),
+        &format!("surface.emission = vec3(0.0, 0.0, {unique}.0);"),
+    );
+    validate_custom_shaders(&shaded).unwrap();
+    scene.object_mut(id).unwrap().transform.translation.x += 1.0e-4;
+    renderer.render(&scene, &settings, 2).unwrap();
+    let after = pixels(&mut renderer);
+    let center = (24 * 48 + 24) * 3;
+    for (a, b) in before[center..center + 3].iter().zip(&after[center..]) {
+        assert!(a.abs_diff(*b) < 8, "{a} before, {b} after");
+    }
+}
+
 #[test]
 fn untextured_materials_match_identity_textures_in_every_mapping() {
     let white = Arc::new(TextureImage {
