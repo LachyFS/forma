@@ -700,18 +700,92 @@ struct HighlightKey {
 thread_local! {
     static HIGHLIGHT: std::cell::RefCell<Option<(HighlightKey, Rc<ComponentHighlight>)>> =
         const { std::cell::RefCell::new(None) };
+    static OUTLINES: std::cell::RefCell<Option<OutlineCache>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// Clips the selected components of `active` and the display edges of
-/// `others` (other selected objects) to what the camera sees. Returns the
-/// highlight and how many visibility rays it took.
+/// Edges clipped along the selected objects that are not the active one, all
+/// together. Every one takes a visibility ray or more each time the view
+/// moves, so this holds a view change to a few milliseconds whatever is
+/// selected.
+const OUTLINE_EDGES: usize = 3000;
+
+/// How a selected object that is not the active one is marked.
+pub(crate) enum Outline {
+    /// Its display edges, clipped to what the camera sees.
+    Edges(Vec<[u32; 2]>),
+    /// Its box, for an object with too many edges.
+    Box([Vec3; 8]),
+}
+
+impl Outline {
+    fn corners(&self) -> Option<&[Vec3; 8]> {
+        match self {
+            Self::Box(corners) => Some(corners),
+            Self::Edges(_) => None,
+        }
+    }
+}
+
+/// The outlines of the objects listed, for one scene revision: finding the
+/// edges of a mesh costs more than drawing them.
+type OutlineCache = (u64, Vec<u64>, Rc<Vec<(u64, Outline)>>);
+
+fn outlines(scene: &supersolid_core::Scene, others: &[u64]) -> Vec<(u64, Outline)> {
+    // An equal share each, so what an object looks like does not depend on
+    // the order the others were made in.
+    let share = OUTLINE_EDGES / others.len().max(1);
+    others
+        .iter()
+        .filter_map(|&id| Some((id, outline(&scene.mesh_instance(id)?, share)?)))
+        .collect()
+}
+
+fn outline(object: &supersolid_core::MeshInstance, share: usize) -> Option<Outline> {
+    let mesh = object.mesh;
+    let faces = mesh.faces.len();
+    // Judged by its faces first, without finding the edges: a closed mesh has
+    // at least three edges to every two faces, and a part shows only the few
+    // between its faces.
+    let small = if mesh.has_groups() {
+        faces <= share * 16
+    } else {
+        faces * 3 <= share * 2
+    };
+    if small {
+        let edges = mesh.display_edges();
+        if edges.len() <= share {
+            return Some(Outline::Edges(edges));
+        }
+    }
+    let WorldBounds { min, max } = WorldBounds::from_points(mesh.positions.iter().copied())?;
+    Some(Outline::Box(std::array::from_fn(|corner| {
+        object.world_transform.transform_point3(Vec3::new(
+            if corner & 1 == 0 { min.x } else { max.x },
+            if corner & 2 == 0 { min.y } else { max.y },
+            if corner & 4 == 0 { min.z } else { max.z },
+        ))
+    })))
+}
+
+fn box_edges(corners: &[Vec3; 8], runs: &mut Vec<Vec<Vec3>>) {
+    for axis in [1, 2, 4] {
+        for corner in (0..8).filter(|corner| corner & axis == 0) {
+            runs.push(vec![corners[corner], corners[corner | axis]]);
+        }
+    }
+}
+
+/// Clips the selected components of `active` and the outlines of `others`
+/// (other selected objects) to what the camera sees. Returns the highlight
+/// and how many visibility rays it took.
 pub(crate) fn clip_highlight(
     scene: &supersolid_core::Scene,
     query: &supersolid_core::SurfaceQuery,
     bounds: Bounds<Pixels>,
     active: Option<u64>,
     elements: &BTreeSet<supersolid_core::MeshElement>,
-    others: &[u64],
+    others: &[(u64, Outline)],
 ) -> (ComponentHighlight, usize) {
     let camera = scene.camera;
     let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
@@ -813,17 +887,23 @@ pub(crate) fn clip_highlight(
             }
         }
     }
-    for &id in others {
-        if let Some(object) = scene.mesh_instance(id) {
-            // Parts outline their B-rep edges, not tessellation diagonals.
-            for edge in object.mesh.display_edges() {
-                let points = edge.map(|i| {
-                    object
-                        .world_transform
-                        .transform_point3(object.mesh.positions[i as usize])
-                });
-                clipper.runs(id, &edge, &points, &mut highlight.runs);
+    for (id, outline) in others {
+        match outline {
+            Outline::Edges(edges) => {
+                let Some(object) = scene.mesh_instance(*id) else {
+                    continue;
+                };
+                // Parts outline their B-rep edges, not tessellation diagonals.
+                for edge in edges {
+                    let points = edge.map(|i| {
+                        object
+                            .world_transform
+                            .transform_point3(object.mesh.positions[i as usize])
+                    });
+                    clipper.runs(*id, edge, &points, &mut highlight.runs);
+                }
             }
+            Outline::Box(corners) => box_edges(corners, &mut highlight.runs),
         }
     }
     (highlight, clipper.rays)
@@ -1288,17 +1368,42 @@ impl Studio {
             {
                 return Some(highlight.clone());
             }
-            let (highlight, _) = clip_highlight(
-                &self.scene,
-                self.visibility_query(),
-                key.bounds,
-                key.active,
-                &key.elements,
-                &key.others,
-            );
+            let outlines = self.outlines(&key.others);
+            let mut highlight = ComponentHighlight::default();
+            // Nothing hides a box, so moving a large selection does not work
+            // out again what the camera sees of the whole scene.
+            if key.elements.is_empty() && outlines.iter().all(|(_, o)| o.corners().is_some()) {
+                for corners in outlines.iter().filter_map(|(_, o)| o.corners()) {
+                    box_edges(corners, &mut highlight.runs);
+                }
+            } else {
+                (highlight, _) = clip_highlight(
+                    &self.scene,
+                    self.visibility_query(),
+                    key.bounds,
+                    key.active,
+                    &key.elements,
+                    &outlines,
+                );
+            }
             let highlight = Rc::new(highlight);
             *cache.borrow_mut() = Some((key, highlight.clone()));
             Some(highlight)
+        })
+    }
+
+    /// The outlines of `others`, kept until the scene or the list changes.
+    fn outlines(&self, others: &[u64]) -> Rc<Vec<(u64, Outline)>> {
+        OUTLINES.with(|cache| {
+            if let Some((revision, listed, outlines)) = cache.borrow().as_ref()
+                && *revision == self.scene_revision
+                && *listed == others
+            {
+                return outlines.clone();
+            }
+            let found = Rc::new(outlines(&self.scene, others));
+            *cache.borrow_mut() = Some((self.scene_revision, others.to_vec(), found.clone()));
+            found
         })
     }
 
@@ -2674,5 +2779,43 @@ mod tests {
         assert!((f32::from(p.x) - 440.).abs() < 0.01);
         assert!((f32::from(p.y) - 520.).abs() < 0.01);
         assert!(project(ray.origin - ray.direction, matrix, bounds).is_none());
+    }
+    /// Orbiting with everything selected clips every outline again on each
+    /// frame, so the work must not grow with the selection.
+    #[test]
+    fn outlines_of_many_selected_objects_cost_a_bounded_number_of_rays() {
+        let mut scene = supersolid_core::Scene::empty();
+        let ids: Vec<u64> = (0..100)
+            .map(|i| {
+                let id = scene.add(supersolid_core::Primitive::Sphere);
+                scene.object_mut(id).unwrap().transform.translation =
+                    Vec3::new((i % 10) as f32 * 3., 0., (i / 10) as f32 * 3.);
+                id
+            })
+            .collect();
+        scene
+            .camera
+            .frame_in_viewport(Vec3::new(13.5, 0., 13.5), 20., 1.5);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        let query = supersolid_core::SurfaceQuery::new(&scene);
+        let clip = |others: &[u64]| {
+            let outlines = outlines(&scene, others);
+            clip_highlight(&scene, &query, bounds, None, &BTreeSet::new(), &outlines)
+        };
+        let (few, rays) = clip(&ids[..2]);
+        let edges = scene.object_mesh(ids[0]).unwrap().display_edges().len();
+        assert!(rays > edges, "two spheres are outlined edge by edge");
+        assert!(few.runs.len() > 12 * 2);
+        let (many, rays) = clip(&ids);
+        assert!(rays < OUTLINE_EDGES * 4, "{rays} rays");
+        // Every object is still marked, by the twelve edges of its box.
+        assert_eq!(many.runs.len(), 12 * ids.len());
+        // Simple shapes keep their edges in a large selection.
+        let cube = scene.add(supersolid_core::Primitive::Cube);
+        let share = OUTLINE_EDGES / 200;
+        assert!(matches!(
+            outline(&scene.mesh_instance(cube).unwrap(), share),
+            Some(Outline::Edges(edges)) if edges.len() == 12
+        ));
     }
 }
