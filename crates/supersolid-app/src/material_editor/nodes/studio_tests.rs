@@ -224,6 +224,45 @@ fn text_that_is_no_number_keeps_the_field_open_and_says_so(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn an_angle_takes_the_degree_sign_it_shows(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    let noise = f.add_graph(a);
+    f.show("nodes");
+    let mapping = f.update(|s, _, cx| {
+        let kind = NodeKind::Mapping {
+            mode: Default::default(),
+        };
+        s.add_node(kind, [0., 300.], None, cx).unwrap()
+    });
+    let angle = ValueTarget::Input {
+        node: mapping,
+        input: "rotation",
+        component: Some(1),
+    };
+    let rotation = |f: &Fixture| {
+        let graph = f.material(a).graph.unwrap();
+        graph.node(mapping).unwrap().value("rotation").unwrap()
+    };
+    for (typed, value) in [
+        ("4 5 ° enter", 45.),
+        ("3 0 enter", 30.),
+        ("6 0 d e g enter", 60.),
+        ("( 9 0 + 4 5 ) / 2 ° enter", 67.5),
+    ] {
+        f.update(|s, _, _| s.start_typing::<NodeKind>(angle));
+        keys(&mut f, typed);
+        assert!(f.read(|s| s.material_editor.nodes.typing.is_none()));
+        assert_eq!(rotation(&f), Value::Vec3([0., value, 0.]), "{typed}");
+    }
+    // A plain number is no angle.
+    f.update(|s, _, _| s.start_typing::<NodeKind>(scale(noise)));
+    keys(&mut f, "4 5 ° enter");
+    assert!(f.read(|s| s.material_editor.nodes.typing.is_some()));
+    assert_eq!(scale_of(&f.material(a), noise), 5.);
+}
+
+#[gpui::test]
 fn a_typed_value_goes_to_the_graph_it_was_typed_for(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx);
     let [a, b] = f.materials;

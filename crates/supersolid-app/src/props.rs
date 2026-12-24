@@ -198,6 +198,12 @@ pub(crate) fn parse_with_units(text: &str, units: &[&str]) -> Option<f32> {
     crate::transform::numeric_value(trimmed)
 }
 
+/// Angle text in degrees: "45", "45°", or an explicit `rad` expression.
+pub(crate) fn parse_degrees(text: &str) -> Option<f32> {
+    parse_with_units(text, &["°", "deg"])
+        .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees))
+}
+
 /// `value` with at most `decimals` decimals and no trailing zeros, then
 /// `unit` after a thin space when there is one.
 pub(crate) fn with_unit(value: f32, decimals: usize, unit: &str) -> String {
