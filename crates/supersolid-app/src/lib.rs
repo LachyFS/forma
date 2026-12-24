@@ -478,11 +478,24 @@ mod tests {
     #[test]
     fn harnesses_keep_their_theme_inside_the_output_directory() {
         let smoke = Harness::Smoke("artifacts/smoke".into());
-        assert_eq!(smoke.output(), std::path::Path::new("artifacts/smoke"));
+        let theme = |harness: Harness| harness.theme_path();
+        assert_eq!(
+            theme(smoke),
+            Some("artifacts/smoke/preferences/color-theme".into())
+        );
         let capture = Harness::Capture {
             output: "artifacts/ui".into(),
             scenarios: vec!["timeline".into()],
         };
-        assert_eq!(capture.output(), std::path::Path::new("artifacts/ui"));
+        assert_eq!(
+            theme(capture),
+            Some("artifacts/ui/preferences/color-theme".into())
+        );
+        // The latency bench reads and writes no preferences at all.
+        let latency = Harness::Latency {
+            output: "artifacts/latency.json".into(),
+            filter: vec![],
+        };
+        assert_eq!(theme(latency), None);
     }
 }

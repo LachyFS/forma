@@ -227,24 +227,10 @@ pub(crate) fn geometry_hash(scene: &Scene, pass: Pass) -> u64 {
         let Some(instance) = scene.mesh_instance(object.id) else {
             continue;
         };
-        for p in &instance.mesh.positions {
-            for n in p.to_array() {
-                n.to_bits().hash(&mut hasher);
-            }
-        }
-        instance.mesh.faces.hash(&mut hasher);
-        // Triangles take their material from their face's slot.
-        instance.mesh.attributes.material_indices.hash(&mut hasher);
-        // Triangles carry the active UV map's corner coordinates.
-        if let Some(map) = instance.mesh.active_uv_map() {
-            for corners in &map.uvs {
-                corners.len().hash(&mut hasher);
-                for uv in corners {
-                    uv.x.to_bits().hash(&mut hasher);
-                    uv.y.to_bits().hash(&mut hasher);
-                }
-            }
-        }
+        // The mesh by identity rather than content: its vertices, faces, UVs
+        // and slots cannot change without a new id, so an edit elsewhere in
+        // a large scene hashes no vertices.
+        instance.shared.id().hash(&mut hasher);
         for n in instance.world_transform.to_cols_array() {
             n.to_bits().hash(&mut hasher);
         }

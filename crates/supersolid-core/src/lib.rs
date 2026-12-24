@@ -47,6 +47,7 @@ mod select_ops;
 mod selection;
 pub mod shader_code;
 pub mod shader_graph;
+mod shared_mesh;
 mod sketch;
 mod smooth;
 mod spin;
@@ -86,7 +87,8 @@ pub use sketch::{
 };
 pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
-pub use surface_query::SurfaceQuery;
+pub use shared_mesh::SharedMesh;
+pub use surface_query::{InstanceTree, MeshTree, SurfaceQuery, TreeHit};
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use uv::{
     ChartReport, ChartSolver, CubeProjectOptions, PackOptions, ProjectionAxis, SmartProjectOptions,

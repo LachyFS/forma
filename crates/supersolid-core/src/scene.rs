@@ -1,7 +1,7 @@
 use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
 use crate::{
-    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput, Sketch,
-    ViewTransform, WorldSource,
+    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput,
+    SharedMesh, Sketch, ViewTransform, WorldSource,
 };
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -38,7 +38,8 @@ pub struct MaterialData {
 pub struct MeshData {
     pub id: u64,
     pub name: String,
-    pub mesh: Mesh,
+    /// Shared with every copy of the scene until one of them writes to it.
+    pub mesh: SharedMesh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -387,6 +388,8 @@ pub struct MeshInstance<'a> {
     /// Edit-mode tools and element picking must use this one so vertex and
     /// face indices match the data they change.
     pub base_mesh: &'a Mesh,
+    /// `mesh` again, with its identity and cached triangle tree.
+    pub shared: &'a SharedMesh,
     pub material: &'a Material,
     pub world_transform: Mat4,
 }
@@ -689,7 +692,7 @@ impl Scene {
         self.meshes.push(MeshData {
             id: mesh_id,
             name: self.unique_mesh_name(&name),
-            mesh,
+            mesh: mesh.into(),
         });
         self.materials.push(MaterialData {
             id: material_id,
@@ -718,7 +721,12 @@ impl Scene {
 
     /// Add mesh data without creating an object. This is the low-level path for
     /// importers, generators and procedural tools that want to instance it later.
-    pub fn create_mesh_data(&mut self, name: impl Into<String>, mesh: Mesh) -> Result<u64> {
+    pub fn create_mesh_data(
+        &mut self,
+        name: impl Into<String>,
+        mesh: impl Into<SharedMesh>,
+    ) -> Result<u64> {
+        let mesh = mesh.into();
         mesh.validate().context("Invalid mesh data")?;
         ensure!(self.meshes.len() < 10_000, "Scene exceeds 10,000 meshes");
         let vertices: usize = self
@@ -948,6 +956,11 @@ impl Scene {
     }
 
     pub fn object_mesh(&self, object_id: u64) -> Option<&Mesh> {
+        self.object_shared_mesh(object_id).map(|mesh| &**mesh)
+    }
+
+    /// [`Scene::object_mesh`] with its identity and cached derived data.
+    pub fn object_shared_mesh(&self, object_id: u64) -> Option<&SharedMesh> {
         let mesh_id = self.object(object_id)?.mesh_id()?;
         Some(&self.mesh(mesh_id)?.mesh)
     }
@@ -1086,7 +1099,7 @@ impl Scene {
                 }
             }
         }
-        if let Some(mesh) = mesh {
+        if let Some(mesh) = mesh.map(SharedMesh::new) {
             mesh.validate().context("Invalid part tessellation")?;
             let mut existing: Vec<u64> = users
                 .iter()
@@ -2284,7 +2297,7 @@ impl Scene {
             scene.meshes.push(MeshData {
                 id: mesh_id,
                 name: scene.unique_mesh_name(&object.name),
-                mesh: object.mesh,
+                mesh: object.mesh.into(),
             });
             scene.materials.push(MaterialData {
                 id: material_id,

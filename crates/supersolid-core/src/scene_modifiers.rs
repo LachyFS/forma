@@ -2,10 +2,10 @@
 //! evaluation, evaluated and cage mesh instances, and applying modifiers.
 use crate::{
     EvalMode, FxHasher, Hit, Mesh, MeshInstance, Modifier, ModifierContext, ModifierIssue,
-    ObjectData, ObjectResolver, Ray, Scene, StackEvaluation,
+    ObjectData, ObjectResolver, Ray, Scene, SharedMesh, StackEvaluation,
     modifiers::{
         MAX_MODIFIER_NAME, MAX_MODIFIERS, MAX_REFERENCE_DEPTH, evaluate_modifier_stack,
-        evaluate_modifiers_with, mesh_fingerprint, modifiers_fingerprint,
+        evaluate_modifiers_with, modifiers_fingerprint,
     },
     scene::{intersect_triangle, ray_intersects_mesh_bounds},
 };
@@ -16,13 +16,13 @@ use std::{cell::RefCell, hash::Hasher};
 /// What evaluating an object produced.
 enum Evaluated<'a> {
     /// No active modifiers: the base mesh itself.
-    Base(&'a Mesh),
+    Base(&'a SharedMesh),
     /// A cached stack evaluation.
     Stack(&'a StackEvaluation),
 }
 
 impl<'a> Evaluated<'a> {
-    fn mesh(&self) -> &'a Mesh {
+    fn mesh(&self) -> &'a SharedMesh {
         match self {
             Self::Base(mesh) => mesh,
             Self::Stack(evaluation) => &evaluation.mesh,
@@ -159,6 +159,11 @@ impl Scene {
     /// when no modifier is active). Evaluated lazily and cached until the
     /// object, its mesh or a referenced object changes.
     pub fn evaluated_mesh(&self, object: u64, mode: EvalMode) -> Option<&Mesh> {
+        self.evaluated_shared(object, mode).map(|mesh| &**mesh)
+    }
+
+    /// [`Scene::evaluated_mesh`] with its identity and cached triangle tree.
+    pub fn evaluated_shared(&self, object: u64, mode: EvalMode) -> Option<&SharedMesh> {
         Some(self.evaluate(object, mode, &RefCell::default())?.mesh())
     }
 
@@ -176,10 +181,12 @@ impl Scene {
     pub fn mesh_instance_for(&self, id: u64, mode: EvalMode) -> Option<MeshInstance<'_>> {
         let object = self.object(id)?;
         let base_mesh = self.object_mesh(id)?;
+        let shared = self.evaluated_shared(id, mode)?;
         Some(MeshInstance {
             object,
-            mesh: self.evaluated_mesh(id, mode)?,
+            mesh: shared,
             base_mesh,
+            shared,
             material: self.object_material(id)?,
             world_transform: self.world_transform(id)?,
         })
@@ -200,11 +207,12 @@ impl Scene {
     /// picking.
     pub fn cage_instance(&self, id: u64) -> Option<MeshInstance<'_>> {
         let object = self.object(id)?;
-        let base_mesh = self.object_mesh(id)?;
+        let shared = self.object_shared_mesh(id)?;
         Some(MeshInstance {
             object,
-            mesh: base_mesh,
-            base_mesh,
+            mesh: shared,
+            base_mesh: shared,
+            shared,
             material: self.object_material(id)?,
             world_transform: self.world_transform(id)?,
         })
@@ -420,7 +428,7 @@ impl Scene {
         mode: EvalMode,
         chain: &RefCell<Vec<u64>>,
     ) -> Option<Evaluated<'a>> {
-        let base = self.object_mesh(object)?;
+        let base = self.object_shared_mesh(object)?;
         let entry = self.object(object)?;
         let modifiers = match &entry.data {
             ObjectData::Mesh { modifiers, .. } if modifiers.iter().any(|m| m.is_active(mode)) => {
@@ -447,10 +455,10 @@ impl Scene {
 
     /// A hash of everything `object`'s evaluation in `mode` depends on.
     fn evaluation_key(&self, object: u64, mode: EvalMode, chain: &mut Vec<u64>) -> Option<u64> {
-        let base = self.object_mesh(object)?;
+        let base = self.object_shared_mesh(object)?;
         let modifiers = self.object_modifiers(object).unwrap_or_default();
         let mut hasher = FxHasher::default();
-        hasher.write_u64(mesh_fingerprint(base));
+        hasher.write_u64(base.fingerprint());
         hasher.write_u64(modifiers_fingerprint(modifiers));
         hasher.write_u32(mode as u32);
         // Set Material nodes resolve materials to this object's slots.

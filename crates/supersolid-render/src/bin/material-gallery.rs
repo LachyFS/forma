@@ -69,7 +69,7 @@ fn add_sphere(scene: &mut Scene, position: Vec3, radius: f32, material: Material
         .object(id)
         .and_then(|o| o.mesh_id())
         .context("sphere mesh")?;
-    scene.mesh_mut(mesh).context("sphere mesh")?.mesh = uv_sphere(96, 48);
+    scene.mesh_mut(mesh).context("sphere mesh")?.mesh = uv_sphere(96, 48).into();
     let object = scene.object_mut(id).context("sphere")?;
     object.transform.translation = position;
     object.transform.scale = Vec3::splat(radius);
