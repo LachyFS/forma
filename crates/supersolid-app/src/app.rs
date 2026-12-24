@@ -98,6 +98,28 @@ pub enum Field {
 }
 
 impl Field {
+    /// Whether the value belongs to the selected object, rather than to the
+    /// view, the scene, a brush or a running tool.
+    fn of_object(self) -> bool {
+        use crate::edit_tools::ModelField;
+        match self {
+            Field::Exposure
+            | Field::WorldStrength
+            | Field::Samples
+            | Field::Bounces
+            | Field::DenoiseStart
+            | Field::PreviewRotation
+            | Field::PreviewStrength
+            | Field::PreviewOpacity
+            | Field::PreviewBlur
+            | Field::CadAdjust(_)
+            | Field::Sculpt(_)
+            | Field::Model(ModelField::Tool(_) | ModelField::Radius) => false,
+            Field::Prop(prop) => prop.of_object(),
+            _ => true,
+        }
+    }
+
     /// Fields edited as free text rather than numeric expressions.
     pub(crate) fn is_text(self) -> bool {
         matches!(
@@ -271,6 +293,11 @@ pub struct Studio {
     pub(crate) panels: crate::ui::PanelState,
     pub(crate) shading_pie: Option<ShadingPie>,
     pub active_field: Option<(Field, String)>,
+    /// The object that was selected when `active_field` opened.
+    pub(crate) field_object: Option<u64>,
+    /// Why typed text was just dropped, until the next frame adds it to
+    /// whatever status the press or command that dropped it has set.
+    dropped_text: Option<String>,
     pub(crate) stl_dialog: Option<StlDialog>,
     pub(crate) stl_unit: StlUnit,
     pub tool: Tool,
@@ -510,6 +537,8 @@ impl Studio {
             panels: crate::ui::PanelState::with_render_sections(render_sections),
             shading_pie: None,
             active_field: None,
+            field_object: None,
+            dropped_text: None,
             stl_dialog: None,
             stl_unit: StlUnit::Millimetres,
             tool: Tool::Select,
@@ -1076,7 +1105,7 @@ impl Studio {
             if command == Command::Model(crate::edit_tools::ModelCommand::ToolDone) {
                 return;
             }
-            self.active_field = None;
+            self.drop_field();
         }
         if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
             self.palette_open = false;
@@ -2577,7 +2606,7 @@ impl Studio {
         if self
             .active_field
             .as_ref()
-            .is_some_and(|(active, _)| *active != field)
+            .is_some_and(|(active, _)| *active != field || self.field_object != self.selected)
         {
             self.commit_field(cx);
             if self.active_field.is_some() {
@@ -2592,6 +2621,7 @@ impl Studio {
             self.field_edit_text(field)
         };
         self.active_field = Some((field, text));
+        self.field_object = self.selected;
         self.field_replace = true;
         self.panels.reveal_field(field);
         self.status = match field {
@@ -2700,9 +2730,9 @@ impl Studio {
 
     /// Apply the value being typed before a press, a command or a menu moves
     /// on from it; Esc is the way to drop one. Text that is not a value is
-    /// dropped, leaving the message that says what would be one. A running
-    /// tool's own value is the exception: applying the tool without it would
-    /// commit another size, so the field stays open and this returns false.
+    /// dropped, and the status says so. A running tool's own value is the
+    /// exception: applying the tool without it would commit another size, so
+    /// the field stays open and this returns false.
     pub(crate) fn settle_field(&mut self, cx: &mut Context<Self>) -> bool {
         use crate::edit_tools::ModelField;
         self.commit_field(cx);
@@ -2714,9 +2744,30 @@ impl Studio {
             _ => false,
         };
         if !held {
-            self.active_field = None;
+            self.drop_field();
         }
         !held
+    }
+
+    /// Close the open field without applying its text. The status holds the
+    /// reason, which has to outlast what the user did to move on.
+    pub(crate) fn drop_field(&mut self) {
+        if self.active_field.take().is_some() {
+            self.dropped_text = Some(self.status.clone());
+        }
+    }
+
+    /// Before painting: say why typed text went away, ahead of the message
+    /// of the press or command that followed it.
+    fn explain_dropped_text(&mut self) {
+        let Some(reason) = self.dropped_text.take() else {
+            return;
+        };
+        let since = std::mem::take(&mut self.status);
+        self.status = format!("Value not applied · {reason}");
+        if since != reason {
+            self.status += &format!(" · {since}");
+        }
     }
 
     pub(crate) fn commit_field(&mut self, cx: &mut Context<Self>) {
@@ -2725,6 +2776,14 @@ impl Studio {
         let Some((field, text)) = self.active_field.clone() else {
             return;
         };
+        // An import or an agent can select something else while a value is
+        // being typed. It was not meant for that object.
+        if field.of_object() && self.field_object != self.selected {
+            self.status = "The selection changed · Select the object to type it again".into();
+            self.drop_field();
+            cx.notify();
+            return;
+        }
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -3439,6 +3498,7 @@ impl Render for Studio {
         self.sync_material_editor(window, cx);
         self.sync_inspector_context();
         self.follow_draw_camera();
+        self.explain_dropped_text();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()

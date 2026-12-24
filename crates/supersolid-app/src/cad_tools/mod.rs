@@ -862,6 +862,8 @@ impl Studio {
         state.feature = Default::default();
         state.region_hover = None;
         state.preview_token += 1;
+        // What is being typed was meant for the old document as well.
+        self.active_field = None;
     }
 
     /// The hover picking hierarchy for this scene revision, covering

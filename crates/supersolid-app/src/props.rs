@@ -6,7 +6,7 @@
 use crate::app::{Field, Studio};
 use crate::ui::InspectorTab;
 use crate::ui::assets::Icon;
-use crate::ui::color_picker::{ColorPickerUi, ColorProp};
+use crate::ui::color_picker::{ColorPickerUi, ColorProp, ColorTarget};
 use crate::ui::commands::CommandInfo;
 use crate::ui::light_inspector::{LightCommand, LightProp, LightUi};
 use crate::ui::material_slots::{SlotCommand, SlotUi};
@@ -66,6 +66,14 @@ impl Prop {
             Prop::Color(p) => p.channel(),
             Prop::Render(_) => None,
         }
+    }
+
+    /// Whether the value belongs to the selected object, not to the scene.
+    pub(crate) fn of_object(self) -> bool {
+        !matches!(
+            self,
+            Prop::Render(_) | Prop::Color(ColorProp::Hex(ColorTarget::World))
+        )
     }
 
     /// What to type instead of text that is not a value of this property.

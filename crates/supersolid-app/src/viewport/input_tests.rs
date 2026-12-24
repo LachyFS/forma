@@ -379,11 +379,121 @@ fn a_typed_value_is_applied_by_whatever_the_user_does_next() {
     test.click(center);
     assert_eq!(location(&mut test, id).x, 6.);
 
-    // Text that is no value says so and does not stay open.
+    // Text that is no value does not stay open.
     entry(&mut test, 0, "9 . .");
     test.click(center);
     assert_eq!(location(&mut test, id).x, 6.);
     test.update(|s, _, _| assert!(s.active_field.is_none()));
+}
+
+/// The click or command that follows has a message of its own. Without the
+/// reason beside it the typed text would vanish unexplained.
+#[test]
+fn text_that_is_no_value_is_explained_when_it_goes_away() {
+    let (mut test, _) = cube();
+    let refused = "Value not applied · Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm";
+    let mistype = |test: &mut TestStudio| {
+        test.update(|s, w, cx| s.begin_field(Field::Translation(0), w, cx));
+        test.keys("9 . .");
+    };
+    let center = test.at(Vec3::ZERO);
+
+    mistype(&mut test);
+    test.click(center);
+    assert_eq!(test.status(), format!("{refused} · 1 object selected"));
+    test.update(|s, _, _| assert!(s.active_field.is_none()));
+
+    mistype(&mut test);
+    test.update(|s, w, cx| s.execute(Command::Duplicate, w, cx));
+    assert_eq!(
+        test.status(),
+        format!("{refused} · Duplicate · Move the copy · Enter confirm · Esc cancel")
+    );
+    test.keys("escape");
+
+    // Nothing else to say, and said once.
+    mistype(&mut test);
+    test.update(|s, _, cx| s.set_inspector_tab(InspectorTab::Render, cx));
+    assert_eq!(test.status(), refused);
+    test.update(|s, w, cx| s.execute(Command::ToggleMeasurements, w, cx));
+    let status = test.status();
+    assert!(!status.contains("not applied"), "{status}");
+}
+
+/// An import that finishes, or an agent, can select another object while a
+/// value is being typed for this one.
+#[test]
+fn a_value_typed_for_one_object_never_reaches_another() {
+    let (mut test, a, b) = pair();
+    let select = |test: &mut TestStudio, id: u64| {
+        test.update(|s, _, _| s.select_objects([id].into(), Some(id)));
+    };
+    let open = |test: &mut TestStudio, field: Field| {
+        test.update(|s, w, cx| s.begin_field(field, w, cx));
+    };
+    select(&mut test, a);
+    open(&mut test, Field::Translation(1));
+    test.keys("5");
+    select(&mut test, b);
+    test.keys("enter");
+    assert_eq!(location(&mut test, a).y, 0.);
+    assert_eq!(location(&mut test, b).y, 0.);
+    let status = test.status();
+    assert!(
+        status.starts_with("Value not applied · The selection changed"),
+        "{status}"
+    );
+
+    // Opening the same field again starts from the new object's value.
+    select(&mut test, a);
+    open(&mut test, Field::Translation(0));
+    test.keys("5");
+    select(&mut test, b);
+    open(&mut test, Field::Translation(0));
+    test.update(|s, _, _| assert_eq!(s.active_field.as_ref().unwrap().1, "2"));
+    test.keys("escape");
+
+    // A value of the scene has no object to miss.
+    open(&mut test, Field::WorldStrength);
+    test.keys("3");
+    select(&mut test, a);
+    test.keys("enter");
+    assert_eq!(test.update(|s, _, _| s.scene.world.strength), 3.);
+
+    // Another project counts its objects from the same number.
+    open(&mut test, Field::Translation(1));
+    test.keys("5");
+    test.update(|s, _, cx| {
+        let mut scene = Scene::empty();
+        assert_eq!(scene.add(Primitive::Cube), a);
+        s.adopt_restored_scene(scene, "Restored", cx);
+        assert_eq!(s.selected, Some(a));
+    });
+    test.keys("enter");
+    assert_eq!(location(&mut test, a).y, 0.);
+}
+
+/// A press in the UV editor selects other faces; the median being typed is
+/// for the ones selected before it.
+#[test]
+fn a_press_in_the_uv_editor_applies_a_typed_median_first() {
+    use crate::edit_tools::ModelField;
+    let (mut test, id) = cube();
+    test.update(|s, w, cx| {
+        s.edit_mode = EditMode::Face;
+        s.model.uv.open = true;
+        let top = cube_face(s, id, Vec3::Z);
+        s.set_components(faces([top]));
+        s.begin_field(Field::Model(ModelField::Median(2)), w, cx);
+    });
+    test.keys("3");
+    let canvas = test.update(|s, _, _| super::mouse_point(s.model.uv.bounds.get().center()));
+    test.press(canvas, MouseButton::Left, NONE);
+    let height = test.update(|s, _, _| {
+        let mesh = s.scene.object_mesh(id).unwrap();
+        mesh.positions.iter().map(|p| p.z).fold(f32::MIN, f32::max)
+    });
+    assert_eq!(height, 3.);
 }
 
 #[test]
