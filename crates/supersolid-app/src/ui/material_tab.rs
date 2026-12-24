@@ -328,6 +328,11 @@ impl MaterialProp {
         }
     }
 
+    /// Whether the property's section, once open, has a row for it.
+    fn shown(self, m: &Material) -> bool {
+        self != P::AbbeNumber || m.transmission_dispersion_scale > 0.
+    }
+
     /// Tab reaches a property only while its section is open.
     pub(crate) fn available(self, s: &Studio) -> bool {
         let Some(m) = material(s) else {
@@ -335,7 +340,7 @@ impl MaterialProp {
         };
         match self.lobe() {
             None => !s.panels.props.material.essentials_collapsed,
-            Some(lobe) => s.panels.props.material.lobe_open(s.selected, lobe, m),
+            Some(lobe) => self.shown(m) && s.panels.props.material.lobe_open(s.selected, lobe, m),
         }
     }
 
@@ -770,7 +775,7 @@ fn lobe_rows(t: Colors, s: &Studio, lobe: Lobe, m: &Material, cx: &mut Context<S
             .children(color("Color", MaterialColor::Transmission, cx))
             .child(prop_row(t, s, P::TransmissionDepth, cx))
             .child(prop_row(t, s, P::Dispersion, cx))
-            .when(m.transmission_dispersion_scale > 0., |d| {
+            .when(P::AbbeNumber.shown(m), |d| {
                 d.child(prop_row(t, s, P::AbbeNumber, cx))
             }),
         Lobe::Subsurface => col()
@@ -1125,8 +1130,42 @@ pub(crate) fn shader_section(t: Colors, s: &Studio, cx: &mut Context<Studio>) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, LOBES, Lobe, MaterialProp, lobe_open};
+    use super::{Kind, LOBES, Lobe, MaterialProp, field, lobe_open};
+    use crate::test_studio::Fixture;
     use supersolid_core::{Material, MaterialPreset};
+
+    #[gpui::test]
+    fn fields_take_their_units_and_tab_skips_rows_that_are_hidden(cx: &mut gpui::TestAppContext) {
+        let mut f = Fixture::new(cx);
+        let a = f.materials[0];
+        f.update(|s, window, cx| {
+            let material = &mut s.scene.material_mut(a).unwrap().material;
+            material.transmission_weight = 1.;
+            material.geometry_opacity = 0.5;
+            s.begin_field(field(MaterialProp::Opacity), window, cx);
+        });
+        f.cx.simulate_keystrokes("4 0 % enter");
+        assert_eq!(f.material(a).geometry_opacity, 0.4);
+        // What the field cannot read stays, with the field's own unit named.
+        f.update(|s, window, cx| s.begin_field(field(MaterialProp::Opacity), window, cx));
+        f.cx.simulate_keystrokes("4 0 w enter");
+        f.read(|s| {
+            assert_eq!(s.active_field.as_ref().unwrap().1, "40w");
+            assert_eq!(s.status, "Enter a number, e.g. 40%. The unit is optional");
+        });
+        f.cx.simulate_keystrokes("escape");
+
+        // The Abbe number has a row only while there is dispersion.
+        let dispersion = field(MaterialProp::Dispersion);
+        let weight = field(MaterialProp::TransmissionWeight);
+        f.update(|s, window, cx| s.begin_field(dispersion, window, cx));
+        f.cx.simulate_keystrokes("tab");
+        assert!(f.read(|s| s.field_is_active(weight)));
+        f.cx.simulate_keystrokes("escape");
+        f.update(|s, window, cx| s.begin_field(dispersion, window, cx));
+        f.cx.simulate_keystrokes("1 tab");
+        assert!(f.read(|s| s.field_is_active(field(MaterialProp::AbbeNumber))));
+    }
 
     #[test]
     fn material_values_read_with_units_inside_the_field() {

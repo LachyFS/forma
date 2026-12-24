@@ -796,20 +796,17 @@ impl Studio {
                 Field::Sculpt(SculptField::Spacing),
                 cx,
             ))
-            .when(
-                !brush.is_mask() && brush != Brush::Smooth && brush != Brush::Grab,
-                |d| {
-                    d.child(numeric_row(
-                        t,
-                        self,
-                        "sculpt-autosmooth-row",
-                        "Auto-smooth",
-                        "",
-                        Field::Sculpt(SculptField::AutoSmooth),
-                        cx,
-                    ))
-                },
-            )
+            .when(self.sculpt_field_shown(SculptField::AutoSmooth), |d| {
+                d.child(numeric_row(
+                    t,
+                    self,
+                    "sculpt-autosmooth-row",
+                    "Auto-smooth",
+                    "",
+                    Field::Sculpt(SculptField::AutoSmooth),
+                    cx,
+                ))
+            })
             .child(symmetry)
             .child(switch_row(
                 t,

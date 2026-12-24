@@ -2629,7 +2629,7 @@ impl Studio {
             &mut drag.numeric,
             &mut drag.numeric_replace,
             input,
-            EntryKind::Expression,
+            EntryKind::Transform,
         ) {
             Ok(true) => {
                 self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx)
@@ -2670,6 +2670,10 @@ impl Studio {
             }
             Field::Feature(field) => self.feature_field_available(field),
             Field::Prop(prop) => prop.available(self),
+            Field::Model(crate::edit_tools::ModelField::Modifier(index, param)) => {
+                self.modifier_param_shown(index as usize, param)
+            }
+            Field::Sculpt(field) => self.sculpt_field_shown(field),
             Field::WorldStrength => {
                 self.settings.mode.progressive()
                     || (self.settings.mode == RenderMode::MaterialPreview
