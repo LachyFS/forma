@@ -2933,7 +2933,7 @@ impl Studio {
                 .animation
                 .action_entry(object)
                 .curve_entry(&path)
-                .insert(at, key.value, Some(key));
+                .paste(at, key);
             pasted.insert(KeyRef::new(object, &path, at));
         }
         if pasted.is_empty() {

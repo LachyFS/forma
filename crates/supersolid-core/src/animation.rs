@@ -420,6 +420,19 @@ impl Keyframe {
         }
     }
 
+    /// The key moved to `frame` and `value`, with its handles travelling
+    /// along.
+    fn moved_to(mut self, frame: f32, value: f32) -> Self {
+        let (frames, values) = (frame - self.frame, value - self.value);
+        for handle in [&mut self.left, &mut self.right] {
+            handle.frame += frames;
+            handle.value += values;
+        }
+        self.frame = frame;
+        self.value = value;
+        self
+    }
+
     /// Set both handle types.
     pub fn set_handles(&mut self, kind: HandleType) {
         self.left.kind = kind;
@@ -458,14 +471,21 @@ impl FCurve {
                 key.easing = template.easing;
             }
         } else {
-            let mut key = template.unwrap_or_else(|| Keyframe::new(frame, value));
-            key.frame = frame;
-            key.value = value;
-            key.left.frame = frame - 1.0;
-            key.left.value = value;
-            key.right.frame = frame + 1.0;
-            key.right.value = value;
-            self.keys.push(key);
+            let key = template.unwrap_or_else(|| Keyframe::new(frame, value));
+            self.keys.push(key.moved_to(frame, value));
+        }
+        self.recalc_handles();
+        self.key_at(frame).unwrap_or(0)
+    }
+
+    /// Put a copy of `key` at `frame`, as pasting does: its hand-placed
+    /// handles keep their shape, and a key already there is replaced whole.
+    /// Returns the key's index.
+    pub fn paste(&mut self, frame: f32, key: Keyframe) -> usize {
+        let key = key.moved_to(frame, key.value);
+        match self.key_at(frame) {
+            Some(index) => self.keys[index] = key,
+            None => self.keys.push(key),
         }
         self.recalc_handles();
         self.key_at(frame).unwrap_or(0)
@@ -1185,9 +1205,85 @@ pub fn set_interpolation(
 pub struct Evaluation {
     /// Curves evaluated.
     pub channels: usize,
-    /// Values that could not be written, such as a light color keyed past
-    /// what lights accept. The previous value is kept.
+    /// Channels that do not show what is keyed: a key outside what its field
+    /// accepts, such as a light color above 1, shows the nearest valid value,
+    /// and a value that cannot be written at all keeps the previous one.
     pub warnings: Vec<String>,
+}
+
+/// The values a `section` field accepts, where its validator limits them.
+/// `tests.rs` holds this table to those validators. Easings such as back and
+/// elastic overshoot their keys, so a channel can leave its range between two
+/// valid keys.
+fn field_range(section: &str, field: &str) -> Option<(f32, f32)> {
+    use std::f32::consts::{PI, TAU};
+    Some(match (section, field) {
+        (
+            "material",
+            "base_weight"
+            | "base_color"
+            | "base_metalness"
+            | "base_diffuse_roughness"
+            | "specular_weight"
+            | "specular_color"
+            | "specular_roughness"
+            | "specular_roughness_anisotropy"
+            | "transmission_weight"
+            | "transmission_color"
+            | "transmission_scatter"
+            | "transmission_dispersion_scale"
+            | "subsurface_weight"
+            | "subsurface_color"
+            | "subsurface_radius_scale"
+            | "coat_weight"
+            | "coat_color"
+            | "coat_roughness"
+            | "coat_roughness_anisotropy"
+            | "coat_darkening"
+            | "fuzz_weight"
+            | "fuzz_color"
+            | "fuzz_roughness"
+            | "thin_film_weight"
+            | "emission_color"
+            | "geometry_opacity",
+        ) => (0.0, 1.0),
+        ("material", "transmission_scatter_anisotropy" | "subsurface_scatter_anisotropy") => {
+            (-1.0, 1.0)
+        }
+        ("material", "specular_ior" | "coat_ior") => (1.01, 3.0),
+        ("material", "thin_film_ior") => (1.0, 3.0),
+        ("material", "transmission_depth" | "subsurface_radius") => (0.0, 1.0e6),
+        ("material", "transmission_dispersion_abbe_number") => (1.0, 1000.0),
+        ("material", "thin_film_thickness") => (0.0, 5.0),
+        ("material", "emission_luminance") => (0.0, crate::MAX_EMISSION_LUMINANCE),
+        ("material", "geometry_tangent_rotation") => (-TAU, TAU),
+        ("material", "normal_strength") => (0.0, 4.0),
+        ("material", "texture_scale" | "texture_offset") => (-1000.0, 1000.0),
+        ("light", "color" | "spot_blend") => (0.0, 1.0),
+        ("light", "energy") => (0.0, 1.0e9),
+        ("light", "radius" | "width" | "height") => (0.0, 1.0e6),
+        ("light", "spot_angle") => (0.001, PI),
+        ("light", "sun_angle") => (0.0, PI),
+        ("light", "temperature") => (100.0, 1.0e5),
+        ("camera", "focal_length_mm") => (1.0, 10_000.0),
+        ("camera", "sensor_width_mm") => (1.0, 1_000.0),
+        ("camera", "orthographic_scale") => (0.0001, 1.0e8),
+        _ => return None,
+    })
+}
+
+/// `value` limited to what the field at `path` accepts.
+fn limit_channel(section: &str, path: &str, value: f32) -> f32 {
+    let field = path.split('.').next().unwrap_or(path);
+    let Some((low, high)) = field_range(section, field) else {
+        return value;
+    };
+    let value = value.clamp(low, high);
+    if (section, field) == ("material", "texture_scale") {
+        // Either sign is valid, but the scale may not reach zero.
+        return value.abs().max(0.001).copysign(value);
+    }
+    value
 }
 
 enum Fast {
@@ -1279,7 +1375,21 @@ pub fn apply(scene: &mut Scene) -> Evaluation {
                 Some(Fast::Visible) => object.visible = value >= 0.5,
                 None => {
                     if let Some((section, rest)) = curve.path.split_once('.') {
-                        pending.push((index, section, rest, value));
+                        let limited = limit_channel(section, rest, value);
+                        // Overshoot between valid keys is part of the easing.
+                        // A key that can never show its value is worth telling.
+                        if limited != value
+                            && curve
+                                .keys
+                                .iter()
+                                .any(|key| limit_channel(section, rest, key.value) != key.value)
+                        {
+                            report.warnings.push(format!(
+                                "{}: {} is keyed outside its range and shows {limited} at frame {frame}",
+                                object.name, curve.path
+                            ));
+                        }
+                        pending.push((index, section, rest, limited));
                     }
                 }
             }
@@ -1326,7 +1436,7 @@ pub fn apply(scene: &mut Scene) -> Evaluation {
         };
         if let Err(error) = result {
             report.warnings.push(format!(
-                "{name}: {section} not updated at frame {frame}: {error:#}"
+                "{name}: {section} not fully updated at frame {frame}: {error:#}"
             ));
         }
     }
@@ -1343,12 +1453,37 @@ fn write_material(material: &mut Material, writes: &[(&str, f32)]) -> Result<()>
     result
 }
 
-/// Write numbers at dotted paths into `value` through its JSON form, keeping
-/// it unchanged if the result does not deserialize or `check` rejects it.
+/// Write numbers at dotted paths into `value`. When they are not valid
+/// together, each is tried alone, so one bad channel does not freeze the
+/// others. The error names the channels left out.
 fn patch<T: Serialize + DeserializeOwned>(
     value: &mut T,
     writes: &[(&str, f32)],
     check: impl Fn(&T) -> Result<()>,
+) -> Result<()> {
+    let Err(error) = patch_all(value, writes, &check) else {
+        return Ok(());
+    };
+    if writes.len() < 2 {
+        return Err(error);
+    }
+    let rejected: Vec<String> = writes
+        .iter()
+        .filter_map(|write| {
+            let error = patch_all(value, std::slice::from_ref(write), &check).err()?;
+            Some(format!("{}: {error:#}", write.0))
+        })
+        .collect();
+    ensure!(rejected.is_empty(), "{}", rejected.join("; "));
+    Ok(())
+}
+
+/// Write numbers at dotted paths into `value` through its JSON form, keeping
+/// it unchanged if the result does not deserialize or `check` rejects it.
+fn patch_all<T: Serialize + DeserializeOwned>(
+    value: &mut T,
+    writes: &[(&str, f32)],
+    check: &impl Fn(&T) -> Result<()>,
 ) -> Result<()> {
     let mut json = serde_json::to_value(&*value)?;
     for (path, number) in writes {
