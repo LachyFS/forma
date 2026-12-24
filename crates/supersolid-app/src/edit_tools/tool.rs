@@ -491,7 +491,7 @@ impl ActiveTool {
             (ToolKind::LoopCut, Phase::Hover) => vec![
                 ("Click", "Cut and slide"),
                 ("Wheel · 1–9", "Cuts"),
-                ("Return", "Cut at center"),
+                ("Return", "Cut"),
                 ("Esc", "Cancel"),
             ],
             (ToolKind::LoopCut, _) => vec![
@@ -732,9 +732,9 @@ pub(crate) fn loop_preview(
     edge: [u32; 2],
     params: &Params,
 ) -> Option<LoopPreview> {
+    // What a click or Return cuts from here.
     let options = LoopCutOptions {
         slide: 0.,
-        even: false,
         ..loop_cut_options(params)
     };
     let cut = mesh
@@ -1007,12 +1007,7 @@ impl Studio {
             tool.arriving |= tool.primary() == Some(param);
             self.model.params = tool.params.clone();
             match (tool.kind, tool.phase) {
-                (ToolKind::LoopCut, Phase::Hover) => {
-                    let pointer = tool.pointer;
-                    tool.edge = None;
-                    tool.preview = None;
-                    self.tool_pointer(pointer, cx);
-                }
+                (ToolKind::LoopCut, Phase::Hover) => self.refresh_loop_preview(cx),
                 (ToolKind::Knife, _) => cx.notify(),
                 _ => self.rerun_tool(cx),
             }
@@ -1025,12 +1020,23 @@ impl Studio {
         }
     }
 
+    /// Preview the ring under the pointer again, after an option changed it.
+    fn refresh_loop_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(tool) = self.model.tool.as_mut() {
+            let pointer = tool.pointer;
+            tool.edge = None;
+            tool.preview = None;
+            self.tool_pointer(pointer, cx);
+        }
+    }
+
     pub(crate) fn toggle_tool_option(&mut self, toggle: ToolToggle, cx: &mut Context<Self>) {
         if let Some(tool) = self.model.tool.as_mut() {
             tool.params.flip_toggle(toggle);
             self.model.params = tool.params.clone();
             match (tool.kind, tool.phase) {
-                (ToolKind::LoopCut, Phase::Hover) | (ToolKind::Knife, _) => cx.notify(),
+                (ToolKind::LoopCut, Phase::Hover) => self.refresh_loop_preview(cx),
+                (ToolKind::Knife, _) => cx.notify(),
                 _ => self.rerun_tool(cx),
             }
             return;
@@ -1097,7 +1103,7 @@ impl Studio {
             return;
         };
         if tool.phase == Phase::Hover && !tool.applied {
-            // Return while hovering cuts at the center.
+            // Return while hovering cuts where the preview shows it.
             if let Some(preview) = tool.preview.as_ref() {
                 tool.edge = Some(preview.edge);
                 tool.params.slide = 0.;

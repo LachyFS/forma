@@ -1168,6 +1168,52 @@ fn a_loop_cut_preview_is_clipped_once_per_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_even_loop_cut_lands_where_its_preview_is(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        front_view(s);
+        // Half as wide at the top as at the bottom.
+        let mut tapered = cube();
+        for p in &mut tapered.positions {
+            if p.y > 0. {
+                p.x *= 0.5;
+            }
+        }
+        let id = edit(s, tapered, EditMode::Edge, w, cx);
+        let at = s.world_to_screen(Vec3::new(0., -1., 1.)).unwrap();
+        let lines = |s: &Studio| tool(s).preview.as_ref().unwrap().lines.clone();
+        let cut_along = |s: &Studio, lines: &[[Vec3; 2]]| {
+            let cut = &mesh(s, id).positions[8..];
+            assert_eq!(cut.len(), 4);
+            for p in cut {
+                assert!(
+                    lines.iter().flatten().any(|q| q.distance(*p) < 1e-4),
+                    "{p} is not on the preview {lines:?}"
+                );
+            }
+        };
+        model(s, ModelCommand::Tool(ToolKind::LoopCut), w, cx);
+        s.tool_pointer(at, cx);
+        let centred = lines(s);
+        s.model_tool_key(&key("e"), w, cx);
+        let even = lines(s);
+        assert_ne!(even, centred, "Even did not change the preview");
+        s.model_tool_key(&key("f"), w, cx);
+        let flipped = lines(s);
+        assert_ne!(flipped, even, "Flip did not change the preview");
+        s.model_tool_key(&key("enter"), w, cx);
+        cut_along(s, &flipped);
+        // Both stay on for the next tool, whose first click cuts too.
+        s.execute(Command::Undo, w, cx);
+        model(s, ModelCommand::Tool(ToolKind::LoopCut), w, cx);
+        s.tool_pointer(at, cx);
+        assert_eq!(lines(s), flipped);
+        s.tool_mouse_down(MouseButton::Left, at, 1, w, cx);
+        cut_along(s, &flipped);
+    });
+}
+
+#[gpui::test]
 fn sizing_the_brush_from_a_panel_starts_inside(cx: &mut TestAppContext) {
     use crate::sculpt::SculptCommand;
     let window = studio(cx);
