@@ -448,6 +448,9 @@ pub(crate) struct ActiveTool {
     /// current one after an orbit, the next pointer move starts measuring
     /// again from where it is and from the value reached.
     pub anchor: Option<Camera>,
+    /// The pointer is still coming in from where the tool or a typed value
+    /// left it (see [`arrive`](crate::transform::arrive)).
+    pub arriving: bool,
     pub preview: Option<LoopPreview>,
     /// The ring edge a loop cut applies to: the one under the pointer until
     /// it is clicked.
@@ -831,6 +834,7 @@ impl Studio {
             params: self.model.params.clone(),
             phase,
             anchor,
+            arriving: true,
             preview: None,
             edge: None,
             points: Vec::new(),
@@ -993,6 +997,7 @@ impl Studio {
             tool.params.set(param, value);
             // The pointer goes on from this value, wherever it is by then.
             tool.anchor = None;
+            tool.arriving |= tool.primary() == Some(param);
             self.model.params = tool.params.clone();
             match (tool.kind, tool.phase) {
                 (ToolKind::LoopCut, Phase::Hover) => {
@@ -1478,7 +1483,7 @@ impl Studio {
             (
                 kind,
                 Phase::Drag {
-                    start,
+                    mut start,
                     center,
                     value,
                     pixel,
@@ -1487,6 +1492,17 @@ impl Studio {
                 let Some(param) = kind.primary() else {
                     return;
                 };
+                // These stop at zero, where nothing is left to see.
+                if matches!(param, ToolParam::Width | ToolParam::Thickness) {
+                    tool.arriving =
+                        crate::transform::arrive(tool.arriving, &mut start, center, position);
+                    tool.phase = Phase::Drag {
+                        start,
+                        center,
+                        value,
+                        pixel,
+                    };
+                }
                 let moved = position.distance(center) - start.distance(center);
                 let new = match param {
                     ToolParam::SpinAngle => value + (position.x - start.x) * 0.5,

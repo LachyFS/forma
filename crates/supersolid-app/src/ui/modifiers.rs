@@ -662,6 +662,11 @@ pub(crate) struct WidthDrag {
     /// width, or no longer the current one after an orbit, the next pointer
     /// move measures again from where it is.
     pub anchor: Option<supersolid_core::Camera>,
+    /// The pointer is still coming in from where the drag or a typed width
+    /// left it (see [`arrive`]).
+    ///
+    /// [`arrive`]: crate::transform::arrive
+    pub arriving: bool,
     /// The scene before the modifier was added: the one undo step.
     pub before: Box<Scene>,
 }
@@ -1377,6 +1382,12 @@ impl Studio {
         self.model.modifiers.expanded.insert((id, index));
         self.reveal_modifier(index, window, cx);
         let pointer = window.mouse_position();
+        // Started from a panel, the way back to the viewport does not count.
+        let anchor = self
+            .bounds
+            .get()
+            .contains(&pointer)
+            .then_some(self.scene.camera);
         let pointer = Vec2::new(pointer.x.into(), pointer.y.into());
         let (center, pixel) = self.object_screen_scale(id);
         let center = center.unwrap_or(pointer);
@@ -1389,10 +1400,12 @@ impl Studio {
             pixel,
             width,
             start_width: width,
-            anchor: Some(self.scene.camera),
+            anchor,
+            arriving: true,
             before,
         });
-        self.status = "Bevel modifier · move to set the width · wheel for segments".into();
+        self.status =
+            "Bevel modifier · move away from the object to widen it · wheel for segments".into();
         self.invalidate(true, cx);
     }
 
@@ -1437,6 +1450,8 @@ impl Studio {
             drag.start_width = drag.width;
             drag.anchor = Some(camera);
         }
+        drag.arriving =
+            crate::transform::arrive(drag.arriving, &mut drag.start, drag.center, pointer);
         let start = drag.start.distance(drag.center);
         let now = pointer.distance(drag.center);
         let width = (drag.start_width + (now - start) * drag.pixel).clamp(0.0005, 1.0e3);
@@ -1797,6 +1812,7 @@ impl Studio {
             if let Some(drag) = self.model.modifiers.width_drag.as_mut() {
                 drag.width = width;
                 drag.anchor = None;
+                drag.arriving = true;
             }
             self.invalidate(true, cx);
             return;

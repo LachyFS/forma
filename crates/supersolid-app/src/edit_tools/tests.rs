@@ -345,6 +345,92 @@ fn the_new_bevel_modifiers_own_width_is_part_of_adding_it(cx: &mut TestAppContex
     });
 }
 
+/// Rest the window's pointer at `at`, which may be outside the viewport.
+fn rest_pointer(window: WindowHandle<Studio>, at: Vec2, cx: &mut TestAppContext) {
+    VisualTestContext::from_window(window.into(), cx).simulate_mouse_move(
+        point(px(at.x), px(at.y)),
+        None,
+        Modifiers::default(),
+    );
+}
+
+#[gpui::test]
+fn a_new_bevel_does_not_shrink_on_the_way_in(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    let width = |s: &Studio, id| match &s.scene.object_modifiers(id).unwrap()[0].kind {
+        ModifierKind::Bevel(bevel) => bevel.width,
+        other => panic!("{other:?}"),
+    };
+    // From the tool rail, from a row of the palette, and from a panel.
+    for path in [
+        vec![(30., 300.), (60., 310.), (200., 340.), (420., 390.)],
+        vec![(500., 200.), (500., 230.)],
+        vec![(1200., 250.), (990., 260.), (700., 380.)],
+    ] {
+        let path: Vec<Vec2> = path.into_iter().map(Vec2::from).collect();
+        rest_pointer(window, path[0], cx);
+        with(window, cx, |s, w, cx| {
+            front_view(s);
+            let id = edit(s, cube(), EditMode::Object, w, cx);
+            model(s, ModelCommand::AddBevelModifier, w, cx);
+            let start = width(s, id);
+            for at in &path[1..] {
+                s.mouse_move(&moved(*at), w, cx);
+                assert_eq!(width(s, id), start, "at {at}");
+            }
+            // Out again widens it, and then it follows both ways.
+            let inmost = *path.last().unwrap();
+            let out = (inmost - Vec2::new(500., 400.)).normalize();
+            s.mouse_move(&moved(inmost + out * 60.), w, cx);
+            let wide = width(s, id);
+            assert!(wide > start + 0.1, "{wide}");
+            s.mouse_move(&moved(inmost + out * 30.), w, cx);
+            let narrower = width(s, id);
+            assert!(start < narrower && narrower < wide, "{narrower}");
+            s.mouse_down(&press(inmost, Modifiers::default()), w, cx);
+            assert!(s.model.modifiers.width_drag.is_none());
+            assert_eq!(width(s, id), narrower, "the click keeps what is shown");
+        });
+    }
+}
+
+#[gpui::test]
+fn an_edit_tools_width_does_not_shrink_on_the_way_in(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    for (kind, param) in [
+        (ToolKind::Bevel, ToolParam::Width),
+        (ToolKind::Inset, ToolParam::Thickness),
+    ] {
+        for start in [Vec2::new(30., 300.), Vec2::new(1200., 250.)] {
+            rest_pointer(window, start, cx);
+            with(window, cx, |s, w, cx| {
+                front_view(s);
+                let id = edit(s, cube(), EditMode::Face, w, cx);
+                let front = face_towards(mesh(s, id), Vec3::Z);
+                select(s, [MeshElement::Face(front)]);
+                model(s, ModelCommand::Tool(kind), w, cx);
+                let value = |s: &Studio| tool(s).params.get(param);
+                let first = value(s);
+                assert!(first > 0.);
+                let edge = Vec2::new(start.x.min(990.), 300.);
+                let near = edge.lerp(Vec2::new(500., 400.), 0.8);
+                for at in [edge, edge.lerp(near, 0.5), near] {
+                    s.mouse_move(&moved(at), w, cx);
+                    assert_eq!(value(s), first, "{kind:?} from {start} at {at}");
+                }
+                s.mouse_move(&moved(near.lerp(edge, 0.2)), w, cx);
+                assert!(value(s) > first, "{kind:?} does not follow");
+                // A value typed in the panel holds on the way back from it.
+                s.set_tool_param(param, 0.3, cx);
+                s.mouse_move(&moved(edge), w, cx);
+                s.mouse_move(&moved(near), w, cx);
+                assert_eq!(value(s), 0.3);
+                model(s, ModelCommand::ToolCancel, w, cx);
+            });
+        }
+    }
+}
+
 #[gpui::test]
 fn undo_while_a_tool_runs_takes_back_only_the_tool(cx: &mut TestAppContext) {
     let window = studio(cx);

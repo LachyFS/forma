@@ -225,6 +225,22 @@ fn parent_axes(parent: Mat4) -> Mat3 {
     axes.as_mat3()
 }
 
+/// Whether the pointer is still on its way in, for a value that grows with
+/// its distance from `center`. A tool often starts at a button, in the
+/// palette or beside the viewport, and counting the way from there to the
+/// model would shrink the value to nothing. So while `arriving` the nearest
+/// point reached becomes the new `start`, until the pointer clearly turns
+/// back out; from then on the value follows it both ways.
+pub fn arrive(arriving: bool, start: &mut Vec2, center: Vec2, pointer: Vec2) -> bool {
+    let nearest = start.distance(center);
+    let out = pointer.distance(center) - nearest;
+    if arriving && out <= 0. {
+        *start = pointer;
+    }
+    // A hand does not move in a straight line, less so on a long way.
+    arriving && out <= (nearest / 8.).max(8.)
+}
+
 pub fn snap(value: f32, increment: f32) -> f32 {
     (value / increment).round() * increment
 }
@@ -778,6 +794,23 @@ mod tests {
         let axes = parent_axes(parent);
         assert!((axes.transpose() * axes).abs_diff_eq(Mat3::IDENTITY, 1e-6));
         assert!(axes.abs_diff_eq(Mat3::from_rotation_y(45_f32.to_radians()), 1e-6));
+    }
+
+    #[test]
+    fn the_way_in_does_not_count_until_the_pointer_turns_out() {
+        let center = Vec2::new(500., 400.);
+        let mut start = Vec2::new(30., 300.);
+        let mut arriving = true;
+        // A wobble outwards on a long way in is still the way in.
+        for (x, y) in [(60., 310.), (40., 280.), (200., 340.), (420., 390.)] {
+            arriving = arrive(arriving, &mut start, center, Vec2::new(x, y));
+            assert!(arriving, "{x} {y}");
+        }
+        assert_eq!(start, Vec2::new(420., 390.));
+        arriving = arrive(arriving, &mut start, center, Vec2::new(380., 390.));
+        assert!(!arriving, "it turned back out");
+        arrive(arriving, &mut start, center, Vec2::new(490., 400.));
+        assert_eq!(start, Vec2::new(420., 390.), "both ways count now");
     }
 
     #[test]
