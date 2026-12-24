@@ -698,6 +698,7 @@ pub struct PartPreview {
     part: PartData,
     /// The bends used last. One drag uses the same ones on every frame.
     bends: Vec<Arc<Prepared>>,
+    last: Option<Recipe>,
 }
 
 /// A bend that is worked out when it is first drawn, on the render thread.
@@ -715,31 +716,36 @@ impl Prepared {
     }
 }
 
-/// How to get from the exact mesh to what should be shown. Cheap to clone and
-/// to compare.
-#[derive(Clone, Default)]
-pub struct Recipe(Vec<(Arc<Prepared>, f32)>);
+/// How to get from the exact mesh to what should be shown. Cheap to clone;
+/// clones share the mesh made from it.
+#[derive(Clone)]
+pub struct Recipe(Arc<Steps>);
 
-impl PartialEq for Recipe {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
-            && self
-                .0
-                .iter()
-                .zip(&other.0)
-                .all(|((a, x), (b, y))| Arc::ptr_eq(a, b) && x == y)
-    }
+struct Steps {
+    bends: Vec<(Arc<Prepared>, f32)>,
+    mesh: OnceLock<Option<SharedMesh>>,
 }
 
 impl Recipe {
     /// The mesh to show, for display only: faces that a movement squashes
     /// flat are left out, and it need not be closed. `None` when the exact
-    /// mesh has no such face; show it as it is then. Linear in the mesh: call
-    /// it on the render thread.
+    /// mesh has no such face; show it as it is then. Linear in the mesh the
+    /// first time: call it on the render thread.
     pub fn mesh(&self) -> Option<SharedMesh> {
-        let source = &self.0.first()?.0.exact;
+        self.0.mesh.get_or_init(|| self.0.bent()).clone()
+    }
+
+    /// The exact mesh this starts from.
+    pub fn exact(&self) -> &SharedMesh {
+        &self.0.bends[0].0.exact
+    }
+}
+
+impl Steps {
+    fn bent(&self) -> Option<SharedMesh> {
+        let source = &self.bends.first()?.0.exact;
         let bends = self
-            .0
+            .bends
             .iter()
             .map(|(prepared, by)| Some((prepared.bend()?, *by)))
             .collect::<Option<Vec<_>>>()?;
@@ -801,7 +807,13 @@ impl PartPreview {
             exact,
             part,
             bends: Vec::new(),
+            last: None,
         }
+    }
+
+    /// The exact mesh.
+    pub fn exact(&self) -> &SharedMesh {
+        &self.exact
     }
 
     /// The part version the exact mesh belongs to.
@@ -810,9 +822,11 @@ impl PartPreview {
     }
 
     /// How to show `wanted`, or `None` when the exact mesh cannot be bent
-    /// into it (see [`motions`]).
+    /// into it (see [`motions`]). Compares the two feature lists, and looks
+    /// at no geometry: a missing face is noticed when the first recipe is
+    /// drawn, and this returns `None` from then on.
     pub fn between(&mut self, wanted: &PartData) -> Option<Recipe> {
-        let mut recipe = Recipe::default();
+        let mut bends = Vec::new();
         for motion in motions(&self.part, wanted)? {
             let (motion, by) = motion.split();
             let known = self.bends.iter().find(|bend| bend.motion == motion);
@@ -829,9 +843,27 @@ impl PartPreview {
                 self.bends.push(bend.clone());
                 bend
             });
-            recipe.0.push((bend, by));
+            if matches!(bend.bend.get(), Some(None)) {
+                return None;
+            }
+            bends.push((bend, by));
         }
-        (!recipe.0.is_empty()).then_some(recipe)
+        if bends.is_empty() {
+            return None;
+        }
+        // Asked again for the same thing: the mesh is there already.
+        if let Some(last) = &self.last
+            && last.0.bends.len() == bends.len()
+            && (last.0.bends.iter().zip(&bends)).all(|((a, x), (b, y))| Arc::ptr_eq(a, b) && x == y)
+        {
+            return Some(last.clone());
+        }
+        let recipe = Recipe(Arc::new(Steps {
+            bends,
+            mesh: OnceLock::new(),
+        }));
+        self.last = Some(recipe.clone());
+        Some(recipe)
     }
 }
 
@@ -1187,7 +1219,11 @@ mod tests {
                 motion: slide(0.0),
                 bend: OnceLock::new(),
             };
-            Recipe(vec![(Arc::new(prepared), by)]).mesh().unwrap()
+            let steps = Steps {
+                bends: vec![(Arc::new(prepared), by)],
+                mesh: OnceLock::new(),
+            };
+            steps.bent().unwrap()
         };
         let whole = volume(&mesh);
         assert!((volume(&bent(0.5)) - (whole + 0.5)).abs() < 1.0e-4);
@@ -1220,6 +1256,29 @@ mod tests {
             .unwrap();
         let v = volume(&mesh);
         assert!(v > 0.0 && v < 2.0e-3, "{v}");
+    }
+
+    #[test]
+    fn a_recipe_is_made_once_and_a_missing_face_is_remembered() {
+        let base = cuboid(Vec3::ONE);
+        let mut preview = PartPreview::new(exact(&base), base.clone());
+        let taller = cuboid(Vec3::new(1.0, 1.5, 1.0));
+        let first = preview.between(&taller).unwrap().mesh().unwrap();
+        let again = preview.between(&taller).unwrap().mesh().unwrap();
+        assert!(first.same(&again));
+        let mut elsewhere = base.clone();
+        elsewhere.push_feature(
+            "Push/pull",
+            FeatureKind::PushPull(PushPullFeature {
+                face: FaceRef {
+                    point: Vec3::new(0.0, 40.0, 0.0),
+                    normal: Vec3::Y,
+                },
+                distance: 0.2,
+            }),
+        );
+        assert!(preview.between(&elsewhere).unwrap().mesh().is_none());
+        assert!(preview.between(&elsewhere).is_none());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::{AxisDrag, DRAG_PIXELS, PICK_PIXELS, PendingGhost, Tool};
 use crate::app::Studio;
 use gpui::{Context, KeyDownEvent, MouseDownEvent};
 use std::{collections::BTreeSet, rc::Rc};
-use supersolid_core::{FaceRef, FeatureKind, PushPullFeature, Vec2, Vec3};
+use supersolid_core::{FaceRef, FeatureKind, PartData, PushPullFeature, Vec2, Vec3};
 
 /// Smallest move applied (world units).
 const MIN_DISTANCE: f32 = 1.0e-5;
@@ -116,6 +116,16 @@ pub(crate) struct PushPullTool {
 }
 
 impl PushPullTool {
+    /// Names what the viewport draws for this tool, if it moves anything.
+    pub(crate) fn drawn_key(&self) -> Option<String> {
+        let active = self.active.as_ref()?;
+        if active.distance.abs() < MIN_DISTANCE {
+            return None;
+        }
+        let faces: Vec<_> = active.faces.iter().map(|f| (f.object, &f.kind)).collect();
+        Some(format!("{faces:?} {}", active.distance))
+    }
+
     /// Screen base and tip of the active face's arrow.
     pub(crate) fn handle_screen(&self, studio: &Studio) -> Option<(Vec2, Vec2)> {
         let active = self.active.as_ref()?;
@@ -654,6 +664,55 @@ impl Studio {
             self.status = "Push/Pull · Type a distance and press Return, or drag the arrow".into();
         }
         cx.notify();
+    }
+
+    /// What applying the tool now would make: the parts it changes, and mesh
+    /// polygons as `(mesh, face, offset)`.
+    pub(crate) fn push_pull_candidates(&self) -> (Vec<PartData>, Vec<(u64, usize, Vec3)>) {
+        let (mut parts, mut meshes) = (Vec::<PartData>::new(), Vec::new());
+        let Some(Tool::PushPull(tool)) = self.cad_tool.tool.as_ref() else {
+            return (parts, meshes);
+        };
+        let Some(active) = tool
+            .active
+            .as_ref()
+            .filter(|active| active.distance.abs() >= MIN_DISTANCE)
+        else {
+            return (parts, meshes);
+        };
+        for face in &active.faces {
+            match &face.kind {
+                FaceKind::Part { reference, .. } => {
+                    let Some(part) = self.scene.object_part(face.object) else {
+                        continue;
+                    };
+                    let at = parts.iter().position(|p| p.id == part.id);
+                    let at = at.unwrap_or_else(|| {
+                        parts.push(part.clone());
+                        parts.len() - 1
+                    });
+                    super::insert_feature(
+                        &mut parts[at],
+                        "Push/pull",
+                        FeatureKind::PushPull(PushPullFeature {
+                            face: *reference,
+                            distance: active.distance / face.scale,
+                        }),
+                        None,
+                    );
+                }
+                FaceKind::Mesh { face: index } => {
+                    let object = self.scene.object(face.object);
+                    if let Some(mesh) = object.and_then(|o| o.mesh_id())
+                        && let Some(matrix) = self.scene.world_transform(face.object)
+                    {
+                        let direction = matrix.inverse().transform_vector3(face.normal);
+                        meshes.push((mesh, *index, direction * active.distance));
+                    }
+                }
+            }
+        }
+        (parts, meshes)
     }
 
     /// Applies the active push/pull as one undo step.

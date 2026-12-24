@@ -17,6 +17,7 @@
 //!
 //! Open Image Denoise does not exist in the browser; the raw path-traced
 //! film is shown. [`denoise`] is where a WebGPU denoiser plugs in.
+use crate::part_preview::Snapshot;
 use gpui::RenderImage;
 use gpui_renderer_wgpu::wgpu;
 use std::{
@@ -79,7 +80,7 @@ impl Presentation {
 
 #[derive(Clone)]
 pub struct Request {
-    pub scene: Arc<Scene>,
+    pub scene: Arc<Snapshot>,
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
@@ -192,7 +193,7 @@ impl RenderWorker {
         exports.set(exports.get() + 1);
         wasm_bindgen_futures::spawn_local(async move {
             let result = async {
-                let mut scene = (*request.scene).clone();
+                let mut scene = request.scene.drawn();
                 scene.camera = request.camera;
                 scene.world = request.world.clone();
                 let mut renderer = Renderer::with_backend_async(backend).await?;
@@ -262,7 +263,7 @@ async fn run(
         ));
     });
     let mut active: Option<Request> = None;
-    let mut active_snapshot: Option<Arc<Scene>> = None;
+    let mut active_snapshot: Option<Arc<Snapshot>> = None;
     let mut scene: Option<Scene> = None;
     let mut complete = true;
     let mut denoise_reported = None;
@@ -287,7 +288,7 @@ async fn run(
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &request.scene))
             {
-                scene = Some((*request.scene).clone());
+                scene = Some(request.scene.drawn());
                 active_snapshot = Some(request.scene.clone());
             }
             if let Some(scene) = &mut scene {

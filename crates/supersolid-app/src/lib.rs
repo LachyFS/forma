@@ -27,6 +27,7 @@ mod latency;
 mod material_editor;
 mod mesh_commands;
 mod modelling;
+mod part_preview;
 mod platform;
 mod props;
 // The browser has no threads to block: its worker is a task on the page's

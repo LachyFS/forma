@@ -8,6 +8,7 @@ use crate::platform::SceneFiles as _;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
+use crate::part_preview::Snapshot;
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
@@ -302,9 +303,9 @@ pub struct Studio {
     field_replace: bool,
     exporting: bool,
     prompt_open: bool,
-    scene_snapshot: Arc<Scene>,
+    pub(crate) scene_snapshot: Arc<Snapshot>,
     needs_render: bool,
-    needs_snapshot: bool,
+    pub(crate) needs_snapshot: bool,
     pub(crate) project_epoch: u64,
     saving: bool,
     loading: bool,
@@ -370,7 +371,7 @@ impl Studio {
                 .update(cx, |s, cx| s.should_close(window, cx))
                 .unwrap_or(true)
         });
-        let scene_snapshot = Arc::new(scene.clone());
+        let scene_snapshot = Arc::new(Snapshot::new(scene.clone()));
         let render_sections = crate::ui::render_tab::RenderUi::remembered(theme_path.as_deref());
         let update_path = theme_path
             .as_ref()
@@ -557,6 +558,7 @@ impl Studio {
             startup_hold: Some(crate::platform::Instant::now()),
             anim: Default::default(),
         };
+        cx.observe_self(|s, cx| s.follow_tool(cx)).detach();
         // The startup part has no tessellation yet; regenerate it now.
         studio.sync_parts();
         studio.restore_render_preferences();
@@ -850,10 +852,11 @@ impl Studio {
     }
 
     /// Whether a drag that changes the view on every move is under way.
-    fn view_held(&self) -> bool {
+    pub(crate) fn view_held(&self) -> bool {
         self.navigation.is_some()
             || self.transform_drag.is_some()
             || self.cad_tool.feature.drag.is_some()
+            || self.cad_tool.is_dragging()
             || self.panels.is_scrubbing()
     }
 
@@ -867,6 +870,10 @@ impl Studio {
                     let reduced = studio.pacing.reduced();
                     let next = studio.pacing.settle(crate::platform::Instant::now());
                     if next.is_none() {
+                        // A drag that rests is worth an exact result.
+                        if studio.cad.held {
+                            studio.sync_parts();
+                        }
                         if reduced {
                             studio.restart_render(false, cx);
                         } else {
@@ -940,8 +947,8 @@ impl Studio {
             }
         }
         if self.needs_snapshot {
-            // The document, plus a modelling tool's display-only preview.
-            self.scene_snapshot = Arc::new(self.render_scene());
+            // The document, plus what kernel results will change.
+            self.scene_snapshot = Arc::new(self.snapshot());
             self.needs_snapshot = false;
         }
         self.worker.request(self.request());
@@ -2438,7 +2445,7 @@ impl Studio {
             return;
         }
         if self.needs_snapshot {
-            self.scene_snapshot = Arc::new(self.scene.clone());
+            self.scene_snapshot = Arc::new(Snapshot::new(self.scene.clone()));
             self.needs_snapshot = false;
         }
         let mut request = self.request();

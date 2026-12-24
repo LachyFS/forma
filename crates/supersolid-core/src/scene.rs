@@ -1077,6 +1077,18 @@ impl Scene {
         mesh: Option<Mesh>,
         issues: Vec<crate::FeatureIssue>,
     ) -> Result<bool> {
+        self.set_shared_part_tessellation(part_id, stamp, mesh.map(SharedMesh::new), issues)
+    }
+
+    /// [`Scene::set_part_tessellation`] for a mesh that was validated and
+    /// indexed before it reached the thread that edits the scene.
+    pub fn set_shared_part_tessellation(
+        &mut self,
+        part_id: u64,
+        stamp: u64,
+        mesh: Option<SharedMesh>,
+        issues: Vec<crate::FeatureIssue>,
+    ) -> Result<bool> {
         let Some(part) = self.part(part_id) else {
             return Ok(false);
         };
@@ -1099,7 +1111,7 @@ impl Scene {
                 }
             }
         }
-        if let Some(mesh) = mesh.map(SharedMesh::new) {
+        if let Some(mesh) = mesh {
             mesh.validate().context("Invalid part tessellation")?;
             let mut existing: Vec<u64> = users
                 .iter()

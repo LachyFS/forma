@@ -903,6 +903,14 @@ const INTERACTIONS: &[Interaction] = &[
         setup: |s, w, cx| extrude(s, Shows::Overlay, w, cx),
     },
     Interaction {
+        name: "push-pull-drag",
+        setup: |s, _, cx| push_pull(s, CANDIDATE, cx),
+    },
+    Interaction {
+        name: "extrude-drag",
+        setup: |s, w, cx| extrude(s, CANDIDATE, w, cx),
+    },
+    Interaction {
         name: "feature-drag",
         setup: |s, w, cx| {
             let part = part_object(&s.scene)?;
@@ -927,9 +935,13 @@ const INTERACTIONS: &[Interaction] = &[
                 shows: Shows::Solid {
                     wanted: |s| edited_part(s).map_or(0, |part| part.stamp),
                     shown: |s| {
-                        edited_part(s)
-                            .and_then(|part| part.evaluated.as_ref())
-                            .map_or(0, |evaluated| evaluated.stamp)
+                        let Some(part) = edited_part(s) else {
+                            return 0;
+                        };
+                        if s.scene_snapshot.shows.contains(&(part.id, part.stamp)) {
+                            return part.stamp;
+                        }
+                        part.evaluated.as_ref().map_or(0, |e| e.stamp)
                     },
                 },
                 press: vec![moved(grab, None), pressed(grab)],
@@ -943,6 +955,25 @@ const INTERACTIONS: &[Interaction] = &[
         },
     },
 ];
+
+/// The solid under a tool's drag, not only its ghost.
+const CANDIDATE: Shows = Shows::Solid {
+    wanted: |s| match s.cad_tool.tool.as_ref() {
+        Some(CadTool::Sketch(tool)) => {
+            let mut scene = s.scene.clone();
+            let applied = tool.build_into(&mut scene).ok();
+            applied
+                .and_then(|applied| scene.part(applied.part))
+                .map_or(0, |part| part.stamp)
+        }
+        Some(CadTool::PushPull(_)) => {
+            let (parts, _) = s.push_pull_candidates();
+            parts.last().map_or(0, |part| part.stamp)
+        }
+        _ => 0,
+    },
+    shown: |s| s.scene_snapshot.candidate.unwrap_or(0),
+};
 
 fn edited_part(s: &Studio) -> Option<&supersolid_core::PartData> {
     s.scene.object_part(part_object(&s.scene)?)

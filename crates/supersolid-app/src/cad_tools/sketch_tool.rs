@@ -1312,7 +1312,8 @@ impl Studio {
         cx.notify();
     }
 
-    /// Drops the kernel preview, so a drag shows only the ghost (not a
+    /// Drops the kernel preview, so a drag shows it bent to the value under
+    /// the pointer, or only the ghost where that does not work (never a
     /// stale kernel result beside it).
     fn clear_sketch_preview(&mut self, cx: &mut Context<Self>) {
         self.cad_tool.preview_token += 1;
@@ -1320,20 +1321,22 @@ impl Studio {
             return;
         };
         if tool.preview.take().is_some() {
-            // The renderer's snapshot drops the preview part.
-            self.invalidate(true, cx);
+            // The renderer's snapshot bends it instead.
+            self.refresh_view(cx);
         }
     }
 
     /// Sends the candidate feature to the worker for display. The candidate
     /// never enters the document: it is regenerated under a reserved job id
-    /// and composed into the renderer's snapshot (see `render_scene`), so
+    /// and composed into the renderer's snapshot (see `Studio::snapshot`), so
     /// no edit, save or undo step can capture it.
     pub(crate) fn apply_sketch_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Tool::Sketch(tool)) = self.cad_tool.tool.as_ref() else {
             return;
         };
-        if tool.drag.as_ref().is_some_and(|d| d.started()) {
+        // During a drag one result is enough: later values are bent from it.
+        let dragging = tool.drag.as_ref().is_some_and(|d| d.started());
+        if dragging && self.preview_pending() {
             return;
         }
         let key = tool.preview_key();
@@ -1350,23 +1353,27 @@ impl Studio {
                 .ok_or_else(|| "The candidate part is missing".to_owned())?;
             let job = super::preview_job(applied.part);
             let stamp = part.stamp;
+            if dragging && self.cad.previews.draws(job, &part) {
+                return Ok(None);
+            }
             self.cad.submit_preview(job, part)?;
-            Ok(Preview {
+            Ok(Some(Preview {
                 key,
                 job,
                 feature: applied.feature,
                 stamp,
                 outcome: None,
-            })
+            }))
         });
         let Some(Tool::Sketch(tool)) = self.cad_tool.tool.as_mut() else {
             return;
         };
         match submitted {
-            Ok(preview) => {
+            Ok(None) => return,
+            Ok(Some(preview)) => {
                 tool.preview = Some(preview);
                 tool.error = None;
-                self.invalidate(true, cx);
+                self.refresh_view(cx);
             }
             Err(message) => {
                 // Nothing to preview yet (no distance or axis): not an error.
@@ -1374,7 +1381,7 @@ impl Studio {
                 tool.error = (!quiet).then_some(message);
                 if had_preview {
                     tool.preview = None;
-                    self.invalidate(true, cx);
+                    self.refresh_view(cx);
                 }
             }
         }
@@ -1425,7 +1432,7 @@ impl Studio {
             && let Some(outcome) = &preview.outcome
             && !outcome.failed
         {
-            let _ = scene.set_part_tessellation(
+            let _ = scene.set_shared_part_tessellation(
                 applied.part,
                 preview.stamp,
                 outcome.mesh.clone(),
@@ -1437,6 +1444,11 @@ impl Studio {
         };
         self.cad_tool.preview_token += 1;
         let tool = *tool;
+        // Until the exact result arrives the view goes on from the tool's.
+        self.cad
+            .previews
+            .adopt(super::preview_job(applied.part), applied.part);
+        self.cad.previews.forget_candidates();
         let sketch = tool.regions.object;
         if let Some(object) = scene.object_mut(sketch) {
             object.visible = false;
@@ -1490,27 +1502,6 @@ impl Studio {
         self.invalidate(true, cx);
     }
 
-    /// The scene the renderer draws: the document plus, while a sketch tool
-    /// previews, its candidate with the worker's result once it arrives.
-    pub(crate) fn render_scene(&self) -> Scene {
-        let mut scene = self.scene.clone();
-        self.sculpt_render_scene(&mut scene);
-        if let Some(Tool::Sketch(tool)) = self.cad_tool.tool.as_ref()
-            && let Some(preview) = tool.preview.as_ref()
-            && preview.key == tool.preview_key()
-            && let Ok(applied) = tool.build_into(&mut scene)
-            && let Some(outcome) = preview.outcome.as_ref().filter(|o| !o.failed)
-        {
-            let _ = scene.set_part_tessellation(
-                applied.part,
-                preview.stamp,
-                outcome.mesh.clone(),
-                outcome.issues.clone(),
-            );
-        }
-        scene
-    }
-
     /// A regeneration result for a preview job.
     pub(crate) fn receive_preview(
         &mut self,
@@ -1530,7 +1521,7 @@ impl Studio {
             return;
         };
         preview.outcome = Some(outcome);
-        self.invalidate(true, cx);
+        self.refresh_view(cx);
     }
 
     /// Whether a kernel preview is still regenerating.

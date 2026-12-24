@@ -1,5 +1,6 @@
 //! A latest-request mailbox keeps input responsive when rendering is slower than input.
 use crate::frame_pacing::Flight;
+use crate::part_preview::Snapshot;
 use gpui::RenderImage;
 use std::{
     collections::VecDeque,
@@ -21,7 +22,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Request {
-    pub scene: Arc<Scene>,
+    pub scene: Arc<Snapshot>,
     pub camera: Camera,
     pub world: World,
     pub settings: RenderSettings,
@@ -213,7 +214,7 @@ impl RenderWorker {
                     ));
                 });
                 let mut active: Option<Request> = None;
-                let mut active_snapshot: Option<Arc<Scene>> = None;
+                let mut active_snapshot: Option<Arc<Snapshot>> = None;
                 let mut scene: Option<Scene> = None;
                 let mut complete = true;
                 let mut last_denoise_sample = 0;
@@ -234,7 +235,7 @@ impl RenderWorker {
                             .as_ref()
                             .is_none_or(|old| !Arc::ptr_eq(old, &request.scene))
                         {
-                            scene = Some((*request.scene).clone());
+                            scene = Some(request.scene.drawn());
                             active_snapshot = Some(request.scene.clone());
                         }
                         if let Some(scene) = &mut scene {
@@ -374,7 +375,7 @@ impl RenderWorker {
             .name("supersolid-image-export".into())
             .spawn(move || {
                 let result = (|| -> anyhow::Result<()> {
-                    let mut scene = (*request.scene).clone();
+                    let mut scene = request.scene.drawn();
                     scene.camera = request.camera;
                     scene.world = request.world.clone();
                     let mut renderer = Renderer::with_backend(backend)?;

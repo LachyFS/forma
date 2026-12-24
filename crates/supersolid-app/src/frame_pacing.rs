@@ -144,6 +144,12 @@ impl FramePacing {
         !std::mem::replace(&mut self.settling, true)
     }
 
+    /// Whether changes are still coming in: false once the view has rested,
+    /// even with the button down.
+    pub(crate) fn is_moving(&self) -> bool {
+        self.settling
+    }
+
     /// How much longer the view has to rest, or `None` when it has settled,
     /// which ends the motion.
     pub(crate) fn settle(&mut self, now: Instant) -> Option<Duration> {
