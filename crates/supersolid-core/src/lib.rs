@@ -39,6 +39,7 @@ mod object_ops;
 pub mod ops;
 pub mod params;
 mod part;
+pub mod print_check;
 mod print_mesh;
 mod proportional;
 mod remesh;
