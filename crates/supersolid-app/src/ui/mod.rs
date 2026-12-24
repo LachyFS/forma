@@ -933,9 +933,9 @@ impl Studio {
                 .active_field
                 .as_ref()
                 .is_some_and(|(field, _)| section.contains_field(*field))
+            && !self.settle_field(cx)
         {
             self.active_field = None;
-            self.status = "Edit cancelled".into();
         }
         cx.notify();
     }
@@ -970,9 +970,9 @@ impl Studio {
             .active_field
             .as_ref()
             .is_some_and(|(field, _)| *field != Field::Name)
+            && !self.settle_field(cx)
         {
             self.active_field = None;
-            self.status = "Edit cancelled".into();
         }
         cx.notify();
     }
@@ -986,7 +986,9 @@ impl Studio {
         {
             self.panels.menu = None;
         } else {
-            self.active_field = None;
+            if !self.settle_field(cx) {
+                self.active_field = None;
+            }
             self.palette_open = false;
             self.preview_open = false;
             self.panels.menu = Some(OpenMenu {

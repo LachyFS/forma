@@ -263,3 +263,92 @@ fn drags_follow_the_pointer_out_of_the_viewport() {
     test.release(Vec2::new(right + 140., start.y), MouseButton::Left, NONE);
     assert!(!dragging(&mut test));
 }
+
+#[test]
+fn a_typed_value_is_applied_by_whatever_the_user_does_next() {
+    let (mut test, id) = cube();
+    let entry = |test: &mut TestStudio, axis: usize, text: &str| {
+        test.update(|s, w, cx| {
+            // A cube moved away from a click is deselected by it.
+            s.select_objects([id].into(), Some(id));
+            s.begin_field(Field::Translation(axis), w, cx);
+        });
+        test.keys(text);
+    };
+    let center = test.at(Vec3::ZERO);
+
+    entry(&mut test, 0, "2 . 5");
+    test.click(center);
+    assert_eq!(location(&mut test, id), Vec3::new(2.5, 0., 0.));
+
+    entry(&mut test, 1, "3");
+    test.update(|s, w, cx| s.execute(Command::ToggleGrid, w, cx));
+    assert_eq!(location(&mut test, id).y, 3.);
+
+    entry(&mut test, 2, "4");
+    test.update(|s, _, cx| s.set_inspector_tab(InspectorTab::Render, cx));
+    assert_eq!(location(&mut test, id).z, 4.);
+
+    entry(&mut test, 0, "5");
+    test.update(|s, _, cx| s.toggle_section(PanelSection::Transform, cx));
+    assert_eq!(location(&mut test, id).x, 5.);
+
+    entry(&mut test, 0, "6");
+    test.update(|s, _, cx| s.open_menu(MenuKind::Add, Anchor::ToolRail, cx));
+    assert_eq!(location(&mut test, id).x, 6.);
+    test.keys("escape");
+
+    // Undo takes back the value just typed, not the edit before it.
+    entry(&mut test, 0, "7");
+    test.update(|s, w, cx| s.execute(Command::Undo, w, cx));
+    assert_eq!(location(&mut test, id).x, 6.);
+
+    // Only Esc drops a value.
+    entry(&mut test, 0, "8 escape");
+    test.click(center);
+    assert_eq!(location(&mut test, id).x, 6.);
+
+    // Text that is no value says so and does not stay open.
+    entry(&mut test, 0, "9 . .");
+    test.click(center);
+    assert_eq!(location(&mut test, id).x, 6.);
+    test.update(|s, _, _| assert!(s.active_field.is_none()));
+}
+
+#[test]
+fn a_click_applies_a_tool_with_the_value_just_typed() {
+    let (mut test, _) = cube();
+    let start = |s: &mut Studio, w: &mut gpui::Window, cx: &mut gpui::Context<Studio>| {
+        s.edit_mode = EditMode::Edge;
+        let edges = s.all_components();
+        s.set_components(edges);
+        s.start_model_tool(ToolKind::Bevel, w, cx);
+    };
+    let center = test.at(Vec3::ZERO);
+    test.drag(center, None, NONE);
+    test.update(start);
+    test.keys("0 . 2");
+    test.click(center + Vec2::new(30., 0.));
+    test.update(|s, _, _| {
+        assert!(s.model.tool.is_none());
+        assert_eq!(s.model.last.as_ref().unwrap().params.width, 0.2);
+    });
+
+    // Text that is no value keeps the tool and the field, to be corrected.
+    test.update(|s, w, cx| s.execute(Command::Undo, w, cx));
+    test.update(start);
+    test.keys("0 . .");
+    test.click(center);
+    test.update(|s, w, cx| {
+        assert!(s.model.tool.is_some() && s.active_field.is_some());
+        s.execute(
+            Command::Model(crate::edit_tools::ModelCommand::ToolDone),
+            w,
+            cx,
+        );
+        assert!(s.model.tool.is_some() && s.active_field.is_some());
+    });
+    // A right click still cancels it.
+    test.press(center, MouseButton::Right, NONE);
+    test.update(|s, _, _| assert!(s.model.tool.is_none() && s.active_field.is_none()));
+}

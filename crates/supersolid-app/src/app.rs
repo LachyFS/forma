@@ -1063,7 +1063,12 @@ impl Studio {
             }
         }
         self.box_select = None;
-        self.active_field = None;
+        if !self.settle_field(cx) {
+            if command == Command::Model(crate::edit_tools::ModelCommand::ToolDone) {
+                return;
+            }
+            self.active_field = None;
+        }
         if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
             self.palette_open = false;
             self.help_open = false;
@@ -2682,6 +2687,27 @@ impl Studio {
         });
         self.begin_field(next, window, cx);
         self.panels.scroll_to_active_field(next, window, cx);
+    }
+
+    /// Apply the value being typed before a press, a command or a menu moves
+    /// on from it; Esc is the way to drop one. Text that is not a value is
+    /// dropped, leaving the message that says what would be one. A running
+    /// tool's own value is the exception: applying the tool without it would
+    /// commit another size, so the field stays open and this returns false.
+    pub(crate) fn settle_field(&mut self, cx: &mut Context<Self>) -> bool {
+        use crate::edit_tools::ModelField;
+        self.commit_field(cx);
+        let held = match self.active_field {
+            Some((Field::Model(ModelField::Tool(_)), _)) => self.model.tool.is_some(),
+            Some((Field::Model(ModelField::Modifier(..)), _)) => {
+                self.model.modifiers.width_drag.is_some()
+            }
+            _ => false,
+        };
+        if !held {
+            self.active_field = None;
+        }
+        !held
     }
 
     pub(crate) fn commit_field(&mut self, cx: &mut Context<Self>) {

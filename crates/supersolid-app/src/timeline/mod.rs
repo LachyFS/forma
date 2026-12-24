@@ -777,7 +777,7 @@ impl Studio {
         else {
             return;
         };
-        self.active_field = None;
+        self.settle_field(cx);
         self.panels.close_menu();
         let selection = Selection { object, feature };
         self.panels.timeline.select(selection);
@@ -805,7 +805,7 @@ impl Studio {
             return;
         };
         let _ = event;
-        self.active_field = None;
+        self.settle_field(cx);
         self.panels.timeline.menu = None;
         self.panels.timeline.marker = Some(MarkerDrag {
             object,
