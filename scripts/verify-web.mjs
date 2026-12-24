@@ -135,10 +135,6 @@ const chromeArgs = [
   ...(headlessLinux ? ["--disable-vulkan-surface"] : []),
   ...(features.length ? [`--enable-features=${features.join(",")}`] : []),
   ...(flag("--headed") ? [] : ["--headless=new"]),
-  // Headless Chrome has no window for Vulkan to present to. Without this its
-  // GPU process fails on Linux, and the page gets neither WebGPU nor WebGL2.
-  // WebGPU then runs, but its canvas stays blank in the page's screenshots.
-  ...(process.platform === "linux" && !flag("--headed") ? ["--disable-vulkan-surface"] : []),
   "about:blank",
 ];
 const browser = spawn(chrome, chromeArgs, { stdio: ["ignore", "ignore", "pipe"] });
@@ -242,11 +238,10 @@ try {
   };
   const screenshot = async (name) => {
     // The whole app is one WebGPU canvas, which headless Chrome on Linux
-    // leaves out of its screenshots.
-    const data = headlessLinux
-      ? (await evaluate(`new Promise((done) => requestAnimationFrame(() =>
-          done(document.querySelector("canvas")?.toDataURL().split(",")[1] ?? "")))`, true))
-      : (await send("Page.captureScreenshot", { format: "png" })).data;
+    // leaves out of its screenshots. A page that shows an error has none.
+    const drawn = headlessLinux && await evaluate(`new Promise((done) => requestAnimationFrame(() =>
+      done(document.querySelector("canvas")?.toDataURL().split(",")[1])))`, true);
+    const data = drawn || (await send("Page.captureScreenshot", { format: "png" })).data;
     const path = join(out, `${label}-${name}.png`);
     const png = Buffer.from(data, "base64");
     writeFileSync(path, png);

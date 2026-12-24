@@ -46,9 +46,9 @@ calls the tools the way an agent would and shows the results in a panel.
 starts Chrome (headless unless `--headed`) with `--enable-unsafe-webgpu`
 and `--use-angle=metal` on macOS, and drives it over the DevTools protocol.
 On Linux it uses Vulkan. Headless Chrome there runs WebGPU but leaves the
-canvas blank in screenshots, so the script skips its check of the pictures;
-use `--headed` to see them. It checks, with a screenshot at each step and a
-JSON report:
+canvas blank in screenshots, so the script takes the pictures from the canvas
+itself. If they are blank too, it skips its check of them; use `--headed`
+then. It checks, with a screenshot at each step and a JSON report:
 
 1. startup: the Studio up, the bracket regenerated, the first viewport frame;
 2. Material Preview, Solid and Rendered;
