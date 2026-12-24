@@ -376,6 +376,10 @@ impl Studio {
         if target.get(self).is_none() {
             return;
         }
+        // Playback would write an animated colour back at its next frame.
+        if target != ColorTarget::World {
+            self.stop_playback();
+        }
         self.panels.props.color.drag = Some(PickerDrag {
             target,
             part,
@@ -728,8 +732,39 @@ fn picker(t: Colors, s: &Studio, target: ColorTarget, srgb: Vec3, cx: &mut Conte
 
 #[cfg(test)]
 mod tests {
-    use super::{hsv_to_rgb, pack, parse_hex, rgb_to_hsv, to_linear, to_srgb, unpack};
+    use super::{
+        ColorTarget, MaterialColor, Part, hsv_to_rgb, pack, parse_hex, rgb_to_hsv, to_linear,
+        to_srgb, unpack,
+    };
+    use crate::anim::AnimCommand;
+    use crate::app::Command;
+    use crate::testing::TestStudio;
     use glam::Vec3;
+    use supersolid_core::{Primitive, Scene};
+
+    #[test]
+    fn dragging_a_colour_that_can_be_animated_pauses_playback() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let mut test = TestStudio::open(scene);
+        test.update(|s, w, cx| {
+            s.select_objects([id].into(), Some(id));
+            s.execute(Command::Anim(AnimCommand::TogglePlay), w, cx);
+            for (target, playing) in [
+                (ColorTarget::World, true),
+                (ColorTarget::Material(MaterialColor::Base), false),
+            ] {
+                s.begin_color_drag(
+                    target,
+                    Part::Hue,
+                    gpui::point(gpui::px(0.), gpui::px(0.)),
+                    cx,
+                );
+                assert!(s.panels.props.color.drag.is_some());
+                assert_eq!(s.is_playing(), playing);
+            }
+        });
+    }
 
     #[test]
     fn hsv_round_trips_through_rgb() {

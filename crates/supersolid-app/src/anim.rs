@@ -428,6 +428,16 @@ impl Studio {
         self.anim.dock.forget_document();
     }
 
+    /// Pause before `field` is edited where playback would undo the edit:
+    /// its next frame writes the curve's value back, and while recording a
+    /// drag would leave a key on every frame it lasted.
+    pub(crate) fn pause_to_edit(&mut self, field: Field) {
+        let recorded = self.anim.autokey && field_group(field).is_some();
+        if recorded || self.field_key_state(field).is_some() {
+            self.stop_playback();
+        }
+    }
+
     /// Pause for a file command. Every frame of playback counts as a change
     /// to the scene, and a file dialog's answer or a loaded project is
     /// refused once the scene has changed since the command.

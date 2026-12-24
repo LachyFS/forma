@@ -278,6 +278,90 @@ fn recording_a_move_keys_the_location_alone() {
 }
 
 #[test]
+fn recording_a_move_leaves_what_else_changed_meanwhile() {
+    let (mut test, id) = animated_cube();
+    let other = test.update(|s, _, cx| {
+        let other = s.scene.add(Primitive::Cube);
+        for frame in [1., 24.] {
+            key(&mut s.scene, other, LOCATION, frame, [0.; 3]);
+        }
+        s.go_to_frame(12., cx);
+        other
+    });
+    record(&mut test);
+    let cube = test.at(Vec3::ZERO);
+    hover(&mut test, cube);
+    test.keys("g x 2");
+    test.update(|s, _, _| {
+        s.scene.object_mut(other).unwrap().transform.translation.y = 3.;
+    });
+    test.keys("enter");
+    test.update(|s, _, _| {
+        assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
+        assert_eq!(frames(s, other, LOCATION), [1., 24.]);
+    });
+}
+
+#[test]
+fn a_value_dragged_during_playback_stays_as_dragged() {
+    for recording in [false, true] {
+        let (mut test, id) = animated_cube();
+        let field = |test: &mut TestStudio, field| at(field_bounds(test, field).center());
+        let location = field(&mut test, Field::Translation(0));
+        let scale = field(&mut test, Field::Scale(0));
+        test.update(|s, _, cx| s.go_to_frame(1., cx));
+        if recording {
+            record(&mut test);
+        }
+        play(&mut test);
+        if !recording {
+            // Nothing animates the scale, so there is nothing to pause for.
+            drag(&mut test, scale, steps(scale, scale + Vec2::X * 20., 4));
+            test.update(|s, _, _| assert!(s.is_playing()));
+        }
+        hover(&mut test, location);
+        test.press(location, MouseButton::Left, NONE);
+        let x = |s: &Studio| s.scene.object(id).unwrap().transform.translation.x;
+        let start = test.update(|s, _, _| x(s));
+        for step in 1..=10 {
+            let to = location + Vec2::X * (10. * step as f32);
+            test.drag(to, Some(MouseButton::Left), NONE);
+            play_for(&mut test, 32);
+        }
+        let dragged = test.update(|s, _, _| x(s));
+        test.release(location + Vec2::X * 100., MouseButton::Left, NONE);
+        play_for(&mut test, 100);
+        test.update(|s, _, _| {
+            assert!(!s.is_playing());
+            let frame = s.scene.animation.frame;
+            assert!(frame < 24.);
+            // A hundred pixels are a metre.
+            assert!(
+                (dragged - start - 1.).abs() < 1.0e-2,
+                "{start} went to {dragged}"
+            );
+            assert_eq!(x(s), dragged);
+            let keyed = keyed_at(s, id, LOCATION, frame).map(|keyed| keyed.x);
+            assert_eq!(keyed, recording.then_some(dragged));
+            assert_eq!(frames(s, id, LOCATION).len(), 2 + usize::from(recording));
+        });
+    }
+}
+
+#[test]
+fn a_value_typed_during_playback_stays_as_typed() {
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| s.go_to_frame(1., cx));
+    play(&mut test);
+    type_field(&mut test, Field::Translation(0), "5");
+    play_for(&mut test, 100);
+    test.update(|s, _, _| {
+        assert!(!s.is_playing());
+        assert_eq!(s.scene.object(id).unwrap().transform.translation.x, 5.);
+    });
+}
+
+#[test]
 fn recording_a_move_made_during_playback_keys_where_it_was_put() {
     let (mut test, id) = animated_cube();
     let other = test.update(|s, _, _| {
@@ -329,6 +413,58 @@ fn file_commands_pause_playback() {
     play_for(&mut test, 100);
     assert_eq!(test.status(), "Project opened");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_project_that_was_playing_is_saved_before_an_update() {
+    let project = std::env::temp_dir().join(format!(
+        "supersolid-update-{}.supersolid",
+        std::process::id()
+    ));
+    let (mut test, _) = animated_cube();
+    test.update(|s, _, _| {
+        s.updates.state = crate::updater::State::Ready("9.9.9".into());
+        s.path = Some(project.clone());
+    });
+    play(&mut test);
+    test.update(|s, w, cx| s.execute(Command::RestartUpdate, w, cx));
+    play_for(&mut test, 100);
+    test.answer("Save and restart");
+    play_for(&mut test, 100);
+    test.update(|s, _, _| assert!(!s.dirty, "{}", s.status));
+    assert!(Scene::load(&project).unwrap().animation.has_keys());
+    std::fs::remove_file(&project).unwrap();
+}
+
+#[test]
+fn an_opened_project_starts_without_recording_or_picked_keys() {
+    let project = std::env::temp_dir().join(format!(
+        "supersolid-opened-{}.supersolid",
+        std::process::id()
+    ));
+    for stored in [false, true] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, _| {
+            s.scene.save(&project).unwrap();
+            s.anim.dock.select_frame(&s.scene, id, 24.);
+        });
+        record(&mut test);
+        play(&mut test);
+        test.update(|s, _, cx| {
+            if stored {
+                s.adopt_restored_scene(s.scene.clone(), "Restored", cx);
+            } else {
+                s.open_from(project.clone(), false, cx);
+            }
+        });
+        play_for(&mut test, 100);
+        test.update(|s, _, _| {
+            assert_eq!(s.status == "Project opened", !stored, "{}", s.status);
+            assert!(!s.is_playing() && !s.anim.autokey && !s.dirty);
+            assert!(s.anim.dock.selection.is_empty());
+        });
+    }
+    std::fs::remove_file(&project).unwrap();
 }
 
 #[test]

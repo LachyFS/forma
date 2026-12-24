@@ -76,6 +76,12 @@ impl TestStudio {
         })
     }
 
+    /// Press a button of the open question.
+    pub(crate) fn answer(&mut self, button: &str) {
+        self.window.simulate_prompt_answer(button);
+        self.window.run_until_parked();
+    }
+
     pub(crate) fn keys(&mut self, keys: &str) {
         self.window.simulate_keystrokes(keys);
     }

@@ -2579,6 +2579,7 @@ impl Studio {
         self.active_field = Some((field, text));
         self.field_replace = true;
         self.panels.reveal_field(field);
+        self.pause_to_edit(field);
         self.status = match field {
             Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
             Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
