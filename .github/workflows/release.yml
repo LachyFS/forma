@@ -179,10 +179,13 @@ jobs:
               --notes-file .github/release-notes.md --prerelease="$PRERELEASE"
           fi
           gh release upload "$RELEASE_TAG" dist/* --clobber
-          # Leave latest selection to GitHub for stable releases, including
-          # backports; prereleases must never become the latest stable release.
-          if [[ "$PRERELEASE" == true ]]; then
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false
+          # GitHub makes whatever is published last the latest release, and the
+          # website offers the latest one. Neither a prerelease nor a backport
+          # to an older version may take that place.
+          latest=false
+          if [[ "$PRERELEASE" != true ]]; then
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' > published.txt
+            latest="$(python3 scripts/release.py "$RELEASE_TAG" --latest-among published.txt)"
           fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

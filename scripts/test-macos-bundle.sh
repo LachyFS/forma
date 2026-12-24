@@ -5,10 +5,12 @@ set -euo pipefail
 repository="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
-mkdir -p "$fixture/scripts" "$fixture/assets" "$fixture/target/debug" "$fixture/tools"
+mkdir -p "$fixture/scripts" "$fixture/assets/fonts" "$fixture/assets/icons" "$fixture/target/debug" "$fixture/tools"
 cp "$repository/Cargo.toml" "$repository/THIRD_PARTY_NOTICES.md" "$fixture/"
-cp "$repository/scripts/bundle-macos.sh" "$repository/scripts/setup-denoiser.py" "$repository/scripts/generate-icon.swift" "$fixture/scripts/"
+cp "$repository/scripts/bundle-macos.sh" "$repository/scripts/setup-denoiser.py" "$repository/scripts/generate-icon.swift" "$repository/scripts/notices.py" "$fixture/scripts/"
 cp "$repository/assets/Supersolid.icns" "$fixture/assets/"
+cp "$repository"/assets/fonts/LICENSE-*.txt "$fixture/assets/fonts/"
+cp "$repository"/assets/icons/LICENSE-*.txt "$fixture/assets/icons/"
 printf 'int main(void) { return 0; }\n' | cc -x c -o "$fixture/target/debug/supersolid" -
 printf '#!/bin/sh\nexit 0\n' > "$fixture/tools/cargo"
 chmod +x "$fixture/tools/cargo"
@@ -21,6 +23,8 @@ import os
 from pathlib import Path
 
 bundle = Path(os.environ['SUPERSOLID_TEST_BUNDLE'])
+for notice in ('THIRD_PARTY_NOTICES.md', 'assets/fonts/LICENSE-Inter.txt', 'assets/icons/LICENSE-lucide.txt'):
+    assert (bundle / 'Contents/Resources' / notice).is_file(), notice
 assert not (bundle / 'Contents/MacOS/oidn').exists()
 assert (bundle / 'Contents/Resources/oidn/SUPERSOLID-OIDN-VERSION').read_text().strip() == '2.4.1'
 library = bundle / 'Contents/Frameworks/oidn/lib/libOpenImageDenoise.2.dylib'

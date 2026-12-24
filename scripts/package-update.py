@@ -72,4 +72,6 @@ if __name__ == "__main__":
     parser.add_argument("--executable", default="supersolid")
     parser.add_argument("--vpk", default="vpk")
     args = parser.parse_args()
+    import notices
+    notices.check(args.platform, args.source)
     package(args.tag, args.platform, args.source, args.output, args.executable, args.vpk)

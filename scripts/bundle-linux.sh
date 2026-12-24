@@ -25,7 +25,8 @@ mkdir -p -- "$bundle/bin" "$bundle/share/applications" "$bundle/share/icons/hico
 install -m 755 "$output/supersolid" "$bundle/bin/supersolid"
 python3 scripts/setup-denoiser.py --output-dir "$bundle/bin/oidn"
 install -m 644 README.md "$bundle/README.md"
-install -m 644 THIRD_PARTY_NOTICES.md "$bundle/THIRD_PARTY_NOTICES.md"
+# The AppImage is made from bin alone, so the notices belong there.
+python3 scripts/notices.py "$bundle/bin"
 install -m 644 assets/Supersolid-64.png "$bundle/share/icons/hicolor/64x64/apps/supersolid.png"
 install -m 644 assets/Supersolid.svg "$bundle/share/icons/hicolor/scalable/apps/supersolid.svg"
 cat > "$bundle/share/applications/studio.forma.editor.desktop" <<'DESKTOP'

@@ -28,7 +28,9 @@ do not establish native GUI or GPU compatibility. Linux packages target Ubuntu
 
 1. Set `[workspace.package].version` in `Cargo.toml` to the new numeric version
    (for example `0.2.0`). Run `cargo check --workspace` to update workspace versions
-   in `Cargo.lock`, commit both files, and merge after the normal CI checks pass.
+   in `Cargo.lock`. Rewrite `.github/release-notes.md` for the new version: the
+   workflow stops before building if its first line does not name that version.
+   Commit all three files, and merge after the normal CI checks pass.
 2. From that reviewed commit, create and push an annotated tag:
 
    ```sh
@@ -44,7 +46,9 @@ do not establish native GUI or GPU compatibility. Linux packages target Ubuntu
 
 For a preview use `v0.2.0-alpha.1`, `v0.2.0-beta.1`, or `v0.2.0-rc.1` against
 workspace version `0.2.0`. These publish as prereleases and stay out of the
-website's latest stable downloads. Each tag is a distinct release; never move a
+website's latest stable downloads. So does a fix for an older version, such as
+`0.3.5` once `0.4.0` is out: only the highest stable version becomes GitHub's
+latest release. Each tag is a distinct release; never move a
 published tag. The workflow does not create tags, bump versions, or publish crates.
 
 If a build fails, fix it and use a new tag, or rerun for a transient failure.
