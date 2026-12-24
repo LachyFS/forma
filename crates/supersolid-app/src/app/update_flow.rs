@@ -69,6 +69,9 @@ impl Studio {
             self.begin_update_install(cx);
             return;
         }
+        // Every frame of playback counts as a change to the project, and the
+        // answer is refused once the project has changed.
+        self.stop_playback();
         self.prompt_open = true;
         let original = (self.project_epoch, self.generation);
         let answer = window.prompt(

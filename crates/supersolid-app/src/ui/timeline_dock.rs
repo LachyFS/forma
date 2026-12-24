@@ -23,11 +23,11 @@ use crate::props::Prop;
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use supersolid_core::Scene;
 use supersolid_core::animation::{
-    self, Animation, EasePreset, FCurve, HandleType, Interpolation, KeyOptions, Keyframe,
+    self, Action, Animation, EasePreset, FCurve, HandleType, Interpolation, KeyOptions, Keyframe,
 };
 
 /// Height of the strip.
@@ -128,9 +128,10 @@ pub(crate) struct TimelineDockState {
     /// The curve view's value range, held while a key or handle is dragged
     /// so the curve does not slide under the pointer.
     range_lock: Option<(f32, f32)>,
-    /// The frames across the track, held while a range handle is dragged.
-    /// The range sets the ruler's scale, so a ruler that followed it would
-    /// change what each further pointer move means and run away.
+    /// The frames across the track, held while a range handle or keys are
+    /// dragged. The range and the outermost keys set the ruler's scale, so a
+    /// ruler that followed them would change what each further pointer move
+    /// means and run away.
     span_lock: Option<(f32, f32)>,
     /// The interpolation popover.
     pub menu: bool,
@@ -163,8 +164,26 @@ impl TimelineDockState {
     /// keys of the curves that changed. A key is known by its frame alone,
     /// so once keys have moved another one can stand where a picked key was.
     pub(crate) fn forget_changed_keys(&mut self, before: &Animation, now: &Animation) {
+        // Most steps change no key, and thousands of keys can be picked.
+        if self.selection.is_empty() || before.actions == now.actions {
+            return;
+        }
+        let now: HashMap<u64, &Action> = now
+            .actions
+            .iter()
+            .map(|action| (action.object, action))
+            .collect();
+        let mut changed: HashSet<(u64, &str)> = HashSet::new();
+        for action in &before.actions {
+            let now = now.get(&action.object);
+            for curve in &action.curves {
+                if now.and_then(|now| now.curve(&curve.path)) != Some(curve) {
+                    changed.insert((action.object, curve.path.as_str()));
+                }
+            }
+        }
         self.selection
-            .retain(|key| before.curve(key.object, &key.path) == now.curve(key.object, &key.path));
+            .retain(|key| !changed.contains(&(key.object, key.path.as_str())));
     }
 
     fn timing(&self, animation: &Animation) -> Timing {
@@ -2515,6 +2534,7 @@ impl Studio {
             if let RowKind::Channel(id, path) = &kind {
                 dock.channel = Some((*id, path.clone()));
             }
+            dock.span_lock = Some((map.lo, map.hi));
             dock.drag = Some(DockDrag::Keys {
                 origin: x,
                 delta: 0,
@@ -2629,6 +2649,7 @@ impl Studio {
                     .cloned()
                     .collect();
                 dock.range_lock = range;
+                dock.span_lock = Some((map.lo, map.hi));
                 dock.drag = Some(DockDrag::CurveKeys {
                     origin: event.position,
                     keys,
@@ -2697,6 +2718,7 @@ impl Studio {
                     return;
                 };
                 let moved = ((x - f32::from(origin.x)) / map.per_frame()).round() as i32;
+                let moved = shift_in_bounds(keys, moved);
                 let lift = values.value(y) - values.value(f32::from(origin.y));
                 if moved == *frames && (lift - *value).abs() < 1.0e-6 {
                     return;
@@ -2733,6 +2755,7 @@ impl Studio {
                 before,
             } => {
                 let moved = ((x - *origin) / map.per_frame()).round() as i32;
+                let moved = shift_in_bounds(&self.anim.dock.selection, moved);
                 if moved == *delta {
                     return;
                 }
@@ -2927,9 +2950,6 @@ impl Studio {
             cx.notify();
             return;
         }
-        // The strip shows while there are keys. Gone with the last one, it
-        // would leave the next Delete to the viewport and the object there.
-        self.anim.keep_timeline();
         let before = self.scene.clone();
         let mut removed = 0;
         for key in std::mem::take(&mut self.anim.dock.selection) {
@@ -3103,6 +3123,16 @@ impl Studio {
     }
 }
 
+/// As much of a move of the `selection`'s keys by `frames` as keeps every one
+/// within the frame limits. A project with a key past them cannot be saved.
+fn shift_in_bounds(selection: &BTreeSet<KeyRef>, frames: i32) -> i32 {
+    let limit = frame_id(animation::MAX_FRAME);
+    let first = selection.iter().map(|key| key.frame).min().unwrap_or(0);
+    let last = selection.iter().map(|key| key.frame).max().unwrap_or(0);
+    let (lowest, highest) = (-(limit + first) / 1000, (limit - last) / 1000);
+    i64::from(frames).max(lowest).min(highest) as i32
+}
+
 /// Move the `selection`'s keys by `delta` frames and `value`. A moved key
 /// replaces an unselected key it lands on.
 fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32, value: f32) {
@@ -3144,8 +3174,8 @@ mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
         KeyRef, Map, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
-        live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
-        value_range, value_step,
+        live_handles, move_keys, row_curves, row_keys_at, row_marks, shift_in_bounds, shown_paths,
+        tick_step, value_range, value_step,
     };
     use gpui::{Bounds, point, px, size};
     use std::collections::BTreeSet;
@@ -3406,9 +3436,26 @@ mod tests {
             23.,
             0.,
         );
-        dock.selection = [x(24.), z(48.)].into_iter().collect();
+        let picked: BTreeSet<KeyRef> = [x(24.), z(48.)].into_iter().collect();
+        dock.selection = picked.clone();
+        dock.forget_changed_keys(&scene.animation, &scene.animation);
+        assert_eq!(dock.selection, picked);
         dock.forget_changed_keys(&scene.animation, &before);
         assert_eq!(dock.selection, [z(48.)].into_iter().collect());
+        // Undoing the first keys takes the curves away as a whole.
+        dock.forget_changed_keys(&before, &animation::Animation::default());
+        assert!(dock.selection.is_empty());
+    }
+
+    #[test]
+    fn a_move_of_keys_stops_at_the_frame_limits() {
+        let keys = [(1, 24.), (2, 100.)]
+            .map(|(object, frame)| KeyRef::new(object, "visible", frame))
+            .into_iter()
+            .collect();
+        assert_eq!(shift_in_bounds(&keys, -30), -30);
+        assert_eq!(shift_in_bounds(&keys, i32::MAX), 999_900);
+        assert_eq!(shift_in_bounds(&keys, i32::MIN), -1_000_024);
     }
 
     #[test]

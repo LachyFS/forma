@@ -781,6 +781,7 @@ impl Studio {
         let Some(start) = self.field_numeric_value(field) else {
             return;
         };
+        self.pause_to_edit(field);
         self.panels.drag = Some(PanelDrag::Scrub {
             field,
             origin_x: event.position.x.into(),

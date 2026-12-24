@@ -192,11 +192,20 @@ fn typed_angles_are_keyed_as_typed() {
 
 #[test]
 fn a_viewport_turn_is_keyed_about_its_axis_alone() {
-    for (typed, expected) in [("1 2 0", 120.), ("2 7 0", 270.), ("3 6 0", 360.)] {
+    // Negative scales mirror the object.
+    for (typed, expected, scale) in [
+        ("1 2 0", 120., Vec3::new(1., -1., 1.)),
+        ("1 2 0", 120., Vec3::new(1., 1., -1.)),
+        ("2 7 0", 270., Vec3::new(-1., -1., -1.)),
+        ("1 2 0", 120., Vec3::ONE),
+        ("2 7 0", 270., Vec3::ONE),
+        ("3 6 0", 360., Vec3::ONE),
+    ] {
         let (mut test, id) = animated_cube();
         test.update(|s, _, cx| {
             s.go_to_frame(1., cx);
-            s.key_field(Field::Rotation(1), cx);
+            s.scene.object_mut(id).unwrap().transform.scale = scale;
+            s.key_selection(cx);
             s.go_to_frame(24., cx);
         });
         let cube = test.at(Vec3::ZERO);
@@ -204,7 +213,37 @@ fn a_viewport_turn_is_keyed_about_its_axis_alone() {
         test.keys(&format!("r y {typed} enter i"));
         test.update(|s, _, _| {
             let keyed = keyed_at(s, id, ROTATION, 24.);
-            assert!(is_near(keyed, Vec3::Y * expected), "{typed}: {keyed:?}");
+            assert!(
+                is_near(keyed, Vec3::Y * expected),
+                "{typed} at {scale}: {keyed:?}"
+            );
+            assert_eq!(keyed_at(s, id, SCALE, 24.), Some(scale));
+        });
+    }
+}
+
+#[test]
+fn recording_a_scale_keys_the_scale_alone() {
+    let turned = Vec3::new(0., 120f32.to_radians(), 0.);
+    for (rotation, typed, scale) in [
+        (turned, "s 2", Vec3::splat(2.)),
+        (Vec3::ZERO, "s y - 1", Vec3::new(1., -1., 1.)),
+    ] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, cx| {
+            s.go_to_frame(12., cx);
+            s.scene.object_mut(id).unwrap().transform.rotation = rotation;
+        });
+        record(&mut test);
+        let cube = test.at(Vec3::ZERO);
+        hover(&mut test, cube);
+        test.keys(&format!("{typed} enter"));
+        assert_eq!(test.status(), "Recorded 3 keys at frame 12");
+        test.update(|s, _, _| {
+            assert_eq!(keyed_at(s, id, SCALE, 12.), Some(scale));
+            assert!(frames(s, id, ROTATION).is_empty());
+            let pose = s.scene.object(id).unwrap().transform;
+            assert_eq!((pose.rotation, pose.scale), (rotation, scale));
         });
     }
 }
@@ -235,6 +274,90 @@ fn recording_a_move_keys_the_location_alone() {
         assert!(frames(s, id, SCALE).is_empty());
         let pose = s.scene.object(id).unwrap().transform;
         assert_eq!((pose.rotation, pose.scale), (turned, scale));
+    });
+}
+
+#[test]
+fn recording_a_move_leaves_what_else_changed_meanwhile() {
+    let (mut test, id) = animated_cube();
+    let other = test.update(|s, _, cx| {
+        let other = s.scene.add(Primitive::Cube);
+        for frame in [1., 24.] {
+            key(&mut s.scene, other, LOCATION, frame, [0.; 3]);
+        }
+        s.go_to_frame(12., cx);
+        other
+    });
+    record(&mut test);
+    let cube = test.at(Vec3::ZERO);
+    hover(&mut test, cube);
+    test.keys("g x 2");
+    test.update(|s, _, _| {
+        s.scene.object_mut(other).unwrap().transform.translation.y = 3.;
+    });
+    test.keys("enter");
+    test.update(|s, _, _| {
+        assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
+        assert_eq!(frames(s, other, LOCATION), [1., 24.]);
+    });
+}
+
+#[test]
+fn a_value_dragged_during_playback_stays_as_dragged() {
+    for recording in [false, true] {
+        let (mut test, id) = animated_cube();
+        let field = |test: &mut TestStudio, field| at(field_bounds(test, field).center());
+        let location = field(&mut test, Field::Translation(0));
+        let scale = field(&mut test, Field::Scale(0));
+        test.update(|s, _, cx| s.go_to_frame(1., cx));
+        if recording {
+            record(&mut test);
+        }
+        play(&mut test);
+        if !recording {
+            // Nothing animates the scale, so there is nothing to pause for.
+            drag(&mut test, scale, steps(scale, scale + Vec2::X * 20., 4));
+            test.update(|s, _, _| assert!(s.is_playing()));
+        }
+        hover(&mut test, location);
+        test.press(location, MouseButton::Left, NONE);
+        let x = |s: &Studio| s.scene.object(id).unwrap().transform.translation.x;
+        let start = test.update(|s, _, _| x(s));
+        for step in 1..=10 {
+            let to = location + Vec2::X * (10. * step as f32);
+            test.drag(to, Some(MouseButton::Left), NONE);
+            play_for(&mut test, 32);
+        }
+        let dragged = test.update(|s, _, _| x(s));
+        test.release(location + Vec2::X * 100., MouseButton::Left, NONE);
+        play_for(&mut test, 100);
+        test.update(|s, _, _| {
+            assert!(!s.is_playing());
+            let frame = s.scene.animation.frame;
+            assert!(frame < 24.);
+            // A hundred pixels are a metre.
+            assert!(
+                (dragged - start - 1.).abs() < 1.0e-2,
+                "{start} went to {dragged}"
+            );
+            assert_eq!(x(s), dragged);
+            let keyed = keyed_at(s, id, LOCATION, frame).map(|keyed| keyed.x);
+            assert_eq!(keyed, recording.then_some(dragged));
+            assert_eq!(frames(s, id, LOCATION).len(), 2 + usize::from(recording));
+        });
+    }
+}
+
+#[test]
+fn a_value_typed_during_playback_stays_as_typed() {
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| s.go_to_frame(1., cx));
+    play(&mut test);
+    type_field(&mut test, Field::Translation(0), "5");
+    play_for(&mut test, 100);
+    test.update(|s, _, _| {
+        assert!(!s.is_playing());
+        assert_eq!(s.scene.object(id).unwrap().transform.translation.x, 5.);
     });
 }
 
@@ -290,6 +413,58 @@ fn file_commands_pause_playback() {
     play_for(&mut test, 100);
     assert_eq!(test.status(), "Project opened");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_project_that_was_playing_is_saved_before_an_update() {
+    let project = std::env::temp_dir().join(format!(
+        "supersolid-update-{}.supersolid",
+        std::process::id()
+    ));
+    let (mut test, _) = animated_cube();
+    test.update(|s, _, _| {
+        s.updates.state = crate::updater::State::Ready("9.9.9".into());
+        s.path = Some(project.clone());
+    });
+    play(&mut test);
+    test.update(|s, w, cx| s.execute(Command::RestartUpdate, w, cx));
+    play_for(&mut test, 100);
+    test.answer("Save and restart");
+    play_for(&mut test, 100);
+    test.update(|s, _, _| assert!(!s.dirty, "{}", s.status));
+    assert!(Scene::load(&project).unwrap().animation.has_keys());
+    std::fs::remove_file(&project).unwrap();
+}
+
+#[test]
+fn an_opened_project_starts_without_recording_or_picked_keys() {
+    let project = std::env::temp_dir().join(format!(
+        "supersolid-opened-{}.supersolid",
+        std::process::id()
+    ));
+    for stored in [false, true] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, _| {
+            s.scene.save(&project).unwrap();
+            s.anim.dock.select_frame(&s.scene, id, 24.);
+        });
+        record(&mut test);
+        play(&mut test);
+        test.update(|s, _, cx| {
+            if stored {
+                s.adopt_restored_scene(s.scene.clone(), "Restored", cx);
+            } else {
+                s.open_from(project.clone(), false, cx);
+            }
+        });
+        play_for(&mut test, 100);
+        test.update(|s, _, _| {
+            assert_eq!(s.status == "Project opened", !stored, "{}", s.status);
+            assert!(!s.is_playing() && !s.anim.autokey && !s.dirty);
+            assert!(s.anim.dock.selection.is_empty());
+        });
+    }
+    std::fs::remove_file(&project).unwrap();
 }
 
 #[test]
@@ -377,6 +552,56 @@ fn keys_over_the_strip_act_on_keys_however_many_are_pressed() {
     });
 }
 
+/// The strip shows while there are keys. Were it to close under the pointer
+/// with the last of them, the next Delete would remove the object.
+#[test]
+fn the_strip_outlives_its_last_key() {
+    for press in ["delete", "alt-i"] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, _| {
+            animation::delete_keys(&mut s.scene, id, &[], Some(1.));
+            s.anim.dock.select_frame(&s.scene, id, 24.);
+        });
+        let strip = over_strip(&mut test);
+        hover(&mut test, strip);
+        test.keys(press);
+        assert_eq!(test.status(), "Deleted 3 keys");
+        test.keys("delete");
+        test.update(|s, _, _| {
+            assert!(!s.scene.animation.has_keys());
+            assert!(s.timeline_visible(), "{press} closed the strip");
+            assert!(s.scene.object(id).is_some(), "Delete removed the object");
+        });
+    }
+    // The key diamond removes keys too.
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| {
+        animation::delete_keys(&mut s.scene, id, &[], Some(1.));
+        assert!(s.unkey_field(Field::Translation(0), cx));
+        assert!(!s.scene.animation.has_keys() && s.timeline_visible());
+    });
+}
+
+#[test]
+fn a_new_project_has_no_strip_left_from_deleted_keys() {
+    for frames in [vec![24.], vec![1., 24.]] {
+        let (mut test, id) = animated_cube();
+        let strip = over_strip(&mut test);
+        hover(&mut test, strip);
+        for frame in frames {
+            test.update(|s, _, _| s.anim.dock.select_frame(&s.scene, id, frame));
+            test.keys("delete");
+            assert_eq!(test.status(), "Deleted 3 keys");
+        }
+        test.update(|s, w, cx| {
+            s.dirty = false;
+            s.execute(Command::New, w, cx);
+            assert!(!s.scene.animation.has_keys());
+            assert!(!s.timeline_visible());
+        });
+    }
+}
+
 #[test]
 fn space_over_the_strip_plays_and_pauses() {
     let (mut test, _) = animated_cube();
@@ -432,12 +657,32 @@ fn i_over_a_value_keys_that_value_however_many_keys_came_before() {
     });
 }
 
+/// The key diamond of the location row, after its last field.
+fn location_diamond(test: &mut TestStudio) -> Vec2 {
+    let last = field_bounds(test, Field::Translation(2));
+    at(last.center()) + Vec2::X * (f32::from(last.size.width) * 0.5 + 13.)
+}
+
+#[test]
+fn the_key_diamond_keeps_the_key_recording_made_of_the_typed_value() {
+    let (mut test, id) = animated_cube();
+    test.update(|s, _, cx| s.go_to_frame(20., cx));
+    let diamond = location_diamond(&mut test);
+    record(&mut test);
+    test.update(|s, w, cx| s.begin_field(Field::Translation(0), w, cx));
+    test.keys("5");
+    test.click(diamond);
+    test.update(|s, _, _| {
+        let keyed = keyed_at(s, id, LOCATION, 20.).map(|keyed| keyed.x);
+        assert_eq!(keyed, Some(5.), "{}", s.status);
+    });
+}
+
 #[test]
 fn the_key_diamond_keys_the_value_being_typed() {
     let (mut test, id) = animated_cube();
     test.update(|s, _, cx| s.go_to_frame(20., cx));
-    let last = field_bounds(&mut test, Field::Translation(2));
-    let diamond = at(last.center()) + Vec2::X * (f32::from(last.size.width) * 0.5 + 13.);
+    let diamond = location_diamond(&mut test);
     for (typed, value) in [("5", 5.), ("6", 6.)] {
         test.update(|s, w, cx| s.begin_field(Field::Translation(0), w, cx));
         test.keys(typed);
@@ -486,7 +731,79 @@ fn the_range_handle_lands_where_it_is_dropped() {
         let end = s.scene.animation.frame_end;
         assert!((120..=140).contains(&end), "the end ran away to {end}");
         s.scene.validate().unwrap();
+        s.scene.animation.frame_end = animation::MAX_FRAME as i32;
     });
+    // Nor does it pass the last frame a project can have.
+    let from = test.update(|s, _, _| foot(s, animation::MAX_FRAME));
+    drag(&mut test, from, steps(from, from + Vec2::X * 70., 4));
+    test.update(|s, _, _| {
+        assert_eq!(s.scene.animation.frame_end, animation::MAX_FRAME as i32);
+        s.scene.validate().unwrap();
+    });
+}
+
+/// A Studio with the animated cube's keys as rows, or its Location X as a
+/// curve.
+fn animated_rows_or_curve(curves: bool) -> (TestStudio, u64) {
+    let (mut test, id) = animated_cube();
+    if curves {
+        test.update(|s, _, cx| {
+            s.anim.dock.show_curve(id, "transform.translation.x", 24.);
+            cx.notify();
+        });
+    }
+    (test, id)
+}
+
+/// Where the key at `frame` draws in the strip.
+fn key_point(s: &Studio, frame: f32) -> Vec2 {
+    at(if s.anim.dock.curves {
+        s.curve_point("transform.translation.x", frame).unwrap()
+    } else {
+        s.dock_point(frame, 0)
+    })
+}
+
+#[test]
+fn dragged_keys_land_where_they_are_dropped() {
+    for curves in [false, true] {
+        // Held past the edge of the track.
+        let (mut test, id) = animated_rows_or_curve(curves);
+        let (from, edge) = test.update(|s, _, _| (key_point(s, 1.), at(s.dock_point(120., 0)).x));
+        let held = (0..150).map(|step| Vec2::new(edge + 60. + (step % 2) as f32, from.y));
+        drag(&mut test, from, held);
+        test.update(|s, _, _| {
+            let last = frames(s, id, LOCATION)[1];
+            assert!((121. ..=140.).contains(&last), "the key ran away to {last}");
+            s.scene.validate().unwrap();
+        });
+
+        // A key beyond the playback range, which it widens the ruler for.
+        for to in [60., 110.] {
+            let (mut test, id) = animated_rows_or_curve(curves);
+            test.update(|s, _, cx| {
+                key(&mut s.scene, id, LOCATION, 100., [2.4, 0., 0.]);
+                s.scene.animation.frame_end = 48;
+                s.invalidate(true, cx);
+            });
+            let (from, to_x) = test.update(|s, _, _| (key_point(s, 100.), at(s.dock_point(to, 0))));
+            drag(&mut test, from, steps(from, Vec2::new(to_x.x, from.y), 40));
+            test.update(|s, _, _| assert_eq!(frames(s, id, LOCATION), [1., 24., to]));
+        }
+
+        // At the last frame a project can have, a move stops.
+        let (mut test, id) = animated_rows_or_curve(curves);
+        test.update(|s, _, cx| {
+            key(&mut s.scene, id, LOCATION, 900_000., [2.4, 0., 0.]);
+            s.invalidate(true, cx);
+        });
+        let from = test.update(|s, _, _| key_point(s, 900_000.));
+        drag(&mut test, from, steps(from, from + Vec2::X * 400., 4));
+        test.update(|s, _, _| {
+            assert_eq!(frames(s, id, LOCATION), [1., 24., animation::MAX_FRAME]);
+            s.scene.validate().unwrap();
+        });
+    }
 }
 
 #[test]
@@ -507,18 +824,26 @@ fn the_range_can_be_typed() {
 
 #[test]
 fn undoing_a_key_move_picks_no_other_key() {
-    let (mut test, id) = animated_cube();
-    test.update(|s, _, cx| {
-        key(&mut s.scene, id, LOCATION, 12., [0.5; 3]);
-        s.invalidate(true, cx);
-    });
-    let (from, to) = test.update(|s, _, _| (at(s.dock_point(12., 0)), at(s.dock_point(24., 0))));
-    drag(&mut test, from, steps(from, to, 6));
-    test.update(|s, w, cx| {
-        assert_eq!(frames(s, id, LOCATION), [1., 24.]);
-        assert_eq!(s.anim.dock.selection.len(), 3);
-        s.execute(Command::Undo, w, cx);
-        assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
-        assert!(s.anim.dock.selection.is_empty());
-    });
+    // Sculpt mode has an Undo of its own.
+    for sculpting in [false, true] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, cx| {
+            key(&mut s.scene, id, LOCATION, 12., [0.5; 3]);
+            s.invalidate(true, cx);
+            if sculpting {
+                s.enter_sculpt(cx);
+            }
+        });
+        let (from, to) =
+            test.update(|s, _, _| (at(s.dock_point(12., 0)), at(s.dock_point(24., 0))));
+        drag(&mut test, from, steps(from, to, 6));
+        test.update(|s, w, cx| {
+            assert_eq!(s.is_sculpting(), sculpting);
+            assert_eq!(frames(s, id, LOCATION), [1., 24.]);
+            assert_eq!(s.anim.dock.selection.len(), 3);
+            s.execute(Command::Undo, w, cx);
+            assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
+            assert!(s.anim.dock.selection.is_empty());
+        });
+    }
 }
