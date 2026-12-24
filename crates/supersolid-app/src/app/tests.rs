@@ -2,7 +2,8 @@
 //! renderer that cannot start and, unless a test needs it, a CAD kernel that
 //! has shut down, so these need neither a GPU nor a worker process.
 use super::{Command, EditMode, Field, Studio};
-use gpui::{AnyWindowHandle, TestAppContext, WindowHandle, px, size};
+use crate::ui::timeline_dock::Grip;
+use gpui::{AnyWindowHandle, MouseButton, TestAppContext, WindowHandle, px, size};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use supersolid_core::{Primitive, Scene};
@@ -612,6 +613,218 @@ fn an_import_waits_for_a_transform_to_end(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     assert_eq!(get(window, cx, |s| s.scene.objects.len()), count + 1);
+}
+
+/// Key `id`'s location along X at two frames.
+fn key_location(scene: &mut Scene, id: u64) {
+    use supersolid_core::animation::{KeyOptions, insert_key};
+    for (frame, x) in [(20., 0.), (40., 2.)] {
+        let options = KeyOptions::default();
+        insert_key(scene, id, "transform.translation.x", frame, x, options).unwrap();
+    }
+}
+
+/// Add a cube with keys, which shows the timeline, to a project that then
+/// counts as saved.
+fn add_keyed_cube(window: Window, cx: &mut TestAppContext) {
+    run(window, cx, Command::Add(Primitive::Cube));
+    window
+        .update(cx, |s, _, cx| {
+            let id = s.selected.unwrap();
+            key_location(&mut s.scene, id);
+            s.dirty = false;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Take hold of `grip` in the timeline and pull it to the left. Returns the
+/// window and the pointer, to go on from there.
+fn drag_in_timeline(
+    window: Window,
+    cx: &mut TestAppContext,
+    grip: Grip,
+) -> (gpui::VisualTestContext, gpui::Point<gpui::Pixels>) {
+    window
+        .update(cx, |s, _, cx| {
+            s.anim.dock.curves = matches!(grip, Grip::CurveKey | Grip::CurveHandle);
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let before = get(window, cx, |s| s.scene.animation.clone());
+    let from = get(window, cx, |s| s.grip_position(grip));
+    let to = from - gpui::point(px(40.), px(0.));
+    let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+    view.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    view.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    assert!(
+        get(window, cx, |s| s.scene.animation != before),
+        "{grip:?} did not follow the pointer"
+    );
+    (view, to)
+}
+
+#[gpui::test]
+fn an_import_waits_for_a_timeline_drag_to_end(cx: &mut TestAppContext) {
+    let folder = Folder::new("import-key-drag");
+    let path = folder.file("bounce.glb");
+    let mut bounce = Scene::empty();
+    let id = bounce.add(Primitive::Cube);
+    key_location(&mut bounce, id);
+    let options = supersolid_core::GltfExportOptions::for_file_name("bounce.glb");
+    bounce.export_gltf(&path, &options).unwrap();
+    for grip in [
+        Grip::KeyRow,
+        Grip::CurveKey,
+        Grip::CurveHandle,
+        Grip::RangeEnd,
+    ] {
+        let window = studio(cx);
+        add_keyed_cube(window, cx);
+        let count = get(window, cx, |s| s.scene.objects.len());
+        let before = get(window, cx, |s| s.scene.animation.clone());
+        let (mut view, at) = drag_in_timeline(window, cx, grip);
+        window
+            .update(cx, |s, _, cx| s.open_gltf_from(path.clone(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(get(window, cx, |s| s.scene.objects.len()), count);
+        let at = at - gpui::point(px(20.), px(0.));
+        view.simulate_mouse_move(at, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        let dragged = get(window, cx, |s| s.scene.animation.clone());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        get(window, cx, |s| {
+            assert!(s.status.starts_with("Imported"), "{grip:?}: {}", s.status);
+            assert_eq!(s.scene.objects.len(), count + 1);
+            assert_eq!(s.scene.animation.actions.len(), 2);
+            s.scene.validate().unwrap();
+        });
+        // The import and the drag are a step each.
+        run(window, cx, Command::Undo);
+        assert!(get(window, cx, |s| s.scene.animation == dragged));
+        assert_eq!(get(window, cx, |s| s.scene.objects.len()), count);
+        run(window, cx, Command::Undo);
+        assert!(get(window, cx, |s| s.scene.animation == before));
+    }
+}
+
+#[gpui::test]
+fn saving_in_the_middle_of_a_timeline_drag_finishes_it(cx: &mut TestAppContext) {
+    let folder = Folder::new("save-key-drag");
+    let path = folder.file("keyed.supersolid");
+    let window = studio(cx);
+    add_keyed_cube(window, cx);
+    run(window, cx, Command::SaveAs);
+    let (mut view, at) = drag_in_timeline(window, cx, Grip::KeyRow);
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    view.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    get(window, cx, |s| {
+        assert!(!s.dirty, "the drag changed the project after the save");
+        let saved = Scene::load(&path).unwrap();
+        assert!(saved.animation == s.scene.animation);
+    });
+}
+
+#[gpui::test]
+fn an_agent_waits_for_a_timeline_drag_to_end(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    add_keyed_cube(window, cx);
+    let (mut view, at) = drag_in_timeline(window, cx, Grip::KeyRow);
+    let handle = crate::agent::StudioHandle::new(window);
+    let error = cx.update(|cx| handle.apply(cx, &[add_sphere()]));
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("try again when they finish"), "{error}");
+    view.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    cx.update(|cx| handle.apply(cx, &[add_sphere()])).unwrap();
+}
+
+fn add_sphere() -> supersolid_core::ops::Op {
+    supersolid_core::ops::Op::Add(supersolid_core::ops::AddOp {
+        kind: supersolid_core::ops::AddKind::Sphere,
+        ..Default::default()
+    })
+}
+
+/// Type into `field`, let `arrival` bring in another object, and press
+/// Return. Returns the object the field was opened for.
+fn type_through(
+    window: Window,
+    cx: &mut TestAppContext,
+    field: Field,
+    text: &str,
+    arrival: impl FnOnce(&mut TestAppContext),
+) -> supersolid_core::Object {
+    let id = get(window, cx, |s| s.selected.unwrap());
+    let count = get(window, cx, |s| s.scene.objects.len());
+    type_value(window, cx, field, text);
+    arrival(cx);
+    cx.run_until_parked();
+    get(window, cx, |s| {
+        assert_eq!(s.scene.objects.len(), count + 1, "{}", s.status);
+        assert!(s.field_is_active(field), "the typing was interrupted");
+    });
+    press(window, cx, "enter");
+    get(window, cx, |s| {
+        assert_eq!(s.selected, Some(id));
+        s.scene.object(id).unwrap().clone()
+    })
+}
+
+#[gpui::test]
+fn what_is_typed_while_an_import_lands_goes_where_it_was_meant(cx: &mut TestAppContext) {
+    let folder = Folder::new("import-typing");
+    let path = folder.obj();
+    let window = studio(cx);
+    run(window, cx, Command::Add(Primitive::Cube));
+    let import = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |s, _, cx| s.open_from(path.clone(), true, cx))
+            .unwrap();
+    };
+    let cube = type_through(window, cx, Field::Translation(0), "3", import);
+    assert_eq!(cube.transform.translation.x, 3.);
+    let cube = type_through(window, cx, Field::Name, "Mine", import);
+    assert_eq!(cube.name, "Mine");
+    get(window, cx, |s| {
+        let imported = s
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.name.starts_with("wedge"));
+        let at: Vec<f32> = imported.map(|o| o.transform.translation.x).collect();
+        assert_eq!(at, [0., 0.]);
+    });
+    // The same for an object an agent adds.
+    let handle = crate::agent::StudioHandle::new(window);
+    let cube = type_through(window, cx, Field::Translation(0), "4", |cx| {
+        cx.update(|cx| handle.apply(cx, &[add_sphere()])).unwrap();
+    });
+    assert_eq!(cube.transform.translation.x, 4.);
+}
+
+#[gpui::test]
+fn what_is_typed_while_a_part_import_lands_goes_where_it_was_meant(cx: &mut TestAppContext) {
+    let folder = Folder::new("step-typing");
+    let path = folder.file("bracket.step");
+    let window = studio_with_kernel(cx);
+    run(window, cx, Command::Cad(crate::cad::CadCommand::ExportStep));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    let part = type_through(window, cx, Field::Translation(0), "3", |cx| {
+        window
+            .update(cx, |s, _, cx| s.import_step_from(path, cx))
+            .unwrap();
+    });
+    assert_eq!(part.transform.translation.x, 3.);
+    get(window, cx, |s| {
+        let imported = s.scene.objects.last().unwrap();
+        assert_ne!(imported.transform.translation.x, 3.);
+    });
 }
 
 #[gpui::test]
@@ -1334,5 +1547,15 @@ fn closing_in_the_middle_of_an_edit_asks(cx: &mut TestAppContext) {
     press(window, cx, "g");
     assert!(get(window, cx, |s| s.transform_drag.is_some() && !s.dirty));
     assert!(close(window, cx));
+    assert!(cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn closing_in_the_middle_of_a_timeline_drag_asks(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    add_keyed_cube(window, cx);
+    drag_in_timeline(window, cx, Grip::KeyRow);
+    assert!(!get(window, cx, |s| s.dirty));
+    assert!(close(window, cx), "closed over keys being moved");
     assert!(cx.has_pending_prompt());
 }
