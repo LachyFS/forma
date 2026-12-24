@@ -1001,6 +1001,7 @@ impl Studio {
                     result.issues,
                 ) {
                     Ok(true) => {
+                        let faces = plural(result.faces.len(), "face", "faces");
                         self.cad.keep_faces(result.stamp, result.faces, &self.scene);
                         self.cad.last_stats = Some((result.part_id, result.stats.clone()));
                         if let Some(issue) = issues.first() {
@@ -1012,8 +1013,8 @@ impl Studio {
                             };
                         } else if self.cad.announce {
                             self.status = format!(
-                                "{name} regenerated in {:.0} ms · {} faces",
-                                result.stats.total_ms, result.stats.brep_faces
+                                "{name} regenerated in {:.0} ms · {faces}",
+                                result.stats.total_ms
                             );
                         }
                         self.cad.announce = false;
@@ -1606,6 +1607,21 @@ mod tests {
             install_regeneration(&mut scene, part_id, stamp ^ 1, None, Vec::new()),
             Ok(false)
         );
+    }
+
+    /// The kernel cuts a round wall into patches; a person sees one face.
+    #[test]
+    fn the_status_counts_the_faces_the_panel_counts() {
+        let mut test = crate::testing::TestStudio::open(Scene::empty());
+        test.update(|s, w, cx| {
+            let cylinder = CadCommand::AddPart(PartShape::Cylinder);
+            s.execute(Command::Cad(cylinder), w, cx);
+        });
+        test.update(|s, _, _| {
+            let (_, stats) = s.cad.last_stats.as_ref().unwrap();
+            assert!(stats.brep_faces > 3, "{} patches", stats.brep_faces);
+            assert!(s.status.ends_with(" ms · 3 faces"), "{}", s.status);
+        });
     }
 
     #[test]
