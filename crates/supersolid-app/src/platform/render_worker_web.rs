@@ -201,7 +201,9 @@ impl RenderWorker {
             exports.set(exports.get().saturating_sub(1));
             output.publish(|output| {
                 output.messages.push_back(Ok(match result {
-                    Ok(()) => format!("Image saved · {}", super::shown_path(&path)),
+                    Ok(()) => {
+                        format!("Image saved · {}", crate::platform::shown_path(&path))
+                    }
                     Err(error) => format!("Image export failed: {error:#}"),
                 }));
                 output.export_finished = true;
