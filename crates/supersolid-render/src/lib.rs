@@ -34,6 +34,8 @@ mod portable_preview;
 #[cfg(target_os = "macos")]
 mod preview;
 mod render_data;
+#[cfg(target_os = "macos")]
+mod surface;
 mod view_transform;
 mod wide_bvh;
 

@@ -45,6 +45,9 @@ pub(crate) struct Frame {
     /// Empty when the frame is presented in place (`texture`).
     pub rgba: Arc<[u8]>,
     pub texture: Option<FrameTexture>,
+    /// The frame as a surface the macOS compositor samples (`surface.rs`).
+    #[cfg(target_os = "macos")]
+    pub surface: Option<crate::surface::Surface>,
     pub samples: u32,
     pub elapsed_ms: f64,
     /// GPU time of the frame's sample passes, where timestamps are supported.
@@ -170,6 +173,9 @@ pub(crate) struct Renderer {
     partial_dirty: bool,
     /// Keep frames in the film texture for a compositor on this device.
     present_in_place: bool,
+    /// Copy each frame into a surface for the macOS compositor.
+    #[cfg(target_os = "macos")]
+    surfaces: Option<crate::surface::Surfaces>,
 }
 
 /// Most Rendered samples one submission carries (`render_batch_async`).
@@ -311,7 +317,25 @@ impl Renderer {
             partial_base: None,
             partial_dirty: false,
             present_in_place,
+            #[cfg(target_os = "macos")]
+            surfaces: None,
         })
+    }
+
+    /// From the next frame on, frames are surfaces for the macOS compositor
+    /// (`Frame::surface`) and are no longer read back.
+    #[cfg(target_os = "macos")]
+    pub fn present_to_surfaces(&mut self) -> Result<()> {
+        let surfaces = checked_gpu(&self.device, "Initialize presentation", || {
+            Ok(crate::surface::Surfaces::new(&self.device))
+        })?;
+        if surfaces.is_some() {
+            self.surfaces = surfaces;
+            self.present_in_place = true;
+            self.film = None;
+            self.frame = None;
+        }
+        Ok(())
     }
 
     /// Draw `live`'s vertices for its object instead of the scene's, patching
@@ -880,6 +904,11 @@ impl Renderer {
             None => &self.no_environment,
         };
         let mut patcher = self.patcher.take();
+        #[cfg(target_os = "macos")]
+        let surface = match &mut self.surfaces {
+            Some(surfaces) => Some(surfaces.acquire(&self.device, width, height)?),
+            None => None,
+        };
         // Handles to the active kernels; the denoiser borrows `self` mutably.
         let (bindings, render_pipeline, preview_pipeline) = {
             let kernels = self.kernels();
@@ -1040,6 +1069,12 @@ impl Renderer {
                     );
                     commands.push(encoder.finish());
                 }
+                #[cfg(target_os = "macos")]
+                if let (Some(surfaces), Some((_, target))) = (&self.surfaces, &surface) {
+                    let mut encoder = encoder("Supersolid presentation");
+                    surfaces.encode(&self.device, &mut encoder, &film.view, target);
+                    commands.push(encoder.finish());
+                }
                 let mut encoder = encoder("Supersolid frame readback");
                 if !film.present_in_place {
                     copy_film(&mut encoder, &film.rgba, &film.readback, film.stride);
@@ -1097,6 +1132,8 @@ impl Renderer {
             height,
             rgba: pixels.into(),
             texture,
+            #[cfg(target_os = "macos")]
+            surface: surface.map(|(surface, _)| surface),
             samples: self.samples,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             gpu_ms,

@@ -1262,14 +1262,6 @@ impl Studio {
         let highlight = self.component_highlight();
         let (face_wash, face_outline) = self.face_selection_style();
         let box_selection = self.box_select;
-        #[cfg(target_os = "macos")]
-        let surface = self
-            .frame
-            .as_ref()
-            .and_then(|frame| frame.native_surface())
-            .map(gpui_surface);
-        let frame_image = self.frame_image.clone();
-        let frame_generation = self.frame_generation;
         let painted_generation = self.painted_generation.clone();
         let view = self.scene.camera.view_matrix();
         let camera = self.scene.camera;
@@ -1308,11 +1300,20 @@ impl Studio {
                 }
             },
             move |bounds, _, window, cx| {
-                painted_generation.set(frame_generation);
-                #[cfg(target_os = "macos")]
-                if let Some(surface) = surface {
-                    window.paint_surface(bounds, surface);
-                }
+                // Layout is done and the frame had that long to finish: the
+                // newest one is chosen only now.
+                let frame_image = presentation_studio
+                    .update(cx, |s, cx| {
+                        s.catch_up_frame(cx);
+                        painted_generation.set(s.frame_generation);
+                        #[cfg(target_os = "macos")]
+                        if let Some(surface) = s.frame.as_ref().and_then(|f| f.native_surface()) {
+                            window.paint_surface(bounds, gpui_surface(surface));
+                        }
+                        s.frame_image.clone()
+                    })
+                    .ok()
+                    .flatten();
                 if let Some(image) = frame_image
                     && let Err(error) =
                         window.paint_image(bounds, bounds, Default::default(), image, 0, false)

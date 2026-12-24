@@ -97,8 +97,12 @@ struct Outcome {
     late: Vec<f64>,
     event: Vec<f64>,
     draw: Vec<f64>,
+    /// How long each draw waited for its 3D frame, not counted in `draw`.
+    wait: Vec<f64>,
     render: Vec<f64>,
     gpu: Vec<f64>,
+    /// Width of the 3D frames, which shrink while a costly view moves.
+    width: Vec<f64>,
 }
 
 pub fn start(window: WindowHandle<Studio>, output: PathBuf, filter: Vec<String>, cx: &mut App) {
@@ -402,22 +406,27 @@ async fn measure(
             let took = draw(handle, cx)?;
             drawn = Some(Instant::now());
             if next_input > WARM_UP {
-                outcome.draw.push(ms(took));
+                let waited = window.update(cx, |s, _, _| s.pacing.waited)?;
+                outcome.draw.push(ms(took.saturating_sub(waited)));
+                outcome.wait.push(ms(waited));
             }
         }
         let (painted, frame) = window.update(cx, |s, _, _| {
             (
                 s.painted_generation.get(),
-                s.frame.as_ref().map(|f| (f.elapsed_ms, f.gpu_ms)),
+                s.frame
+                    .as_ref()
+                    .map(|f| (f.elapsed_ms, f.gpu_ms, f.width())),
             )
         })?;
         if painted != last_frame {
             last_frame = painted;
             if next_input > WARM_UP
-                && let Some((elapsed, gpu)) = frame
+                && let Some((elapsed, gpu, width)) = frame
             {
                 outcome.render.push(elapsed);
                 outcome.gpu.extend(gpu);
+                outcome.width.push(f64::from(width));
             }
         }
         if let Some(end) = drawn {
@@ -520,17 +529,21 @@ impl Outcome {
             spread(values).map_or("-".into(), |[a, b, c]| format!("{a:.1}/{b:.1}/{c:.1}"))
         };
         let mut line = format!(
-            "{:<12} {:<20} late {:<13} latency {:<18} event {:<15} draw {:<15} render {:<16} gpu {:<14} first {:.1}",
+            "{:<12} {:<16} late {:<13} latency {:<18} event {:<12} draw {:<14} wait {:<11} render {:<16} gpu {:<14} first {:.1}",
             self.scene,
             self.interaction,
             show(&self.late),
             show(&self.latency),
             show(&self.event),
             show(&self.draw),
+            show(&self.wait),
             show(&self.render),
             show(&self.gpu),
             self.first_ms,
         );
+        if let Some([width, ..]) = spread(&self.width) {
+            let _ = write!(line, " width {width:.0}");
+        }
         if self.coalesced > 0 {
             let _ = write!(line, " coalesced {}", self.coalesced);
         }
@@ -555,7 +568,8 @@ impl Outcome {
         format!(
             "    {{\"scene\": \"{}\", \"interaction\": \"{}\", \"inputs\": {}, \"coalesced\": {}, \"unchanged\": {}, \
              \"never_shown\": {}, \"frames_late\": {}, \"latency_ms\": {}, \"event_cpu_ms\": {}, \
-             \"draw_cpu_ms\": {}, \"render_worker_ms\": {}, \"gpu_ms\": {}, \
+             \"draw_cpu_ms\": {}, \"draw_waited_ms\": {}, \"render_worker_ms\": {}, \"gpu_ms\": {}, \
+             \"render_width_px\": {}, \
              \"first_latency_ms\": {:.3}, \"exact_after_release_ms\": {}}}",
             self.scene,
             self.interaction,
@@ -567,8 +581,10 @@ impl Outcome {
             show(&self.latency),
             show(&self.event),
             show(&self.draw),
+            show(&self.wait),
             show(&self.render),
             show(&self.gpu),
+            spread(&self.width).map_or("null".into(), |[width, ..]| format!("{width:.0}")),
             self.first_ms,
             self.settle_ms
                 .map_or("null".into(), |settle| format!("{settle:.1}")),

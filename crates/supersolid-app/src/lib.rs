@@ -21,6 +21,7 @@ mod capture_shots;
 mod code_editor;
 mod edit_tools;
 mod exchange;
+mod frame_pacing;
 #[cfg(not(target_family = "wasm"))]
 mod latency;
 mod material_editor;

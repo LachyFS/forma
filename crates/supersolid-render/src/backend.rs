@@ -174,6 +174,8 @@ impl Frame {
                 height: input.height,
                 rgba: rgba.into(),
                 texture: None,
+                #[cfg(target_os = "macos")]
+                surface: None,
                 samples: input.samples,
                 elapsed_ms,
                 gpu_ms: None,
@@ -265,11 +267,13 @@ impl Frame {
         }
     }
 
+    /// The frame as a pixel buffer GPUI can composite without a copy: always
+    /// from native Metal, from wgpu after [`Renderer::present_to_surfaces`].
     #[cfg(target_os = "macos")]
     pub fn native_surface(&self) -> Option<&core_video::pixel_buffer::CVPixelBuffer> {
         match &self.storage {
             FrameStorage::Native(frame) => Some(&frame.surface),
-            FrameStorage::Rgba(_) => None,
+            FrameStorage::Rgba(frame) => frame.surface.as_ref().map(|surface| &surface.0),
         }
     }
 
@@ -278,6 +282,12 @@ impl Frame {
         match (&self.storage, &other.storage) {
             #[cfg(target_os = "macos")]
             (FrameStorage::Native(a), FrameStorage::Native(b)) => a.surface == b.surface,
+            #[cfg(target_os = "macos")]
+            (FrameStorage::Rgba(a), FrameStorage::Rgba(b))
+                if a.surface.is_some() || b.surface.is_some() =>
+            {
+                matches!((&a.surface, &b.surface), (Some(a), Some(b)) if a.0 == b.0)
+            }
             (FrameStorage::Rgba(a), FrameStorage::Rgba(b)) => match (&a.texture, &b.texture) {
                 (Some(a), Some(b)) => a.texture == b.texture,
                 (None, None) => Arc::ptr_eq(&a.rgba, &b.rgba),
@@ -436,6 +446,18 @@ impl Renderer {
             #[cfg(target_os = "macos")]
             Implementation::Native(_) => {}
             Implementation::Portable(renderer) => renderer.set_live_mesh(live),
+        }
+    }
+
+    /// Hand frames to the macOS compositor as pixel buffers
+    /// ([`Frame::native_surface`]) instead of reading them back. Frames then
+    /// have no [`Frame::rgba`], and `export_image` cannot save them: exports
+    /// use a renderer of their own.
+    #[cfg(target_os = "macos")]
+    pub fn present_to_surfaces(&mut self) -> Result<()> {
+        match &mut self.implementation {
+            Implementation::Native(_) => Ok(()),
+            Implementation::Portable(renderer) => renderer.present_to_surfaces(),
         }
     }
 

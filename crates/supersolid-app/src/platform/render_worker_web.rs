@@ -89,9 +89,12 @@ pub struct Request {
     pub live: Option<Arc<supersolid_render::LiveMesh>>,
 }
 
+/// A finished frame: the generation it shows, and its image.
+pub type PresentedFrame = (u64, Frame, Option<Arc<RenderImage>>);
+
 #[derive(Default)]
 pub struct Output {
-    pub frame: Option<(u64, Frame, Option<Arc<RenderImage>>)>,
+    pub frame: Option<PresentedFrame>,
     pub device: Option<String>,
     pub denoised: Option<(u64, Frame, Arc<RenderImage>)>,
     pub denoise_error: Option<(u64, String)>,
@@ -152,6 +155,16 @@ impl RenderWorker {
 
     pub fn take_output(&self) -> Output {
         std::mem::take(&mut *self.output.value.borrow_mut())
+    }
+
+    /// A page cannot block: only a frame that has already finished.
+    pub fn wait_frame(
+        &self,
+        shown: u64,
+        _deadline: crate::platform::Instant,
+    ) -> Option<PresentedFrame> {
+        let mut output = self.output.value.borrow_mut();
+        output.frame.take_if(|(done, ..)| *done > shown)
     }
 
     pub fn request(&self, request: Request) {

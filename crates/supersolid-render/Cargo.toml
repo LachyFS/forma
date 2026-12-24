@@ -39,3 +39,13 @@ core-video = { version = "0.4.3", features = ["metal"] }
 core-foundation = "0.10"
 foreign-types = "0.5"
 objc = "0.2"
+# Metal objects as wgpu holds them, for frames that share memory with the
+# compositor (src/surface.rs).
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+] }

@@ -284,6 +284,9 @@ pub struct Studio {
     pub(crate) frame_generation: u64,
     /// The generation of the 3D frame the viewport last painted.
     pub(crate) painted_generation: Rc<Cell<u64>>,
+    pub(crate) pacing: crate::frame_pacing::FramePacing,
+    /// When the draw in progress began.
+    pub(crate) draw_started: crate::platform::Instant,
     pub(crate) last_mouse: Vec2,
     pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
@@ -520,6 +523,8 @@ impl Studio {
             frame_image: None,
             frame_generation: 0,
             painted_generation: Default::default(),
+            pacing: Default::default(),
+            draw_started: crate::platform::Instant::now(),
             last_mouse: Vec2::ZERO,
             navigation: None,
             trackpad_gesture: Default::default(),
@@ -810,6 +815,7 @@ impl Studio {
     fn request(&self) -> Request {
         let mut settings = self.settings.clone();
         settings.max_samples = self.requested_samples(settings.max_samples);
+        (settings.width, settings.height) = self.pacing.size(settings.width, settings.height);
         Request {
             scene: self.scene_snapshot.clone(),
             camera: self.scene.camera,
@@ -831,6 +837,56 @@ impl Studio {
 
     pub(crate) fn invalidate(&mut self, geometry: bool, cx: &mut Context<Self>) {
         self.update_viewport_dimensions();
+        let moving = self.pacing.change(
+            crate::platform::Instant::now(),
+            self.view_held(),
+            self.settings.mode,
+            u64::from(self.settings.width) * u64::from(self.settings.height),
+        );
+        if moving && self.pacing.begin_settling() {
+            self.settle_when_rested(cx);
+        }
+        self.restart_render(geometry, cx);
+    }
+
+    /// Whether a drag that changes the view on every move is under way.
+    fn view_held(&self) -> bool {
+        self.navigation.is_some()
+            || self.transform_drag.is_some()
+            || self.cad_tool.feature.drag.is_some()
+    }
+
+    /// Draws the view at full size once it has stopped changing.
+    fn settle_when_rested(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut left = crate::frame_pacing::SETTLE;
+            loop {
+                cx.background_executor().timer(left).await;
+                let next = this.update(cx, |studio, cx| {
+                    let reduced = studio.pacing.reduced();
+                    let next = studio.pacing.settle(crate::platform::Instant::now());
+                    if next.is_none() {
+                        if reduced {
+                            studio.restart_render(false, cx);
+                        } else {
+                            // Frames taken while painting did not redraw the
+                            // panels that report on them.
+                            cx.notify();
+                        }
+                    }
+                    next
+                });
+                match next {
+                    Ok(Some(more)) => left = more,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Starts a new generation: the view changed, or its size should.
+    fn restart_render(&mut self, geometry: bool, cx: &mut Context<Self>) {
         if geometry {
             self.scene_revision += 1;
             self.needs_snapshot = true;
@@ -841,6 +897,7 @@ impl Studio {
             self.sync_parts();
         }
         self.generation += 1;
+        self.pacing.rendering(self.settings.mode, self.generation);
         self.denoised_generation = None;
         self.denoise_error = None;
         // Sculpting shows the surface itself, without a selection outline.
@@ -890,6 +947,68 @@ impl Studio {
         self.needs_render = false;
     }
 
+    /// Shows `presented` from now on.
+    fn accept_frame(
+        &mut self,
+        (generation, frame, image): crate::render_worker::PresentedFrame,
+        cx: &mut Context<Self>,
+    ) {
+        // Display the latest completed work while input advances. Requiring an
+        // exact generation here would starve presentation throughout a drag.
+        self.samples = if generation == self.generation {
+            frame.samples
+        } else {
+            0
+        };
+        if let Some(error) = &frame.shader_error {
+            self.status = error.clone();
+        }
+        self.render_ms = frame.elapsed_ms;
+        if let Some(mode) = self.pacing.mode_of(generation) {
+            self.pacing.measured(
+                mode,
+                u64::from(frame.width()) * u64::from(frame.height()),
+                frame.gpu_ms.unwrap_or(frame.elapsed_ms),
+            );
+        }
+        self.render_error = None;
+        // Retain the clean image as the raw estimator keeps refining.
+        // Switching back to raw between denoising updates causes flicker.
+        if self.denoised_generation == Some(self.generation) {
+            return;
+        }
+        self.frame = Some(frame);
+        self.frame_generation = generation;
+        // Frames presented in place keep one image per film; it
+        // stays in GPUI's atlas until the film changes.
+        if let Some(previous) = std::mem::replace(&mut self.frame_image, image)
+            && !self
+                .frame_image
+                .as_ref()
+                .is_some_and(|image| Arc::ptr_eq(image, &previous))
+        {
+            // Deferred: this also runs while the window is being drawn.
+            cx.defer(move |cx| cx.drop_image(previous, None));
+        }
+    }
+
+    /// Brings `frame` up to date while the window is drawn, waiting a little
+    /// for one that is nearly finished (see [`crate::frame_pacing`]), so that
+    /// geometry and overlays move on the same refresh as the input.
+    pub(crate) fn catch_up_frame(&mut self, cx: &mut Context<Self>) {
+        if self.frame.is_none() || self.frame_generation >= self.generation {
+            return;
+        }
+        let started = crate::platform::Instant::now();
+        let deadline = self.draw_started + crate::frame_pacing::FRAME_WAIT;
+        let presented = self.worker.wait_frame(self.frame_generation, deadline);
+        self.pacing.waited = started.elapsed();
+        if let Some(presented) = presented {
+            self.accept_frame(presented, cx);
+            self.observe_render_progress();
+        }
+    }
+
     fn receive_output(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         {
@@ -898,35 +1017,8 @@ impl Studio {
                 self.device_name = name;
                 changed = true;
             }
-            if let Some((generation, frame, image)) = output.frame.take() {
-                // Display the latest completed work while input advances. Requiring an
-                // exact generation here would starve presentation throughout a drag.
-                self.samples = if generation == self.generation {
-                    frame.samples
-                } else {
-                    0
-                };
-                if let Some(error) = &frame.shader_error {
-                    self.status = error.clone();
-                }
-                self.render_ms = frame.elapsed_ms;
-                // Retain the clean image as the raw estimator keeps refining.
-                // Switching back to raw between denoising updates causes flicker.
-                if self.denoised_generation != Some(self.generation) {
-                    self.frame = Some(frame);
-                    self.frame_generation = generation;
-                    // Frames presented in place keep one image per film; it
-                    // stays in GPUI's atlas until the film changes.
-                    if let Some(previous) = std::mem::replace(&mut self.frame_image, image)
-                        && !self
-                            .frame_image
-                            .as_ref()
-                            .is_some_and(|image| Arc::ptr_eq(image, &previous))
-                    {
-                        cx.drop_image(previous, None);
-                    }
-                }
-                self.render_error = None;
+            if let Some(presented) = output.frame.take() {
+                self.accept_frame(presented, cx);
                 changed = true;
             }
             if let Some((generation, frame, image)) = output.denoised.take()
@@ -3386,6 +3478,8 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.draw_started = crate::platform::Instant::now();
+        self.pacing.waited = std::time::Duration::ZERO;
         // The viewport backdrop follows the theme, including live previews in
         // the theme picker. Re-render only when the light/dark side changes.
         let colors = self.theme_colors();
