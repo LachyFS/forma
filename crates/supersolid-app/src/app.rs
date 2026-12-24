@@ -2126,7 +2126,6 @@ impl Studio {
             return;
         }
         let epoch = self.project_epoch;
-        let window = self.window_handle;
         let output = &self.scene.render.output;
         let extension = match kind {
             Command::ExportObj => "obj",
