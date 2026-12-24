@@ -316,3 +316,76 @@ fn part_caches_cannot_be_shared_with_editable_meshes_or_other_parts() {
     }
     assert!(scene.validate().is_err());
 }
+
+/// Parts saved by the last build before sketches gained ids and constraints
+/// (commit 137cc06), with the content stamp that build gave each one. Together
+/// they cover every feature kind and every sketch curve, region picks, both
+/// flip states, suppression, nesting and rollback.
+///
+/// These numbers must never change. A part whose stamp moves regenerates when
+/// its file is opened, and every kernel cache key moves with it.
+const GOLDEN_PARTS: &[(&str, u64, &str)] = &[
+    (
+        "primitives",
+        0xca01_ebd9_7c8b_ba62,
+        r#"{"id":3,"name":"Primitives","features":[{"id":1,"name":"Box","kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}},{"id":2,"name":"Cylinder","kind":{"type":"primitive","shape":{"kind":"cylinder","radius":0.01,"height":0.02},"placement":{"origin":[0.01,-0.02,0.003],"rotation":[0.0,0.7853982,0.1]},"operation":"cut"}},{"id":3,"name":"Sphere","kind":{"type":"primitive","shape":{"kind":"sphere","radius":0.0125},"placement":{"origin":[0.01,-0.02,0.003],"rotation":[0.0,0.7853982,0.1]},"operation":"intersect"}},{"id":4,"name":"Cone","kind":{"type":"primitive","shape":{"kind":"cone","bottom_radius":0.01,"top_radius":0.0,"height":0.02},"placement":{"origin":[0.01,-0.02,0.003],"rotation":[0.0,0.7853982,0.1]},"operation":"new_body"}},{"id":5,"name":"Torus","kind":{"type":"primitive","shape":{"kind":"torus","major_radius":0.02,"minor_radius":0.003},"placement":{"origin":[0.01,-0.02,0.003],"rotation":[0.0,0.7853982,0.1]},"operation":"join"}}],"quality":"medium","next_feature_id":6,"stamp":14556174789968116322}"#,
+    ),
+    (
+        "extrudes",
+        0xabec_fd22_ee2c_6736,
+        r#"{"id":4,"name":"Extrudes","features":[{"id":1,"name":"Plain","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,0.0,-1.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"distance":0.005,"extent":{"mode":"one_side"},"operation":"join"}},{"id":2,"name":"Picked","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"profiles":[[0.03,0.01],[0.015,0.0125]],"distance":-0.0123,"extent":{"mode":"two_sides","back_distance":0.002},"flip":true,"operation":"cut"}},{"id":3,"name":"Both ways","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.125],"x_axis":[0.0,0.0,-1.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"profiles":[[0.03,0.01]],"distance":0.02,"extent":{"mode":"symmetric"},"operation":"intersect"}},{"id":4,"name":"Empty sketch","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,0.0,-1.0]},"entities":[]},"distance":0.001,"extent":{"mode":"one_side"},"operation":"new_body"}}],"quality":"medium","next_feature_id":5,"stamp":12388555001455994678}"#,
+    ),
+    (
+        "revolves",
+        0x81b1_7ed7_c64b_c472,
+        r#"{"id":5,"name":"Revolves","features":[{"id":1,"name":"Turn","kind":{"type":"revolve","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"axis_origin":[-0.01,0.0],"axis_direction":[0.0,1.0],"angle":6.2831855,"operation":"join"}},{"id":2,"name":"Part turn","kind":{"type":"revolve","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[0.0,0.0,-1.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"profiles":[[0.03,0.01]],"axis_origin":[0.0,0.0],"axis_direction":[0.6,0.8],"angle":-1.2,"operation":"cut"}}],"quality":"medium","next_feature_id":3,"stamp":9345390166980412530}"#,
+    ),
+    (
+        "push/pull and chamfer",
+        0x5588_5aca_b31b_aeda,
+        r#"{"id":6,"name":"Edits","features":[{"id":1,"name":"Box","kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}},{"id":2,"name":"Push/pull","kind":{"type":"push_pull","face":{"point":[0.001,0.0025,0.002],"normal":[0.0,1.0,0.0]},"distance":0.0015}},{"id":3,"name":"Chamfer","kind":{"type":"chamfer","edges":[{"start":[-0.02,0.004,0.015],"end":[0.02,0.004,0.015]},{"start":[0.02,-0.0025,0.015],"end":[0.02,0.004,0.015]}],"distance":0.001}}],"quality":"medium","next_feature_id":4,"stamp":6163275916691353306}"#,
+    ),
+    (
+        "mesh and STEP bodies",
+        0x2ad0_1027_27c9_5d89,
+        r#"{"id":7,"name":"Bodies","features":[{"id":1,"name":"Mesh","kind":{"type":"base_body","body":{"format":"mesh","mesh":{"positions":[[0.0,0.0,0.0],[0.01,0.0,0.0],[0.0,0.01,0.0],[0.0,0.0,0.01]],"faces":[[0,2,1],[0,1,3],[1,2,3],[0,3,2]],"groups":[0,1,2,3]}},"operation":"join"}},{"id":2,"name":"STEP","kind":{"type":"base_body","body":{"format":"step","text":"ISO-10303-21;\nEND-ISO-10303-21;\n"},"operation":"new_body"}}],"quality":"medium","next_feature_id":3,"stamp":3084983505106066825}"#,
+    ),
+    (
+        "nested combine",
+        0xc007_28d3_dca3_765e,
+        r#"{"id":8,"name":"Nested","features":[{"id":1,"name":"Box","kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}},{"id":10,"name":"Cut tools","kind":{"type":"combine","operation":"cut","tools":[{"name":"Knob","transform":[1.0,0.0,0.0,0.0,-0.0,2.0,0.0,0.0,0.0,-0.0,0.5,0.0,0.01,0.0,-0.02,1.0],"features":[{"id":11,"name":"Drawn","source":41,"kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,0.0,-1.0]},"entities":[{"curve":{"type":"line","start":[0.0,0.0],"end":[0.04,0.0]},"construction":false},{"curve":{"type":"arc","center":[0.04,0.0125],"radius":0.0125,"start_angle":-1.5707964,"sweep":3.1415925},"construction":false},{"curve":{"type":"line","start":[0.04,0.025],"end":[0.0,0.025]},"construction":false},{"curve":{"type":"line","start":[0.0,0.025],"end":[0.0,0.0]},"construction":false},{"curve":{"type":"circle","center":[0.015,0.0125],"radius":0.004},"construction":false},{"curve":{"type":"line","start":[-0.05,0.01],"end":[0.07,0.01]},"construction":true}]},"profiles":[[0.03,0.01]],"distance":0.004,"extent":{"mode":"one_side"},"flip":true,"operation":"join"}},{"id":12,"name":"Hidden","suppressed":true,"kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}},{"id":13,"name":"Join pin","kind":{"type":"combine","operation":"join","tools":[{"name":"Pin","transform":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.01,0.0,1.0],"features":[{"id":20,"name":"Pin","kind":{"type":"primitive","shape":{"kind":"cylinder","radius":0.002,"height":0.03},"placement":{"origin":[0.01,-0.02,0.003],"rotation":[0.0,0.7853982,0.1]},"operation":"join"}}]}]}}]},{"name":"Peg","transform":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0],"features":[{"id":30,"name":"Peg","kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}}]}]}},{"id":31,"name":"After","kind":{"type":"primitive","shape":{"kind":"box","size":[0.04,0.005,0.03]},"placement":{"origin":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0]},"operation":"join"}}],"rollback":2,"quality":"fine","next_feature_id":40,"stamp":13837073270524048990}"#,
+    ),
+    (
+        "studio bracket",
+        0x0ac0_9d5e_e9e1_9a0f,
+        r#"{"id":0,"name":"Bracket","features":[{"id":1,"name":"Profile","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[0.0,0.0,-1.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[-0.75,0.0],"end":[0.75,0.0]},"construction":false},{"curve":{"type":"line","start":[0.75,0.0],"end":[0.75,1.15]},"construction":false},{"curve":{"type":"line","start":[0.75,1.15],"end":[0.53,1.15]},"construction":false},{"curve":{"type":"line","start":[0.53,1.15],"end":[0.53,0.22]},"construction":false},{"curve":{"type":"line","start":[0.53,0.22],"end":[-0.75,0.22]},"construction":false},{"curve":{"type":"line","start":[-0.75,0.22],"end":[-0.75,0.0]},"construction":false}]},"distance":1.9,"extent":{"mode":"symmetric"},"operation":"join"}},{"id":2,"name":"Gusset","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,0.0],"x_axis":[0.0,0.0,-1.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"line","start":[0.6,0.15],"end":[0.6,0.8]},"construction":false},{"curve":{"type":"line","start":[0.6,0.8],"end":[-0.05,0.15]},"construction":false},{"curve":{"type":"line","start":[-0.05,0.15],"end":[0.6,0.15]},"construction":false}]},"distance":0.16,"extent":{"mode":"symmetric"},"operation":"join"}},{"id":3,"name":"Base holes","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.22,0.0],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,0.0,-1.0]},"entities":[{"curve":{"type":"circle","center":[-0.58,-0.3],"radius":0.11},"construction":false},{"curve":{"type":"circle","center":[0.58,-0.3],"radius":0.11},"construction":false}]},"distance":0.5,"extent":{"mode":"one_side"},"flip":true,"operation":"cut"}},{"id":4,"name":"Upright holes","kind":{"type":"extrude","sketch":{"plane":{"origin":[0.0,0.0,-0.53],"x_axis":[1.0,0.0,0.0],"y_axis":[0.0,1.0,0.0]},"entities":[{"curve":{"type":"circle","center":[-0.58,0.74],"radius":0.11},"construction":false},{"curve":{"type":"circle","center":[0.58,0.74],"radius":0.11},"construction":false}]},"distance":0.3,"extent":{"mode":"one_side"},"flip":true,"operation":"cut"}},{"id":5,"name":"Chamfer","kind":{"type":"chamfer","edges":[{"start":[-0.95,0.0,0.75],"end":[-0.95,0.22,0.75]},{"start":[-0.95,1.15,-0.75],"end":[-0.95,1.15,-0.53]},{"start":[0.95,0.0,0.75],"end":[0.95,0.22,0.75]},{"start":[0.95,1.15,-0.75],"end":[0.95,1.15,-0.53]}],"distance":0.14}}],"quality":"medium","next_feature_id":6,"stamp":774792166884088335}"#,
+    ),
+];
+
+#[test]
+fn golden_parts_keep_their_stamps_and_their_saved_text() {
+    for &(name, stamp, saved) in GOLDEN_PARTS {
+        let part: PartData = serde_json::from_str(saved).unwrap();
+        part.validate().unwrap();
+        assert_eq!(part.stamp, stamp, "{name}: the recorded text and stamp");
+        assert_eq!(part.content_hash(), stamp, "{name}: the content stamp");
+        assert_eq!(
+            serde_json::to_string(&part).unwrap(),
+            saved,
+            "{name}: saving an untouched part must write the same text"
+        );
+    }
+}
+
+#[test]
+fn the_studio_bracket_keeps_its_golden_stamp() {
+    // Built through the constructors rather than read back, so a constructor
+    // that fills a new field with something other than its default shows up.
+    let (_, stamp, saved) = GOLDEN_PARTS
+        .iter()
+        .find(|(name, ..)| *name == "studio bracket")
+        .unwrap();
+    let bracket = supersolid_core::studio::bracket();
+    assert_eq!(bracket.content_hash(), *stamp);
+    assert_eq!(serde_json::to_string(&bracket).unwrap(), *saved);
+}
