@@ -288,10 +288,9 @@ fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(u32, [u32; 3])>) {
             continue;
         };
         let (face, other) = triangles[n];
-        let d = other
-            .into_iter()
-            .find(|v| *v != a && *v != b)
-            .expect("a triangle has a corner off any of its edges");
+        let Some(d) = other.into_iter().find(|v| *v != a && *v != b) else {
+            continue;
+        };
         removed[n] = true;
         for edge in [(b, a), (a, d), (d, b)] {
             across.remove(&edge);

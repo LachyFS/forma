@@ -125,17 +125,46 @@ macro_rules! either {
     };
 }
 
+// truck stops the program where it cannot solve for a point of an
+// intersection, which in a browser is the end of the page. The guide is close
+// enough there for the operation to go on and be refused or tried again.
 impl ParametricCurve for TraceCurve {
     type Point = Point3;
     type Vector = Vector3;
     fn subs(&self, t: f64) -> Point3 {
-        either!(self, curve => curve.subs(t))
+        match self {
+            Self::Given(curve) => curve.subs(t),
+            Self::Crossing(curve) => match curve.search_triple(t) {
+                Some((p, _, _)) => p,
+                None => curve.leader().subs(t),
+            },
+        }
     }
     fn der(&self, t: f64) -> Vector3 {
-        either!(self, curve => curve.der(t))
+        let curve = match self {
+            Self::Given(curve) => return curve.der(t),
+            Self::Crossing(curve) => curve,
+        };
+        let guide = curve.leader().der(t);
+        let Some((_, p, q)) = curve.search_triple(t) else {
+            return guide;
+        };
+        let (n, m) = (
+            curve.surface0().normal(p.x, p.y),
+            curve.surface1().normal(q.x, q.y),
+        );
+        let along = dvec_v(n).cross(dvec_v(m)).normalize_or_zero();
+        let guide_length = dvec_v(guide).dot(along);
+        if guide_length.abs() < 1.0e-9 {
+            return guide;
+        }
+        vector(along * (dvec_v(guide).length_squared() / guide_length))
     }
     fn der2(&self, t: f64) -> Vector3 {
-        either!(self, curve => curve.der2(t))
+        match self {
+            Self::Given(curve) => curve.der2(t),
+            Self::Crossing(curve) => curve.leader().der2(t),
+        }
     }
     fn parameter_range(&self) -> ParameterRange {
         either!(self, curve => curve.parameter_range())
@@ -150,7 +179,10 @@ impl BoundedCurve for TraceCurve {}
 impl ParameterDivision1D for TraceCurve {
     type Point = Point3;
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Point3>) {
-        either!(self, curve => curve.parameter_division(range, tol))
+        match self {
+            Self::Given(curve) => curve.parameter_division(range, tol),
+            Self::Crossing(_) => algo::curve::parameter_division(self, range, tol),
+        }
     }
 }
 
@@ -177,7 +209,13 @@ impl SearchParameter<D1> for TraceCurve {
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        either!(self, curve => curve.search_parameter(point, hint, trials))
+        match self {
+            Self::Given(curve) => curve.search_parameter(point, hint, trials),
+            Self::Crossing(curve) => {
+                let t = curve.search_nearest_parameter(point, hint, trials)?;
+                self.subs(t).near(&point).then_some(t)
+            }
+        }
     }
 }
 
