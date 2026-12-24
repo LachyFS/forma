@@ -652,11 +652,24 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
+        if self.saving {
+            bail!("The project is being saved; try again in a moment");
+        }
+        if self.has_unapplied_code(cx) {
+            // Undo would not bring it back.
+            bail!(
+                "The Code tab has shader code that is not applied; try again when the user has applied or undone it"
+            );
+        }
         scene.validate()?;
         // Ending the tools first leaves the undo step as they leave the scene.
         self.leave_all_modes(cx);
         self.history.checkpoint(&self.scene);
+        // The history goes on, and so do the views its steps set.
+        let mut views = std::mem::take(&mut self.edit_views);
+        views.push([self.scene.camera, scene.camera]);
         self.replace_document(scene, cx);
+        self.edit_views = views;
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
         self.path = None;
