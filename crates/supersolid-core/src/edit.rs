@@ -1,6 +1,6 @@
 //! Polygon component operations shared by interactive editing tools.
 use crate::{Mat4, Mesh, MeshBuilder, Vec3};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MeshElement {
@@ -333,6 +333,44 @@ impl Mesh {
             }
         }
     }
+
+    /// [`Self::transform_vertices`], but refused, changing nothing, when it
+    /// would leave a face without area, crossing itself or out of range. Only
+    /// the faces that use a moved vertex are checked, so a valid mesh stays
+    /// valid at a cost that suits a live drag.
+    pub fn try_transform_vertices(
+        &mut self,
+        vertices: &[u32],
+        world: Mat4,
+        operation: Mat4,
+    ) -> Result<()> {
+        let mut moved = vec![false; self.positions.len()];
+        let mut before = Vec::with_capacity(vertices.len());
+        for &vertex in vertices {
+            if let Some(slot) = moved.get_mut(vertex as usize)
+                && !std::mem::replace(slot, true)
+            {
+                before.push((vertex as usize, self.positions[vertex as usize]));
+            }
+        }
+        self.transform_vertices(vertices, world, operation);
+        let mut scratch = crate::mesh::Triangulation::default();
+        let valid = before
+            .iter()
+            .all(|&(i, _)| self.positions[i].abs().max_element() <= 1.0e8)
+            && self
+                .faces
+                .iter()
+                .filter(|face| face.iter().any(|&i| moved[i as usize]))
+                .all(|face| self.face_shape_is_valid(face, &mut scratch));
+        if !valid {
+            for (i, position) in before {
+                self.positions[i] = position;
+            }
+            bail!("That would flatten or fold a face. Try a smaller move");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +390,34 @@ mod tests {
             assert_eq!(mesh.faces.len(), faces);
             assert_eq!(mesh.positions.len(), vertices);
             mesh.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_checked_move_agrees_with_validation_and_is_atomic() {
+        let mesh = Mesh::primitive(Primitive::Cube);
+        let top: Vec<u32> = (0..8)
+            .filter(|&i| mesh.positions[i as usize].y > 0.0)
+            .collect();
+        for (vertices, offset) in [
+            (top.as_slice(), Vec3::Y),
+            // Onto the bottom face, through it, and out of range.
+            (top.as_slice(), Vec3::Y * -2.0),
+            (top.as_slice(), Vec3::Y * -3.0),
+            (top.as_slice(), Vec3::Y * 1.0e9),
+            // One corner past its neighbour, folding the faces beside it.
+            (
+                &top[..1],
+                (mesh.positions[top[1] as usize] - mesh.positions[top[0] as usize]) * 1.5,
+            ),
+        ] {
+            let operation = Mat4::from_translation(offset);
+            let mut plain = mesh.clone();
+            plain.transform_vertices(vertices, Mat4::IDENTITY, operation);
+            let mut checked = mesh.clone();
+            let result = checked.try_transform_vertices(vertices, Mat4::IDENTITY, operation);
+            assert_eq!(result.is_ok(), plain.validate().is_ok(), "{offset}");
+            assert_eq!(checked, if result.is_ok() { plain } else { mesh.clone() });
         }
     }
 
