@@ -244,16 +244,16 @@ pub fn run_studio_with(
     let unattended = false;
     // The latency bench and a driven run draw the window themselves, on
     // their own clock.
+    let usual_size = size(px(1512.), px(960.));
     #[cfg(not(target_family = "wasm"))]
-    let mut hidden = matches!(harness, Some(Harness::Latency { .. }));
+    let (hidden, opening_size) = match &harness {
+        Some(Harness::Latency { .. }) => (true, usual_size),
+        #[cfg(target_os = "macos")]
+        Some(Harness::Drive(options)) => (true, size(px(options.size.0), px(options.size.1))),
+        _ => (false, usual_size),
+    };
     #[cfg(target_family = "wasm")]
-    let hidden = false;
-    let mut opening_size = size(px(1512.), px(960.));
-    #[cfg(target_os = "macos")]
-    if let Some(Harness::Drive(options)) = &harness {
-        hidden = true;
-        opening_size = size(px(options.size.0), px(options.size.1));
-    }
+    let (hidden, opening_size) = (false, usual_size);
     let bounds = Bounds::centered(None, opening_size, cx);
     let opening = cx.open_window(
         WindowOptions {
@@ -558,6 +558,22 @@ mod tests {
         };
         assert_eq!(command_modifier(command), cfg!(target_os = "macos"));
         assert_eq!(command_modifier(control), !cfg!(target_os = "macos"));
+    }
+
+    /// GPUI hands an action to these listeners while it holds the window, and
+    /// then nothing in the menu bar did anything, nor did cmd-Q.
+    #[gpui::test]
+    fn the_menu_bar_reaches_the_window_that_hands_it_on(cx: &mut gpui::TestAppContext) {
+        let f = test_studio::Fixture::new(cx);
+        f.cx.update(|window, cx| {
+            register_actions(window.window_handle().downcast().unwrap(), cx);
+        });
+        f.cx.dispatch_action(Commands);
+        assert!(f.read(|s| s.palette_open));
+        f.cx.dispatch_action(Commands);
+        assert!(f.read(|s| !s.palette_open));
+        f.cx.dispatch_action(Quit);
+        assert!(f.cx.windows().is_empty());
     }
 
     #[cfg(not(target_family = "wasm"))]

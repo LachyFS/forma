@@ -1011,7 +1011,7 @@ fn write_picture(
         height,
         mut bgra,
     } = pixels;
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         // The window is opaque, whatever was blended into it.
         pixel[3] = 255;
@@ -1116,7 +1116,7 @@ mod tests {
     fn pictures_keep_colors_and_can_be_a_part_of_the_window() {
         let path = std::env::temp_dir().join(format!("drive-picture-{}.png", std::process::id()));
         let mut bgra = vec![0; 8 * 4 * 4];
-        for (index, pixel) in bgra.chunks_exact_mut(4).enumerate() {
+        for (index, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             pixel.copy_from_slice(&[if index % 8 < 4 { 200 } else { 0 }, 20, 90, 0]);
         }
         let pixels = |bgra: &[u8]| driven::Pixels {
