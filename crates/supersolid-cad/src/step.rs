@@ -1,7 +1,8 @@
 //! STEP (ISO 10303-21) import and export, and part → mesh baking.
 //!
-//! Supersolid works in metres; truck writes STEP in millimetres and reads
-//! coordinates without units, so lengths are scaled at this boundary.
+//! The kernel and truck's STEP writer both use millimetres, so exports keep
+//! their numbers. truck reads coordinates without units, so imports are scaled
+//! from the unit the file declares.
 //! Exports bake intersection curves first (truck-stepio 0.3 writes raw
 //! boolean results that do not read back) and use a fixed header timestamp
 //! so identical parts give identical files.
@@ -12,7 +13,7 @@ use crate::features::{RegenCache, evaluate_part};
 use crate::geom::matrix_d;
 use crate::protocol::{RegenStats, StepPart};
 use crate::tessellate::editable_mesh;
-use glam::DMat4;
+use crate::units::{self, KERNEL_PER_METRE};
 use supersolid_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
 use truck_modeling::{Solid, Transformed, builder};
 
@@ -237,11 +238,11 @@ fn parse_shells(data: &DataSection) -> Result<Vec<StepShell>, KernelError> {
         .collect()
 }
 
-/// The body of an embedded STEP document, scaled to metres.
+/// The body of an embedded STEP document.
 pub(crate) fn step_body(text: &str) -> Result<Body, KernelError> {
     guard(|| {
         let data = parse_data(text)?;
-        let scale = declared_metres_per_unit(&data);
+        let scale = declared_metres_per_unit(&data) * KERNEL_PER_METRE;
         let shells = parse_shells(&data)?;
         let matrix = truck_modeling::Matrix4::from_scale(scale);
         let shells = shells
@@ -348,10 +349,9 @@ pub(crate) fn export_step_cached(
                     "Try a slightly different size for the last boolean",
                 ));
             }
-            let to_millimetres =
-                DMat4::from_scale(glam::DVec3::splat(1000.0)) * placed.transform.as_dmat4();
-            let mut moved = builder::transformed(&copy, matrix_d(to_millimetres));
-            if to_millimetres.determinant() < 0.0 {
+            let placement = units::transform(placed.transform);
+            let mut moved = builder::transformed(&copy, matrix_d(placement));
+            if placement.determinant() < 0.0 {
                 moved.not();
             }
             Ok(moved)
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn step_round_trips_in_metres_with_a_fixed_header() {
+    fn step_round_trips_keep_sizes_and_a_fixed_header() {
         let placed = StepPart {
             name: "Pin".into(),
             part: cylinder_part(),
@@ -431,15 +431,16 @@ mod tests {
         assert_eq!(text, export_step(&[placed]).unwrap(), "deterministic");
         let part = import_step("Pin", &text).unwrap();
         let body = evaluated_body(&part).unwrap();
-        let mesh = body.trimesh(0.005).unwrap();
+        let mesh = body.trimesh(5.0).unwrap();
         let bounds = mesh.bounds();
-        // Placed one metre up, read back from millimetres into metres.
+        // Placed one metre up; the file and the kernel use millimetres.
         assert!(
-            (bounds.min.y - 0.0).abs() < 1.0e-3 && (bounds.max.y - 2.0).abs() < 1.0e-3,
+            (bounds.min.y - 0.0).abs() < 1.0e-3 && (bounds.max.y - 2000.0).abs() < 1.0e-3,
             "{bounds:?}"
         );
         let expected = std::f64::consts::PI * 0.25 * 2.0;
-        assert!((mesh.volume() - expected).abs() < 0.02, "{}", mesh.volume());
+        let volume = mesh.volume() / KERNEL_PER_METRE.powi(3);
+        assert!((volume - expected).abs() < 0.02, "{volume}");
     }
 
     #[test]
@@ -459,11 +460,11 @@ mod tests {
             let back = import_step(name, &text).unwrap();
             let bounds = evaluated_body(&back)
                 .unwrap()
-                .trimesh(0.01)
+                .trimesh(10.0)
                 .unwrap()
                 .bounds();
             let height = bounds.max.y - bounds.min.y;
-            assert!((height - 2.0).abs() < 1.0e-3, "{name}: height {height}");
+            assert!((height - 2000.0).abs() < 1.0e-3, "{name}: height {height}");
         }
         assert!(import_step("Bad", "not a step file").is_err());
     }
@@ -480,8 +481,8 @@ mod tests {
         assert!(exported.contains(millimetres));
         let height = |text: &str| {
             let body = step_body(text).unwrap();
-            let bounds = body.trimesh(0.05).unwrap().bounds();
-            bounds.max.y - bounds.min.y
+            let bounds = body.trimesh(50.0).unwrap().bounds();
+            (bounds.max.y - bounds.min.y) / KERNEL_PER_METRE
         };
         // Conversion-based inches: 2000 file units of 25.4 mm each.
         let inches = exported
@@ -535,7 +536,7 @@ mod tests {
         .unwrap();
         let back = import_step("Cut", &text).unwrap();
         let body = evaluated_body(&back).unwrap();
-        let volume = body.trimesh(0.005).unwrap().volume();
+        let volume = body.trimesh(5.0).unwrap().volume() / KERNEL_PER_METRE.powi(3);
         // Two cylinder stubs of 0.5 m each remain.
         let expected = std::f64::consts::PI * 0.25 * 1.0;
         assert!((volume - expected).abs() < 0.03, "{volume}");

@@ -14,6 +14,7 @@
 use crate::KernelError;
 use crate::body::{Body, Geometry, guard};
 use crate::geom::{Bounds, TriMesh, matrix_d};
+use crate::units::length_token;
 use glam::{DMat4, DVec3};
 use truck_modeling::{
     BSplineCurve, BoundedCurve, Curve, KnotVec, ParameterDivision1D, ParametricCurve, Solid,
@@ -185,7 +186,7 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
                         "result approximated: the {} tool was enlarged by {} so touching \
                          faces would separate",
                         op.verb().to_lowercase(),
-                        format_length(moved)
+                        length_token(moved)
                     ));
                     return Ok(Body::solid(result, min_radius));
                 }
@@ -222,16 +223,6 @@ pub(crate) fn note(message: String) {
 /// one thread).
 pub(crate) fn take_notes() -> Vec<String> {
     NOTES.with(|notes| std::mem::take(&mut *notes.borrow_mut()))
-}
-
-fn format_length(metres: f64) -> String {
-    if metres >= 0.01 {
-        format!("{:.1} cm", metres * 100.0)
-    } else if metres >= 1.0e-4 {
-        format!("{:.2} mm", metres * 1.0e3)
-    } else {
-        format!("{:.1} µm", metres * 1.0e6)
-    }
 }
 
 fn run(a: &Solid, b: &Solid, op: BoolOp, tolerance: f64) -> Result<Option<Solid>, KernelError> {
@@ -413,7 +404,7 @@ fn sane(
     };
     if !plausible || !volume.is_finite() {
         return Err(KernelError::new(
-            format!("the result volume {volume:.6} was inconsistent"),
+            "the volume of the result was not plausible",
             "",
         ));
     }
@@ -653,16 +644,11 @@ pub(crate) fn transform_body(body: &Body, matrix: DMat4) -> Result<Body, KernelE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::primitive;
-    use glam::Vec3;
+    use crate::body::{box_body, cylinder_body};
     use std::f64::consts::PI;
-    use supersolid_core::PrimitiveShape;
 
-    fn cube(size: f32) -> Body {
-        primitive(&PrimitiveShape::Box {
-            size: Vec3::splat(size),
-        })
-        .unwrap()
+    fn cube(size: f64) -> Body {
+        box_body(DVec3::splat(size)).unwrap()
     }
 
     fn moved(body: &Body, offset: DVec3) -> Body {
@@ -673,16 +659,13 @@ mod tests {
         body.volume(body.tolerance(5.0e-4, 0.1)).unwrap()
     }
 
-    fn cylinder(radius: f32, height: f32) -> Body {
-        primitive(&PrimitiveShape::Cylinder { radius, height }).unwrap()
+    fn cylinder(radius: f64, height: f64) -> Body {
+        cylinder_body(radius, height).unwrap()
     }
 
     #[test]
     fn booleans_match_expected_volumes() {
-        let base = primitive(&PrimitiveShape::Box {
-            size: Vec3::new(2.0, 1.0, 2.0),
-        })
-        .unwrap();
+        let base = box_body(DVec3::new(2.0, 1.0, 2.0)).unwrap();
         let tool = cylinder(0.5, 2.0);
         let cut = boolean(&base, &tool, BoolOp::Subtract).unwrap();
         let expected = 4.0 - PI * 0.25;
@@ -724,10 +707,7 @@ mod tests {
         let error = boolean(&inner, &base, BoolOp::Subtract).unwrap_err();
         assert!(error.message.contains("whole body"), "{error}");
         // Flush caps: a through-hole exactly as tall as the plate.
-        let plate = primitive(&PrimitiveShape::Box {
-            size: Vec3::new(2.0, 0.5, 2.0),
-        })
-        .unwrap();
+        let plate = box_body(DVec3::new(2.0, 0.5, 2.0)).unwrap();
         let flush = cylinder(0.4, 0.5);
         let drilled = boolean(&plate, &flush, BoolOp::Subtract).unwrap();
         let expected = 2.0 - PI * 0.16 * 0.5;
@@ -788,9 +768,9 @@ mod tests {
             crate::polyhedron::build_solid(&crate::polyhedron::from_mesh(&mesh).unwrap()).unwrap();
         let dense = body.trimesh(body.tolerance(3.0e-3, 0.35)).unwrap();
         assert!(dense.triangles.len() > 35_000);
-        let tool = cube(1.0).trimesh(0.01).unwrap();
+        let tool = cube(1000.0).trimesh(10.0).unwrap();
         let started = std::time::Instant::now();
-        let probes = Probes::new(&dense, &tool, BoolOp::Subtract, 3.0);
+        let probes = Probes::new(&dense, &tool, BoolOp::Subtract, 3000.0);
         let everywhere = dense.bounds();
         assert!(hollow_face(&dense, &everywhere).is_none());
         let _ = probes.errors(&dense);

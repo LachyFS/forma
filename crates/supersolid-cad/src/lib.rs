@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod regions;
 mod step;
 mod tessellate;
+mod units;
 pub mod worker;
 
 pub use backend::{CadBackend, InProcessHost, default_backend};
