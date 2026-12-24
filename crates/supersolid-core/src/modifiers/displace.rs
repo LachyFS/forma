@@ -87,8 +87,8 @@ impl DisplaceModifier {
         };
         let coordinates = self.coordinates(mesh);
         let sampler = self.texture.as_ref().map(NoiseTexture::sampler);
-        let mut output = mesh.clone();
-        for (vertex, position) in output.positions.iter_mut().enumerate() {
+        let mut positions = mesh.positions.clone();
+        for (vertex, position) in positions.iter_mut().enumerate() {
             let value = sampler
                 .as_ref()
                 .map_or(1.0, |sampler| sampler.sample(coordinates[vertex]));
@@ -103,14 +103,12 @@ impl DisplaceModifier {
             *position += direction * amount;
         }
         ensure!(
-            output
-                .positions
+            positions
                 .iter()
                 .all(|p| p.is_finite() && p.abs().max_element() <= 1.0e8),
             "Displacement moved vertices out of range"
         );
-        output.validate()?;
-        Ok(output)
+        mesh.with_positions(positions)
     }
 
     fn coordinates(&self, mesh: &Mesh) -> Vec<Vec3> {

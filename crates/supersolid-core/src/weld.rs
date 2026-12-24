@@ -57,16 +57,26 @@ impl Mesh {
             target.iter().all(|&t| (t as usize) < count),
             "Weld target references a missing vertex"
         );
+        // Every vertex on a chain learns its end at once: a merged array has
+        // chains as long as its copy count.
         let mut root = vec![u32::MAX; count];
-        for (start, slot) in root.iter_mut().enumerate() {
-            let mut current = start as u32;
-            let mut steps = 0;
-            while target[current as usize] != current {
+        let mut chain = Vec::new();
+        for start in 0..count as u32 {
+            let mut current = start;
+            chain.clear();
+            while root[current as usize] == u32::MAX && target[current as usize] != current {
+                chain.push(current);
+                ensure!(chain.len() <= count, "Weld targets form a cycle");
                 current = target[current as usize];
-                steps += 1;
-                ensure!(steps <= count, "Weld targets form a cycle");
             }
-            *slot = current;
+            let end = match root[current as usize] {
+                u32::MAX => current,
+                known => known,
+            };
+            root[current as usize] = end;
+            for &vertex in &chain {
+                root[vertex as usize] = end;
+            }
         }
 
         let mut faces = Vec::with_capacity(self.faces.len());
