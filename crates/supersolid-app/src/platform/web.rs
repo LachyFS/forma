@@ -429,7 +429,7 @@ fn not_found(path: &Path) -> std::io::Error {
         std::io::ErrorKind::NotFound,
         format!(
             "{} was not opened in this tab; choose it with a file picker",
-            path.display()
+            super::shown_path(path)
         ),
     )
 }

@@ -14,6 +14,7 @@
 //! - Preferences: the color theme lives in `localStorage` in the browser.
 //! - Shortcuts: [`mac_shortcuts`] follows the host OS GPUI reports, which in
 //!   the browser is the visitor's OS rather than the compile target.
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_family = "wasm"))]
@@ -32,6 +33,15 @@ static MAC_SHORTCUTS: AtomicBool = AtomicBool::new(cfg!(target_os = "macos"));
 /// the target OS; in the browser [`init`] sets it from the visitor's OS.
 pub(crate) fn mac_shortcuts() -> bool {
     MAC_SHORTCUTS.load(Ordering::Relaxed)
+}
+
+/// `path` as messages show it. The browser hides which folder a file is in,
+/// so a folder in the path is only what tells it from another file.
+pub(crate) fn shown_path(path: &Path) -> std::path::Display<'_> {
+    match path.file_name() {
+        Some(name) if cfg!(target_family = "wasm") => Path::new(name).display(),
+        _ => path.display(),
+    }
 }
 
 /// Read what the platform reports once the application has launched.

@@ -540,7 +540,7 @@ fn display_path(path: &Path) -> String {
         .and_then(|home| path.strip_prefix(home).ok())
     {
         Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
+        None => crate::platform::shown_path(path).to_string(),
     }
 }
 

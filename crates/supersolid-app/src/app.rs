@@ -14,6 +14,7 @@ pub(crate) mod agent_smoke;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
+use crate::platform::shown_path;
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
@@ -2015,7 +2016,7 @@ impl Studio {
                         }
                         s.dirty = true;
                         s.navigation = None;
-                        s.status = with_notes(format!("Imported {}", path.display()), &notes);
+                        s.status = with_notes(format!("Imported {}", shown_path(&path)), &notes);
                         s.invalidate(true, cx);
                     }
                     Ok((scene, None)) => {
@@ -2152,7 +2153,7 @@ impl Studio {
                     return;
                 }
                 s.status = match result {
-                    Ok(()) => format!("OBJ exported · {}", path.display()),
+                    Ok(()) => format!("OBJ exported · {}", shown_path(&path)),
                     Err(error) => format!("OBJ export failed: {error:#}"),
                 };
                 cx.notify();
@@ -2187,9 +2188,10 @@ impl Studio {
                     return;
                 }
                 s.status = match result {
-                    Ok(export) => {
-                        with_notes(format!("glTF exported · {}", path.display()), &export.notes)
-                    }
+                    Ok(export) => with_notes(
+                        format!("glTF exported · {}", shown_path(&path)),
+                        &export.notes,
+                    ),
                     Err(error) => format!("glTF export failed: {error:#}"),
                 };
                 cx.notify();
@@ -2317,7 +2319,7 @@ impl Studio {
                     return;
                 }
                 s.status = match result {
-                    Ok(()) => format!("STL exported · {} · {}", unit.label(), path.display()),
+                    Ok(()) => format!("STL exported · {} · {}", unit.label(), shown_path(&path)),
                     Err(error) => format!("STL export failed: {error:#}"),
                 };
                 cx.notify();

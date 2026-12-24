@@ -233,7 +233,8 @@ downloads; `globalThis.supersolidFiles.written` lists what was written.
 
 The browser hides which folder a file is in. When a picked file has the name
 of another one from the same tab, its path gets a numbered folder
-(`2/part.supersolid`), so Save never writes to the wrong one.
+(`2/part.supersolid`), so Save never writes to the wrong one. Messages show
+only the name.
 
 A stored session can be the only copy of the user's work, so it is never
 written over unseen. One that this page cannot open, for example because a
