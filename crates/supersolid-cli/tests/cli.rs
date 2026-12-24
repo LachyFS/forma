@@ -656,7 +656,7 @@ fn an_export_names_the_modifiers_it_lacks() {
     modifier.name = "Pebbles".into();
     scene.add_modifier(block, modifier).unwrap();
     scene.save(Path::new(&file)).unwrap();
-    for name in ["out.obj", "out.stl", "out.glb", "out.step"] {
+    for name in ["out.obj", "out.stl", "out.glb", "out.step", "out.3mf"] {
         let exported = json(&["export", &file, &path(dir.path(), name)]);
         let notes = exported["exported"]["notes"].to_string();
         assert!(
@@ -675,7 +675,7 @@ fn an_object_its_boolean_removes_is_not_exported() {
     let cutter = cutter.id;
     scene.object_mut(cutter).unwrap().transform.scale = Vec3::splat(3.0);
     scene.save(Path::new(&file)).unwrap();
-    for name in ["out.obj", "out.stl", "out.step", "out.glb"] {
+    for name in ["out.obj", "out.stl", "out.step", "out.glb", "out.3mf"] {
         let out = path(dir.path(), name);
         let exported = json(&["export", &file, &out]);
         let notes = exported["exported"]["notes"].to_string();
@@ -686,6 +686,11 @@ fn an_object_its_boolean_removes_is_not_exported() {
             "{name}: {notes}"
         );
         assert!(!notes.contains("without its"), "{name}: {notes}");
+        assert_eq!(
+            notes.contains("Block has no shape left, so it was left out."),
+            name == "out.3mf",
+            "{name}: {notes}"
+        );
         // glTF keeps the object, which may carry others, as an empty node.
         let objects = exported["exported"]["objects"].to_string();
         assert_eq!(

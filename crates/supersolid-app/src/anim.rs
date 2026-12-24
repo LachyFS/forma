@@ -20,10 +20,8 @@ use gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-#[cfg(not(target_family = "wasm"))]
-use supersolid_core::Scene;
-use supersolid_core::Transform;
 use supersolid_core::animation::{self, Animation, EasePreset, HandleType, KeyOptions};
+use supersolid_core::{Scene, Transform};
 
 /// Editor commands for animation (palette, buttons and shortcuts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

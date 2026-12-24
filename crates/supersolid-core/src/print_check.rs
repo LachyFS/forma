@@ -217,10 +217,15 @@ fn check_object(instance: &MeshInstance, options: &PrintCheckOptions) -> Result<
     let (linear, origin) = linear_part(instance)?;
     let mesh = PrintMesh::new(instance.mesh, linear, &instance.name)?;
     if mesh.is_sheet() {
+        let message = if mesh.triangles.is_empty() {
+            "This has no shape left, so there is nothing to print. It is left out."
+        } else {
+            "This is flat, so there is nothing to print. It is left out."
+        };
         return Ok(vec![Finding {
             check: PrintCheck::ClosedSurface,
             severity: Severity::Note,
-            message: "This is flat, so there is nothing to print. It is left out.".into(),
+            message: message.into(),
             spots: Spots::default(),
         }]);
     }
@@ -1257,6 +1262,9 @@ mod tests {
         assert_eq!(reports[1].name, "Ground");
         assert_eq!(reports[1].worst(), Some(Severity::Note));
         assert!(reports[1].summary().starts_with("This is flat"));
+        *scene.object_mesh_mut(ground).unwrap() = Mesh::default();
+        let reports = check(&scene, &options).unwrap();
+        assert!(reports[1].summary().starts_with("This has no shape left"));
 
         options.selection = Some([id].into());
         assert_eq!(check(&scene, &options).unwrap().len(), 1);
