@@ -16,8 +16,9 @@
 use crate::KernelError;
 use crate::analytic::{Shape, recognize};
 use crate::body::{Body, Geometry, guard};
-use crate::geom::{Bounds, TriMesh, matrix_d};
-use crate::trace::{crossing, exact_curve, traceable, traced};
+use crate::facets::onward;
+use crate::geom::{Bounds, TriMesh, dvec, matrix_d, point};
+use crate::trace::{TraceCurve, crossing, exact_curve, traceable, traced};
 use crate::units::length_token;
 use glam::{DMat4, DVec3};
 use std::f64::consts::PI;
@@ -588,8 +589,16 @@ pub(crate) fn bake_intersection_curves(
                     return Some(exact);
                 }
                 let range = curve.range_tuple();
+                // Dividing the crossing itself could go on forever: its points
+                // jump to and fro where two surfaces only just touch.
+                let curve = TraceCurve::Crossing(curve);
                 let (parameters, points) = curve.parameter_division(range, tolerance.max(2.0e-6));
-                if points.len() < 2 {
+                let samples = parameters.into_iter().zip(points.into_iter().map(dvec));
+                let (parameters, points): (Vec<f64>, Vec<_>) = onward(samples.collect())
+                    .into_iter()
+                    .map(|(t, p)| (t, point(p)))
+                    .unzip();
+                if points.len() < 2 || !points.iter().all(|p| dvec(*p).is_finite()) {
                     return None;
                 }
                 let mut knots = Vec::with_capacity(parameters.len() + 2);
