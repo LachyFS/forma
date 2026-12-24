@@ -339,7 +339,7 @@ impl Renderer {
     #[cfg(target_os = "macos")]
     pub fn present_to_surfaces(&mut self) -> Result<()> {
         let surfaces = checked_gpu(&self.device, "Initialize presentation", || {
-            Ok(crate::surface::Surfaces::new(&self.device))
+            crate::surface::Surfaces::new(&self.device)
         })?;
         if surfaces.is_some() {
             self.surfaces = surfaces;
@@ -443,9 +443,10 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(
-                        specialized_wgsl_source(codes, self.active_traversal(), features).into(),
-                    ),
+                    source: portable_source(
+                        &self.device,
+                        specialized_wgsl_source(codes, self.active_traversal(), features),
+                    )?,
                 }))
         })
     }
@@ -1373,14 +1374,14 @@ impl Kernels {
             // leaves out every optional path tracer feature (`ShaderFeatures`).
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Supersolid viewport and path tracer"),
-                source: wgpu::ShaderSource::Wgsl(
+                source: portable_source(
+                    device,
                     format!(
                         "{}\n{}",
                         specialized_wgsl_source(&[], traversal, ShaderFeatures::default()),
                         gpu_denoise::SOURCE
-                    )
-                    .into(),
-                ),
+                    ),
+                )?,
             });
             let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Supersolid scene and film bindings"),
@@ -1409,10 +1410,23 @@ impl Kernels {
                 bind_group_layouts: &[Some(&bindings), Some(&preview_resources.bindings)],
                 immediate_size: 0,
             });
+            // Metal takes seconds for the expanded kernels the first time, so
+            // they compile side by side there.
+            let parallel = device.adapter_info().backend == wgpu::Backend::Metal;
+            let compile = |layout, entry| {
+                checked_gpu(device, "Initialize Supersolid shaders", || {
+                    Ok(pipeline(device, &module, layout, entry))
+                })
+            };
+            let (render, preview) = both(
+                parallel,
+                || compile(&render_layout, "render_main"),
+                || compile(&preview_layout, "preview_main"),
+            );
             Ok(Self {
                 traversal,
-                render: pipeline(device, &module, &render_layout, "render_main"),
-                preview: pipeline(device, &module, &preview_layout, "preview_main"),
+                render: render?,
+                preview: preview?,
                 module,
                 bindings,
             })
@@ -1604,6 +1618,42 @@ pub(super) fn checked_gpu<T>(
         let _ = device;
         action().with_context(|| label.to_string())
     }
+}
+
+/// Runs both: `parallel` on two threads, else in turn.
+#[cfg(not(target_family = "wasm"))]
+fn both<T: Send>(
+    parallel: bool,
+    first: impl FnOnce() -> T,
+    second: impl FnOnce() -> T + Send,
+) -> (T, T) {
+    if !parallel {
+        return (first(), second());
+    }
+    std::thread::scope(|scope| {
+        let second = scope.spawn(second);
+        let first = first();
+        match second.join() {
+            Ok(second) => (first, second),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+/// Runs both in turn: browsers keep the device on one thread.
+#[cfg(target_family = "wasm")]
+fn both<T>(_: bool, first: impl FnOnce() -> T, second: impl FnOnce() -> T) -> (T, T) {
+    (first(), second())
+}
+
+/// WGSL as `device` should compile it; every shader module goes through here.
+#[cfg(not(target_family = "wasm"))]
+pub(super) use crate::inline::portable_source;
+#[cfg(target_family = "wasm")]
+pub(super) fn portable_source(
+    _: &wgpu::Device,
+    source: String,
+) -> Result<wgpu::ShaderSource<'static>> {
+    Ok(wgpu::ShaderSource::Wgsl(source.into()))
 }
 
 pub(super) fn pipeline(

@@ -850,7 +850,19 @@ device traces the binary BVH, whose nodes the patch pass refits in place
 under each stroke (`live.rs`, `patch.wgsl`); wgpu 31 can only rebuild a
 hardware acceleration structure, which costs far more than a frame at a
 million triangles. The binary kernels compile on the first attach, and
-leaving Sculpt returns to the device's own traversal. Geometry validation, triangulation, BVH construction,
+leaving Sculpt returns to the device's own traversal.
+
+On Metal the renderer expands every WGSL function call before wgpu sees the
+kernels (`inline.rs`). Apple's compiler generates wrong code for a kernel this
+large once it keeps some functions as calls: lobes, outlines and traversals
+came out wrong, and some builds hung the GPU, which can take the desktop down.
+Which functions stay calls changes with unrelated edits. Create shader modules
+with `portable_source`, never from the text directly. A shader that cannot be
+expanded is an error on Metal. Vulkan, DirectX and browsers compile the WGSL as
+written; `SUPERSOLID_INLINE_SHADERS=1` expands it natively everywhere, to test
+the expansion on another driver.
+
+Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
 run on background executors. Scenes share their meshes, so snapshots and undo steps
 copy no vertices, and picking walks one tree per mesh that moves with its objects.
@@ -858,10 +870,10 @@ Subdivision and edits of a large mesh's own vertices still run on the UI thread 
 can pause. [PERFORMANCE.md](PERFORMANCE.md) has the budgets, the path from input to
 screen and the latency bench. B-rep
 regeneration never runs on the UI thread: it happens in the CAD worker, where
-boolean-heavy parts take about 0.5–2 s from scratch and edits to the last
-feature reuse the memoized bodies before it; drags stay at frame rate because they
-draw the last exact solid bent into shape until the kernel answers. Generation
-and document-identity guards reject stale loads and preserve edits made during
+parts with many booleans take a few tenths of a second from scratch and edits to
+the last feature reuse the memoized bodies before it; drags stay at frame rate
+because they draw the last exact solid bent into shape until the kernel answers.
+Generation and document-identity guards reject stale loads and preserve edits made during
 an asynchronous save. Material Preview produces deterministic IBL shading in one
 frame; its reflections use the environment and contact shading approximates
 occlusion. Rendered has optional Open Image Denoise reconstruction for the viewport

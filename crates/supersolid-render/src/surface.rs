@@ -28,7 +28,18 @@ use objc2_metal::{
     MTLTextureUsage,
 };
 
+use crate::portable::portable_source;
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+/// One triangle over the whole target, taking each pixel from the film.
+const COPY: &str = "@group(0) @binding(0) var film: texture_2d<f32>;
+@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4(textureLoad(film, vec2<i32>(at.xy), 0).rgb, 1.0);
+}";
 
 /// A finished frame's pixels, sRGB-encoded BGRA.
 #[derive(Clone)]
@@ -70,21 +81,14 @@ unsafe extern "C" {
 
 impl Surfaces {
     /// `None` on a device that is not Metal.
-    pub fn new(device: &wgpu::Device) -> Option<Self> {
+    pub fn new(device: &wgpu::Device) -> Result<Option<Self>> {
         // SAFETY: only asks which API the device uses.
-        unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
+        if unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.is_none() {
+            return Ok(None);
+        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Supersolid presentation"),
-            source: wgpu::ShaderSource::Wgsl(
-                "@group(0) @binding(0) var film: texture_2d<f32>;
-@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    return vec4(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-}
-@fragment fn copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4(textureLoad(film, vec2<i32>(at.xy), 0).rgb, 1.0);
-}"
-                .into(),
-            ),
+            source: portable_source(device, COPY.into())?,
         });
         let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Supersolid presentation"),
@@ -125,11 +129,11 @@ impl Surfaces {
             multiview_mask: None,
             cache: None,
         });
-        Some(Self {
+        Ok(Some(Self {
             pool: None,
             bindings,
             pipeline,
-        })
+        }))
     }
 
     /// A pixel buffer nothing else holds, and a view to draw into it.
@@ -286,4 +290,31 @@ fn texture(
             true,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Metal gets this shader through the expansion like every other one.
+    #[test]
+    fn the_copy_expands_to_the_same_two_stages() {
+        let module = crate::inlined_module(super::COPY).unwrap();
+        let stages: Vec<_> = module
+            .entry_points
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.stage))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                ("corner", naga::ShaderStage::Vertex),
+                ("copy", naga::ShaderStage::Fragment)
+            ]
+        );
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }

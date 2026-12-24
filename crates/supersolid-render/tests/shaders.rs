@@ -38,8 +38,22 @@ fn translate(source: &str, expected_entries: &[&str]) {
     } else {
         Capabilities::empty()
     };
+    translate_module(&module, source, ray_query, capabilities, expected_entries);
+    // What Metal compiles: the same kernels with every call expanded.
+    let expanded = supersolid_render::inlined_module(source).expect("the kernels expand");
+    assert!(expanded.functions.is_empty(), "a function call is left");
+    translate_module(&expanded, source, ray_query, capabilities, expected_entries);
+}
+
+fn translate_module(
+    module: &naga::Module,
+    source: &str,
+    ray_query: bool,
+    capabilities: Capabilities,
+    expected_entries: &[&str],
+) {
     let info = Validator::new(ValidationFlags::all(), capabilities)
-        .validate(&module)
+        .validate(module)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
     let mut msl_options = msl::Options {
         lang_version: if ray_query { (2, 4) } else { (2, 1) },
@@ -100,7 +114,7 @@ fn translate(source: &str, expected_entries: &[&str]) {
         assert_eq!(entry.stage, ShaderStage::Compute);
         assert_eq!(entry.workgroup_size, [8, 8, 1]);
         let spv_words = spv::write_vec(
-            &module,
+            module,
             &info,
             &spv::Options::default(),
             Some(&spv::PipelineOptions {
@@ -111,7 +125,7 @@ fn translate(source: &str, expected_entries: &[&str]) {
         .unwrap_or_else(|error| panic!("SPIR-V {}: {error}", entry.name));
         assert_eq!(spv_words[0], 0x0723_0203);
         let (metal_source, metal_info) = msl::write_string(
-            &module,
+            module,
             &info,
             &msl_options,
             &msl::PipelineOptions {
@@ -128,7 +142,7 @@ fn translate(source: &str, expected_entries: &[&str]) {
             multisampled: false,
         };
         let hlsl_info = hlsl::Writer::new(&mut hlsl_source, &hlsl_options, &hlsl_pipeline)
-            .write(&module, &info, None)
+            .write(module, &info, None)
             .unwrap_or_else(|error| panic!("HLSL {}: {error}", entry.name));
         assert!(!hlsl_source.is_empty());
         assert!(hlsl_info.entry_point_names.iter().all(Result::is_ok));

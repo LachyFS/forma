@@ -85,6 +85,16 @@ jobs:
       - name: Execute renderer and shader tests on Vulkan
         if: runner.os == 'Linux'
         run: cargo test --locked -p supersolid-render -- --test-threads=1
+      # Metal gets its kernels without function calls (inline.rs). Hosted runners
+      # do not run this suite on Metal, so check those kernels here.
+      - name: Execute the kernels as Metal gets them
+        if: runner.os == 'Linux'
+        env:
+          SUPERSOLID_INLINE_SHADERS: '1'
+        run: >-
+          cargo test --locked -p supersolid-render
+          --test edit_modes --test gpu --test material_slots
+          -- --test-threads=1
       - name: Render all four viewport modes
         if: runner.os == 'Linux'
         run: cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/render 4

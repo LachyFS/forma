@@ -99,6 +99,11 @@ HDR validation and recovery, preview materials/lighting, emission isolation and
 linear radiometry. Shader translation alone does not establish driver runtime
 correctness, and Linux results do not establish Metal or DirectX performance.
 
+Hosted CI runs the renderer suite on Linux only, so run it on a Mac before a
+release and after a macOS update or a change to the kernels. A miscompiled kernel
+can hang the GPU, and macOS ends the desktop session after 40 seconds without it:
+run one test binary at a time, each under a shorter time limit.
+
 On Linux, the viewport renderer and GPUI's window compositor are separate GPU
 clients. If the compositor rejects imported DMA-BUFs or swapchain creation,
 changing `--renderer` alone cannot fix the window driver. See the local

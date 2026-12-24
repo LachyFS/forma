@@ -20,6 +20,12 @@ mod environment;
 mod gpu_denoise;
 mod gpu_timer;
 mod hardware_scene;
+#[cfg(not(target_family = "wasm"))]
+mod inline;
+/// For shader tests: a module with its function calls expanded.
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub use inline::inlined_module;
 mod lights;
 mod live;
 pub use live::LiveMesh;
