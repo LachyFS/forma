@@ -1,6 +1,8 @@
 //! The updater worker owns all network, hashing, download and installer work.
 //! Browser builds have no installed package to replace: there the updater
 //! reports itself disabled and starts no worker.
+#[cfg(not(target_family = "wasm"))]
+use std::collections::VecDeque;
 use std::{path::PathBuf, sync::mpsc};
 #[cfg(not(target_family = "wasm"))]
 use supersolid_update::{Candidate, Preferences};
@@ -162,7 +164,7 @@ impl Updater {
         if self.busy || matches!(self.state, State::Disabled(_)) {
             return;
         }
-        if !manual && !self.preferences.automatic_checks {
+        if !manual && (!self.preferences.automatic_checks || self.restart_pending) {
             return;
         }
         self.busy = true;
@@ -217,8 +219,11 @@ impl Updater {
         }
     }
 
+    /// Install the update that is ready. A background check still running
+    /// has nothing more to say: the worker drops its answer.
     pub fn install(&mut self, args: Vec<String>) {
         self.busy = true;
+        self.offered = None;
         self.state = State::Installing;
         if self.requests.send(Request::Install(args)).is_err() {
             self.receive(State::Failed("Updater is unavailable".into()));
@@ -300,59 +305,69 @@ impl Release for Candidate {
 
 /// The worker. A release stays on offer until a check finds another one or
 /// none: a failed check, or a failed download of a newer release, keeps it.
+/// Only what has been downloaded can be installed, which is not always the
+/// newest release known.
 #[cfg(not(target_family = "wasm"))]
 fn run<R: Release>(
     requests: mpsc::Receiver<Request>,
     events: async_channel::Sender<Event>,
     mut check: impl FnMut() -> anyhow::Result<Option<R>>,
 ) {
-    let mut offer: Option<R> = None;
-    let mut downloaded = false;
-    for request in requests {
+    let mut available: Option<R> = None;
+    let mut ready: Option<R> = None;
+    let mut waiting = VecDeque::new();
+    while let Some(request) = waiting.pop_front().or_else(|| requests.recv().ok()) {
         let result = (|| -> anyhow::Result<()> {
             match request {
                 Request::Check {
                     manual,
                     preferences,
                 } => {
-                    let Some(update) = check()? else {
-                        offer = None;
-                        downloaded = false;
+                    let found = check();
+                    // The user chose to restart meanwhile, with the editor
+                    // locked until it does: no time to fetch another release.
+                    waiting.extend(requests.try_iter());
+                    if waiting.iter().any(|r| matches!(r, Request::Install(_))) {
+                        return Ok(());
+                    }
+                    let Some(update) = found? else {
+                        available = None;
+                        ready = None;
                         events.send_blocking(Event::State(State::Idle))?;
                         return Ok(());
                     };
                     let version = update.version().to_owned();
-                    let known = offer.as_ref().is_some_and(|o| o.version() == version);
                     let skipped =
                         !manual && preferences.skipped_version.as_deref() == Some(&version);
-                    let ready = known && downloaded;
-                    if !skipped && !ready && preferences.automatic_downloads {
-                        download(&update, &events)?;
-                        downloaded = true;
-                    } else {
-                        downloaded = ready;
-                    }
-                    offer = Some(update);
+                    let downloaded = ready.as_ref().is_some_and(|r| r.version() == version);
                     events.send_blocking(Event::State(if skipped {
+                        available = Some(update);
                         State::Idle
                     } else if downloaded {
+                        available = None;
+                        State::Ready(version)
+                    } else if preferences.automatic_downloads {
+                        download(&update, &events)?;
+                        available = None;
+                        ready = Some(update);
                         State::Ready(version)
                     } else {
+                        available = Some(update);
                         State::Available(version)
                     }))?;
                 }
                 Request::Download => {
-                    if let Some(update) = &offer {
-                        if !downloaded {
-                            download(update, &events)?;
-                            downloaded = true;
-                        }
+                    if let Some(update) = &available {
+                        download(update, &events)?;
+                        ready = available.take();
+                    }
+                    if let Some(update) = &ready {
                         let version = update.version().into();
                         events.send_blocking(Event::State(State::Ready(version)))?;
                     }
                 }
                 Request::Install(args) => {
-                    let update = offer
+                    let update = ready
                         .as_ref()
                         .ok_or_else(|| anyhow::anyhow!("No verified update is ready"))?;
                     update.install_after_exit(args)?;
@@ -403,6 +418,7 @@ mod tests {
         latest: Option<&'static str>,
         offline: bool,
         broken_downloads: bool,
+        downloaded: Vec<&'static str>,
         installed: Option<String>,
     }
 
@@ -415,9 +431,11 @@ mod tests {
 
         fn download(&self, progress: mpsc::Sender<i16>) -> Result<()> {
             progress.send(50)?;
-            if self.1.lock().unwrap().broken_downloads {
+            let mut server = self.1.lock().unwrap();
+            if server.broken_downloads {
                 bail!("connection lost");
             }
+            server.downloaded.push(self.0);
             Ok(())
         }
 
@@ -564,6 +582,53 @@ mod tests {
         // Asking for it brings the skipped version back.
         session.check("0.3.0", true);
         assert!(matches!(&session.updater.state, State::Ready(v) if v == "0.3.0"));
+    }
+
+    #[test]
+    fn restarting_during_a_background_check_installs_what_is_ready_at_once() {
+        for (automatic_downloads, online) in [(true, true), (false, true), (true, false)] {
+            let mut session = Session::new(automatic_downloads);
+            session.check("0.3.0", false);
+            session.updater.download();
+            session.settle();
+            {
+                // The check gets its answer only after the restart was chosen.
+                let mut server = session.server.lock().unwrap();
+                server.latest = Some("0.3.1");
+                server.offline = !online;
+                session.updater.check(false);
+                session.updater.restart_pending = true;
+                session.updater.install(Vec::new());
+            }
+            assert_eq!(session.settle(), ["Installing"]);
+            let server = session.server.lock().unwrap();
+            assert_eq!(server.installed.as_deref(), Some("0.3.0"));
+            assert_eq!(server.downloaded, ["0.3.0"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_install_unlocks_the_editor_although_a_check_was_running() {
+        let mut session = Session::new(true);
+        session.check("0.3.0", false);
+        session.updater.check(false);
+        session.updater.restart_pending = true;
+        session.updater.install(Vec::new());
+        session
+            .updater
+            .receive(State::Failed("cannot start the installer".into()));
+        assert!(matches!(session.updater.state, State::Failed(_)));
+        assert!(!session.updater.restart_pending);
+    }
+
+    #[test]
+    fn background_checks_stop_once_a_restart_is_under_way() {
+        let mut session = Session::new(true);
+        session.check("0.3.0", false);
+        session.updater.restart_pending = true;
+        assert_eq!(session.check("0.3.1", false), ["Ready(\"0.3.0\")"]);
+        assert!(!session.updater.busy);
+        assert_eq!(session.server.lock().unwrap().downloaded, ["0.3.0"]);
     }
 
     #[test]

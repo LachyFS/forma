@@ -178,6 +178,13 @@ impl Studio {
     }
 
     fn begin_update_install(&mut self, cx: &mut Context<Self>) {
+        // A background check that was already running can find a newer release
+        // while the user answers or the project is being saved.
+        if matches!(self.updates.state, State::Downloading(_)) {
+            self.updates.restart_pending = false;
+            self.status = "A newer update is downloading. Restart when it is ready.".into();
+            return;
+        }
         // Another copy may have opened while the project was being saved.
         if self.update_needs_other_copies_closed() {
             self.updates.restart_pending = false;
