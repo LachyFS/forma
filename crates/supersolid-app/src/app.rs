@@ -863,6 +863,15 @@ impl Studio {
         cx.notify();
     }
 
+    /// A material, light or render setting changed. The renderer needs the
+    /// scene again, but no surface moved: picking and measurements keep what
+    /// they worked out, which takes a dense mesh longer than a frame.
+    pub(crate) fn invalidate_look(&mut self, cx: &mut Context<Self>) {
+        self.scene_revision += 1;
+        self.needs_snapshot = true;
+        self.invalidate(false, cx);
+    }
+
     pub(crate) fn visibility_query(&self) -> &supersolid_core::SurfaceQuery {
         // Camera moves, selection changes and completed GPU frames all repaint
         // overlays. Their world-space geometry is unchanged; rebuild lazily only

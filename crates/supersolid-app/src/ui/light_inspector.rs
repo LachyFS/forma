@@ -176,6 +176,34 @@ impl LightProp {
         GROUP
     }
 
+    /// The animation channel. A temperature has none: it is a way to pick
+    /// the colour, which is what renders and can be keyed.
+    pub(crate) fn channel(self) -> Option<&'static str> {
+        Some(match self {
+            LightProp::Power | LightProp::Strength => "light.energy",
+            LightProp::Temperature => return None,
+            LightProp::Radius => "light.radius",
+            LightProp::SpotAngle => "light.spot_angle",
+            LightProp::SpotBlend => "light.spot_blend",
+            LightProp::Width => "light.width",
+            LightProp::Height => "light.height",
+            LightProp::SunAngle => "light.sun_angle",
+        })
+    }
+
+    pub(crate) fn example(self) -> &'static str {
+        match self {
+            LightProp::Power => "Enter a power in watts, e.g. 300 or 300 W",
+            LightProp::Strength => "Enter sunlight in W/m², e.g. 3",
+            LightProp::Temperature => "Enter a temperature in kelvin, e.g. 5600 or 5600 K",
+            LightProp::Radius | LightProp::Width | LightProp::Height => {
+                "Enter a size, e.g. 25cm or 0.5"
+            }
+            LightProp::SpotAngle | LightProp::SunAngle => "Enter an angle, e.g. 45 or 0.8rad",
+            LightProp::SpotBlend => "Enter a percentage, e.g. 15 or 15%",
+        }
+    }
+
     pub(crate) fn hint(self) -> &'static str {
         match self {
             LightProp::Power => "Power in watts · Enter apply · Esc cancel",
@@ -930,5 +958,22 @@ mod tests {
         }
         assert!(history.undo(&mut scene));
         assert_eq!(scene, before);
+    }
+
+    #[test]
+    fn every_light_value_but_the_temperature_can_be_keyed() {
+        let mut scene = Scene::empty();
+        let id = scene.add_light("Lamp", Light::default()).unwrap();
+        for field in super::GROUP {
+            let channel = crate::anim::field_group(*field);
+            assert_eq!(
+                channel.is_none(),
+                *field == super::field(LightProp::Temperature)
+            );
+            if let Some(channel) = channel {
+                let found = supersolid_core::animation::resolve_channels(&scene, id, channel);
+                assert_eq!(found.unwrap(), [channel]);
+            }
+        }
     }
 }

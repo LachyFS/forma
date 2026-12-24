@@ -420,3 +420,60 @@ fn a_mesh_with_modifiers_is_picked_by_its_base_faces() {
     test.click(beside);
     test.update(|s, _, _| assert!(s.component_elements().is_empty()));
 }
+
+/// Dragging a value repaints every frame. Working out what the camera sees
+/// again for a colour or a roughness can take a dense mesh far longer.
+#[test]
+fn scrubbing_a_material_value_keeps_what_was_worked_out_about_the_surface() {
+    use crate::props::Prop;
+    use crate::ui::material_tab::MaterialProp;
+    let (mut test, id) = cube();
+    let field = Field::Prop(Prop::Material(MaterialProp::Metalness));
+    let at = |x: f32| gpui::point(gpui::px(x), gpui::px(0.));
+    test.update(|s, w, cx| {
+        s.visibility_query();
+        s.begin_scrub(
+            field,
+            &gpui::MouseDownEvent {
+                position: at(0.),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+    });
+    for x in [20., 60., 100.] {
+        test.update(|s, w, cx| {
+            s.move_sidebar_resize(
+                &gpui::MouseMoveEvent {
+                    position: at(x),
+                    pressed_button: LEFT,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            assert!(s.surface_query.get().is_some());
+        });
+    }
+    test.update(|s, _, cx| {
+        s.finish_panel_drag(cx);
+        let metalness = |s: &Studio| s.scene.object_material(id).unwrap().base_metalness;
+        assert!((metalness(s) - 0.5).abs() < 1e-4);
+        assert!(s.history.undo(&mut s.scene));
+        assert_eq!(metalness(s), 0.);
+        assert!(!s.history.can_undo(), "one drag is one step");
+    });
+}
+
+#[test]
+fn a_wrong_hex_colour_is_answered_with_a_hex_colour() {
+    use crate::props::Prop;
+    use crate::ui::color_picker::{ColorProp, ColorTarget, MaterialColor};
+    let (mut test, _) = cube();
+    test.update(|s, _, cx| {
+        let hex = Prop::Color(ColorProp::Hex(ColorTarget::Material(MaterialColor::Base)));
+        s.commit_prop(hex, "#12345", cx);
+        assert_eq!(s.status, "Enter a hex color, e.g. #3A7BD5 or #FFF");
+    });
+}

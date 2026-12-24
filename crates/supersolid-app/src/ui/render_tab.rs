@@ -232,6 +232,23 @@ impl RenderProp {
         }
     }
 
+    pub(crate) fn example(self) -> &'static str {
+        match self {
+            RenderProp::Samples => "Enter a number of samples, e.g. 256",
+            RenderProp::Bounces => "Enter a number of bounces, e.g. 8",
+            RenderProp::NoiseThreshold => "Enter a number from 0 to 1, e.g. 0.01, or Off",
+            RenderProp::IndirectClamp => "Enter a number, e.g. 10, or Off",
+            RenderProp::Exposure => "Enter an exposure, e.g. 1.5 or -0.5 EV",
+            RenderProp::WorldStrength => "Enter a number, e.g. 1.5",
+            RenderProp::WorldRotation => "Enter an angle, e.g. 45 or 0.8rad",
+            RenderProp::OutputWidth | RenderProp::OutputHeight => {
+                "Enter a size in pixels, e.g. 1920"
+            }
+            RenderProp::JpegQuality => "Enter a quality from 1 to 100, e.g. 90",
+            RenderProp::OutputFolder | RenderProp::OutputName => "Enter a name or a folder",
+        }
+    }
+
     pub(crate) fn hint(self) -> &'static str {
         match self {
             RenderProp::NoiseThreshold => {

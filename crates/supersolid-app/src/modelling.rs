@@ -492,7 +492,15 @@ impl Studio {
                 }
             }
         }
-        drag.changed = drag.history_before.is_some() || self.scene != drag.before;
+        // Only what the drag moves, not every mesh in the scene on each move.
+        drag.changed = drag.history_before.is_some()
+            || if self.edit_mode.is_component() {
+                self.scene.object_mesh(original.id) != drag.before.object_mesh(original.id)
+            } else {
+                drag.objects.iter().any(|object| {
+                    self.scene.object(object.id).map(|now| now.transform) != Some(object.transform)
+                })
+            };
         let value = match drag.tool {
             Tool::Move => format!("{:.3} m", translation.length()),
             Tool::Rotate => format!("{:.2}°", angle.to_degrees()),

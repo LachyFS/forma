@@ -2200,7 +2200,12 @@ pub(crate) fn key_toggle(
 ) -> Option<AnyElement> {
     let id = s.selected?;
     s.scene.animation.action(id)?;
-    crate::anim::field_group(f)?;
+    // A light's temperature has no channel but sits among values that do.
+    if crate::anim::field_group(f).is_none()
+        && !matches!(f, Field::Prop(crate::props::Prop::Light(_)))
+    {
+        return None;
+    }
     if !s.field_keyable(f) {
         // Keeps the row's fields in line with its keyable neighbours'.
         return Some(div().w(px(KEY_TOGGLE_W)).flex_shrink_0().into_any_element());

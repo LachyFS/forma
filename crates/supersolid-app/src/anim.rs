@@ -141,8 +141,9 @@ impl AnimState {
     }
 }
 
-/// How an inspector field relates to its keys at the playhead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How an inspector field relates to its keys at the playhead. A field that
+/// shows several channels is in the last state any of them is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum KeyState {
     /// Animated, with no key on this frame.
     Animated,
@@ -168,12 +169,24 @@ pub(crate) fn field_group(field: Field) -> Option<&'static str> {
         Field::Emission => "material.emission_luminance",
         Field::TextureScale(_) => "material.texture_scale",
         Field::TextureOffset(_) => "material.texture_offset",
+        Field::Prop(prop) => return prop.channel(),
         _ => return None,
     })
 }
 
+/// The channels a field displays: one, or all three of a colour's hex field.
+pub(crate) fn field_channels(field: Field) -> Vec<String> {
+    if let Field::Prop(crate::props::Prop::Color(_)) = field {
+        return field_group(field)
+            .into_iter()
+            .flat_map(|group| ["r", "g", "b"].map(|channel| format!("{group}.{channel}")))
+            .collect();
+    }
+    field_channel(field).into_iter().collect()
+}
+
 /// The one channel a field displays.
-pub(crate) fn field_channel(field: Field) -> Option<String> {
+fn field_channel(field: Field) -> Option<String> {
     let group = field_group(field)?;
     let axis = |index: usize, color: bool| {
         let names = if color {
@@ -489,13 +502,21 @@ impl Studio {
         keyed
     }
 
+    /// The animation channels behind a field of the selected object. Material
+    /// channels name the object's first slot, so with another slot open they
+    /// would key a value the field does not show.
+    fn key_group(&self, field: Field) -> Option<&'static str> {
+        field_group(field)
+            .filter(|group| !group.starts_with("material.") || self.active_slot() == 0)
+    }
+
     fn channels_of(&self, id: u64, key: &str) -> Vec<String> {
         animation::resolve_channels(&self.scene, id, key).unwrap_or_default()
     }
 
     /// `I` over an inspector field: key it (the whole vector for axis fields).
     pub(crate) fn key_field(&mut self, field: Field, cx: &mut Context<Self>) -> bool {
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.key_group(field), self.selected) else {
             return false;
         };
         let paths = self.channels_of(id, group);
@@ -522,7 +543,7 @@ impl Studio {
     /// Remove the key on the playhead's frame from a field's channels (the
     /// whole vector for axis fields): the inspector's key toggle.
     pub(crate) fn unkey_field(&mut self, field: Field, cx: &mut Context<Self>) -> bool {
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.key_group(field), self.selected) else {
             return false;
         };
         let before = self.scene.clone();
@@ -572,7 +593,9 @@ impl Studio {
     /// Delete the selection's keys at `frame` (all keys with `None`), or the
     /// hovered field's.
     fn delete_selection_keys(&mut self, frame: Option<f32>, cx: &mut Context<Self>) {
-        let hovered = frame.and(self.anim.hovered_field).and_then(field_group);
+        let hovered = frame
+            .and(self.anim.hovered_field)
+            .and_then(|field| self.key_group(field));
         let ids = self.selected_ids();
         let before = self.scene.clone();
         let keys: Vec<String> = hovered
@@ -635,7 +658,10 @@ impl Studio {
             }
             return;
         }
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.key_group(field), self.selected) else {
+            if field_group(field).is_some() {
+                self.status = "Not keyed · Only the first material slot can be animated".into();
+            }
             return;
         };
         let paths = self.channels_of(id, group);
@@ -703,20 +729,27 @@ impl Studio {
         self.selected
             .is_some_and(|id| self.scene.animation.action(id).is_some())
             && !matches!(field, Field::Dimensions(_))
-            && field_group(field).is_some()
+            && self.key_group(field).is_some()
     }
 
     /// The keyed state of a field of the selected object, if it is animated.
     pub(crate) fn field_key_state(&self, field: Field) -> Option<KeyState> {
         let id = self.selected?;
-        let path = field_channel(field)?;
-        let curve = self.scene.animation.curve(id, &path)?;
+        self.key_group(field)?;
+        field_channels(field)
+            .iter()
+            .filter_map(|path| self.channel_key_state(id, path))
+            .max()
+    }
+
+    fn channel_key_state(&self, id: u64, path: &str) -> Option<KeyState> {
+        let curve = self.scene.animation.curve(id, path)?;
         if curve.keys.is_empty() {
             return None;
         }
         let frame = self.scene.animation.frame;
-        let value = animation::channel_value(&self.scene, id, &path).ok()?;
-        Some(if differs(&path, value, curve.evaluate(frame)) {
+        let value = animation::channel_value(&self.scene, id, path).ok()?;
+        Some(if differs(path, value, curve.evaluate(frame)) {
             KeyState::Changed
         } else if curve.key_at(frame).is_some() {
             KeyState::Keyed
@@ -938,6 +971,14 @@ pub(crate) fn capture_scenarios() -> Vec<crate::capture::Scenario> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Command;
+    use crate::props::{Prop, PropCommand};
+    use crate::testing::TestStudio;
+    use crate::ui::color_picker::{ColorProp, ColorTarget, MaterialColor};
+    use crate::ui::light_inspector::LightProp;
+    use crate::ui::material_slots::SlotCommand;
+    use crate::ui::material_tab::MaterialProp;
+    use supersolid_core::{Light, Primitive};
 
     #[test]
     fn fields_map_to_channels() {
@@ -970,5 +1011,115 @@ mod tests {
             -10f32.to_radians()
         ));
         assert!(differs("transform.translation.x", 1.0, 1.1));
+    }
+
+    const ROUGHNESS: &str = "material.specular_roughness";
+
+    fn keys(s: &Studio, id: u64, path: &str) -> Vec<(f32, f32)> {
+        s.scene
+            .animation
+            .curve(id, path)
+            .map(|curve| {
+                curve
+                    .keys
+                    .iter()
+                    .map(|key| (key.frame, key.value))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn animated(mut scene: Scene, id: u64, path: &str) -> TestStudio {
+        for (frame, value) in [(1., 0.2), (21., 0.4)] {
+            animation::insert_key(&mut scene, id, path, frame, value, KeyOptions::default())
+                .unwrap();
+        }
+        let mut test = TestStudio::open(scene);
+        test.update(|s, _, cx| {
+            s.select_objects([id].into(), Some(id));
+            s.go_to_frame(11., cx);
+        });
+        test
+    }
+
+    #[test]
+    fn material_page_edits_are_recorded_or_warned_about() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let mut test = animated(scene, id, ROUGHNESS);
+        let field = Field::Prop(Prop::Material(MaterialProp::Roughness));
+        test.update(|s, _, cx| {
+            assert_eq!(s.field_key_state(field), Some(KeyState::Animated));
+            // Recording off: the edit would be lost, and says so.
+            s.commit_prop(Prop::Material(MaterialProp::Roughness), "0.9", cx);
+            assert!(s.status.starts_with("Change not keyed"), "{}", s.status);
+            assert_eq!(s.field_key_state(field), Some(KeyState::Changed));
+            assert!(s.key_field(field, cx));
+            assert_eq!(s.field_key_state(field), Some(KeyState::Keyed));
+            assert_eq!(keys(s, id, ROUGHNESS)[1], (11., 0.9));
+
+            s.anim.autokey = true;
+            s.go_to_frame(16., cx);
+            s.commit_prop(Prop::Material(MaterialProp::Roughness), "0.7", cx);
+            assert_eq!(s.status, "Keyed Specular roughness at frame 16");
+            assert_eq!(keys(s, id, ROUGHNESS)[2], (16., 0.7));
+            s.go_to_frame(1., cx);
+            s.go_to_frame(16., cx);
+            assert_eq!(s.scene.object_material(id).unwrap().specular_roughness, 0.7);
+            assert!(s.history.undo(&mut s.scene));
+            assert_eq!(
+                keys(s, id, ROUGHNESS).len(),
+                3,
+                "the key undoes with its edit"
+            );
+        });
+    }
+
+    #[test]
+    fn colours_and_lights_are_recorded_too() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let lamp = scene.add_light("Lamp", Light::default()).unwrap();
+        let mut test = animated(scene, id, ROUGHNESS);
+        let color = ColorProp::Hex(ColorTarget::Material(MaterialColor::Base));
+        test.update(|s, _, cx| {
+            s.anim.autokey = true;
+            s.commit_prop(Prop::Color(color), "#FF8000", cx);
+            assert_eq!(s.status, "Keyed Base color at frame 11");
+            for (channel, value) in [("r", 1.), ("b", 0.)] {
+                let path = format!("material.base_color.{channel}");
+                assert_eq!(keys(s, id, &path), [(11., value)]);
+            }
+            let field = Field::Prop(Prop::Color(color));
+            assert_eq!(s.field_key_state(field), Some(KeyState::Keyed));
+            // One channel off its curve is a changed colour.
+            s.anim.autokey = false;
+            s.commit_prop(Prop::Color(color), "#FF8040", cx);
+            assert_eq!(s.field_key_state(field), Some(KeyState::Changed));
+
+            s.anim.autokey = true;
+            s.select_objects([lamp].into(), Some(lamp));
+            s.commit_prop(Prop::Light(LightProp::Power), "250 W", cx);
+            assert_eq!(keys(s, lamp, "light.energy"), [(11., 250.)]);
+        });
+    }
+
+    /// Material channels name the first slot, so an edit to the second must
+    /// not write its value there.
+    #[test]
+    fn another_material_slot_is_not_keyed_over_the_first() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let mut test = animated(scene, id, ROUGHNESS);
+        let field = Field::Prop(Prop::Material(MaterialProp::Roughness));
+        test.update(|s, w, cx| {
+            s.execute(Command::Prop(PropCommand::Slot(SlotCommand::Add)), w, cx);
+            assert_eq!(s.active_slot(), 1);
+            s.anim.autokey = true;
+            s.commit_prop(Prop::Material(MaterialProp::Roughness), "0.9", cx);
+            assert!(s.status.starts_with("Not keyed"), "{}", s.status);
+            assert_eq!(keys(s, id, ROUGHNESS).len(), 2);
+            assert!(!s.field_keyable(field) && !s.key_field(field, cx));
+        });
     }
 }

@@ -124,6 +124,27 @@ impl ColorTarget {
         }
     }
 
+    /// The animation channel of the whole colour.
+    fn channel(self) -> Option<&'static str> {
+        Some(match self {
+            ColorTarget::Material(color) => match color {
+                MaterialColor::Base => "material.base_color",
+                MaterialColor::Coat => "material.coat_color",
+                MaterialColor::Fuzz => "material.fuzz_color",
+                MaterialColor::Transmission => "material.transmission_color",
+                MaterialColor::Subsurface => "material.subsurface_color",
+                MaterialColor::Emission => "material.emission_color",
+            },
+            ColorTarget::Light => "light.color",
+            ColorTarget::World => return None,
+        })
+    }
+
+    /// The hex field of this colour, which the picker keys as.
+    pub(crate) fn field(self) -> Field {
+        Field::Prop(Prop::Color(ColorProp::Hex(self)))
+    }
+
     fn id(self) -> String {
         format!("{self:?}").to_lowercase().replace(['(', ')'], "-")
     }
@@ -180,6 +201,14 @@ impl ColorProp {
 
     pub(crate) fn tab(self) -> InspectorTab {
         self.target().tab()
+    }
+
+    pub(crate) fn channel(self) -> Option<&'static str> {
+        self.target().channel()
+    }
+
+    pub(crate) fn example(self) -> &'static str {
+        "Enter a hex color, e.g. #3A7BD5 or #FFF"
     }
 
     pub(crate) fn hint(self) -> &'static str {
@@ -425,7 +454,7 @@ impl Studio {
         {
             self.panels.props.color.hsv = Some((pack(srgb), hsv));
             self.restore_render_preferences();
-            self.invalidate(true, cx);
+            self.invalidate_look(cx);
         }
         cx.notify();
     }
@@ -442,6 +471,7 @@ impl Studio {
             if let Some(linear) = drag.target.get(self) {
                 self.panels.props.color.remember(to_srgb(linear));
             }
+            self.after_field_commit(drag.target.field());
         }
         cx.notify();
     }
@@ -451,6 +481,7 @@ impl Studio {
         let (selected, slot) = (self.selected, self.active_slot());
         let srgb = unpack(packed);
         self.panels.props.color.hsv = None;
+        let before = target.get(self);
         self.edit_scene(
             |scene| {
                 target.write(scene, selected, slot, to_linear(srgb))?;
@@ -461,6 +492,9 @@ impl Studio {
             },
             cx,
         );
+        if target.get(self) != before {
+            self.after_field_commit(target.field());
+        }
     }
 }
 
@@ -533,7 +567,19 @@ pub(crate) fn color_row(
         }));
     Some(
         col()
-            .child(property_row(t, label, swatch))
+            .child(
+                property_row(
+                    t,
+                    label,
+                    super::timeline_dock::decorate_field(swatch, t, s, target.field(), open, cx),
+                )
+                .children(super::timeline_dock::key_toggle(
+                    t,
+                    s,
+                    target.field(),
+                    cx,
+                )),
+            )
             .when(open, |d| d.child(picker(t, s, target, srgb, cx))),
     )
 }
