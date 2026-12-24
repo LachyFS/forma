@@ -315,7 +315,8 @@ fn parse_numbers(value: &str) -> Result<Vec<f32>, String> {
 }
 
 /// `key=value` pairs. Values are JSON when they parse as JSON (numbers,
-/// arrays, booleans, quoted strings) and plain text otherwise.
+/// arrays, booleans, quoted strings) and plain text otherwise. An object's
+/// name is text as typed: as a number, `2024.10` would lose its last digit.
 pub(crate) fn parse_assignments(pairs: &[String]) -> Result<Values> {
     let mut values = Values::new();
     for pair in pairs {
@@ -327,7 +328,9 @@ pub(crate) fn parse_assignments(pairs: &[String]) -> Result<Values> {
             bail!("Missing key in `{pair}`");
         }
         let value = serde_json::from_str::<Value>(value.trim())
-            .unwrap_or_else(|_| Value::String(value.to_owned()));
+            .ok()
+            .filter(|parsed| key != "name" || parsed.is_string())
+            .unwrap_or_else(|| Value::String(value.to_owned()));
         values.insert(key.to_owned(), value);
     }
     Ok(values)

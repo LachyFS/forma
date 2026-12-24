@@ -6,7 +6,7 @@
 //! `--camera NAME`, which turns a camera object into the scene's view
 //! camera, the one camera the renderer reads, on a copy that is never saved.
 use crate::world::{Builtin, World, WorldOptions};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::{Args, ValueEnum};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -270,9 +270,10 @@ pub struct Report {
 pub fn render(scene: Scene, output: &Path, options: &Options) -> Result<Report> {
     let started = Instant::now();
     check(&scene, output, options)?;
+    let mut denoiser = denoiser(options)?;
     let mut renderer = renderer(options)?;
     let startup = started.elapsed().as_secs_f64();
-    let mut report = render_with(&mut renderer, 1, scene, output, options)?;
+    let mut report = render_with(&mut renderer, denoiser.as_mut(), 1, scene, output, options)?;
     report.setup_seconds = round(report.setup_seconds + startup);
     Ok(report)
 }
@@ -283,20 +284,37 @@ pub fn renderer(options: &Options) -> Result<Renderer> {
     Renderer::with_backend(backend)
 }
 
-/// Check sizes, sample count, time limit, world and the output folder
-/// before any GPU work.
+/// The denoiser `--denoise` asks for. Start it before sampling: a machine
+/// without the runtime should not learn that from a finished render.
+pub fn denoiser(options: &Options) -> Result<Option<Denoiser>> {
+    options
+        .denoise
+        .then(|| {
+            Denoiser::new().context(
+                "Open Image Denoise is unavailable · run scripts/setup-denoiser.py or render without --denoise",
+            )
+        })
+        .transpose()
+}
+
+/// Check sizes, sample count, time limit, camera, world, format and the
+/// output folder before any GPU work.
 pub fn check(scene: &Scene, output: &Path, options: &Options) -> Result<()> {
     ensure!(
         (1..=8192).contains(&options.width) && (1..=8192).contains(&options.height),
         "Width and height must be 1 to 8192 pixels"
     );
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        ensure!(
-            parent.is_dir(),
-            "Folder {} does not exist",
-            parent.display()
-        );
+    crate::exchange::check_folder(output)?;
+    options.encoding(&scene.render.output, output)?;
+    options.backend.parse::<Backend>()?;
+    if options.camera != "view" {
+        let id = ops::resolve(scene, &options.camera)?;
+        camera_view(scene, id, options.width as f32 / options.height as f32)?;
     }
+    ensure!(
+        !options.denoise || options.mode == Mode::Rendered,
+        "Denoising applies to --mode rendered"
+    );
     time_limit(options)?;
     ensure!(
         (1..=65_536).contains(&sample_count(scene, options)),
@@ -323,7 +341,9 @@ fn time_limit(options: &Options) -> Result<Option<Duration>> {
                 seconds.is_finite() && seconds > 0.0,
                 "--time-limit must be a positive number of seconds"
             );
-            Ok(Some(Duration::from_secs_f64(seconds)))
+            let limit = Duration::try_from_secs_f64(seconds)
+                .map_err(|_| anyhow!("--time-limit {seconds} is too long; leave it out instead"))?;
+            Ok(Some(limit))
         }
         None => Ok(None),
     }
@@ -339,10 +359,11 @@ fn sample_count(scene: &Scene, options: &Options) -> u32 {
     })
 }
 
-/// Render with an existing renderer, so frame sequences start the GPU once.
-/// A new `revision` restarts sampling.
+/// Render with an existing renderer and [`denoiser`], so frame sequences
+/// start them once. A new `revision` restarts sampling.
 pub fn render_with(
     renderer: &mut Renderer,
+    denoiser: Option<&mut Denoiser>,
     revision: u64,
     scene: Scene,
     output: &Path,
@@ -361,18 +382,7 @@ pub fn render_with(
     } = sample(renderer, revision, scene, options)?;
     let mode = options.mode.render_mode();
     let writing = Instant::now();
-    if options.denoise {
-        ensure!(
-            mode == RenderMode::Rendered,
-            "Denoising applies to --mode rendered"
-        );
-        let mut denoiser = Denoiser::new().context(
-            "Open Image Denoise is unavailable · run scripts/setup-denoiser.py or render without --denoise",
-        )?;
-        renderer.export_image(output, format, jpeg_quality, Some(&mut denoiser))?;
-    } else {
-        renderer.export_image(output, format, jpeg_quality, None)?;
-    }
+    renderer.export_image(output, format, jpeg_quality, denoiser)?;
     if frame.width() != options.width || frame.height() != options.height {
         notes.push(format!(
             "The renderer rounded the image to {}x{}",
@@ -728,6 +738,74 @@ mod tests {
             (measured / expected - 1.0).abs() < 0.05,
             "floor radiance {measured}, the light alone gives {expected}"
         );
+    }
+
+    /// What a render is refused for before the GPU starts.
+    #[test]
+    fn settings_are_checked_before_rendering() {
+        let mut scene = Scene::empty();
+        scene.add(supersolid_core::Primitive::Cube);
+        let refused = |options: Options| {
+            let error = check(&scene, Path::new("out.png"), &options).unwrap_err();
+            format!("{error:#}")
+        };
+        let defaults = Options::default;
+        for (options, reason) in [
+            (
+                Options {
+                    denoise: true,
+                    mode: Mode::Solid,
+                    ..defaults()
+                },
+                "Denoising",
+            ),
+            (
+                Options {
+                    time_limit: Some(1.0e20),
+                    ..defaults()
+                },
+                "--time-limit",
+            ),
+            (
+                Options {
+                    time_limit: Some(f64::NAN),
+                    ..defaults()
+                },
+                "--time-limit",
+            ),
+            (
+                Options {
+                    camera: "Nobody".into(),
+                    ..defaults()
+                },
+                "Nobody",
+            ),
+            (
+                Options {
+                    camera: "Cube".into(),
+                    ..defaults()
+                },
+                "not a camera",
+            ),
+            (
+                Options {
+                    backend: "abacus".into(),
+                    ..defaults()
+                },
+                "abacus",
+            ),
+            (
+                Options {
+                    jpeg_quality: Some(0),
+                    ..defaults()
+                },
+                "--jpeg-quality",
+            ),
+        ] {
+            let error = refused(options);
+            assert!(error.contains(reason), "{error}");
+        }
+        check(&scene, Path::new("out.png"), &defaults()).unwrap();
     }
 
     #[test]

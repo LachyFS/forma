@@ -9,11 +9,14 @@ command. Run `solid <command> --help` for the same information.
   knowing (shared materials, skipped objects, unit assumptions).
 - `--json` prints exactly one JSON object on stdout:
   - success: `{"ok": true, ...command fields, "notes": [...]}`
-  - failure: `{"ok": false, "error": "..."}`, plus `op_index` and `op` when
-    an `exec` step failed, or `"usage": true` for a bad command line.
+  - failure: `{"ok": false, "error": "..."}`, plus `op_index`, `op` and
+    `saved` when an `exec` step failed, or `"usage": true` for a bad command line.
 - Exit codes: 0 success, 1 failure, 2 usage error.
 - Commands that change a file load it, apply the change, regenerate parts,
-  validate the scene and save atomically. On any error the file is untouched.
+  validate the scene and save atomically. On an error the file is untouched,
+  with one exception: an `exec` batch whose `export` or `render` fails while
+  writing its output reports `"saved": true`, because the scene was saved
+  first.
 
 ## Targets and values
 
@@ -22,7 +25,8 @@ command. Run `solid <command> --help` for the same information.
   files written elsewhere) you must use the id.
 - `@scene` targets scene settings: `world.*`, `render.*`, `view.*`.
 - `key=value`: the value is parsed as JSON when it can be (`0.5`, `true`,
-  `[1,0.5,0]`), otherwise taken as text. Text forms: `#rrggbb` (sRGB,
+  `[1,0.5,0]`), otherwise taken as text. Text fields take numbers as text
+  (`name=2024`). Text forms: `#rrggbb` (sRGB,
   converted to linear), `x,y,z` for vectors, one number fills a vector.
 - Keys are dotted paths. Vector components: `.x .y .z`, `.r .g .b` or
   `.0 .1 .2`. Example: `transform.translation.y=2`.
@@ -145,8 +149,10 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 `solid import <file> <path> [--name N] [--unit mm|cm|m|in]`
 
 `.obj` (each `usemtl` group becomes a material slot; `.mtl` files beside
-it set colour, specular, roughness and opacity), `.stl` (binary or
-ASCII; `--unit` gives the file's unit, default mm), `.step`/`.stp`
+it set colour, specular, roughness and opacity, and a note names one that
+could not be read), `.stl` (binary or
+ASCII; `--unit` gives the file's unit, default mm; faces of either without
+area are left out and counted in a note), `.step`/`.stp`
 (becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
 node hierarchy, meshes with one material slot per primitive material, PBR
 materials and textures, cameras, lights and
@@ -160,15 +166,17 @@ The extension picks the format: `.obj` (world-space polygons, one `o` per
 object, `usemtl` per run of faces in one slot, no .mtl), `.stl` (binary,
 world space), `.step`/`.stp`, `.glb`
 (binary glTF 2.0) or `.gltf` (JSON with embedded data).
-Exports effectively visible objects, or only `--selected`. STEP contains
-parts and closed-manifold meshes; open meshes are skipped with a note.
+Exports effectively visible objects, or only `--selected`. Every format
+writes meshes with their modifiers applied (hidden Boolean cutters still
+cut), and a note names a modifier that failed. STEP contains
+parts and closed-manifold meshes, one solid for each separate piece; open
+meshes are skipped with a note.
 glTF keeps the hierarchy, materials (one primitive per used slot), cameras,
-lights and keyframes; meshes
-are written with modifiers applied, and area lights become hemisphere spot
+lights and keyframes; area lights become hemisphere spot
 lights with the original light kept in `extras`.
 
 ### render
-`solid render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--time-limit SECONDS] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--world constant|studio|courtyard|sunset|hdri:PATH] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--grid] [--edges]`
+`solid render <file> -o out.png [--width 1280] [--height 720] [--samples N] [--time-limit SECONDS] [--mode rendered|preview|solid|wireframe] [--camera view|NAME] [--world constant|studio|courtyard|sunset|hdri:PATH] [--world-rotation DEG] [--world-strength S] [--indirect-clamp C] [--backend auto|wgpu|native-metal|metal|dx12|vulkan] [--denoise] [--exposure STOPS] [--bounces N] [--grid] [--edges] [--view-transform agx|aces|standard] [--noise-threshold T] [--format png8|png16|jpeg] [--jpeg-quality 1-100] [--frame N | --frames A-B] [--mp4 FILE]`
 
 Renders through Supersolid's renderer and prints timing.
 
@@ -189,6 +197,11 @@ Renders through Supersolid's renderer and prints timing.
 - `--noise-threshold T` stops sampling once the image's noise is below T
   (default: the scene's render.noise_threshold, 0.03 for new scenes); 0
   always takes every sample, as the shot harness does.
+- `--format` sets the image format (default: from the extension of `-o`,
+  else the scene's render.output.format), `--jpeg-quality` its quality
+  (default: the scene's render.output.jpeg_quality).
+- `--denoise` needs the Open Image Denoise runtime and `rendered` mode; both
+  are checked before sampling starts.
 - `--camera NAME` renders through a camera object: its focal length,
   sensor width (fit to the image's larger side), projection and clipping.
   Camera roll is not supported by the view camera and is reported.
@@ -198,8 +211,8 @@ Renders through Supersolid's renderer and prints timing.
   current frame).
 - `--frames A-B` renders a PNG sequence with one renderer. `--frames scene`
   uses the playback range; `--frames 24` one frame. `#`s in `-o` become the
-  zero-padded frame number (`out/frame_####.png`); without any, `_####` is
-  added before the extension. Folders are created.
+  zero-padded frame number (`out/frame_####.png`); without any in the file
+  name, `_####` is added before the extension. Folders are created.
 - `--mp4 out.mp4` (with `--frames`) encodes the sequence as H.264 at the
   scene's frame rate. It needs `ffmpeg` on the PATH; without it the PNGs are
   kept and a note says so.

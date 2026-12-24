@@ -66,7 +66,9 @@ solid exec scene.supersolid ops.json --json             # all ops succeed, or no
 ```
 
 A failed batch reports `op_index` and the reason; fix that op and rerun.
-Exports and renders inside a batch run only after the scene saved. See
+Exports and renders inside a batch run only after the scene saved; if one
+fails while writing its output, the error says `"saved": true`, so rerun
+only that step. See
 [references/scripting.md](references/scripting.md).
 
 ## Workflows

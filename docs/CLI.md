@@ -41,7 +41,7 @@ op vocabulary and the Blender bridge.
 | `schema [topic]` | JSON schemas of ops and settable fields |
 
 Exit codes: 0 success, 1 failure, 2 usage. With `--json`, failures print
-`{"ok": false, "error": ...}` on stdout (plus `op_index` for `exec`).
+`{"ok": false, "error": ...}` on stdout (plus `op_index` and `saved` for `exec`).
 
 ## How edits work
 

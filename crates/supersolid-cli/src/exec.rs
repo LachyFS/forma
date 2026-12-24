@@ -6,7 +6,9 @@
 //! a staged copy of the scene; the file is saved only if all of them succeed
 //! and the scene validates. `export` and `render` see the scene as it is at
 //! their position in the batch, but write their files only after the save.
-//! `--dry-run` runs everything except the save and those writes.
+//! Their settings are checked at that position, so a wrong one fails like any
+//! other op; an error that shows only while writing reports that the scene
+//! was saved. `--dry-run` runs everything except the save and those writes.
 use crate::output::Output;
 use crate::world::{WorldOptions, parse_world};
 use crate::{cad, document, exchange, render};
@@ -167,14 +169,24 @@ pub struct StepError {
     pub index: usize,
     pub op: String,
     pub message: String,
+    /// The step failed while writing its file, after the scene was saved.
+    /// Running the batch again would apply its edits twice.
+    pub saved: bool,
 }
 
 impl std::fmt::Display for StepError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "op {} ({}) failed: {} · nothing was saved",
-            self.index, self.op, self.message
+            "op {} ({}) failed: {} · {}",
+            self.index,
+            self.op,
+            self.message,
+            if self.saved {
+                "the scene was saved"
+            } else {
+                "nothing was saved"
+            }
         )
     }
 }
@@ -206,6 +218,7 @@ pub fn parse(text: &str) -> Result<Vec<ExecOp>> {
                     index,
                     op,
                     message: format!("{error} · see `solid schema ops`"),
+                    saved: false,
                 }
                 .into()
             })
@@ -247,11 +260,12 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
     let mut scene = document::load(file)?;
     let mut steps = Vec::new();
     let mut effects = Vec::new();
-    let fail = |index: usize, op: &str, error: anyhow::Error| -> anyhow::Error {
+    let fail = |index: usize, op: &str, error: anyhow::Error, saved: bool| -> anyhow::Error {
         StepError {
             index,
             op: op.into(),
             message: format!("{error:#}"),
+            saved,
         }
         .into()
     };
@@ -264,23 +278,31 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
             ),
             ExecOp::Export(op) => {
                 // Exports need current tessellations of parts added earlier.
-                let result = cad::regenerate_pending(&mut scene).map(|_| {
-                    effects.push(Effect::Export {
-                        scene: Box::new(scene.clone()),
-                        op: op.clone(),
-                    });
-                    json!({"path": op.path, "deferred": true})
+                let result = cad::regenerate_pending(&mut scene).and_then(|_| {
+                    exchange::check(&scene, &op.path, &op.selected)?;
+                    effects.push((
+                        index,
+                        Effect::Export {
+                            scene: Box::new(scene.clone()),
+                            op: op.clone(),
+                        },
+                    ));
+                    Ok(json!({"path": op.path, "deferred": true}))
                 });
                 ("export", result)
             }
             ExecOp::Render(op) => {
                 let result = op.options().and_then(|options| {
                     cad::regenerate_pending(&mut scene)?;
-                    effects.push(Effect::Render {
-                        scene: Box::new(scene.clone()),
-                        out: op.out.clone(),
-                        options,
-                    });
+                    render::check(&scene, &op.out, &options)?;
+                    effects.push((
+                        index,
+                        Effect::Render {
+                            scene: Box::new(scene.clone()),
+                            out: op.out.clone(),
+                            options,
+                        },
+                    ));
                     Ok(json!({"out": op.out, "deferred": true}))
                 });
                 ("render", result)
@@ -301,7 +323,7 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
                 op: name.into(),
                 result,
             }),
-            Err(error) => return Err(fail(index, name, error)),
+            Err(error) => return Err(fail(index, name, error, false)),
         }
     }
     let parts = cad::regenerate_pending(&mut scene)?;
@@ -325,16 +347,12 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
     }
     let mut outputs = Vec::new();
     if !dry_run {
-        for effect in effects {
+        for (index, effect) in effects {
             match effect {
                 Effect::Export { scene, op } => {
                     let report = exchange::export(&scene, &op.path, &op.selected, op.unit)
-                        .with_context(|| {
-                            format!(
-                                "The scene was saved, but exporting {} failed",
-                                op.path.display()
-                            )
-                        })?;
+                        .with_context(|| format!("Could not export {}", op.path.display()))
+                        .map_err(|error| fail(index, "export", error, true))?;
                     out.line(format!("Exported {}", op.path.display()));
                     outputs.push(serde_json::to_value(report)?);
                 }
@@ -343,12 +361,9 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
                     out: path,
                     options,
                 } => {
-                    let report = render::render(*scene, &path, &options).with_context(|| {
-                        format!(
-                            "The scene was saved, but rendering {} failed",
-                            path.display()
-                        )
-                    })?;
+                    let report = render::render(*scene, &path, &options)
+                        .with_context(|| format!("Could not render {}", path.display()))
+                        .map_err(|error| fail(index, "render", error, true))?;
                     out.render(&report);
                     outputs.push(serde_json::to_value(report)?);
                 }
