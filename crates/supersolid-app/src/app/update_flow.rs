@@ -132,15 +132,17 @@ impl Studio {
             &directory,
             Some(&format!("{}.{PROJECT_EXTENSION}", self.project_name)),
         );
+        let window = self.window_handle;
         let original = (self.project_epoch, self.generation);
         cx.spawn(async move |this, cx| {
-            let result = receiver.await;
+            let chosen = receiver.await.ok().and_then(Result::ok).flatten();
+            let path = confirm_project_path(chosen, window, cx).await;
             let _ = this.update(cx, |s, cx| {
-                match result {
-                    Ok(Ok(Some(path)))
+                match path {
+                    Some(path)
                         if original == (s.project_epoch, s.generation) && !s.update_busy() =>
                     {
-                        s.save_to(project_path(path), cx);
+                        s.save_to(path, cx);
                     }
                     _ => {
                         s.updates.restart_pending = false;
@@ -219,9 +221,41 @@ pub(super) fn is_project_extension(extension: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(extension))
 }
 
+/// The file to save a project in when the save dialog returned `chosen`, or
+/// `None` when nothing is to be written. The dialog has asked about replacing
+/// the name it returned. With the extension added that can be another file,
+/// so this asks about that one.
+pub(super) async fn confirm_project_path(
+    chosen: Option<PathBuf>,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Option<PathBuf> {
+    let chosen = chosen?;
+    let path = project_path(chosen.clone());
+    if path == chosen || !path.exists() {
+        return Some(path);
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let answer = window
+        .update(cx, |_, window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                &format!("Replace {name}?"),
+                Some(
+                    "A file with this name is already in that folder. \
+                     Replacing it cannot be undone.",
+                ),
+                &["Cancel", "Replace"],
+                cx,
+            )
+        })
+        .ok()?;
+    (answer.await.ok() == Some(1)).then_some(path)
+}
+
 /// The file to save a project in when the user chose `path`. The extension is
 /// added to the whole name, since "bracket v1.2" does not end in one.
-pub(super) fn project_path(path: PathBuf) -> PathBuf {
+fn project_path(path: PathBuf) -> PathBuf {
     // The browser's picker names a file it has already opened for writing.
     if cfg!(target_family = "wasm")
         || path
@@ -249,7 +283,105 @@ fn project_argument(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{is_project_extension, project_argument, project_path};
-    use std::path::Path;
+    use crate::app::{Command, Studio};
+    use crate::testing::TestStudio;
+    use crate::updater::State;
+    use gpui::{TestAppContext, WindowHandle, px, size};
+    use std::path::{Path, PathBuf};
+    use supersolid_core::Scene;
+
+    /// A Studio whose dialogs the test answers, and a folder with a file in
+    /// it that a project called "bracket v1.2" would be written to.
+    fn studio_beside_a_file(
+        name: &str,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Studio>, PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("supersolid-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let there = folder.join("bracket v1.2.supersolid");
+        std::fs::write(&there, "work").unwrap();
+        // The render thread reports from outside the test's event loop.
+        cx.executor().allow_parking();
+        let window = cx.open_window(size(px(1512.), px(960.)), |window, cx| {
+            // No native build has the browser's backend, so the render thread
+            // gives up before it touches a GPU.
+            Studio::new(supersolid_render::Backend::WebGpu, None, window, cx)
+        });
+        while window
+            .update(cx, |s, _, _| s.render_error.is_none())
+            .unwrap()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+        }
+        (window, folder.join("bracket v1.2"), there)
+    }
+
+    /// Choose `path` in the open save dialog, then answer the question about
+    /// the file that is there already.
+    fn save_as(path: &Path, answer: &str, cx: &mut TestAppContext) {
+        cx.simulate_new_path_selection(|_| Some(path.into()));
+        cx.run_until_parked();
+        let (question, _) = cx.pending_prompt().expect("replaced a file without asking");
+        assert_eq!(question, "Replace bracket v1.2.supersolid?");
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn save_as_asks_before_it_replaces_a_file_the_dialog_did_not_name(cx: &mut TestAppContext) {
+        let (window, chosen, there) = studio_beside_a_file("save-as", cx);
+        for (answer, replaced) in [("Cancel", false), ("Replace", true)] {
+            let _ = window.update(cx, |s, w, cx| s.execute(Command::SaveAs, w, cx));
+            save_as(&chosen, answer, cx);
+            assert_eq!(Scene::load(&there).is_ok(), replaced, "{answer}");
+            let path = window.update(cx, |s, _, _| s.path.clone()).unwrap();
+            assert_eq!(path, replaced.then(|| there.clone()));
+        }
+        assert!(!chosen.exists());
+        // The dialog itself has asked about a name it returns in full.
+        let _ = window.update(cx, |s, w, cx| s.execute(Command::SaveAs, w, cx));
+        cx.simulate_new_path_selection(|_| Some(there.clone()));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        std::fs::remove_dir_all(there.parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn save_and_restart_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
+        let (window, chosen, there) = studio_beside_a_file("save-restart", cx);
+        for (answer, replaced) in [("Cancel", false), ("Replace", true)] {
+            let _ = window.update(cx, |s, w, cx| {
+                s.dirty = true;
+                s.updates.state = State::Ready("9.0.0".into());
+                s.execute(Command::RestartUpdate, w, cx);
+            });
+            cx.simulate_prompt_answer("Save and restart");
+            cx.run_until_parked();
+            save_as(&chosen, answer, cx);
+            assert_eq!(Scene::load(&there).is_ok(), replaced, "{answer}");
+            let _ = window.update(cx, |s, _, _| {
+                assert_eq!(s.dirty, !replaced);
+                // The update was not installed: this copy has no installer.
+                assert_eq!(matches!(s.updates.state, State::Failed(_)), replaced);
+                assert!(!s.updates.restart_pending, "the editor stays locked");
+            });
+        }
+        std::fs::remove_dir_all(there.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_restart_does_not_wait_for_a_newer_update_to_download() {
+        let mut studio = TestStudio::open(Scene::empty());
+        studio.update(|s, _, cx| {
+            s.updates.state = State::Downloading(5);
+            s.updates.restart_pending = true;
+            s.finish_update_save(true, (s.project_epoch, s.generation), cx);
+            assert!(!s.updates.restart_pending, "the editor stays locked");
+            assert!(matches!(s.updates.state, State::Downloading(5)));
+            assert!(s.status.contains("downloading"), "{}", s.status);
+        });
+    }
 
     #[test]
     fn saved_projects_always_have_an_extension_the_app_opens() {

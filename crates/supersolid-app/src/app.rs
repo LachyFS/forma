@@ -308,6 +308,7 @@ pub struct Studio {
     needs_snapshot: bool,
     pub(crate) project_epoch: u64,
     saving: bool,
+    pub(crate) window_handle: AnyWindowHandle,
     loading: bool,
     exporting_obj: bool,
     exporting_stl: bool,
@@ -543,6 +544,7 @@ impl Studio {
             needs_snapshot: false,
             project_epoch: 0,
             saving: false,
+            window_handle: window.window_handle(),
             loading: false,
             exporting_obj: false,
             exporting_stl: false,
@@ -2088,18 +2090,22 @@ impl Studio {
             })
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        let window = self.window_handle;
         let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
-            let result = receiver.await;
+            let mut result = receiver.await;
+            if kind == Command::SaveAs
+                && let Ok(Ok(chosen)) = &mut result
+            {
+                *chosen = update_flow::confirm_project_path(chosen.take(), window, cx).await;
+            }
             let _ = this.update(cx, |s, cx| {
                 if !s.accepts_document_result(epoch, generation) {
                     return;
                 }
                 match result {
                     Ok(Ok(Some(mut path))) => {
-                        if kind == Command::SaveAs {
-                            path = update_flow::project_path(path);
-                        } else if path.extension().is_none() {
+                        if kind != Command::SaveAs && path.extension().is_none() {
                             path.set_extension(extension);
                         }
                         match kind {
