@@ -1,8 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use supersolid_core::{Material, Mesh, MeshInstance, Pass, Scene};
+
+use crate::edge_table::{EdgeTable, polygon_edges};
 
 /// Explicit float4 alignment mirrors Metal; no implicit host padding.
 #[repr(C)]
@@ -124,9 +126,6 @@ pub(crate) struct TrackedObject {
 fn vec4(v: Vec3) -> [f32; 4] {
     [v.x, v.y, v.z, 0.0]
 }
-fn edge_key(a: u32, b: u32) -> (u32, u32) {
-    (a.min(b), a.max(b))
-}
 
 /// Attributes that depend only on mesh coordinates, shared by linked objects.
 struct MeshTriangle {
@@ -173,7 +172,7 @@ const COPLANAR_COS: f32 = 0.99995;
 /// B-rep edges of a part, minus seams between coplanar faces and T-junctions. Tangent
 /// boundaries (fillets, cylinder seams) keep their lines, since tessellated
 /// neighbours across them still differ by the chord angle.
-fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+fn brep_feature_edges(mesh: &Mesh, table: &EdgeTable, displayed: &[bool]) -> Vec<bool> {
     // Part tessellations keep each B-rep face's vertices apart (so edges
     // shade sharp), so count edge uses by position, not by index: a real
     // B-rep edge is met by two faces at an angle, a seam between coplanar
@@ -188,41 +187,41 @@ fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32,
         let p = mesh.positions[index as usize] / step;
         (p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)
     };
-    let at = |(a, b): (u32, u32)| {
-        let (a, b) = (cell(a), cell(b));
-        if a <= b { (a, b) } else { (b, a) }
-    };
-    // position key -> (first side's normal, uses, bent)
+    // Displayed edges at the same place are one line of the solid.
     type Cell = (i64, i64, i64);
-    let mut sides: std::collections::HashMap<(Cell, Cell), (Vec3, u32, bool)> =
-        std::collections::HashMap::with_capacity(edges.len());
-    for (index, face) in mesh.faces.iter().enumerate() {
-        let mut normal = None;
-        for (&a, &b) in face
-            .iter()
-            .zip(face.iter().cycle().skip(1))
-            .take(face.len())
-        {
-            let key = edge_key(a, b);
-            if a == b || !edges.contains(&key) {
-                continue;
-            }
-            let n = *normal.get_or_insert_with(|| mesh.face_normal(index));
-            sides
-                .entry(at(key))
-                .and_modify(|(first, uses, bent)| {
-                    *uses += 1;
-                    *bent |= first.dot(n) < COPLANAR_COS;
-                })
-                .or_insert((n, 1, false));
+    let mut lines: HashMap<(Cell, Cell), usize> = HashMap::new();
+    let mut line_of = vec![usize::MAX; table.len()];
+    for (edge, (a, b)) in table.iter() {
+        if displayed[edge] {
+            let (a, b) = (cell(a), cell(b));
+            let count = lines.len();
+            line_of[edge] = *lines
+                .entry(if a <= b { (a, b) } else { (b, a) })
+                .or_insert(count);
         }
     }
-    edges
-        .iter()
-        .copied()
-        .filter(|key| {
+    // (first side's normal, uses, bent)
+    let mut sides = vec![(Vec3::ZERO, 0u32, false); lines.len()];
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let mut normal = None;
+        for (a, b) in polygon_edges(face) {
+            let Some(edge) = table.find(a, b).filter(|edge| displayed[*edge]) else {
+                continue;
+            };
+            let n = *normal.get_or_insert_with(|| mesh.face_normal(index));
+            let (first, uses, bent) = &mut sides[line_of[edge]];
+            if *uses == 0 {
+                *first = n;
+            }
+            *uses += 1;
+            *bent |= first.dot(n) < COPLANAR_COS;
+        }
+    }
+    line_of
+        .into_iter()
+        .map(|line| {
             sides
-                .get(&at(*key))
+                .get(line)
                 .is_some_and(|(_, uses, bent)| *uses > 1 && *bent)
         })
         .collect()
@@ -232,35 +231,29 @@ fn brep_feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32,
 /// B-rep edge, including tangent fillet boundaries. Meshes outline creases and
 /// open boundaries, so a smooth sphere shows no wire while a cube shows its 12
 /// edges.
-fn feature_edges(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+fn feature_edges(mesh: &Mesh, table: &EdgeTable, displayed: &[bool]) -> Vec<bool> {
     if mesh.has_groups() {
-        return brep_feature_edges(mesh, edges);
+        return brep_feature_edges(mesh, table, displayed);
     }
-    let mut normals: std::collections::HashMap<(u32, u32), (Vec3, u32, bool)> =
-        std::collections::HashMap::with_capacity(edges.len());
+    let mut sides = vec![(Vec3::ZERO, 0u32, false); table.len()];
     for (index, face) in mesh.faces.iter().enumerate() {
         let normal = mesh.face_normal(index);
-        for (&a, &b) in face
-            .iter()
-            .zip(face.iter().cycle().skip(1))
-            .take(face.len())
-        {
-            if a == b {
+        for (a, b) in polygon_edges(face) {
+            let Some(edge) = table.find(a, b) else {
                 continue;
+            };
+            let (first, uses, crease) = &mut sides[edge];
+            if *uses == 0 {
+                *first = normal;
+            } else {
+                *crease |= first.dot(normal) < FEATURE_CREASE_COS;
             }
-            normals
-                .entry(edge_key(a, b))
-                .and_modify(|(first, uses, crease)| {
-                    *uses += 1;
-                    *crease |= first.dot(normal) < FEATURE_CREASE_COS;
-                })
-                .or_insert((normal, 1, false));
+            *uses += 1;
         }
     }
-    normals
+    sides
         .into_iter()
-        .filter(|(_, (_, uses, crease))| *uses == 1 || *crease)
-        .map(|(key, _)| key)
+        .map(|(_, uses, crease)| uses == 1 || crease)
         .collect()
 }
 
@@ -293,27 +286,16 @@ impl MeshGeometry {
         let uv_map = mesh.active_uv_map();
         // Grouped meshes (CAD part tessellations) draw only edges between
         // groups, never the diagonals inside a tessellated B-rep face.
-        let edges: HashSet<_> = if mesh.has_groups() {
-            mesh.display_edges()
-                .into_iter()
-                .map(|[a, b]| edge_key(a, b))
-                .collect()
-        } else {
-            mesh.faces
-                .iter()
-                .flat_map(|face| {
-                    face.iter()
-                        .zip(face.iter().cycle().skip(1))
-                        .take(face.len())
-                        .filter(|(a, b)| a != b)
-                        .map(|(&a, &b)| edge_key(a, b))
-                })
-                .collect()
-        };
-        let features = feature_edges(mesh, &edges);
+        let table = EdgeTable::new(mesh);
+        let displayed = table.displayed(mesh);
+        let features = feature_edges(mesh, &table, &displayed);
         // Corners on a feature line, so a triangle that touches a line only at
         // a vertex still inks the join and curved lines do not bead.
-        let feature_vertices: HashSet<u32> = features.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let mut feature_vertices = vec![false; mesh.positions.len()];
+        for (_, (a, b)) in table.iter().filter(|(edge, _)| features[*edge]) {
+            feature_vertices[a as usize] = true;
+            feature_vertices[b as usize] = true;
+        }
         // Classify creases and angle-weight in mesh space. Nonuniform object
         // scaling must not change smoothing groups or create sphere seams.
         // Incident corners are contiguous, in the original triangle order, so
@@ -365,14 +347,15 @@ impl MeshGeometry {
             let mut edge_bits = 0u32;
             let mut feature_bits = 0u32;
             for corner in 0..3 {
-                let key = edge_key(face[(corner + 1) % 3], face[(corner + 2) % 3]);
-                if edges.contains(&key) {
+                // A diagonal of the triangulated polygon is no edge at all.
+                let edge = table.find(face[(corner + 1) % 3], face[(corner + 2) % 3]);
+                if edge.is_some_and(|edge| displayed[edge]) {
                     edge_bits |= 1 << corner;
                 }
-                if features.contains(&key) {
+                if edge.is_some_and(|edge| features[edge]) {
                     feature_bits |= 1 << corner;
                 }
-                if feature_vertices.contains(&face[corner]) {
+                if feature_vertices[face[corner] as usize] {
                     feature_bits |= 8 << corner;
                 }
             }
@@ -928,12 +911,13 @@ mod tests {
             mesh.faces.push((base..base + face.len() as u32).collect());
             mesh.groups.push(group as u32);
         }
-        let edges: HashSet<_> = mesh
-            .display_edges()
-            .into_iter()
-            .map(|[a, b]| edge_key(a, b))
+        let table = EdgeTable::new(&mesh);
+        let drawn = brep_feature_edges(&mesh, &table, &table.displayed(&mesh));
+        let features: Vec<_> = table
+            .iter()
+            .filter(|(edge, _)| drawn[*edge])
+            .map(|(_, key)| key)
             .collect();
-        let features = brep_feature_edges(&mesh, &edges);
         let seam_x = |key: &(u32, u32)| {
             [key.0, key.1]
                 .iter()
@@ -944,7 +928,7 @@ mod tests {
             features.iter().all(|key| !seam_x(key)),
             "coplanar seam drawn"
         );
-        let drawn: HashSet<_> = features
+        let drawn: std::collections::HashSet<_> = features
             .iter()
             .map(|&(a, b)| {
                 let (p, q) = (mesh.positions[a as usize], mesh.positions[b as usize]);

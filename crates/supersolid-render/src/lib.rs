@@ -13,6 +13,7 @@ mod bvh;
 mod custom_check;
 pub use custom_check::{ShaderDiagnostic, check_custom_wgsl};
 mod denoise;
+mod edge_table;
 pub use denoise::{DenoiseInput, Denoiser};
 pub use supersolid_core::{DenoiseQuality, DenoiseSettings, ViewTransform};
 mod environment;
