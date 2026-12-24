@@ -1,6 +1,6 @@
 //! Mesh attributes: named per-face-corner UV maps, named per-vertex weight
-//! layers, per-edge flags (UV seams and sharp edges) and per-face material
-//! slot indices.
+//! layers, per-edge flags (UV seams and sharp edges), per-face material slot
+//! indices, and the exact normals of a CAD part's tessellation.
 //!
 //! Attributes live in [`Mesh::attributes`] and follow the mesh's topology:
 //! UV map `m` stores `uvs[face][corner]` for `faces[face][corner]`, and a
@@ -13,7 +13,7 @@
 //! without attributes serializes exactly as it did before.
 use crate::Mesh;
 use anyhow::{Result, ensure};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -57,6 +57,17 @@ pub struct MeshAttributes {
     /// existed load with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material_indices: Vec<u32>,
+    /// Exact surface normals, one per face corner in the order the faces list
+    /// their corners, or empty to work normals out from the polygons. Packed
+    /// by [`encode_normal`].
+    ///
+    /// Like [`Mesh::groups`], only the tessellation of a CAD part has them:
+    /// its faces are split where surfaces meet, and only the kernel knows that
+    /// both sides of a fillet's edge face the same way. They describe a shape
+    /// that must not change, so tools that build a mesh leave them out, and a
+    /// part's mesh drops them on becoming editable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corner_normals: Vec<[i16; 2]>,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -93,6 +104,7 @@ impl MeshAttributes {
             && self.seams.is_empty()
             && self.sharp_edges.is_empty()
             && self.material_indices.is_empty()
+            && self.corner_normals.is_empty()
             && self.active_uv_map == 0
     }
 
@@ -103,6 +115,40 @@ impl MeshAttributes {
             && self.seams.is_empty()
             && self.sharp_edges.is_empty())
     }
+}
+
+/// Packs a direction into four bytes, within 0.005° (octahedral
+/// mapping: the sphere is flattened onto the eight sides of an octahedron, and
+/// the lower four are folded over the upper ones). Zero packs as +Z.
+pub fn encode_normal(normal: Vec3) -> [i16; 2] {
+    let size = normal.abs().element_sum();
+    if !size.is_finite() || size <= 0.0 {
+        return [0, 0];
+    }
+    let n = normal / size;
+    let flat = if n.z >= 0.0 {
+        Vec2::new(n.x, n.y)
+    } else {
+        fold(Vec2::new(n.x, n.y))
+    };
+    [flat.x, flat.y].map(|v| (v * f32::from(i16::MAX)).round() as i16)
+}
+
+/// The unit direction [`encode_normal`] packed. Every pair of numbers is one.
+pub fn decode_normal(packed: [i16; 2]) -> Vec3 {
+    let [x, y] = packed.map(|v| (f32::from(v) / f32::from(i16::MAX)).max(-1.0));
+    let z = 1.0 - x.abs() - y.abs();
+    let flat = if z >= 0.0 {
+        Vec2::new(x, y)
+    } else {
+        fold(Vec2::new(x, y))
+    };
+    flat.extend(z).normalize()
+}
+
+fn fold(p: Vec2) -> Vec2 {
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    Vec2::new((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y))
 }
 
 fn valid_attribute_name(name: &str) -> bool {
@@ -207,6 +253,14 @@ impl Mesh {
                 .all(|&slot| (slot as usize) < MAX_MATERIAL_SLOTS),
             "A face material index exceeds the {MAX_MATERIAL_SLOTS} slot limit"
         );
+        let normals = attributes.corner_normals.len();
+        if normals > 0 {
+            let corners: usize = self.faces.iter().map(Vec::len).sum();
+            ensure!(
+                normals == corners,
+                "Mesh has {normals} corner normals; its faces have {corners} corners"
+            );
+        }
         Ok(())
     }
 
@@ -482,6 +536,7 @@ impl Mesh {
     /// Use this instead of reversing `faces[face]` directly on meshes that
     /// may carry UVs.
     pub fn reverse_face(&mut self, face: usize) {
+        self.attributes.corner_normals.clear();
         if let Some(vertices) = self.faces.get_mut(face) {
             vertices.reverse();
             for map in &mut self.attributes.uv_maps {
@@ -522,6 +577,7 @@ impl Mesh {
                 && self.faces.len() + other.faces.len() <= 2_000_000,
             "Joined mesh would exceed the two million vertex/face limit"
         );
+        self.attributes.corner_normals.clear();
         let first = self.positions.len() as u32;
         let first_face = self.faces.len();
         let own_faces = self.faces.len();
@@ -635,6 +691,7 @@ impl Mesh {
     /// Keep only the attributes of faces for which `keep` is true, in order,
     /// matching a `faces.retain` performed by the caller with the same filter.
     pub(crate) fn retain_face_attributes(&mut self, keep: &[bool]) {
+        self.attributes.corner_normals.clear();
         for map in &mut self.attributes.uv_maps {
             let mut index = 0;
             map.uvs.retain(|_| {

@@ -1,7 +1,7 @@
 use crate::modifiers::{MAX_MODIFIERS, Modifier, ModifierCache};
 use crate::{
-    Camera, Material, Mesh, PartData, PartEvaluation, Primitive, Ray, RenderOutput, Sketch,
-    ViewTransform, WorldSource,
+    Camera, Material, Mesh, Parameters, PartData, PartEvaluation, Primitive, Ray, RenderOutput,
+    SectionView, Sketch, Units, ViewTransform, WorldSource,
 };
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -540,6 +540,15 @@ pub struct Scene {
         skip_serializing_if = "crate::animation::Animation::is_default"
     )]
     pub animation: crate::animation::Animation,
+    /// What lengths are typed and shown in. Everything stored stays in
+    /// metres. Files without it have always meant metres.
+    #[serde(default = "Units::legacy", skip_serializing_if = "Units::is_legacy")]
+    pub units: Units,
+    /// Named sizes that formulas can use.
+    #[serde(default, skip_serializing_if = "Parameters::is_empty")]
+    pub parameters: Parameters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionView>,
     pub next_id: u64,
 }
 
@@ -579,8 +588,11 @@ struct LegacyObject {
     visible: bool,
 }
 
-/// Version 4 added CAD parts (`Scene::parts` and `ObjectData::Part`).
-const FILE_VERSION: u32 = 4;
+/// Version 4 added CAD parts (`Scene::parts` and `ObjectData::Part`). Version
+/// 5 added what a build that only knows 4 would drop without a word when it
+/// saved: sketch constraints and dimensions, formulas, parameters, units, the
+/// section view, and features after the first seven.
+const FILE_VERSION: u32 = 5;
 /// Most CAD part data blocks in one scene.
 pub const MAX_SCENE_PARTS: usize = 10_000;
 
@@ -673,7 +685,18 @@ impl Scene {
             world: World::default(),
             render: RenderPreferences::default(),
             animation: Default::default(),
+            units: Units::legacy(),
+            parameters: Parameters::default(),
+            section: None,
             next_id: 2,
+        }
+    }
+
+    /// An empty scene in the units new documents start with.
+    pub fn new_document() -> Self {
+        Self {
+            units: Units::new_document(),
+            ..Self::empty()
         }
     }
 
@@ -1044,7 +1067,7 @@ impl Scene {
     ) -> bool {
         match self.part_mut(part_id) {
             Some(part) if part.stamp == stamp => {
-                part.failed = Some(PartEvaluation { stamp, issues });
+                part.failed = Some(PartEvaluation::new(stamp, issues));
                 true
             }
             _ => false,
@@ -1130,7 +1153,7 @@ impl Scene {
             }
         }
         let part = self.part_mut(part_id).unwrap();
-        part.evaluated = Some(PartEvaluation { stamp, issues });
+        part.evaluated = Some(PartEvaluation::new(stamp, issues));
         part.failed = None;
         Ok(true)
     }
@@ -1745,7 +1768,11 @@ impl Scene {
             )?,
             2 | 3 => serde_json::from_value(migrate_v3_to_v4(document.scene))
                 .context("Invalid scene data")?,
-            FILE_VERSION => serde_json::from_value(document.scene).context("Invalid scene data")?,
+            // Everything version 5 added is absent from version 4 files, which
+            // reads as its default.
+            4 | FILE_VERSION => {
+                serde_json::from_value(document.scene).context("Invalid scene data")?
+            }
             version => anyhow::bail!(
                 "Unsupported Supersolid scene version {version} · This file needs a newer Supersolid"
             ),
@@ -2151,6 +2178,10 @@ impl Scene {
         self.animation
             .validate()
             .context("Invalid animation data")?;
+        self.parameters.validate()?;
+        if let Some(section) = &self.section {
+            section.validate()?;
+        }
         ensure!(
             valid_color(self.world.color, 1.0e6)
                 && self.world.strength.is_finite()
@@ -2275,6 +2306,9 @@ impl Scene {
             world: legacy.world,
             render: legacy.render,
             animation: Default::default(),
+            units: Units::legacy(),
+            parameters: Parameters::default(),
+            section: None,
             next_id: legacy.next_id.max(highest.saturating_add(1)).max(1),
         };
         let root = scene.allocate_id();

@@ -179,6 +179,9 @@ impl History {
             match from.pop_back()? {
                 Step::Scene(other) => {
                     let current = std::mem::replace(scene, *other);
+                    // Part of how the model is looked at. Undoing an edit
+                    // should not also move the cut.
+                    scene.section = current.section;
                     to.push_back(Step::Scene(Box::new(current)));
                     return Some(Restored::Scene);
                 }
@@ -241,6 +244,7 @@ fn scene_bytes(scene: &Scene) -> usize {
                 + data.name.len()
                 + data.mesh.positions.len() * std::mem::size_of::<glam::Vec3>()
                 + data.mesh.groups.len() * std::mem::size_of::<u32>()
+                + std::mem::size_of_val(data.mesh.attributes.corner_normals.as_slice())
                 + data
                     .mesh
                     .faces
@@ -270,7 +274,7 @@ fn scene_bytes(scene: &Scene) -> usize {
         .iter()
         .map(crate::PartData::approximate_bytes)
         .sum::<usize>();
-    objects + meshes + materials + parts
+    objects + meshes + materials + parts + scene.parameters.approximate_bytes()
 }
 
 #[cfg(test)]
@@ -312,6 +316,20 @@ mod tests {
             scene_bytes(&scene),
             faces_only + 2 * std::mem::size_of::<u32>()
         );
+    }
+
+    #[test]
+    fn parameters_and_exact_normals_count_toward_the_history_budget() {
+        let mut scene = Scene::empty();
+        let id = scene.add(crate::Primitive::Plane);
+        let plain = scene_bytes(&scene);
+        let mesh = scene.object_mesh_mut(id).unwrap();
+        mesh.attributes.corner_normals = vec![[0, 0]; 4];
+        assert_eq!(scene_bytes(&scene), plain + 16);
+        for name in ["wall", "lip"] {
+            scene.parameters.add(name, "3", scene.units).unwrap();
+        }
+        assert!(scene_bytes(&scene) > plain + 16 + 2 * std::mem::size_of::<crate::Parameter>());
     }
 
     #[test]

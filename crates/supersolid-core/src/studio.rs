@@ -68,6 +68,7 @@ fn extrude(
         extent,
         flip,
         operation,
+        on: None,
     })
 }
 
@@ -167,6 +168,8 @@ pub fn bracket() -> PartData {
         FeatureKind::Chamfer(ChamferFeature {
             edges,
             distance: 0.14,
+            second_distance: None,
+            tangent_chain: false,
         }),
     );
     part

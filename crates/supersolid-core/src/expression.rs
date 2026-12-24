@@ -488,6 +488,17 @@ pub struct Named<'a> {
 /// Each result is the new value, or the reason the item keeps its last one;
 /// everything that uses such an item is evaluated with that last value.
 pub fn evaluate_all(items: &[Named<'_>], outer: &dyn NameLookup) -> Vec<Result<f64, ExprError>> {
+    evaluate_accepted(items, outer, |_, _| true)
+}
+
+/// [`evaluate_all`] for items that cannot have every value. `accepts` gets an
+/// item's index and new value. One it turns down is still returned, but the
+/// items that use it are evaluated with its last value, as for an error.
+pub fn evaluate_accepted(
+    items: &[Named<'_>],
+    outer: &dyn NameLookup,
+    accepts: impl Fn(usize, f64) -> bool,
+) -> Vec<Result<f64, ExprError>> {
     let mut index: HashMap<String, usize> = HashMap::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         index.entry(item.name.to_ascii_lowercase()).or_insert(i);
@@ -551,7 +562,9 @@ pub fn evaluate_all(items: &[Named<'_>], outer: &dyn NameLookup) -> Vec<Result<f
                     },
                 )
             };
-            if let Ok(value) = results[i] {
+            if let Ok(value) = results[i]
+                && accepts(i, value)
+            {
                 values[i].si = value;
             }
         }

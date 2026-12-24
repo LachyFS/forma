@@ -46,7 +46,9 @@ mod remesh;
 mod render_settings;
 mod scene;
 mod scene_modifiers;
+mod scene_parameters;
 pub mod sculpt;
+mod section;
 mod select_ops;
 mod selection;
 pub mod shader_code;
@@ -63,7 +65,9 @@ pub mod units;
 mod uv;
 mod weld;
 pub use animation::{Action, Animation, Easing, FCurve, HandleType, Interpolation, Keyframe};
-pub use attributes::{MAX_MATERIAL_SLOTS, MeshAttributes, UvMap, WeightLayer, edge_key};
+pub use attributes::{
+    MAX_MATERIAL_SLOTS, MeshAttributes, UvMap, WeightLayer, decode_normal, edge_key, encode_normal,
+};
 pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
 pub use boolean::{BooleanOperation, BooleanOptions};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
@@ -74,15 +78,21 @@ pub use fill_ops::{FillHolesOptions, GridFillOptions};
 pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use params::{Parameter, ParameterKind, Parameters};
 pub use part::{
-    BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, EdgeShape, ExtrudeExtent,
-    ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
-    FeaturesGeometry, MAX_FEATURE_REFERENCES, MAX_PART_FEATURES, MAX_PART_LENGTH,
-    MAX_PART_STEP_BYTES, MAX_TOOL_DEPTH, MIN_PART_LENGTH, PartData, PartEvaluation, Placement,
-    PrimitiveFeature, PrimitiveShape, PushPullFeature, RevolveFeature, TessellationQuality,
-    ToolBody, all_features,
+    BaseBody, BaseBodyFeature, CapEnd, ChamferFeature, CombineFeature, EdgeRef, EdgeShape,
+    ExtrudeExtent, ExtrudeFeature, FaceRef, Feature, FeatureField, FeatureGeometry, FeatureIssue,
+    FeatureKind, FeatureOperation, FeaturesGeometry, FieldKey, FilletFeature, HoleExtent,
+    HoleFeature, HolePositions, HoleStyle, HoleTip, KERNEL_VERSION, MAX_FEATURE_REFERENCES,
+    MAX_PART_FEATURES, MAX_PART_LENGTH, MAX_PART_STEP_BYTES, MAX_PATTERN_COPIES, MAX_PATTERN_COUNT,
+    MAX_REPEATED_FEATURES, MAX_TOOL_DEPTH, MIN_PART_LENGTH, MISSING_FEATURE, MirrorFeature,
+    PartData, PartEvaluation, PatternAxis, PatternFeature, PatternLayout, Placement, PlaneDef,
+    PlaneFeature, PlaneRef, PrimitiveFeature, PrimitiveShape, PushPullFeature, RepeatTarget,
+    RevolveFeature, ShellFeature, TessellationQuality, ToolBody, all_features, fields,
+    remap_feature_ids, renumber_features,
 };
 pub use proportional::ProportionalFalloff;
 pub use remesh::VoxelRemeshOptions;
+pub use scene_parameters::{FormulaIssue, FormulaSource, ParameterReport};
+pub use section::SectionView;
 pub use select_ops::{
     PathMetric, SelectLinkedOptions, SelectNonManifoldOptions, SelectSimilarOptions,
     ShortestPathOptions, SimilarCompare, SimilarKind,

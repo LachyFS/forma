@@ -2552,7 +2552,11 @@ pub fn info(scene: &Scene) -> SceneInfo {
                 .collect(),
             evaluated: part.is_evaluated(),
             pending: part.is_pending(),
-            issues: part.issues().to_vec(),
+            issues: part
+                .issues()
+                .iter()
+                .map(|issue| issue.shown(scene.units))
+                .collect(),
         });
         let t = object.transform;
         objects.push(ObjectInfo {

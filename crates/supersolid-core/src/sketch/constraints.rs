@@ -443,17 +443,22 @@ impl DimensionKind {
 }
 
 impl SketchDimension {
-    fn values_are_valid(&self) -> bool {
+    /// Whether `value` is one this dimension could have.
+    pub fn accepts(&self, value: f64) -> bool {
         // Farther than any two points of a valid sketch can be apart.
         let farthest = f64::from(MAX_SKETCH_COORDINATE) * 8.0;
-        let size = self.value.abs();
-        let value = match self.kind {
+        let size = value.abs();
+        // Comparisons with a value that is not a number are all false.
+        match self.kind {
             DimensionKind::Angle { .. } => size <= TAU,
             DimensionKind::DistanceX { .. } | DimensionKind::DistanceY { .. } => size <= farthest,
             // A measured length may well be zero, but nothing can be driven
             // to a length of zero or less.
-            _ => size <= farthest && (self.driven || self.value > 0.0),
-        };
+            _ => size <= farthest && (self.driven || value > 0.0),
+        }
+    }
+
+    fn values_are_valid(&self) -> bool {
         let side = match self.kind {
             DimensionKind::PointLine { side, .. } | DimensionKind::LineLine { side, .. } => {
                 side.abs() == 1
@@ -465,7 +470,7 @@ impl SketchDimension {
         let expression = self.expression.as_ref().is_none_or(|expression| {
             !expression.text.trim().is_empty() && expression.text.len() <= MAX_EXPRESSION_BYTES
         });
-        self.value.is_finite() && value && side && expression && is_position(self.label.as_dvec2())
+        self.accepts(self.value) && side && expression && is_position(self.label.as_dvec2())
     }
 }
 

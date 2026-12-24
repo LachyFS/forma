@@ -7,11 +7,25 @@
 //! picking and mesh exports work unchanged. The part's `stamp` identifies its
 //! current content; `evaluated` records which stamp the cached tessellation
 //! was produced from, so stale caches are detected after edits, undo and load.
-use crate::{Mesh, Sketch};
+use crate::expression::MAX_EXPRESSION_BYTES;
+use crate::units::{Units, show_lengths};
+use crate::{Expression, Mesh, Sketch, SketchId};
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub mod fields;
+mod ids;
+mod kinds;
+pub use fields::{FeatureField, FieldKey};
+pub use ids::{remap_feature_ids, renumber_features};
+pub use kinds::{
+    CapEnd, FilletFeature, HoleExtent, HoleFeature, HolePositions, HoleStyle, HoleTip,
+    MAX_PATTERN_COPIES, MAX_PATTERN_COUNT, MAX_REPEATED_FEATURES, MISSING_FEATURE, MirrorFeature,
+    PatternAxis, PatternFeature, PatternLayout, PlaneDef, PlaneFeature, PlaneRef, RepeatTarget,
+    ShellFeature,
+};
 
 /// Most features in one part, counting features nested in combine tools.
 pub const MAX_PART_FEATURES: usize = 4096;
@@ -23,8 +37,13 @@ pub const MAX_PART_STEP_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PART_LENGTH: f32 = 1.0e6;
 /// Smallest dimension accepted by a feature, in metres.
 pub const MIN_PART_LENGTH: f32 = 1.0e-6;
-/// Most profile selection points or edge references in one feature.
+/// Most profile selection points, edge references or hole centres in one
+/// feature.
 pub const MAX_FEATURE_REFERENCES: usize = 4096;
+/// Raised whenever the kernel learns to build something it used to refuse.
+/// Failures recorded by an older kernel are tried again when a file is opened
+/// (see [`PartData::is_evaluated`]). 1 is the kernel that works in millimetres.
+pub const KERNEL_VERSION: u16 = 1;
 
 /// A parametric part data block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,9 +85,28 @@ fn first_feature_id() -> u64 {
 pub struct PartEvaluation {
     /// The part stamp that was evaluated.
     pub stamp: u64,
+    /// The [`KERNEL_VERSION`] that evaluated it; 0 for files saved before it
+    /// was recorded.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kernel: u16,
     /// Features that failed or were skipped, in history order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<FeatureIssue>,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
+impl PartEvaluation {
+    /// What this build's kernel made of content `stamp`.
+    pub fn new(stamp: u64, issues: Vec<FeatureIssue>) -> Self {
+        Self {
+            stamp,
+            kernel: KERNEL_VERSION,
+            issues,
+        }
+    }
 }
 
 /// A feature the kernel could not apply. The history continues from the body
@@ -87,6 +125,21 @@ pub struct FeatureIssue {
     pub warning: bool,
 }
 
+impl FeatureIssue {
+    /// The issue as people read it. The kernel writes lengths in its messages
+    /// as `{len:0.0123}` in metres (see [`show_lengths`]), because the message
+    /// is stored with the part and outlives a change of units.
+    ///
+    /// [`show_lengths`]: crate::units::show_lengths
+    pub fn shown(&self, units: Units) -> Self {
+        Self {
+            message: show_lengths(&self.message, units),
+            suggestion: show_lengths(&self.suggestion, units),
+            ..self.clone()
+        }
+    }
+}
+
 /// One step of a part history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feature {
@@ -101,6 +154,11 @@ pub struct Feature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<u64>,
     pub kind: FeatureKind,
+    /// Formulas behind values of `kind`, which holds what they last came to.
+    /// Only [`Scene::evaluate_parameters`](crate::Scene::evaluate_parameters)
+    /// reads them, so they never count toward the content stamp.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expressions: BTreeMap<FieldKey, Expression>,
 }
 
 impl Feature {
@@ -111,6 +169,7 @@ impl Feature {
             suppressed: false,
             source: None,
             kind,
+            expressions: BTreeMap::new(),
         }
     }
 }
@@ -127,6 +186,12 @@ pub enum FeatureKind {
     PushPull(PushPullFeature),
     Chamfer(ChamferFeature),
     BaseBody(BaseBodyFeature),
+    Fillet(FilletFeature),
+    Shell(ShellFeature),
+    Hole(HoleFeature),
+    Pattern(PatternFeature),
+    Mirror(MirrorFeature),
+    Plane(PlaneFeature),
 }
 
 impl FeatureKind {
@@ -147,6 +212,12 @@ impl FeatureKind {
                 BaseBody::Mesh { .. } => "Mesh body",
                 BaseBody::Step { .. } => "STEP body",
             },
+            Self::Fillet(_) => "Fillet",
+            Self::Shell(_) => "Shell",
+            Self::Hole(feature) => feature.label(),
+            Self::Pattern(feature) => feature.label(),
+            Self::Mirror(_) => "Mirror",
+            Self::Plane(feature) => feature.label(),
         }
     }
 
@@ -158,7 +229,50 @@ impl FeatureKind {
             Self::Revolve(feature) => feature.operation,
             Self::Combine(feature) => feature.operation,
             Self::BaseBody(feature) => feature.operation,
-            Self::PushPull(_) | Self::Chamfer(_) => FeatureOperation::Join,
+            Self::PushPull(_)
+            | Self::Chamfer(_)
+            | Self::Fillet(_)
+            | Self::Shell(_)
+            | Self::Hole(_)
+            | Self::Pattern(_)
+            | Self::Mirror(_)
+            | Self::Plane(_) => FeatureOperation::Join,
+        }
+    }
+
+    /// The sketch the feature embeds, if it is made from one.
+    pub fn sketch(&self) -> Option<&Sketch> {
+        match self {
+            Self::Extrude(extrude) => Some(&extrude.sketch),
+            Self::Revolve(revolve) => Some(&revolve.sketch),
+            Self::Hole(HoleFeature {
+                positions: HolePositions::Sketch { sketch, .. },
+                ..
+            }) => Some(sketch),
+            Self::Primitive(_)
+            | Self::Combine(_)
+            | Self::PushPull(_)
+            | Self::Chamfer(_)
+            | Self::BaseBody(_)
+            | Self::Fillet(_)
+            | Self::Shell(_)
+            | Self::Hole(_)
+            | Self::Pattern(_)
+            | Self::Mirror(_)
+            | Self::Plane(_) => None,
+        }
+    }
+
+    /// [`FeatureKind::sketch`], to change it.
+    pub fn sketch_mut(&mut self) -> Option<&mut Sketch> {
+        match self {
+            Self::Extrude(extrude) => Some(&mut extrude.sketch),
+            Self::Revolve(revolve) => Some(&mut revolve.sketch),
+            Self::Hole(HoleFeature {
+                positions: HolePositions::Sketch { sketch, .. },
+                ..
+            }) => Some(sketch),
+            _ => None,
         }
     }
 }
@@ -212,8 +326,7 @@ impl Placement {
     }
 
     fn is_valid(&self) -> bool {
-        self.origin.is_finite()
-            && self.origin.abs().max_element() <= MAX_PART_LENGTH
+        is_position(self.origin)
             && self.rotation.is_finite()
             && self.rotation.abs().max_element() <= 1.0e3
     }
@@ -267,8 +380,7 @@ impl PrimitiveShape {
     }
 
     fn validate(&self) -> Result<()> {
-        let length =
-            |value: f32| value.is_finite() && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&value);
+        let length = is_length;
         match *self {
             Self::Box { size } => ensure!(
                 length(size.x) && length(size.y) && length(size.z),
@@ -327,6 +439,12 @@ pub struct ExtrudeFeature {
     pub flip: bool,
     #[serde(default)]
     pub operation: FeatureOperation,
+    /// The plane the sketch lies on, when it should follow earlier features.
+    /// The kernel then builds there and reports the plane it found (see
+    /// `RegenResult::planes` in the CAD crate) instead of using the sketch's
+    /// own, which only turns the axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<PlaneRef>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -339,6 +457,10 @@ pub enum ExtrudeExtent {
     Symmetric,
     /// `distance` forward and `back_distance` backward.
     TwoSides { back_distance: f32 },
+    /// Past everything in the way. `distance` only gives the direction.
+    ThroughAll,
+    /// Up to a plane. `distance` only gives the direction.
+    ToPlane { target: PlaneRef },
 }
 
 /// Profiles of an embedded sketch revolved around an axis in the sketch plane.
@@ -356,6 +478,14 @@ pub struct RevolveFeature {
     pub angle: f32,
     #[serde(default)]
     pub operation: FeatureOperation,
+    /// As [`ExtrudeFeature::on`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<PlaneRef>,
+    /// The line of the sketch the axis was picked from. The two axis fields
+    /// are what the kernel turns around; they are taken from this line again
+    /// whenever the sketch changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis_entity: Option<SketchId>,
 }
 
 /// Booleans with tool bodies. Tools keep their own histories, so the combined
@@ -388,10 +518,7 @@ pub struct FaceRef {
 
 impl FaceRef {
     pub(crate) fn is_valid(&self) -> bool {
-        self.point.is_finite()
-            && self.point.abs().max_element() <= MAX_PART_LENGTH
-            && self.normal.is_finite()
-            && (self.normal.length() - 1.0).abs() < 1.0e-3
+        is_position(self.point) && is_direction(self.normal)
     }
 }
 
@@ -445,31 +572,28 @@ impl EdgeRef {
     }
 
     pub(crate) fn is_valid(&self) -> bool {
-        let point = |p: Vec3| p.is_finite() && p.abs().max_element() <= MAX_PART_LENGTH;
         let apart = |a: Vec3, b: Vec3| a.distance(b) >= MIN_PART_LENGTH;
-        point(self.start)
-            && point(self.end)
+        is_position(self.start)
+            && is_position(self.end)
             && match self.shape {
                 EdgeShape::Line => apart(self.start, self.end),
                 EdgeShape::Arc { mid } => {
-                    point(mid)
+                    // Three points on one line have no circle through them.
+                    let (chord, rise) = (self.end - self.start, mid - self.start);
+                    is_position(mid)
                         && apart(self.start, self.end)
                         && apart(mid, self.start)
                         && apart(mid, self.end)
+                        && chord.cross(rise).length() > 1.0e-6 * chord.length_squared()
                 }
                 EdgeShape::Circle {
                     center,
                     axis,
                     radius,
-                } => {
-                    point(center)
-                        && axis.is_finite()
-                        && (axis.length() - 1.0).abs() < 1.0e-3
-                        && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&radius)
-                }
+                } => is_position(center) && is_direction(axis) && is_length(radius),
                 // Such a curve may be closed, so its ends may meet.
                 EdgeShape::Curve { mid } => {
-                    point(mid) && apart(mid, self.start) && apart(mid, self.end)
+                    is_position(mid) && apart(mid, self.start) && apart(mid, self.end)
                 }
             }
     }
@@ -483,11 +607,19 @@ pub struct PushPullFeature {
     pub distance: f32,
 }
 
-/// Equal-distance chamfer of straight edges between planar faces.
+/// Cut edges off at an angle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChamferFeature {
     pub edges: Vec<EdgeRef>,
+    /// How far the cut reaches into the faces beside the edge.
     pub distance: f32,
+    /// The reach into the second face; `None` when both are `distance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_distance: Option<f32>,
+    /// Also cut the edges that carry on smoothly from the picked ones. False
+    /// when absent, which is what chamfers saved before this field meant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tangent_chain: bool,
 }
 
 /// A body without parametric history: a converted mesh or an imported STEP file.
@@ -643,10 +775,15 @@ impl PartData {
     }
 
     /// Whether the cached tessellation was produced from the current content.
+    ///
+    /// A result with problems only counts while it comes from this kernel or
+    /// a newer one: content that a kernel could not build keeps its stamp
+    /// when the kernel improves, and nothing else would ever try it again.
     pub fn is_evaluated(&self) -> bool {
-        self.evaluated
-            .as_ref()
-            .is_some_and(|evaluated| evaluated.stamp == self.stamp)
+        self.evaluated.as_ref().is_some_and(|evaluated| {
+            evaluated.stamp == self.stamp
+                && (evaluated.issues.is_empty() || evaluated.kernel >= KERNEL_VERSION)
+        })
     }
 
     /// The latest regeneration of the current content failed outright; the
@@ -669,7 +806,7 @@ impl PartData {
     /// reason it failed.
     pub fn issues(&self) -> &[FeatureIssue] {
         match (&self.evaluated, &self.failed) {
-            (Some(evaluated), _) if evaluated.stamp == self.stamp => &evaluated.issues,
+            (Some(evaluated), _) if self.is_evaluated() => &evaluated.issues,
             (_, Some(failed)) if failed.stamp == self.stamp => &failed.issues,
             _ => &[],
         }
@@ -723,32 +860,55 @@ impl PartData {
                 .map(|feature| {
                     std::mem::size_of::<Feature>()
                         + feature.name.len()
-                        + match &feature.kind {
-                            FeatureKind::Extrude(extrude) => {
-                                extrude.sketch.approximate_bytes() + extrude.profiles.len() * 8
-                            }
-                            FeatureKind::Revolve(revolve) => {
-                                revolve.sketch.approximate_bytes() + revolve.profiles.len() * 8
-                            }
-                            FeatureKind::Chamfer(chamfer) => {
-                                chamfer.edges.len() * std::mem::size_of::<EdgeRef>()
-                            }
-                            FeatureKind::BaseBody(base) => match &base.body {
-                                BaseBody::Mesh { mesh } => {
-                                    mesh.positions.len() * 12
-                                        + mesh.faces.iter().map(|f| f.len() * 4 + 24).sum::<usize>()
-                                }
-                                BaseBody::Step { text } => text.len(),
-                            },
-                            _ => 0,
-                        }
+                        + feature.kind.held_bytes()
+                        + feature
+                            .expressions
+                            .values()
+                            .map(|formula| size_of::<(FieldKey, Expression)>() + formula.text.len())
+                            .sum::<usize>()
                 })
                 .sum::<usize>()
     }
 }
 
+impl FeatureKind {
+    /// Rough heap memory. Tools of a combine are features of their own, which
+    /// [`all_features`] visits.
+    fn held_bytes(&self) -> usize {
+        fn held<T>(items: &[T]) -> usize {
+            std::mem::size_of_val(items)
+        }
+        let repeated = |target: &RepeatTarget| match target {
+            RepeatTarget::Body => 0,
+            RepeatTarget::Features { ids } => held(ids),
+        };
+        let own = match self {
+            Self::Extrude(extrude) => held(&extrude.profiles),
+            Self::Revolve(revolve) => held(&revolve.profiles),
+            Self::Chamfer(chamfer) => held(&chamfer.edges),
+            Self::Fillet(fillet) => held(&fillet.edges),
+            Self::Shell(shell) => held(&shell.open),
+            Self::Hole(hole) => match &hole.positions {
+                HolePositions::Face { centers, .. } => held(centers),
+                HolePositions::Sketch { points, .. } => held(points),
+            },
+            Self::Pattern(pattern) => repeated(&pattern.target) + held(&pattern.skipped),
+            Self::Mirror(mirror) => repeated(&mirror.target),
+            Self::BaseBody(base) => match &base.body {
+                BaseBody::Mesh { mesh } => {
+                    mesh.positions.len() * 12
+                        + mesh.faces.iter().map(|f| f.len() * 4 + 24).sum::<usize>()
+                }
+                BaseBody::Step { text } => text.len(),
+            },
+            Self::Primitive(_) | Self::Combine(_) | Self::PushPull(_) | Self::Plane(_) => 0,
+        };
+        own + self.sketch().map_or(0, Sketch::approximate_bytes)
+    }
+}
+
 /// The parts of a feature that affect its geometry: id, suppression and
-/// parameters (recursively through combine tools), but not names or
+/// parameters (recursively through combine tools), but not names, formulas or
 /// provenance, nor what an embedded sketch knows beyond its curves. Content
 /// stamps and kernel caches hash this view, so renaming a feature, relinking
 /// its source or moving a dimension label never forces a regeneration.
@@ -761,8 +921,8 @@ struct KindGeometry<'a>(&'a FeatureKind);
 
 struct ToolGeometry<'a>(&'a ToolBody);
 
-/// The parts of a sketch that extrudes and revolves build from. Constraints,
-/// dimensions and the rest explain the curves but never change the body.
+/// The parts of a sketch that features build from. Constraints, dimensions and
+/// the rest explain the curves but never change the body.
 ///
 /// This view and the two below write exactly what the plain feature structs
 /// wrote before sketches had more than curves, so parts saved then keep their
@@ -786,6 +946,8 @@ struct ExtrudeGeometry<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     flip: bool,
     operation: FeatureOperation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on: Option<PlaneRef>,
 }
 
 #[derive(Serialize)]
@@ -798,6 +960,37 @@ struct RevolveGeometry<'a> {
     axis_direction: Vec2,
     angle: f32,
     operation: FeatureOperation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on: Option<PlaneRef>,
+}
+
+#[derive(Serialize)]
+struct HoleGeometry<'a> {
+    r#type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on: Option<PlaneRef>,
+    positions: HolePositionsGeometry<'a>,
+    diameter: f32,
+    style: HoleStyle,
+    extent: HoleExtent,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    flip: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+enum HolePositionsGeometry<'a> {
+    Face {
+        face: FaceRef,
+        centers: &'a [Vec3],
+    },
+    Sketch {
+        sketch: SketchGeometry<'a>,
+        /// Where the sketch's free points are, because each one can be a
+        /// hole. Which id a point has makes no difference to the body.
+        marks: Vec<Vec2>,
+        points: &'a [Vec2],
+    },
 }
 
 impl Serialize for SketchGeometry<'_> {
@@ -868,8 +1061,8 @@ impl Serialize for KindGeometry<'_> {
                 state.serialize_field("tools", &tools)?;
                 state.end()
             }
-            // Taken apart field by field so that adding a field to either
-            // feature forces a decision here about whether it moves stamps.
+            // Taken apart field by field so that adding a field to one of these
+            // features forces a decision here about whether it moves stamps.
             FeatureKind::Extrude(ExtrudeFeature {
                 sketch,
                 profiles,
@@ -877,6 +1070,7 @@ impl Serialize for KindGeometry<'_> {
                 extent,
                 flip,
                 operation,
+                on,
             }) => ExtrudeGeometry {
                 r#type: "extrude",
                 sketch: SketchGeometry(sketch),
@@ -885,6 +1079,7 @@ impl Serialize for KindGeometry<'_> {
                 extent: *extent,
                 flip: *flip,
                 operation: *operation,
+                on: *on,
             }
             .serialize(serializer),
             FeatureKind::Revolve(RevolveFeature {
@@ -894,6 +1089,9 @@ impl Serialize for KindGeometry<'_> {
                 axis_direction,
                 angle,
                 operation,
+                on,
+                // Where the axis came from. Where it is, is in the two above.
+                axis_entity: _,
             }) => RevolveGeometry {
                 r#type: "revolve",
                 sketch: SketchGeometry(sketch),
@@ -902,9 +1100,46 @@ impl Serialize for KindGeometry<'_> {
                 axis_direction: *axis_direction,
                 angle: *angle,
                 operation: *operation,
+                on: *on,
             }
             .serialize(serializer),
-            other => other.serialize(serializer),
+            FeatureKind::Hole(HoleFeature {
+                on,
+                positions,
+                diameter,
+                style,
+                extent,
+                flip,
+            }) => HoleGeometry {
+                r#type: "hole",
+                on: *on,
+                positions: match positions {
+                    HolePositions::Face { face, centers } => HolePositionsGeometry::Face {
+                        face: *face,
+                        centers,
+                    },
+                    HolePositions::Sketch { sketch, points } => HolePositionsGeometry::Sketch {
+                        sketch: SketchGeometry(sketch),
+                        marks: sketch.points.iter().map(|point| point.at).collect(),
+                        points,
+                    },
+                },
+                diameter: *diameter,
+                style: *style,
+                extent: *extent,
+                flip: *flip,
+            }
+            .serialize(serializer),
+            // Everything in these is geometry.
+            other @ (FeatureKind::Primitive(_)
+            | FeatureKind::PushPull(_)
+            | FeatureKind::Chamfer(_)
+            | FeatureKind::BaseBody(_)
+            | FeatureKind::Fillet(_)
+            | FeatureKind::Shell(_)
+            | FeatureKind::Pattern(_)
+            | FeatureKind::Mirror(_)
+            | FeatureKind::Plane(_)) => other.serialize(serializer),
         }
     }
 }
@@ -941,21 +1176,50 @@ pub fn all_features(features: &[Feature]) -> Box<dyn Iterator<Item = &Feature> +
 /// Runs `edit` on every sketch embedded in `features`, including those of
 /// features nested in combine tools.
 pub(crate) fn edit_sketches(features: &mut [Feature], edit: &mut dyn FnMut(&mut Sketch)) {
+    edit_features(features, &mut |feature| {
+        if let Some(sketch) = feature.kind.sketch_mut() {
+            edit(sketch);
+        }
+    });
+}
+
+/// Runs `edit` on every feature in the order of [`all_features`].
+pub(crate) fn edit_features(features: &mut [Feature], edit: &mut dyn FnMut(&mut Feature)) {
     for feature in features {
-        match &mut feature.kind {
-            FeatureKind::Extrude(extrude) => edit(&mut extrude.sketch),
-            FeatureKind::Revolve(revolve) => edit(&mut revolve.sketch),
-            FeatureKind::Combine(combine) => {
-                for tool in &mut combine.tools {
-                    edit_sketches(&mut tool.features, edit);
-                }
+        edit(feature);
+        if let FeatureKind::Combine(combine) = &mut feature.kind {
+            for tool in &mut combine.tools {
+                edit_features(&mut tool.features, edit);
             }
-            FeatureKind::Primitive(_)
-            | FeatureKind::PushPull(_)
-            | FeatureKind::Chamfer(_)
-            | FeatureKind::BaseBody(_) => {}
         }
     }
+}
+
+/// A size: anything from [`MIN_PART_LENGTH`] to [`MAX_PART_LENGTH`].
+fn is_length(value: f32) -> bool {
+    (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&value)
+}
+
+fn is_position(point: Vec3) -> bool {
+    point.is_finite() && point.abs().max_element() <= MAX_PART_LENGTH
+}
+
+/// Of length one, near enough that rounding explains the rest.
+fn is_direction(direction: Vec3) -> bool {
+    direction.is_finite() && (direction.length() - 1.0).abs() < 1.0e-3
+}
+
+/// Whether an angle in radians sweeps something without passing a full turn.
+fn is_sweep(angle: f32) -> bool {
+    angle.is_finite() && angle.abs() > 1.0e-4 && angle.abs() <= std::f32::consts::TAU + 1.0e-4
+}
+
+/// Points picked in a sketch: not too many, and all on the drawing.
+fn are_sketch_points(points: &[Vec2]) -> bool {
+    points.len() <= MAX_FEATURE_REFERENCES
+        && points
+            .iter()
+            .all(|p| p.is_finite() && p.abs().max_element() <= crate::MAX_SKETCH_COORDINATE)
 }
 
 fn validate_features(
@@ -979,6 +1243,15 @@ fn validate_features(
             "Feature ids must be nonzero and unique"
         );
         ensure!(valid_name(&feature.name), "Invalid feature name");
+        // Whether a formula works is not checked: it may use a name that is
+        // gone, and the number it left still stands.
+        ensure!(
+            feature.expressions.values().all(|formula| {
+                !formula.text.trim().is_empty() && formula.text.len() <= MAX_EXPRESSION_BYTES
+            }),
+            "Feature {} has an empty or oversized formula",
+            feature.name
+        );
         validate_kind(&feature.kind, depth, count, ids)
             .with_context(|| format!("Feature {}", feature.name))?;
     }
@@ -991,15 +1264,8 @@ fn validate_kind(
     count: &mut usize,
     ids: &mut BTreeSet<u64>,
 ) -> Result<()> {
-    let distance = |value: f32| {
-        value.is_finite() && value.abs() >= MIN_PART_LENGTH && value.abs() <= MAX_PART_LENGTH
-    };
-    let points = |points: &[Vec2]| {
-        points.len() <= MAX_FEATURE_REFERENCES
-            && points
-                .iter()
-                .all(|p| p.is_finite() && p.abs().max_element() <= crate::MAX_SKETCH_COORDINATE)
-    };
+    let distance = |value: f32| is_length(value.abs());
+    let on_plane = |on: Option<PlaneRef>| on.is_none_or(|on| on.is_valid());
     match kind {
         FeatureKind::Primitive(feature) => {
             feature.shape.validate()?;
@@ -1007,21 +1273,33 @@ fn validate_kind(
         }
         FeatureKind::Extrude(feature) => {
             feature.sketch.validate()?;
-            ensure!(points(&feature.profiles), "Invalid profile selection");
+            ensure!(
+                are_sketch_points(&feature.profiles),
+                "Invalid profile selection"
+            );
+            ensure!(on_plane(feature.on), "Invalid sketch plane reference");
             ensure!(
                 distance(feature.distance),
                 "Extrude distance must be nonzero and below 1000 km"
             );
-            if let ExtrudeExtent::TwoSides { back_distance } = feature.extent {
-                ensure!(
+            match feature.extent {
+                ExtrudeExtent::OneSide | ExtrudeExtent::Symmetric | ExtrudeExtent::ThroughAll => {}
+                ExtrudeExtent::TwoSides { back_distance } => ensure!(
                     back_distance.is_finite() && back_distance.abs() <= MAX_PART_LENGTH,
                     "Invalid second extrude distance"
-                );
+                ),
+                ExtrudeExtent::ToPlane { target } => {
+                    ensure!(target.is_valid(), "Invalid extrude target");
+                }
             }
         }
         FeatureKind::Revolve(feature) => {
             feature.sketch.validate()?;
-            ensure!(points(&feature.profiles), "Invalid profile selection");
+            ensure!(
+                are_sketch_points(&feature.profiles),
+                "Invalid profile selection"
+            );
+            ensure!(on_plane(feature.on), "Invalid sketch plane reference");
             ensure!(
                 feature.axis_origin.is_finite()
                     && feature.axis_origin.abs().max_element() <= crate::MAX_SKETCH_COORDINATE
@@ -1030,9 +1308,11 @@ fn validate_kind(
                 "Invalid revolve axis"
             );
             ensure!(
-                feature.angle.is_finite()
-                    && feature.angle.abs() > 1.0e-4
-                    && feature.angle.abs() <= std::f32::consts::TAU + 1.0e-4,
+                feature.axis_entity.is_none_or(|line| !line.is_none()),
+                "Invalid revolve axis line"
+            );
+            ensure!(
+                is_sweep(feature.angle),
                 "Revolve angle must be nonzero and at most one turn"
             );
         }
@@ -1059,20 +1339,18 @@ fn validate_kind(
             );
         }
         FeatureKind::Chamfer(feature) => {
+            kinds::validate_edges(&feature.edges, "Chamfer")?;
             ensure!(
-                !feature.edges.is_empty() && feature.edges.len() <= MAX_FEATURE_REFERENCES,
-                "Chamfer needs one to {MAX_FEATURE_REFERENCES} edges"
-            );
-            ensure!(
-                feature.edges.iter().all(EdgeRef::is_valid),
-                "Invalid chamfer edge reference"
-            );
-            ensure!(
-                feature.distance.is_finite()
-                    && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&feature.distance),
+                is_length(feature.distance) && feature.second_distance.is_none_or(is_length),
                 "Chamfer distance must be positive and below 1000 km"
             );
         }
+        FeatureKind::Fillet(feature) => feature.validate()?,
+        FeatureKind::Shell(feature) => feature.validate()?,
+        FeatureKind::Hole(feature) => feature.validate()?,
+        FeatureKind::Pattern(feature) => feature.validate()?,
+        FeatureKind::Mirror(feature) => feature.validate()?,
+        FeatureKind::Plane(feature) => feature.validate()?,
         FeatureKind::BaseBody(feature) => match &feature.body {
             BaseBody::Mesh { mesh } => {
                 mesh.validate().context("Invalid base mesh")?;
@@ -1146,10 +1424,7 @@ mod tests {
         assert_eq!(part.active_features().count(), 0);
         part.edit_feature(id, |feature| feature.suppressed = false);
         assert_eq!(part.stamp, stamp, "identical content restores the stamp");
-        part.evaluated = Some(PartEvaluation {
-            stamp,
-            issues: Vec::new(),
-        });
+        part.evaluated = Some(PartEvaluation::new(stamp, Vec::new()));
         assert!(part.is_evaluated());
         part.rollback = Some(0);
         part.restamp();
@@ -1222,6 +1497,7 @@ mod tests {
                 extent: ExtrudeExtent::TwoSides { back_distance: 0.1 },
                 flip: false,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         let json = serde_json::to_string(&part).unwrap();

@@ -141,7 +141,7 @@ fn parts_round_trip_and_stale_stamps_are_recomputed_on_load() {
 
     // Editing the history in the file without restamping must not reuse the cache.
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json["version"], 4);
+    assert_eq!(json["version"], 5);
     let size = &mut json["scene"]["parts"][0]["features"][0]["kind"]["shape"]["size"];
     *size = serde_json::json!([3.0, 3.0, 3.0]);
     fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
@@ -163,7 +163,7 @@ fn version_three_scenes_migrate_without_parts() {
     assert!(loaded.parts.is_empty());
     assert_eq!(loaded.objects, scene.objects);
     // A future version is refused with a clear message.
-    json["version"] = 5.into();
+    json["version"] = 6.into();
     fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     let error = Scene::load(&path).unwrap_err().to_string();
     assert!(error.contains("newer Supersolid"), "{error}");
@@ -483,6 +483,8 @@ fn straight_edges_save_as_before_and_curved_ones_round_trip() {
             FeatureKind::Chamfer(ChamferFeature {
                 edges: vec![edge],
                 distance: 0.1,
+                second_distance: None,
+                tangent_chain: false,
             }),
         );
         part
@@ -547,6 +549,7 @@ fn dangling_sketch_references_cost_a_constraint_and_not_the_file() {
             extent: ExtrudeExtent::OneSide,
             flip: false,
             operation: FeatureOperation::Join,
+            on: None,
         }),
     );
     scene.add_part("Lid", part).unwrap();
