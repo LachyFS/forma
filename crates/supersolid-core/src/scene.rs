@@ -1750,10 +1750,7 @@ impl Scene {
                 let material = &mut data.material;
                 material.custom_code =
                     crate::shader_code::migrate_meshmallow_code(&material.custom_code);
-                // As on any load, graph-owned code follows the generator.
-                if material.code_from_graph() {
-                    let _ = material.sync_graph();
-                }
+                material.refresh_graph_code();
             }
         }
         // Stamps are derived data. Recompute them so a hand-edited or

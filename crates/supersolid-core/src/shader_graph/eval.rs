@@ -594,7 +594,8 @@ impl Coords {
     /// A flat swatch: uv and generated span 0..1 across the image.
     pub fn flat(u: f32, v: f32) -> Self {
         Self {
-            uv: Vec2::new(u, v),
+            // Images store their top row first, so V runs down.
+            uv: Vec2::new(u, 1.0 - v),
             generated: Vec3::new(u, v, 0.5),
             position: Vec3::new(u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0),
             normal: Vec3::Z,
@@ -604,7 +605,7 @@ impl Coords {
             generated_dt: Vec3::new(0.5, 0.0, 0.0),
             generated_db: Vec3::new(0.0, 0.5, 0.0),
             uv_dt: Vec2::new(0.5, 0.0),
-            uv_db: Vec2::new(0.0, 0.5),
+            uv_db: Vec2::new(0.0, -0.5),
         }
     }
 }

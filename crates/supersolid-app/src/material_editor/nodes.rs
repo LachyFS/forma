@@ -1200,13 +1200,23 @@ impl Studio {
             self.status = "Select nodes to duplicate".into();
             return;
         }
-        let mut copies = Vec::new();
-        K::edit(self, true, cx, |graph| {
-            copies = graph.duplicate(&ids, [2. * GRID, 2. * GRID]);
-        });
-        if copies.is_empty() {
-            self.status = "The output node cannot be duplicated".into();
-        } else {
+        let Some(mut graph) = K::graph(self).cloned() else {
+            return;
+        };
+        let copies = match graph.duplicate(&ids, [2. * GRID, 2. * GRID]) {
+            Ok(copies) if copies.is_empty() => {
+                self.status = "The output node cannot be duplicated".into();
+                return;
+            }
+            Ok(copies) => copies,
+            Err(error) => {
+                self.status = format!("{error:#}");
+                return;
+            }
+        };
+        K::edit(self, true, cx, |edited| *edited = graph);
+        // A modifier refuses a graph it cannot use, and says why.
+        if K::graph(self).is_some_and(|g| copies.iter().all(|id| g.node(*id).is_some())) {
             self.status = format!("Duplicated {} · drag to place", count_nodes(copies.len()));
             self.material_editor.nodes.selected = copies;
         }
@@ -1439,8 +1449,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         K::edit(self, true, cx, |graph| {
-            if let Some(n) = graph.node_mut(node) {
-                n.kind.set_option(option, choice);
+            if let Some(mut kind) = graph.node(node).map(|n| n.kind.clone()) {
+                kind.set_option(option, choice);
+                graph.set_node_kind(node, kind);
             }
         });
         self.material_editor.nodes.menu = None;

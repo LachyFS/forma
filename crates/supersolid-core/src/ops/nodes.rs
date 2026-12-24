@@ -908,9 +908,7 @@ pub(super) fn set_node(scene: &mut Scene, op: &SetNodeOp) -> Result<Outcome> {
             let (settings, values) = split_settings(&kind, &op.settings, &op.values);
             let mut changed: Vec<String> = settings.keys().cloned().collect();
             let kind = apply_settings(scene, &kind, &settings)?;
-            if let Some(node) = graph.node_mut(id) {
-                node.kind = kind;
-            }
+            graph.set_node_kind(id, kind);
             changed.extend(set_values(graph, id, &values)?);
             if let Some(name) = &op.name {
                 let name = name.trim();
