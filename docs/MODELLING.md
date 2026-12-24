@@ -83,7 +83,7 @@ are listed in parentheses.
 
 | Operator | Method | Notes |
 | --- | --- | --- |
-| Loop cut and slide | `loop_cut(edge, LoopCutOptions)` | N cuts across a quad ring, slide in [-1, 1], smoothness. |
+| Loop cut and slide | `loop_cut(edge, LoopCutOptions)` | N cuts across a quad ring, slide in (-1, 1), smoothness; `even` keeps one loop the same distance from a side. `loop_cut_preview` gives the new loops without cutting, for hover. |
 | Bridge edge loops | `bridge_edge_loops(selection, BridgeOptions)` | Open, closed or paired loops, segments (linear), twist, reverse, merge. |
 | Knife | `knife_cut(selection, polyline, view_direction, KnifeOptions)` | Orthographic projection along the view direction; optional cut through and only selected. |
 | Bisect | `bisect(selection, point, normal, BisectOptions)` | Clear inner or outer, fill caps (n-gon, or ear-clipped when the outline has holes). |

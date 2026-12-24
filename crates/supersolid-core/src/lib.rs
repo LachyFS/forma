@@ -64,7 +64,7 @@ pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use decimate::{DecimateAxis, DecimateOptions};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
-pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
+pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions, LoopCutPreview};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,

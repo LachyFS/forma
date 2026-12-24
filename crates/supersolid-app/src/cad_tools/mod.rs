@@ -26,7 +26,7 @@ mod feature;
 pub(crate) mod geometry;
 mod hud;
 pub(crate) mod overlay;
-mod pick;
+pub(crate) mod pick;
 mod push_pull;
 mod sketch_tool;
 #[cfg(not(target_family = "wasm"))]
