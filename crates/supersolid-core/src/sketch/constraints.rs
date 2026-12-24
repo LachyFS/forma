@@ -10,8 +10,9 @@ use super::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, SKETCH_JOIN_TOLERANCE, SKETCH_TOLERANCE, Sketch,
     SketchCurve, SketchEntity, arrangement,
 };
-use crate::{EdgeRef, FaceRef, FxHashMap};
-use anyhow::{Result, ensure};
+use crate::expression::{MAX_EXPRESSION_BYTES, check_name};
+use crate::{EdgeRef, Expression, FaceRef, FxHashMap, Quantity};
+use anyhow::{Result, bail, ensure};
 use glam::{DVec2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -22,8 +23,6 @@ use std::ops::Not;
 pub const MAX_SKETCH_CONSTRAINTS: usize = 50_000;
 /// Most dimensions in one sketch.
 pub const MAX_SKETCH_DIMENSIONS: usize = 10_000;
-/// Longest dimension name, in bytes.
-pub const MAX_DIMENSION_NAME_BYTES: usize = 64;
 
 /// Names a curve, point, constraint or dimension for the life of its sketch.
 /// All four share one id space (see [`Sketch::next_id`]).
@@ -181,11 +180,16 @@ pub enum FixedTarget {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SketchDimension {
     pub id: SketchId,
-    /// Unique in its sketch whatever the case; `d1`, `d2` until renamed.
+    /// What formulas call it, by the rules of
+    /// [`check_name`](crate::expression::check_name). Unique in its sketch
+    /// whatever the case; `d1`, `d2` until renamed.
     pub name: String,
     pub kind: DimensionKind,
-    /// Metres or radians.
+    /// Metres or radians. With an `expression`, what it last came to.
     pub value: f64,
+    /// The formula typed; `None` for a plain number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<Expression>,
     /// A reference dimension: it follows the geometry instead of driving it.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub driven: bool,
@@ -249,9 +253,12 @@ pub enum DimensionKind {
 }
 
 impl DimensionKind {
-    /// Whether the value is radians rather than metres.
-    pub fn is_angle(&self) -> bool {
-        matches!(self, Self::Angle { .. })
+    /// What the value measures: a length or an angle.
+    pub fn quantity(&self) -> Quantity {
+        match self {
+            Self::Angle { .. } => Quantity::Angle,
+            _ => Quantity::Length,
+        }
     }
 }
 
@@ -453,14 +460,13 @@ impl SketchDimension {
             }
             _ => true,
         };
-        self.value.is_finite() && value && side && is_position(self.label.as_dvec2())
+        // Whether the formula can be worked out is not checked: it may use a
+        // name that is gone, and the last value still stands.
+        let expression = self.expression.as_ref().is_none_or(|expression| {
+            !expression.text.trim().is_empty() && expression.text.len() <= MAX_EXPRESSION_BYTES
+        });
+        self.value.is_finite() && value && side && expression && is_position(self.label.as_dvec2())
     }
-}
-
-fn is_dimension_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_DIMENSION_NAME_BYTES
-        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 impl SketchEntity {
@@ -571,7 +577,8 @@ impl Sketch {
 
     /// The same drawing with every length in sketch coordinates multiplied by
     /// `scale`. Projections and the support stay: they are in the space of
-    /// the object they name.
+    /// the object they name. Formulas for lengths go, leaving their values,
+    /// because they would come to the unscaled lengths again.
     pub fn scaled(&self, scale: f32) -> Self {
         let mut scaled = self.clone();
         let precise = f64::from(scale);
@@ -590,8 +597,9 @@ impl Sketch {
             }
         }
         for dimension in &mut scaled.dimensions {
-            if !dimension.kind.is_angle() {
+            if dimension.kind.quantity() == Quantity::Length {
                 dimension.value *= precise;
+                dimension.expression = None;
             }
             dimension.label *= scale;
         }
@@ -617,7 +625,11 @@ impl Sketch {
             + held(&self.constraints)
             + held(&self.dimensions)
             + held(&self.projections)
-            + self.dimensions.iter().map(|d| d.name.len()).sum::<usize>()
+            + self
+                .dimensions
+                .iter()
+                .map(|d| d.name.len() + d.expression.as_ref().map_or(0, |e| e.text.len()))
+                .sum::<usize>()
     }
 
     pub(super) fn validate_relations(&self) -> Result<()> {
@@ -688,10 +700,9 @@ impl Sketch {
         }
         let mut names = BTreeSet::new();
         for dimension in &self.dimensions {
-            ensure!(
-                is_dimension_name(&dimension.name),
-                "Dimension names need 1 to {MAX_DIMENSION_NAME_BYTES} bytes without spaces"
-            );
+            if let Err(reason) = check_name(&dimension.name) {
+                bail!("Invalid dimension name {:?}: {reason}", dimension.name);
+            }
             ensure!(
                 names.insert(dimension.name.to_lowercase()),
                 "Two dimensions are named {}",
@@ -798,7 +809,7 @@ impl Hubs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EdgeShape, SketchPlane};
+    use crate::{EdgeShape, LengthUnit, SketchPlane};
 
     const MM: f32 = 1.0e-3;
 
@@ -997,8 +1008,15 @@ mod tests {
                 name: format!("d{}", sketch.dimensions.len() + 1),
                 kind,
                 value,
+                expression: None,
                 driven: matches!(kind, DimensionKind::Length { .. }),
                 label: Vec2::new(0.0, 3.0) * MM,
+            });
+        }
+        for (index, text) in [(6, "wall*2 + 1"), (8, "90 - 4")] {
+            sketch.dimensions[index].expression = Some(Expression {
+                text: text.into(),
+                unit: LengthUnit::Millimetre,
             });
         }
         let edge = EdgeRef {
@@ -1041,6 +1059,11 @@ mod tests {
         );
         assert_eq!(value["dimensions"][5]["kind"]["type"], "length");
         assert_eq!(value["dimensions"][5]["driven"], true);
+        assert!(value["dimensions"][5].get("expression").is_none());
+        assert_eq!(
+            value["dimensions"][6]["expression"],
+            serde_json::json!({ "text": "wall*2 + 1", "unit": "mm" })
+        );
         assert_eq!(
             value["projections"][0]["source"]["edge"]["shape"]["curve"],
             "arc"
@@ -1186,6 +1209,18 @@ mod tests {
         assert!(edited(&|d| d.name.clear()).is_err());
         assert!(edited(&|d| d.name = "wall thickness".into()).is_err());
         assert!(edited(&|d| d.name = "x".repeat(65)).is_err());
+        assert!(edited(&|d| d.name = "mm".into()).is_err());
+        let formula = |text: &str| {
+            let text = text.to_owned();
+            Some(Expression {
+                text,
+                unit: LengthUnit::Millimetre,
+            })
+        };
+        // `wall` is defined nowhere here. The last value still stands.
+        assert!(edited(&|d| d.expression = formula("wall * 2")).is_ok());
+        assert!(edited(&|d| d.expression = formula(" ")).is_err());
+        assert!(edited(&|d| d.expression = formula(&"1+".repeat(129))).is_err());
         // Formulas look names up without regard to case.
         assert!(edited(&|d| d.name = "D2".into()).is_err());
         assert!(edited(&|d| d.kind = DimensionKind::Length { line: id(3) }).is_err());
@@ -1290,6 +1325,7 @@ mod tests {
             name: "hole".into(),
             kind: DimensionKind::Diameter { curve: id(3) },
             value: 0.01,
+            expression: None,
             driven: false,
             label: Vec2::ZERO,
         });
@@ -1440,7 +1476,14 @@ mod tests {
         assert_eq!(scaled.points[0].at, sketch.points[0].at * 2.0);
         assert_eq!(scaled.dimensions[1].value, -0.08);
         assert_eq!(scaled.dimensions[1].label, sketch.dimensions[1].label * 2.0);
-        assert_eq!(scaled.dimensions[8].value, 1.5, "angles do not scale");
+        assert_eq!(scaled.dimensions[6].expression, None);
+        assert_eq!(
+            scaled.dimensions[8], // Only its label is a length.
+            SketchDimension {
+                label: sketch.dimensions[8].label * 2.0,
+                ..sketch.dimensions[8].clone()
+            }
+        );
         assert!(scaled.constraints.iter().any(|c| matches!(
             c.kind,
             ConstraintKind::Fixed {

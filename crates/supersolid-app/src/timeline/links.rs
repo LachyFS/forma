@@ -491,6 +491,7 @@ mod tests {
                 line: source.entities[0].id,
             },
             value: 2.0,
+            expression: None,
             driven: false,
             label: Vec2::new(0.0, -0.2),
         });

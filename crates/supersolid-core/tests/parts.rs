@@ -2,10 +2,10 @@
 use glam::{Vec2, Vec3};
 use std::fs;
 use supersolid_core::{
-    ChamferFeature, DimensionKind, EdgeRef, EdgeShape, ExtrudeExtent, ExtrudeFeature, FaceSupport,
-    FeatureIssue, FeatureKind, FeatureOperation, History, Mesh, ObjectData, PartData, Placement,
-    Primitive, PrimitiveFeature, PrimitiveShape, Projection, ProjectionSource, Scene, Sketch,
-    SketchCurve, SketchDimension, SketchPlane, SketchPoint,
+    ChamferFeature, DimensionKind, EdgeRef, EdgeShape, Expression, ExtrudeExtent, ExtrudeFeature,
+    FaceSupport, FeatureIssue, FeatureKind, FeatureOperation, History, LengthUnit, Mesh,
+    ObjectData, PartData, Placement, Primitive, PrimitiveFeature, PrimitiveShape, Projection,
+    ProjectionSource, Scene, Sketch, SketchCurve, SketchDimension, SketchPlane, SketchPoint,
 };
 
 fn box_part() -> PartData {
@@ -412,6 +412,10 @@ fn only_a_sketchs_plane_and_curves_reach_the_stamp() {
                 line: sketch.entities[0].id,
             },
             value: 0.04,
+            expression: Some(Expression {
+                text: "wall * 2".into(),
+                unit: LengthUnit::Millimetre,
+            }),
             driven: false,
             label: Vec2::new(0.0, -0.01),
         });

@@ -86,9 +86,9 @@ pub use select_ops::{
 };
 pub use selection::{MeshSelection, SelectMode};
 pub use sketch::constraints::{
-    ConstraintKind, CurveRef, DimensionKind, FaceSupport, FixedTarget, MAX_DIMENSION_NAME_BYTES,
-    MAX_SKETCH_CONSTRAINTS, MAX_SKETCH_DIMENSIONS, PointRef, Projection, ProjectionSource,
-    SketchConstraint, SketchDimension, SketchId, SketchPoint,
+    ConstraintKind, CurveRef, DimensionKind, FaceSupport, FixedTarget, MAX_SKETCH_CONSTRAINTS,
+    MAX_SKETCH_DIMENSIONS, PointRef, Projection, ProjectionSource, SketchConstraint,
+    SketchDimension, SketchId, SketchPoint,
 };
 pub use sketch::{
     MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_JOIN_TOLERANCE,
