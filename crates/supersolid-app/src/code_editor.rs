@@ -1,14 +1,26 @@
 //! Native multiline WGSL editor for the Code tab: UTF-8 selections, IME
 //! input, clipboard, local undo/redo, scrolling, syntax colors and inline
 //! diagnostics. Document history is touched only when code is applied.
+use crate::platform::Instant;
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
 use std::ops::Range;
+use std::time::Duration;
 use supersolid_render::ShaderDiagnostic;
+use unicode_segmentation::UnicodeSegmentation;
 
 const ROW: f32 = 18.0;
 const FONT: f32 = 12.0;
 const GUTTER: f32 = 46.0;
+/// Space between the gutter and the first character.
+const TEXT_INSET: f32 = 4.0;
+/// Space kept free right of the caret when its line scrolls sideways.
+const TEXT_MARGIN: f32 = 8.0;
+/// Typing that pauses this long starts a new undo step.
+const UNDO_PAUSE: Duration = Duration::from_millis(1000);
+/// Undo keeps as many steps as fit in this many bytes of text.
+const UNDO_BYTES: usize = 8 * 1024 * 1024;
+const INDENT: &str = "    ";
 /// The code overview on the right edge: width, and pixels per line.
 const MINIMAP: f32 = 72.0;
 const MINIMAP_ROW: f32 = 3.0;
@@ -18,6 +30,16 @@ struct Snapshot {
     cursor: usize,
     anchor: usize,
 }
+/// Single-character edits that continue one undo step while they follow each
+/// other.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Insert,
+    Delete,
+}
+/// A change to the start of a line: where, how many bytes go, and what comes
+/// in their place.
+type LineEdit = (usize, usize, &'static str);
 pub enum EditorEvent {
     Apply,
     Cancel,
@@ -35,8 +57,16 @@ pub struct CodeEditor {
     marked: Option<Range<usize>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    scroll: usize,
+    /// The run of typing the newest undo step covers, where its caret is and
+    /// when it was last extended.
+    run: Option<(Run, usize, Instant)>,
+    /// Pixels scrolled down and to the right.
+    scroll: f32,
     scroll_x: Pixels,
+    /// The caret moved, so the next prepaint scrolls sideways to it.
+    reveal_x: bool,
+    /// Width of the widest line, from the last prepaint.
+    content_width: Pixels,
     bounds: Option<Bounds<Pixels>>,
     lines: Vec<(usize, ShapedLine)>,
     selecting: bool,
@@ -54,8 +84,11 @@ impl CodeEditor {
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            scroll: 0,
+            run: None,
+            scroll: 0.,
             scroll_x: px(0.),
+            reveal_x: false,
+            content_width: px(0.),
             bounds: None,
             lines: Vec::new(),
             selecting: false,
@@ -69,7 +102,8 @@ impl CodeEditor {
         self.marked = None;
         self.undo.clear();
         self.redo.clear();
-        self.scroll = 0;
+        self.run = None;
+        self.scroll = 0.;
         self.scroll_x = px(0.);
         self.diagnostics.clear();
         cx.emit(EditorEvent::Changed);
@@ -81,7 +115,7 @@ impl CodeEditor {
         self.replace(all, text, cx);
         self.cursor = 0;
         self.anchor = 0;
-        self.scroll = 0;
+        self.scroll = 0.;
     }
     /// Put the caret at a 1-based line and byte column and show it.
     pub(crate) fn goto(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
@@ -119,6 +153,7 @@ impl CodeEditor {
         self.cursor = state.cursor;
         self.anchor = state.anchor;
         self.marked = None;
+        self.run = None;
         self.reveal();
         cx.emit(EditorEvent::Changed);
     }
@@ -139,42 +174,106 @@ impl CodeEditor {
             cx.notify();
         }
     }
-    fn replace(&mut self, range: Range<usize>, value: &str, cx: &mut Context<Self>) {
+    /// Put `value` in place of `range` and the caret after it. Returns the
+    /// range `value` now covers, or `None` when it cannot go in: text with a
+    /// NUL, or more than a shader may hold.
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
         let value = value
             .replace("\r\n", "\n")
             .replace('\r', "\n")
-            .replace('\t', "    ");
+            .replace('\t', INDENT);
         if value.contains('\0')
             || self.text.len() - range.len() + value.len() > supersolid_core::MAX_SHADER_BYTES
         {
-            return;
+            return None;
         }
-        if self.text[range.clone()] == value {
-            return;
+        let covered = range.start..range.start + value.len();
+        if self.text[range.clone()] != value {
+            self.record(&range, &value);
+            self.redo.clear();
+            self.text.replace_range(range, &value);
+            cx.emit(EditorEvent::Changed);
         }
-        self.undo.push(self.snapshot());
-        if self.undo.len() > 64 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-        self.text.replace_range(range.clone(), &value);
-        self.cursor = range.start + value.len();
+        self.cursor = covered.end;
         self.anchor = self.cursor;
         self.marked = None;
         self.reveal();
-        cx.emit(EditorEvent::Changed);
+        cx.notify();
+        Some(covered)
+    }
+    /// Make the state before an edit an undo step, unless the edit continues
+    /// the newest one: the next character of the same run of typing, or
+    /// another update of the same input method composition.
+    fn record(&mut self, range: &Range<usize>, value: &str) {
+        if self.marked.as_ref() == Some(range) {
+            return;
+        }
+        let removed = &self.text[range.clone()];
+        let single = |text: &str| text != "\n" && text.graphemes(true).count() == 1;
+        let run = if removed.is_empty() && single(value) {
+            Some((Run::Insert, range.end, range.start + value.len()))
+        } else if value.is_empty() && single(removed) {
+            Some((Run::Delete, self.cursor, range.start))
+        } else {
+            None
+        };
+        let now = Instant::now();
+        let continues = run.is_some_and(|(kind, from, _)| {
+            self.run.is_some_and(|(last, caret, at)| {
+                last == kind && caret == from && now.duration_since(at) < UNDO_PAUSE
+            })
+        });
+        self.run = run.map(|(kind, _, to)| (kind, to, now));
+        if continues {
+            return;
+        }
+        self.undo.push(self.snapshot());
+        let mut bytes: usize = self.undo.iter().map(|step| step.text.len()).sum();
+        let mut dropped = 0;
+        while bytes > UNDO_BYTES && dropped + 1 < self.undo.len() {
+            bytes -= self.undo[dropped].text.len();
+            dropped += 1;
+        }
+        self.undo.drain(..dropped);
+    }
+    /// The last row the view can scroll to the top.
+    fn last_row(&self) -> usize {
+        self.text.lines().count().saturating_sub(1)
+    }
+    fn scroll_to_row(&mut self, row: usize) {
+        self.scroll = row as f32 * ROW;
+    }
+    /// The first row in view and how many of its pixels are scrolled away.
+    fn first_row(&self) -> (usize, f32) {
+        let row = (self.scroll / ROW).floor();
+        (row as usize, self.scroll - row * ROW)
+    }
+    /// Scroll by a wheel or trackpad movement, in pixels.
+    fn scroll_by(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
+        self.scroll = (self.scroll - f32::from(delta.y)).clamp(0., self.last_row() as f32 * ROW);
+        let hidden = self.bounds.map_or(px(0.), |bounds| {
+            self.content_width + px(TEXT_MARGIN) - text_width(bounds)
+        });
+        self.scroll_x = (self.scroll_x - delta.x).min(hidden).max(px(0.));
+        // The reader is looking elsewhere: leave the caret where it is.
+        self.reveal_x = false;
         cx.notify();
     }
+    /// Scroll the caret into view. Prepaint does the sideways part, where the
+    /// line's glyphs are shaped.
     fn reveal(&mut self) {
         let line = self.text[..self.cursor]
             .bytes()
             .filter(|b| *b == b'\n')
             .count();
-        self.scroll = self
-            .scroll
-            .min(line)
-            .max(line.saturating_sub(self.visible_rows().saturating_sub(2)));
-        // The next prepaint adjusts horizontal scrolling using shaped glyphs.
+        let last = line.saturating_sub(self.visible_rows().saturating_sub(2));
+        self.scroll = self.scroll.min(line as f32 * ROW).max(last as f32 * ROW);
+        self.reveal_x = true;
     }
     fn move_to(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
         self.cursor = offset.min(self.text.len());
@@ -182,6 +281,7 @@ impl CodeEditor {
             self.anchor = self.cursor;
         }
         self.marked = None;
+        self.run = None;
         self.reveal();
         cx.notify();
     }
@@ -193,21 +293,23 @@ impl CodeEditor {
             .find('\n')
             .map_or(self.text.len(), |n| self.cursor + n)
     }
+    /// The start of the character before the caret, as a reader sees
+    /// characters: an emoji or an accented letter is one.
     fn previous(&self) -> usize {
         self.text[..self.cursor]
-            .char_indices()
+            .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i)
     }
     fn next(&self) -> usize {
         self.text[self.cursor..]
-            .chars()
+            .graphemes(true)
             .next()
-            .map_or(self.text.len(), |c| self.cursor + c.len_utf8())
+            .map_or(self.text.len(), |c| self.cursor + c.len())
     }
     fn vertical(&self, down: bool) -> usize {
         let start = self.line_start();
-        let col = self.text[start..self.cursor].chars().count();
+        let col = self.text[start..self.cursor].graphemes(true).count();
         let target = if down {
             (self.line_end() + 1).min(self.text.len())
         } else if start == 0 {
@@ -216,39 +318,97 @@ impl CodeEditor {
             self.text[..start - 1].rfind('\n').map_or(0, |i| i + 1)
         };
         let line = self.text[target..].split('\n').next().unwrap_or("");
-        target + line.char_indices().nth(col).map_or(line.len(), |(i, _)| i)
+        target
+            + line
+                .grapheme_indices(true)
+                .nth(col)
+                .map_or(line.len(), |(i, _)| i)
+    }
+    /// The whole lines the selection touches. A selection that ends at the
+    /// start of a line leaves that line out.
+    fn selected_lines(&self) -> Range<usize> {
+        let range = self.range();
+        let start = self.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let last = if range.end > start && self.text[..range.end].ends_with('\n') {
+            range.end - 1
+        } else {
+            range.end
+        };
+        let end = self.text[last..]
+            .find('\n')
+            .map_or(self.text.len(), |n| last + n);
+        start..end
+    }
+    /// Change the start of every selected line. The lines stay selected, so
+    /// the same key works on them again; without a selection the caret keeps
+    /// its place in the text.
+    fn edit_lines(&mut self, edit: impl Fn(&str) -> LineEdit, cx: &mut Context<Self>) {
+        let lines = self.selected_lines();
+        let selection = !self.range().is_empty();
+        let column = self.cursor - lines.start;
+        let mut caret = column;
+        let mut block = String::new();
+        for (index, line) in self.text[lines.clone()].split('\n').enumerate() {
+            let (at, removed, inserted) = edit(line);
+            if index > 0 {
+                block.push('\n');
+            } else if column >= at {
+                caret = at + inserted.len() + (column - at).saturating_sub(removed);
+            }
+            block.push_str(&line[..at]);
+            block.push_str(inserted);
+            block.push_str(&line[at + removed..]);
+        }
+        let Some(covered) = self.replace(lines, &block, cx) else {
+            return;
+        };
+        if selection {
+            self.anchor = covered.start;
+            self.cursor = covered.end;
+        } else {
+            self.cursor = covered.start + caret;
+            self.anchor = self.cursor;
+        }
+        self.reveal();
+    }
+    /// Indent the selected lines by one step, or take one away.
+    fn indent_lines(&mut self, outdent: bool, cx: &mut Context<Self>) {
+        self.edit_lines(
+            |line| {
+                if outdent {
+                    let spaces = line.bytes().take_while(|b| *b == b' ').count();
+                    (0, spaces.min(INDENT.len()), "")
+                } else if line.is_empty() {
+                    (0, 0, "")
+                } else {
+                    (0, 0, INDENT)
+                }
+            },
+            cx,
+        );
     }
     /// Toggle `// ` at the start of every selected line.
     fn toggle_comment(&mut self, cx: &mut Context<Self>) {
-        let range = self.range();
-        let start = self.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
-        let end = self.text[range.end..]
-            .find('\n')
-            .map_or(self.text.len(), |n| range.end + n);
-        let block = &self.text[start..end];
-        let commented = block
+        let commented = self.text[self.selected_lines()]
             .lines()
             .filter(|line| !line.trim().is_empty())
             .all(|line| line.trim_start().starts_with("//"));
-        let lines: Vec<String> = block
-            .split('\n')
-            .map(|line| {
-                if commented {
-                    let indent = line.len() - line.trim_start().len();
-                    let rest = &line[indent..];
-                    let rest = rest
-                        .strip_prefix("// ")
-                        .or_else(|| rest.strip_prefix("//"))
-                        .unwrap_or(rest);
-                    format!("{}{rest}", &line[..indent])
-                } else if line.trim().is_empty() {
-                    line.to_string()
+        self.edit_lines(
+            |line| {
+                let indent = line.len() - line.trim_start().len();
+                let rest = &line[indent..];
+                if !commented {
+                    (0, 0, if rest.is_empty() { "" } else { "// " })
+                } else if rest.starts_with("// ") {
+                    (indent, 3, "")
+                } else if rest.starts_with("//") {
+                    (indent, 2, "")
                 } else {
-                    format!("// {line}")
+                    (0, 0, "")
                 }
-            })
-            .collect();
-        self.replace(start..end, &lines.join("\n"), cx);
+            },
+            cx,
+        );
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
@@ -265,25 +425,27 @@ impl CodeEditor {
                 }
                 self.replace(range, &format!("\n{indent}"), cx);
             }
-            "tab" => self.replace(range, "    ", cx),
-            "backspace" => self.replace(
-                if range.is_empty() {
+            "tab" if m.shift => self.indent_lines(true, cx),
+            "tab" if self.text[range.clone()].contains('\n') => self.indent_lines(false, cx),
+            "tab" => {
+                self.replace(range, INDENT, cx);
+            }
+            "backspace" => {
+                let range = if range.is_empty() {
                     self.previous()..self.cursor
                 } else {
                     range
-                },
-                "",
-                cx,
-            ),
-            "delete" => self.replace(
-                if range.is_empty() {
+                };
+                self.replace(range, "", cx);
+            }
+            "delete" => {
+                let range = if range.is_empty() {
                     self.cursor..self.next()
                 } else {
                     range
-                },
-                "",
-                cx,
-            ),
+                };
+                self.replace(range, "", cx);
+            }
             "left" => self.move_to(
                 if crate::command_modifier(m) {
                     self.line_start()
@@ -329,6 +491,7 @@ impl CodeEditor {
             "a" if crate::command_modifier(m) => {
                 self.anchor = 0;
                 self.cursor = self.text.len();
+                self.run = None;
                 self.reveal();
                 cx.notify();
             }
@@ -357,13 +520,15 @@ impl CodeEditor {
         let Some(bounds) = self.bounds else {
             return 0;
         };
-        let y: f32 = (point.y - bounds.top()).into();
+        let y = f32::from(point.y - bounds.top()) + self.first_row().1;
         let row = ((y / ROW).floor().max(0.) as usize).min(self.lines.len().saturating_sub(1));
         self.lines
             .get(row)
             .map_or(self.text.len(), |(start, line)| {
                 start
-                    + line.closest_index_for_x(point.x - bounds.left() - px(GUTTER) + self.scroll_x)
+                    + line.closest_index_for_x(
+                        point.x - bounds.left() - px(GUTTER + TEXT_INSET) + self.scroll_x,
+                    )
             })
     }
     fn utf8(&self, utf16: usize) -> usize {
@@ -426,7 +591,19 @@ impl EntityInputHandler for CodeEditor {
             .map(|r| self.utf8_range(r))
             .or(self.marked.clone())
             .unwrap_or(self.range());
-        self.replace(r, text, cx);
+        let end = r.end;
+        // A run of typing continues; accepting a composition ends its step.
+        let composed = self.marked.is_some();
+        if self.replace(r, text, cx).is_none() {
+            self.cursor = end;
+            self.anchor = end;
+        }
+        // Accepted text is ordinary text even when it was already in place,
+        // so the next thing typed goes after it, not over it.
+        self.marked = None;
+        if composed {
+            self.run = None;
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -440,13 +617,16 @@ impl EntityInputHandler for CodeEditor {
             .map(|r| self.utf8_range(r))
             .or(self.marked.clone())
             .unwrap_or(self.range());
-        let start = r.start;
-        self.replace(r, text, cx);
-        if !text.is_empty() && self.cursor >= start {
-            self.marked = Some(start..self.cursor);
+        self.run = None;
+        let covered = self.replace(r, text, cx);
+        self.run = None;
+        self.marked = covered.clone().filter(|covered| !covered.is_empty());
+        if self.marked.is_none() && self.undo.last().is_some_and(|step| step.text == self.text) {
+            // A cancelled composition changed nothing, so it is no step.
+            self.undo.pop();
         }
-        if let Some(selection) = selection {
-            let base = self.utf16(start);
+        if let (Some(covered), Some(selection)) = (covered, selection) {
+            let base = self.utf16(covered.start);
             let r = self.utf8_range(base + selection.start..base + selection.end);
             self.anchor = r.start;
             self.cursor = r.end;
@@ -465,9 +645,9 @@ impl EntityInputHandler for CodeEditor {
             if index >= *start && index <= start + line.text.len() {
                 return Some(Bounds::new(
                     point(
-                        bounds.left() + px(GUTTER) + line.x_for_index(index - start)
+                        bounds.left() + px(GUTTER + TEXT_INSET) + line.x_for_index(index - start)
                             - self.scroll_x,
-                        bounds.top() + px(row as f32 * ROW),
+                        bounds.top() + px(row as f32 * ROW - self.first_row().1),
                     ),
                     size(px(2.), px(ROW)),
                 ));
@@ -742,6 +922,11 @@ fn bracket_pair(text: &str, cursor: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Width of the part of `bounds` that shows code.
+fn text_width(bounds: Bounds<Pixels>) -> Pixels {
+    (bounds.size.width - px(GUTTER + TEXT_INSET + MINIMAP)).max(px(0.))
+}
+
 struct CodeElement {
     editor: Entity<CodeEditor>,
 }
@@ -749,6 +934,8 @@ struct CodePaint {
     lines: Vec<(usize, ShapedLine)>,
     numbers: Vec<ShapedLine>,
     first_row: usize,
+    /// How far up the first row starts, scrolled partly out of view.
+    offset: Pixels,
     /// Inline problem messages, by visible row.
     notes: Vec<(usize, ShapedLine, bool)>,
     /// The bracket pair at the caret, as byte offsets.
@@ -789,8 +976,9 @@ impl Element for CodeElement {
         window: &mut Window,
         cx: &mut App,
     ) -> CodePaint {
-        let rows = ((f32::from(bounds.size.height) / ROW).ceil() as usize).max(1);
         let editor = self.editor.read(cx);
+        let (first_row, hidden) = editor.first_row();
+        let rows = (((f32::from(bounds.size.height) + hidden) / ROW).ceil() as usize).max(1);
         let mut offset = 0;
         let mut lines = Vec::new();
         let mut numbers = Vec::new();
@@ -822,20 +1010,26 @@ impl Element for CodeElement {
             }
         };
         let mut scroll_x = editor.scroll_x;
-        let first_row = editor.scroll;
+        let mut reveal_x = editor.reveal_x;
+        // Rows out of view are not shaped; the font has one advance, so their
+        // length gives their width.
+        let advance = shape(window, "0".into(), vec![run(1, colors.text)]).width;
+        let mut content_width = px(0.);
         let cursor_line = editor.text[..editor.cursor].matches('\n').count();
         let mut overview = Vec::new();
         let mut notes = Vec::new();
         let mut total_rows = 0;
         for (row, text) in editor.text.split('\n').enumerate() {
             total_rows = row + 1;
+            content_width = content_width.max(advance * text.chars().count() as f32);
             for (range, token) in tokenize(text) {
                 if token != Token::Plain || !text[range.clone()].trim().is_empty() {
                     overview.push((row, range.start, range.len(), token_color(&colors, token)));
                 }
             }
-            if row >= editor.scroll && lines.len() < rows {
+            if row >= first_row && lines.len() < rows {
                 let number = (row + 1) as u32;
+                let mut note_width = px(0.);
                 if let Some(problem) = editor.diagnostics.iter().find(|d| d.line == number) {
                     let message = problem
                         .message
@@ -848,11 +1042,9 @@ impl Element for CodeElement {
                     } else {
                         colors.warning
                     };
-                    notes.push((
-                        lines.len(),
-                        shape(window, message.clone(), vec![run(message.len(), ink)]),
-                        problem.error,
-                    ));
+                    let note = shape(window, message.clone(), vec![run(message.len(), ink)]);
+                    note_width = px(NOTE_GAP) + note.width;
+                    notes.push((lines.len(), note, problem.error));
                 }
                 let runs: Vec<TextRun> = if text.is_empty() {
                     vec![run(0, colors.text)]
@@ -863,10 +1055,12 @@ impl Element for CodeElement {
                         .collect()
                 };
                 let line = shape(window, text.into(), runs);
-                if editor.cursor >= offset && editor.cursor <= offset + text.len() {
+                content_width = content_width.max(line.width + note_width);
+                if reveal_x && editor.cursor >= offset && editor.cursor <= offset + text.len() {
                     let x = line.x_for_index(editor.cursor - offset);
-                    let width = (bounds.size.width - px(GUTTER + MINIMAP + 12.)).max(px(20.));
+                    let width = (text_width(bounds) - px(TEXT_MARGIN)).max(px(20.));
                     scroll_x = scroll_x.min(x).max(x - width).max(px(0.));
+                    reveal_x = false;
                 }
                 lines.push((offset, line));
                 let number = (row + 1) as u32;
@@ -885,12 +1079,15 @@ impl Element for CodeElement {
         let brackets = bracket_pair(&editor.text, editor.cursor);
         self.editor.update(cx, |editor, _| {
             editor.scroll_x = scroll_x;
+            editor.reveal_x = reveal_x;
+            editor.content_width = content_width;
             editor.bounds = Some(bounds);
         });
         CodePaint {
             lines,
             numbers,
             first_row,
+            offset: px(hidden),
             notes,
             brackets,
             overview,
@@ -928,7 +1125,8 @@ impl Element for CodeElement {
                 bounds.size.height,
             ),
         );
-        let row_top = |row: usize| bounds.top() + px(row as f32 * ROW);
+        let offset = paint.offset;
+        let row_top = |row: usize| bounds.top() + px(row as f32 * ROW) - offset;
         // Current line and problem lines tint the full width.
         for (row, (start, line)) in paint.lines.iter().enumerate() {
             let end = start + line.text.len();
@@ -960,7 +1158,8 @@ impl Element for CodeElement {
             }),
             |window| {
                 for (row, (start, line)) in paint.lines.iter().enumerate() {
-                    let origin = point(text_bounds.left() + px(4.) - scroll_x, row_top(row));
+                    let origin =
+                        point(text_bounds.left() + px(TEXT_INSET) - scroll_x, row_top(row));
                     let end = start + line.text.len();
                     if range.start <= end && range.end > *start {
                         let a = line
@@ -1004,7 +1203,7 @@ impl Element for CodeElement {
                     // reads where the squiggle is.
                     for (_, note, _) in paint.notes.iter().filter(|(r, _, _)| *r == row) {
                         let _ = note.paint(
-                            point(origin.x + line.width + px(28.), origin.y),
+                            point(origin.x + line.width + px(NOTE_GAP), origin.y),
                             px(ROW),
                             TextAlign::Left,
                             None,
@@ -1168,6 +1367,9 @@ fn paint_minimap(
     });
 }
 
+/// Space between a line and the problem message after it.
+const NOTE_GAP: f32 = 28.0;
+
 /// Space above the first minimap line.
 const SP_TOP: f32 = 6.0;
 
@@ -1216,8 +1418,8 @@ impl Render for CodeEditor {
                     {
                         let y: f32 = (e.position.y - bounds.top() - px(SP_TOP)).into();
                         let line = (y / MINIMAP_ROW).max(0.) as usize;
-                        let max = s.text.lines().count().saturating_sub(1);
-                        s.scroll = line.saturating_sub(s.visible_rows() / 2).min(max);
+                        let max = s.last_row();
+                        s.scroll_to_row(line.saturating_sub(s.visible_rows() / 2).min(max));
                         cx.notify();
                         cx.stop_propagation();
                         return;
@@ -1243,11 +1445,7 @@ impl Render for CodeEditor {
                 cx.listener(|s, _, _, _| s.selecting = false),
             )
             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
-                let delta: f32 = e.delta.pixel_delta(px(ROW)).y.into();
-                let max = s.text.lines().count().saturating_sub(1);
-                s.scroll =
-                    (s.scroll as i64 - (delta / ROW).round() as i64).clamp(0, max as i64) as usize;
-                cx.notify();
+                s.scroll_by(e.delta.pixel_delta(px(ROW)), cx);
                 cx.stop_propagation();
             }))
             .child(CodeElement {
@@ -1255,6 +1453,9 @@ impl Render for CodeEditor {
             })
     }
 }
+
+#[cfg(test)]
+mod input_tests;
 
 #[cfg(test)]
 mod tests {
