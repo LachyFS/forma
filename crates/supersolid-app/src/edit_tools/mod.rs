@@ -682,6 +682,8 @@ impl Studio {
             false
         } else if self.model.tool.is_some() {
             self.model_tool_key(event, window, cx)
+        } else if key == "escape" && self.cancel_unwrap(cx) {
+            true
         } else {
             self.edit_shortcut(event, window, cx)
         }
@@ -903,8 +905,12 @@ impl Studio {
                 ("Esc", "Cancel"),
             ]);
         }
-        let tool = self.model.tool.as_ref()?;
-        Some(tool.hints())
+        if let Some(tool) = self.model.tool.as_ref() {
+            return Some(tool.hints());
+        }
+        // The keys for a drag come first while there is one.
+        (self.model.unwrapping.is_some() && self.transform_drag.is_none())
+            .then(|| vec![("Esc", "Cancel unwrap")])
     }
 
     /// The value shown in a model field.

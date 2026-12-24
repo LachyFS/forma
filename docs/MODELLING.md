@@ -130,7 +130,7 @@ are unchanged and also preserve attributes.
 
 | Operation | Method | Notes |
 | --- | --- | --- |
-| Unwrap | `unwrap(faces, UnwrapOptions)` | Splits charts at seams, non-manifold edges and the face set border, flattens each with ABF++ (`UnwrapMethod::AngleBased`, Blender's default, falling back to LSCM) or LSCM (`Conformal`), then packs. Returns an `UnwrapReport` with per-chart distortion. |
+| Unwrap | `unwrap(faces, UnwrapOptions)` | Splits charts at seams, non-manifold edges and the face set border, flattens each with ABF++ (`UnwrapMethod::AngleBased`, Blender's default, falling back to LSCM) or LSCM (`Conformal`), then packs. Returns an `UnwrapReport` with per-chart distortion. `unwrap_cancellable` can be called off from another thread. |
 | Smart UV project | `smart_uv_project(faces, SmartProjectOptions)` | Groups faces by normal within the angle limit, projects, packs. Respects seams. |
 | Cube, cylinder, sphere | `cube_project`, `cylinder_project`, `sphere_project` | |
 | Islands | `uv_islands`, `seam_charts`, `seams_from_islands` | `seams_from_islands` only adds seams. |

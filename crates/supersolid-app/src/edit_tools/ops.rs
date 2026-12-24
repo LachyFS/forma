@@ -5,6 +5,10 @@ use super::{Domain, MergeKind, Projection};
 use crate::app::{EditMode, Studio};
 use gpui::Context;
 use std::collections::BTreeSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 use supersolid_core::{
     CubeProjectOptions, DissolveEdgesOptions, DissolveFacesOptions, DissolveVerticesOptions,
     MergeMode, Mesh, MeshElement, MeshSelection, PackOptions, SelectMode, SmartProjectOptions,
@@ -278,8 +282,16 @@ impl Studio {
         }
     }
 
+    /// Unwrap on a background thread: a chart of 100,000 triangles takes the
+    /// solver many seconds. The result is one undo step once it is done, and
+    /// Esc calls it off.
     pub(crate) fn uv_unwrap(&mut self, conformal: bool, cx: &mut Context<Self>) {
-        let Some((id, mut mesh)) = self.menu_target(cx) else {
+        if self.model.unwrapping.is_some() {
+            self.status = "Still unwrapping · Esc cancels".into();
+            cx.notify();
+            return;
+        }
+        let Some((id, before)) = self.menu_target(cx) else {
             return;
         };
         let faces = self.uv_faces();
@@ -291,17 +303,73 @@ impl Studio {
             },
             ..Default::default()
         };
-        let result = mesh.unwrap(&faces, &options).map(|_| mesh);
-        self.finish_uv(
-            id,
-            result,
-            if conformal {
-                "Unwrapped (conformal)"
-            } else {
-                "Unwrapped (angle based)"
-            },
-            cx,
-        );
+        let project = self.project_epoch;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.model.unwrapping = Some(cancel.clone());
+        self.status = "Unwrapping… · Esc cancels".into();
+        let task = cx.background_executor().spawn({
+            let (mut mesh, cancel) = (before.clone(), cancel.clone());
+            async move {
+                mesh.unwrap_cancellable(&faces, &options, &cancel)
+                    .map(|_| mesh)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            // A drag or tool holds the scene it began with, and would put it
+            // back without the new UVs.
+            while this
+                .read_with(cx, |s, _| s.edit_in_progress())
+                .unwrap_or(false)
+            {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+            let _ = this.update(cx, |s, cx| {
+                let running = s
+                    .model
+                    .unwrapping
+                    .take_if(|running| Arc::ptr_eq(running, &cancel));
+                if running.is_none() || s.project_epoch != project {
+                    // Cancelled, or the project it was for is closed.
+                    cx.notify();
+                    return;
+                }
+                if s.scene.object_mesh(id) != Some(&before) {
+                    s.status = "The mesh changed while it was unwrapping. Unwrap it again".into();
+                    cx.notify();
+                    return;
+                }
+                let what = if conformal {
+                    "Unwrapped (conformal)"
+                } else {
+                    "Unwrapped (angle based)"
+                };
+                s.finish_uv(id, result, what, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Call off a running unwrap. Returns whether there was one.
+    pub(crate) fn cancel_unwrap(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cancel) = self.model.unwrapping.take() else {
+            return false;
+        };
+        cancel.store(true, Relaxed);
+        self.status = "Unwrap cancelled".into();
+        cx.notify();
+        true
+    }
+
+    /// Whether a drag or tool is part way through changing the scene.
+    fn edit_in_progress(&self) -> bool {
+        self.transform_drag.is_some()
+            || self.model.tool.is_some()
+            || self.model.modifiers.width_drag.is_some()
+            || self.panels.is_scrubbing()
     }
 
     pub(crate) fn uv_project(&mut self, projection: Projection, cx: &mut Context<Self>) {

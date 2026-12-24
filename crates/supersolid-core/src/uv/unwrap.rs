@@ -179,6 +179,7 @@ fn bounds(uv: &[DVec2]) -> (DVec2, DVec2) {
 
 /// Flatten one chart. Returns the chart, UVs per local vertex (scaled to the
 /// chart's 3D area, lower left corner at the origin) and its report.
+#[allow(clippy::too_many_arguments)]
 fn unwrap_chart(
     mesh: &Mesh,
     topology: &MeshTopology,
