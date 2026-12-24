@@ -27,10 +27,13 @@ async function call(tools, name, input = {}) {
   return parse(await document.modelContext.executeTool(tool, input));
 }
 
+// The error of a call that must fail. A failed tool resolves to
+// `{ ok: false, error }`, because Chrome hides the message of a rejection;
+// the surface itself may still reject.
 async function rejects(tools, name, input) {
   try {
-    await call(tools, name, input);
-    return null;
+    const result = await call(tools, name, input);
+    return result?.ok === false ? result.error : null;
   } catch (error) {
     return String(error.message || error);
   }

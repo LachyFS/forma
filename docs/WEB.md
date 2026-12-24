@@ -7,7 +7,7 @@ in `supersolid-app`), drawn by GPUI 0.3's web platform. The viewport is
 rendered by `supersolid-render` on WebGPU in all three shading modes
 (Solid, Material Preview and Rendered), as is the Material tab's preview
 ball. The truck B-rep kernel regenerates
-CAD parts in WebAssembly. The page offers 29 WebMCP tools to in-browser
+CAD parts in WebAssembly. The page offers WebMCP tools to in-browser
 agents ([WEBMCP.md](WEBMCP.md), and the `supersolid-web` skill).
 
 ![The Studio in Chrome 158, Rendered mode](images/web-studio.png)
