@@ -25,6 +25,10 @@ impl Studio {
                 self.updates.preferences.automatic_downloads =
                     !self.updates.preferences.automatic_downloads;
                 self.updates.save_preferences();
+                // The update already on offer counts too.
+                if self.updates.preferences.automatic_downloads {
+                    self.updates.download();
+                }
             }
             Command::RestartUpdate => self.request_update_restart(window, cx),
             _ => unreachable!(),
@@ -45,6 +49,17 @@ impl Studio {
             || self.shader_compiling
     }
 
+    /// Say so when installing would close other open copies.
+    fn update_needs_other_copies_closed(&mut self) -> bool {
+        let blocked = crate::updater::other_copies_running();
+        if blocked {
+            self.status = "Save your work in the other Supersolid windows and close them, \
+                           then restart to update"
+                .into();
+        }
+        blocked
+    }
+
     fn request_update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.updates.state, State::Ready(_)) || self.prompt_open {
             return;
@@ -53,12 +68,15 @@ impl Studio {
             self.status = "Finish the current save, import or export before restarting".into();
             return;
         }
-        if self.transform_drag.is_some() {
+        if self.unfinished_edit().is_some() {
             self.status = "Finish the current edit before restarting".into();
             return;
         }
         if self.has_unapplied_code(cx) {
             self.status = "Apply or undo the shader code in the Code tab before restarting".into();
+            return;
+        }
+        if self.update_needs_other_copies_closed() {
             return;
         }
         if self.active_field.is_some() {
@@ -112,13 +130,13 @@ impl Studio {
             .unwrap_or_else(|| PathBuf::from("."));
         let receiver = cx.prompt_for_new_path(
             &directory,
-            Some(&format!("{}.supersolid", self.project_name)),
+            Some(&format!("{}.{PROJECT_EXTENSION}", self.project_name)),
         );
         let window = self.window_handle;
         let original = (self.project_epoch, self.edits);
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
-            let result = document::confirm_path(result, "supersolid", window, cx).await;
+            let result = document::confirm_path(result, PROJECT_EXTENSION, window, cx).await;
             let _ = this.update(cx, |s, cx| {
                 match result {
                     Ok(Some(path))
@@ -162,6 +180,11 @@ impl Studio {
     }
 
     fn begin_update_install(&mut self, cx: &mut Context<Self>) {
+        // Another copy may have opened while the project was being saved.
+        if self.update_needs_other_copies_closed() {
+            self.updates.restart_pending = false;
+            return;
+        }
         let mut args = vec!["--renderer".into(), self.renderer_backend.to_string()];
         if let Some(path) = &self.path {
             let path = match project_argument(path) {
@@ -180,6 +203,35 @@ impl Studio {
     }
 }
 
+/// The extension projects are saved with.
+pub(super) const PROJECT_EXTENSION: &str = "supersolid";
+
+/// Whether the name marks a project file: today's extension, or one of the
+/// app's earlier names (see `Scene::from_bytes`).
+pub(super) fn is_project_extension(extension: &str) -> bool {
+    [PROJECT_EXTENSION, "forma", "mallow"]
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
+/// The file to save a project in when the user chose `path`. The extension is
+/// added to the whole name, since "bracket v1.2" does not end in one.
+pub(super) fn project_path(path: PathBuf) -> PathBuf {
+    // The browser's picker names a file it has already opened for writing.
+    if cfg!(target_family = "wasm")
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(is_project_extension)
+    {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(PROJECT_EXTENSION);
+    name.into()
+}
+
 fn project_argument(path: &std::path::Path) -> Result<String> {
     // Native helpers relaunch from the installation directory, not the editor's
     // original working directory. This also preserves CLI-opened relative paths.
@@ -191,7 +243,26 @@ fn project_argument(path: &std::path::Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::project_argument;
+    use super::{is_project_extension, project_argument, project_path};
+    use std::path::Path;
+
+    #[test]
+    fn saved_projects_always_have_an_extension_the_app_opens() {
+        for (typed, saved) in [
+            ("/work/bracket", "/work/bracket.supersolid"),
+            ("/work/bracket v1.2", "/work/bracket v1.2.supersolid"),
+            ("/work/bracket.supersolid", "/work/bracket.supersolid"),
+            ("/work/bracket.SUPERSOLID", "/work/bracket.SUPERSOLID"),
+            ("/work/old.forma", "/work/old.forma"),
+            ("/work/old.mallow", "/work/old.mallow"),
+        ] {
+            let path = project_path(typed.into());
+            assert_eq!(path, Path::new(saved));
+            assert!(is_project_extension(
+                path.extension().unwrap().to_str().unwrap()
+            ));
+        }
+    }
 
     #[test]
     fn restart_preserves_relative_paths_and_spaces_across_working_directories() {

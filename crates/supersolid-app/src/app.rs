@@ -1,5 +1,7 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
+#[cfg(any(test, target_family = "wasm"))]
+mod autosave;
 pub(crate) mod document;
 mod field_input;
 pub(crate) mod selection;
@@ -10,6 +12,8 @@ mod update_flow;
 mod web;
 #[cfg(target_family = "wasm")]
 use crate::platform::SceneFiles as _;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod agent_smoke;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
@@ -289,6 +293,8 @@ pub struct Studio {
     /// Views that edits set themselves, before and after each, for undo: an
     /// agent's, or an import's that framed what it brought in.
     edit_views: Vec<[supersolid_core::Camera; 2]>,
+    /// Why the browser is not keeping this session, until it is again.
+    pub(crate) autosave_problem: Option<String>,
     pub(crate) theme: Theme,
     pub(crate) theme_picker: Option<ThemePicker>,
     pub(crate) theme_path: Option<PathBuf>,
@@ -550,6 +556,7 @@ impl Studio {
             dirty: false,
             edits: 0,
             edit_views: Vec::new(),
+            autosave_problem: None,
             theme,
             theme_picker: None,
             theme_path,
@@ -1974,7 +1981,9 @@ impl Studio {
         let extension = extension_of(&path);
         match extension.as_str() {
             _ if is_import(&extension) => self.import_path(path, &extension, cx),
-            project if is_project(project) => self.open_dropped_project(path, cx),
+            project if update_flow::is_project_extension(project) => {
+                self.open_dropped_project(path, cx)
+            }
             _ => {
                 self.status =
                     "Drop a .supersolid project or a .gltf, .glb, .obj, .stl or .step file".into();
@@ -2121,7 +2130,7 @@ impl Studio {
             Command::ExportGltf => "glb",
             Command::ExportImage if cfg!(not(target_family = "wasm")) => output.format.extension(),
             Command::ExportImage => "png",
-            _ => "supersolid",
+            _ => update_flow::PROJECT_EXTENSION,
         };
         // Images start from the Render tab's output: its file name, and its
         // folder when that folder exists.
@@ -3670,11 +3679,6 @@ fn extension_of(path: &std::path::Path) -> String {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default()
-}
-
-/// Projects, also under the app's earlier names; see `Scene::from_bytes`.
-fn is_project(extension: &str) -> bool {
-    matches!(extension, "supersolid" | "forma" | "mallow")
 }
 
 /// Files that add to the open project instead of replacing it.

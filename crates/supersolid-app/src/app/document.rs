@@ -365,13 +365,7 @@ impl Studio {
     /// Whether something in progress would put back, or record for undo, the
     /// whole scene as it was when it began. An import waits for it to end.
     pub(crate) fn holds_earlier_scene(&self) -> bool {
-        self.transform_drag.is_some()
-            || self.panels.dragging()
-            || self.model.modifiers.width_drag.is_some()
-            || self.model.tool.is_some()
-            || self.model.uv.drag.is_some()
-            || self.cad_tool.feature.drag.is_some()
-            || self.panels.timeline.marker.is_some()
+        self.unfinished_edit().is_some()
     }
 
     /// Add what an import brought in to the scene, as one undo step. `None`
@@ -462,18 +456,6 @@ fn merge_import(scene: &mut Scene, base: &ImportBase, imported: Scene) {
     }
 }
 
-/// Whether `path` already says what kind of file it is. A project named
-/// "bracket v1.2" does not, though it ends in what looks like an extension:
-/// saved like that, the app would not open it again.
-fn has_extension(path: &std::path::Path, extension: &str) -> bool {
-    let named = extension_of(path);
-    if extension == "supersolid" {
-        is_project(&named)
-    } else {
-        !named.is_empty()
-    }
-}
-
 /// The file a save dialog's answer means; `None` when nothing is to be
 /// written. The dialog confirms replacing the name it returned. When that
 /// name had no extension, adding it can name another file the dialog never
@@ -487,15 +469,17 @@ pub(crate) async fn confirm_path(
     let Ok(answer) = answer else {
         return Ok(None);
     };
-    let Some(mut path) = answer? else {
+    let Some(answer) = answer? else {
         return Ok(None);
     };
-    // The browser's picker names a file it has already opened for writing.
-    if cfg!(target_family = "wasm") || has_extension(&path, extension) {
-        return Ok(Some(path));
+    let mut path = answer.clone();
+    if extension == update_flow::PROJECT_EXTENSION {
+        path = update_flow::project_path(path);
+    } else if !cfg!(target_family = "wasm") && extension_of(&path).is_empty() {
+        // The browser's picker names a file it has already opened for writing.
+        path.as_mut_os_string().push(format!(".{extension}"));
     }
-    path.as_mut_os_string().push(format!(".{extension}"));
-    if !crate::platform::file_exists(&path) {
+    if path == answer || !crate::platform::file_exists(&path) {
         return Ok(Some(path));
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();

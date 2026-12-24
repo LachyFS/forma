@@ -3,17 +3,27 @@ import importlib.util
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
-import tempfile
 import subprocess
+import sys
+import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location("release", Path(__file__).parents[1] / "release.py")
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
-sign_spec = importlib.util.spec_from_file_location("sign_updates", Path(__file__).parents[1] / "sign-updates.py")
-sign_updates = importlib.util.module_from_spec(sign_spec)
-sign_spec.loader.exec_module(sign_updates)
+SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+def script(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release = script("release")
+sign_updates = script("sign-updates")
+package_update = script("package-update")
+notices = script("notices")
 
 
 def assets(directory):
@@ -37,6 +47,76 @@ class ReleaseTests(unittest.TestCase):
         for tag in ("1.2.3", "v1.2", "v01.2.3", "v1.2.3-rc.01", "v1.2.4", "v1.2.3\n", "v1.2.3-other"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.validate(tag, manifest)
+
+    def test_notes_must_name_the_version_being_released(self):
+        release.check_notes("v0.3.0", "Supersolid 0.3.0 adds fillets:\n\n- Fillets\n")
+        release.check_notes("v0.3.0-rc.1", "Supersolid 0.3.0 adds fillets.")
+        release.check_notes("v0.3.0", "Everything in Supersolid 0.3.0.\n")
+        for notes in ("", "Supersolid 0.2.3 improves navigation:\n\n- Newer than 0.3.0\n",
+                      "Supersolid 0.3.01", "Supersolid 10.3.0", "Supersolid 0.3.0.1"):
+            with self.subTest(notes=notes), self.assertRaises(ValueError):
+                release.check_notes("v0.3.0", notes)
+
+    def test_the_repository_is_ready_for_a_manual_run_of_the_workflow(self):
+        with (SCRIPTS.parent / "Cargo.toml").open("rb") as source:
+            version = release.tomllib.load(source)["workspace"]["package"]["version"]
+        result = subprocess.run([sys.executable, "scripts/release.py", f"v{version}"],
+                                cwd=SCRIPTS.parent, check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout, "prerelease=false\n")
+
+    def test_a_backport_does_not_become_the_latest_release(self):
+        published = ["v0.3.4", "v0.4.0", "v0.5.0-rc.1", "nightly"]
+        self.assertFalse(release.is_latest("v0.3.5", published))
+        self.assertTrue(release.is_latest("v0.4.1", published))
+        self.assertTrue(release.is_latest("v0.10.0", published))
+        self.assertFalse(release.is_latest("v0.5.0-rc.2", published))
+        self.assertTrue(release.is_latest("v0.1.0", []))
+        with tempfile.TemporaryDirectory() as temporary:
+            listed = Path(temporary) / "published.txt"
+            listed.write_text("\n".join(published))
+            for tag, answer in (("v0.3.5", "false\n"), ("v0.4.1", "true\n")):
+                result = subprocess.run([sys.executable, "scripts/release.py", tag, "--latest-among", str(listed)],
+                                        cwd=SCRIPTS.parent, check=True, capture_output=True, text=True)
+                self.assertEqual(result.stdout, answer)
+
+    @unittest.skipIf(os.name == "nt", "the stand-in packager is a script")
+    def test_packages_keep_the_identity_installed_copies_accept(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            packager = root / "vpk"
+            packager.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+option = lambda name: sys.argv[sys.argv.index(name) + 1]
+output = Path(option("--outputDir"))
+(output / "new-full.nupkg").write_bytes(b"abc")
+(output / "Supersolid.AppImage").write_bytes(b"abc")
+asset = {{"PackageId": option("--packId"), "Version": option("--packVersion"), "Type": "Full", "FileName": "new-full.nupkg"}}
+(output / f"releases.{{option('--channel')}}.json").write_text(json.dumps({{"Assets": [asset]}}))
+""")
+            packager.chmod(0o755)
+            package_update.package("v1.2.3", "linux-x86_64", root, root / "dist", vpk=str(packager))
+            payload = json.loads((root / "dist/update-linux-x86_64.payload.json").read_text())
+        # Releases since 0.2.1 refuse an update that says anything else.
+        self.assertEqual(payload["asset"]["PackageId"], "Forma")
+        self.assertEqual(payload["repository"], "lachyfs/forma")
+
+    def test_packages_carry_the_third_party_notices(self):
+        listed = {str(path) for path in notices.files()}
+        text = (SCRIPTS.parent / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for licence in ("assets/fonts/LICENSE-Inter.txt", "assets/fonts/LICENSE-DejaVu.txt", "assets/icons/LICENSE-lucide.txt"):
+            self.assertIn(licence, listed)
+            self.assertIn(licence, text)
+        for platform in release.PLATFORMS:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                package = Path(temporary)
+                with self.assertRaises(ValueError):
+                    notices.check(platform, package)
+                notices.install(notices.folder(platform, package))
+                notices.check(platform, package)
+                (notices.folder(platform, package) / "assets/icons/LICENSE-lucide.txt").unlink()
+                with self.assertRaises(ValueError):
+                    notices.check(platform, package)
 
     def test_complete_asset_manifest_and_hashes(self):
         with tempfile.TemporaryDirectory() as temporary:

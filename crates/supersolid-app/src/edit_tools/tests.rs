@@ -1368,7 +1368,7 @@ fn a_new_project_leaves_the_unwrap_behind(cx: &mut TestAppContext) {
         assert!(mesh(s, id).active_uv_map().is_some(), "{}", s.status);
         // A scene an agent puts in its place ends it too.
         unwrap(s, w, cx);
-        s.adopt_restored_scene(Scene::empty(), "Restored", cx);
+        s.adopt_restored_scene(Scene::empty(), "Restored", false, cx);
         assert!(s.model.unwrapping.is_none());
     });
 }

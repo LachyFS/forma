@@ -407,7 +407,10 @@ fn text_that_is_no_value_is_explained_when_it_goes_away() {
     test.update(|s, w, cx| s.execute(Command::Duplicate, w, cx));
     assert_eq!(
         test.status(),
-        format!("{refused} · Duplicate · Move the copy · Enter confirm · Esc cancel")
+        format!(
+            "{refused} · {}",
+            crate::apply_hint!("Duplicate · Move the copy")
+        )
     );
     test.keys("escape");
 
@@ -466,7 +469,7 @@ fn a_value_typed_for_one_object_never_reaches_another() {
     test.update(|s, _, cx| {
         let mut scene = Scene::empty();
         assert_eq!(scene.add(Primitive::Cube), a);
-        s.adopt_restored_scene(scene, "Restored", cx);
+        s.adopt_restored_scene(scene, "Restored", false, cx);
         assert_eq!(s.selected, Some(a));
     });
     test.keys("enter");
@@ -630,7 +633,7 @@ fn framing_a_part_being_edited_centres_what_is_selected() {
         (s.scene.camera.target - (bounds.min + bounds.max) * 0.5).length() < 1e-3
     };
     test.keys("f");
-    assert_eq!(test.status(), "Selection focused");
+    assert_eq!(test.status(), "Selection framed");
     let whole = test.update(|s, _, _| {
         assert!(centred(s, None));
         s.scene.camera.distance
@@ -646,7 +649,7 @@ fn framing_a_part_being_edited_centres_what_is_selected() {
         group
     });
     test.keys("f");
-    assert_eq!(test.status(), "Selection focused");
+    assert_eq!(test.status(), "Selection framed");
     test.update(|s, _, _| {
         assert!(centred(s, Some(group)));
         assert!(s.scene.camera.distance < whole);

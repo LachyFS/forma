@@ -43,6 +43,8 @@ use std::{cell::Cell, rc::Rc};
 use tokens::*;
 
 pub(crate) use assets::register_fonts;
+#[cfg(target_family = "wasm")]
+pub(crate) use overlays::question::ask_in_window;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PanelSection {
@@ -441,14 +443,14 @@ impl PanelState {
         )
     }
 
-    /// A numeric scrub holds the scene it began with until it ends.
-    pub(crate) fn dragging(&self) -> bool {
-        matches!(self.drag, Some(PanelDrag::Scrub { .. })) || self.props.color.dragging()
-    }
-
     /// True while a numeric scrub is applying live values.
     pub(crate) fn is_scrubbing(&self) -> bool {
         matches!(self.drag, Some(PanelDrag::Scrub { moved: true, .. }))
+    }
+
+    /// True from the press on a numeric field that a drag would scrub.
+    pub(crate) fn holds_scrub(&self) -> bool {
+        matches!(self.drag, Some(PanelDrag::Scrub { .. }))
     }
 
     pub(crate) fn scrubbing_field(&self) -> Option<Field> {

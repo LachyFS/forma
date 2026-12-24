@@ -422,7 +422,7 @@ impl Studio {
     /// Rebuild the session after the scene mesh changed shape or topology
     /// (a remesh, a subdivision, a whole-scene undo). Leaves Sculpt mode if
     /// the object is gone.
-    fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.sculpt.session.as_ref() else {
             return;
         };

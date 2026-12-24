@@ -3,6 +3,8 @@
 //! the Studio writes go to a file handle chosen with the File System Access
 //! API (Chrome, Edge) or, failing that, to a download ([`write_file`]).
 //! Preferences live in `localStorage` and the autosave in IndexedDB.
+//!
+//! `scripts/tests/web-platform.test.mjs` runs the JavaScript below in Node.
 use anyhow::{Context as _, Result};
 use futures::channel::oneshot;
 use gpui::{App, PathPromptOptions, Task};
@@ -18,9 +20,24 @@ use wasm_bindgen_futures::JsFuture;
 pub(crate) use web_time::Instant;
 
 #[wasm_bindgen(inline_js = r#"
-// File handles chosen with the File System Access API, by file name, so a
-// later Save writes back to the same file.
+// The files of this tab by the path the Studio knows them under, with the
+// File System Access handle a later Save writes back to, or null for a file
+// that came without one and is downloaded.
 const handles = new Map();
+// The path for a file: its name, in a numbered folder while that name stands
+// for another file. The browser hides the real folder, so two files called
+// part.supersolid look alike, and saving one must not write over the other.
+async function claimPath(name, handle) {
+  for (let number = 1; ; number += 1) {
+    const path = number === 1 ? name : `${number}/${name}`;
+    const known = handles.get(path);
+    const same = handle && known ? await handle.isSameEntry(known) : handle === known;
+    if (known === undefined || same) {
+      handles.set(path, handle);
+      return path;
+    }
+  }
+}
 const files = (globalThis.supersolidFiles ??= { written: [] });
 // Pages (and tests) can set supersolidFiles.download = true to skip the
 // File System Access pickers and use a file input and downloads instead.
@@ -34,8 +51,8 @@ export async function ss_pick_file(accept) {
         ? { types: [{ description: "Supported files", accept: { "application/octet-stream": extensions } }] }
         : {});
       const file = await handle.getFile();
-      handles.set(file.name, handle);
-      return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return { path: await claimPath(file.name, handle), bytes };
     } catch (error) {
       if (error.name === "AbortError") return null;
       console.warn("Supersolid: the file picker failed, using a file input instead:", error);
@@ -56,7 +73,8 @@ export async function ss_pick_file(accept) {
       const file = input.files && input.files[0];
       if (!file) return resolve(null);
       try {
-        resolve({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        resolve({ path: await claimPath(file.name, null), bytes });
       } catch (error) {
         reject(error);
       }
@@ -75,24 +93,23 @@ export async function ss_choose_save(suggested) {
         suggestedName: suggested,
         ...(extension ? { types: [{ description: extension.slice(1).toUpperCase() + " file", accept: { "application/octet-stream": [extension] } }] } : {}),
       });
-      handles.set(handle.name, handle);
-      return handle.name;
+      return await claimPath(handle.name, handle);
     } catch (error) {
       if (error.name === "AbortError") return null;
       console.warn("Supersolid: the save picker failed, downloading instead:", error);
     }
   }
-  return suggested;
+  return await claimPath(suggested, null);
 }
 
 // Resolves to { how: "file" | "download", problem }: `problem` says why a
 // file chosen with the picker was downloaded instead of written in place.
 // Tests can set supersolidFiles.failWrites to a message to make writes fail.
-export async function ss_write_file(name, view, mime) {
+export async function ss_write_file(path, name, view, mime) {
   // `view` looks into WebAssembly memory: copy before the first await.
   const bytes = new Uint8Array(view);
   if (files.failWrites) throw new Error(String(files.failWrites));
-  const handle = handles.get(name);
+  const handle = handles.get(path);
   let problem = null;
   if (handle) {
     try {
@@ -132,65 +149,121 @@ function database() {
   });
 }
 
-export async function ss_idb_get(key) {
+// Run `work` on the autosave store and resolve to the results of the requests
+// it returns, once the browser has committed them.
+async function inStore(mode, work) {
   const db = await database();
   try {
     return await new Promise((resolve, reject) => {
-      const request = db.transaction("autosave").objectStore("autosave").get(key);
-      request.onsuccess = () => resolve(request.result ?? null);
-      request.onerror = () => reject(request.error);
+      const transaction = db.transaction("autosave", mode);
+      const requests = work(transaction.objectStore("autosave"));
+      transaction.oncomplete = () => resolve(requests.map((request) => request.result));
+      // A full disk aborts the transaction without an error event.
+      transaction.onerror = transaction.onabort = () =>
+        reject(transaction.error ?? new Error("the browser stopped the write"));
     });
   } finally {
     db.close();
   }
 }
 
-export async function ss_idb_put(key, view, name) {
-  const value = { bytes: new Uint8Array(view), name, saved: Date.now() };
-  const db = await database();
-  try {
-    await new Promise((resolve, reject) => {
-      const transaction = db.transaction("autosave", "readwrite");
-      transaction.objectStore("autosave").put(value, key);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
-  }
+// "scene" holds the last whole session, "view" the camera, name and unsaved
+// mark it has had since. A view belongs to the session it was written after
+// (`of`): another tab can have replaced that one.
+let current = null;
+
+export async function ss_session_load() {
+  const [session, view] = await inStore("readonly", (store) => [store.get("scene"), store.get("view")]);
+  if (!session) return null;
+  current = session.saved;
+  const latest = view?.of === session.saved ? view : session;
+  return {
+    bytes: session.bytes,
+    name: latest.name,
+    // Sessions stored before there was a mark may have no file behind them.
+    unsaved: latest.unsaved ?? true,
+    view: latest === view ? (view.bytes ?? null) : null,
+  };
+}
+
+export async function ss_session_store(memory, name, unsaved) {
+  const session = { bytes: new Uint8Array(memory), name, unsaved, saved: Date.now() };
+  await inStore("readwrite", (store) => [
+    store.put(session, "scene"),
+    store.put({ of: session.saved, name, unsaved }, "view"),
+  ]);
+  current = session.saved;
+}
+
+// Resolves to false, writing nothing, when the stored session is not the one
+// this page read or wrote last.
+export async function ss_session_store_view(memory, name, unsaved) {
+  const view = { of: current, bytes: new Uint8Array(memory), name, unsaved };
+  let written = false;
+  await inStore("readwrite", (store) => {
+    const last = store.get("view");
+    last.onsuccess = () => {
+      if (current === null || last.result?.of !== current) return;
+      store.put(view, "view");
+      written = true;
+    };
+    return [];
+  });
+  return written;
+}
+
+// Keep a copy of the stored session that later saves leave alone. Each
+// session gets its own key, so one that fails later replaces no earlier one.
+export async function ss_session_set_aside() {
+  await inStore("readwrite", (store) => {
+    const session = store.get("scene");
+    session.onsuccess = () => {
+      if (session.result) store.put(session.result, `unopened-${session.result.saved}`);
+    };
+    return [];
+  });
 }
 "#)]
 extern "C" {
     fn ss_pick_file(accept: &str) -> Promise;
     fn ss_choose_save(suggested: &str) -> Promise;
-    fn ss_write_file(name: &str, bytes: &[u8], mime: &str) -> Promise;
-    fn ss_idb_get(key: &str) -> Promise;
-    fn ss_idb_put(key: &str, bytes: &[u8], name: &str) -> Promise;
+    fn ss_write_file(path: &str, name: &str, bytes: &[u8], mime: &str) -> Promise;
+    fn ss_session_load() -> Promise;
+    fn ss_session_store(bytes: &[u8], name: &str, unsaved: bool) -> Promise;
+    fn ss_session_store_view(bytes: &[u8], name: &str, unsaved: bool) -> Promise;
+    fn ss_session_set_aside() -> Promise;
 }
 
 thread_local! {
-    /// Files the user picked, by the name the Studio knows them under.
+    /// Files the user picked, by the path the Studio knows them under.
     static FILES: RefCell<HashMap<PathBuf, Vec<u8>>> = RefCell::new(HashMap::new());
     /// Where [`write_file`] reports writes that failed after it returned.
-    static WRITE_PROBLEMS: RefCell<Option<async_channel::Sender<String>>> =
+    static WRITE_PROBLEMS: RefCell<Option<async_channel::Sender<WriteProblem>>> =
         const { RefCell::new(None) };
 }
 
-/// Messages about saves and exports that failed, or that were downloaded
-/// because the chosen file could not be written. [`write_file`] returns
-/// before the browser finishes writing, so these arrive later; the Studio
-/// shows them in its status bar. Only the latest receiver gets them.
-pub(crate) fn write_problems() -> async_channel::Receiver<String> {
+/// A write that did not go as asked.
+pub(crate) struct WriteProblem {
+    pub message: String,
+    /// The file nothing was written to, not even as a download.
+    pub lost: Option<PathBuf>,
+}
+
+/// Saves and exports that failed, or that were downloaded because the chosen
+/// file could not be written. [`write_file`] returns before the browser
+/// finishes writing, so these arrive later; the Studio shows them in its
+/// status bar. Only the latest receiver gets them.
+pub(crate) fn write_problems() -> async_channel::Receiver<WriteProblem> {
     let (sender, receiver) = async_channel::unbounded();
     WRITE_PROBLEMS.with(|slot| *slot.borrow_mut() = Some(sender));
     receiver
 }
 
-fn report_write_problem(message: String) {
+fn report_write_problem(message: String, lost: Option<PathBuf>) {
     web_sys::console::warn_1(&message.as_str().into());
     WRITE_PROBLEMS.with(|slot| {
         if let Some(sender) = slot.borrow().as_ref() {
-            let _ = sender.try_send(message);
+            let _ = sender.try_send(WriteProblem { message, lost });
         }
     });
 }
@@ -258,7 +331,8 @@ fn accept_for(prompt: &str) -> &'static str {
 }
 
 /// Open the browser's file picker. The chosen file is read into memory and
-/// reported as a path made of its name, which [`read_file`] then serves.
+/// reported as a path made of its name, which [`read_file`] then serves. The
+/// path also has a folder when the name alone means another file.
 pub(crate) fn prompt_for_paths(
     _cx: &mut App,
     options: PathPromptOptions,
@@ -270,14 +344,14 @@ pub(crate) fn prompt_for_paths(
         let result = match JsFuture::from(promise).await {
             Ok(value) if value.is_null() || value.is_undefined() => Ok(None),
             Ok(value) => (|| {
-                let name = Reflect::get(&value, &"name".into())
+                let path = Reflect::get(&value, &"path".into())
                     .ok()
-                    .and_then(|name| name.as_string())
+                    .and_then(|path| path.as_string())
                     .context("the browser returned a file without a name")?;
                 let bytes = Reflect::get(&value, &"bytes".into())
                     .map_err(|_| anyhow::anyhow!("the browser returned no file contents"))?;
                 let bytes = Uint8Array::new(&bytes).to_vec();
-                let path = PathBuf::from(name);
+                let path = PathBuf::from(path);
                 FILES.with(|files| files.borrow_mut().insert(path.clone(), bytes));
                 Ok(Some(vec![path]))
             })(),
@@ -349,7 +423,8 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("Untitled")
         .to_owned();
-    let promise = ss_write_file(&name, bytes, mime_for(path));
+    let promise = ss_write_file(&path.to_string_lossy(), &name, bytes, mime_for(path));
+    let path = path.to_path_buf();
     wasm_bindgen_futures::spawn_local(async move {
         match JsFuture::from(promise).await {
             Ok(written) => {
@@ -357,13 +432,17 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                     .ok()
                     .and_then(|problem| problem.as_string());
                 if let Some(problem) = problem {
-                    report_write_problem(format!(
-                        "Could not write {name} in place ({problem}); downloaded it instead"
-                    ));
+                    report_write_problem(
+                        format!(
+                            "Could not write {name} in place ({problem}); downloaded it instead"
+                        ),
+                        None,
+                    );
                 }
             }
             Err(error) => {
-                report_write_problem(format!("Could not save {name}: {}", js_message(&error)))
+                let message = format!("Could not save {name}: {}", js_message(&error));
+                report_write_problem(message, Some(path));
             }
         }
     });
@@ -470,30 +549,60 @@ pub(crate) fn save_preference(key: &Path, value: &str) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(js_message(&error)))
 }
 
-/// The IndexedDB key of the autosaved scene.
-const AUTOSAVE: &str = "scene";
+/// The session IndexedDB holds.
+pub(crate) struct StoredSession {
+    pub name: String,
+    /// The scene, as Save writes it.
+    pub bytes: Vec<u8>,
+    /// A document whose camera is newer than the scene's.
+    pub view: Option<Vec<u8>>,
+    /// It has changes that no file has.
+    pub unsaved: bool,
+}
 
-/// The autosaved scene and its project name, if there is one.
-pub(crate) async fn autosave_load() -> Result<Option<(String, Vec<u8>)>> {
-    let value = JsFuture::from(ss_idb_get(AUTOSAVE))
+async fn settled(promise: Promise) -> Result<JsValue> {
+    JsFuture::from(promise)
         .await
-        .map_err(|error| anyhow::anyhow!(js_message(&error)))?;
+        .map_err(|error| anyhow::anyhow!(js_message(&error)))
+}
+
+/// The autosaved session, if there is one.
+pub(crate) async fn autosave_load() -> Result<Option<StoredSession>> {
+    let value = settled(ss_session_load()).await?;
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
-    let name = Reflect::get(&value, &"name".into())
-        .ok()
-        .and_then(|name| name.as_string())
-        .unwrap_or_else(|| "Untitled".into());
-    let bytes = Reflect::get(&value, &"bytes".into())
-        .map_err(|_| anyhow::anyhow!("the autosave has no scene"))?;
-    Ok(Some((name, Uint8Array::new(&bytes).to_vec())))
+    let field = |name: &str| {
+        Reflect::get(&value, &name.into())
+            .ok()
+            .filter(|field| !field.is_null() && !field.is_undefined())
+    };
+    let bytes = |field: JsValue| Uint8Array::new(&field).to_vec();
+    Ok(Some(StoredSession {
+        name: field("name")
+            .and_then(|name| name.as_string())
+            .unwrap_or_else(|| "Untitled".into()),
+        bytes: bytes(field("bytes").context("the autosave has no scene")?),
+        view: field("view").map(bytes),
+        unsaved: field("unsaved").and_then(|unsaved| unsaved.as_bool()) != Some(false),
+    }))
 }
 
 /// Replace the autosave. Resolves when IndexedDB has committed it.
-pub(crate) async fn autosave_store(name: &str, bytes: &[u8]) -> Result<()> {
-    JsFuture::from(ss_idb_put(AUTOSAVE, bytes, name))
+pub(crate) async fn autosave_store(name: &str, bytes: &[u8], unsaved: bool) -> Result<()> {
+    settled(ss_session_store(bytes, name, unsaved))
         .await
         .map(|_| ())
-        .map_err(|error| anyhow::anyhow!(js_message(&error)))
+}
+
+/// Store a new view, name and unsaved mark for the autosaved scene. `false`
+/// means that another tab has replaced it, and nothing was written.
+pub(crate) async fn autosave_store_view(name: &str, view: &[u8], unsaved: bool) -> Result<bool> {
+    let written = settled(ss_session_store_view(view, name, unsaved)).await?;
+    Ok(written.as_bool() == Some(true))
+}
+
+/// Copy the autosave where later saves do not reach it.
+pub(crate) async fn autosave_set_aside() -> Result<()> {
+    settled(ss_session_set_aside()).await.map(|_| ())
 }

@@ -197,6 +197,8 @@ pub fn run_studio_with(
 ) {
     platform::init(cx);
     ui::register_fonts(cx);
+    #[cfg(target_family = "wasm")]
+    ui::ask_in_window(cx);
     // Closing the only window ends the session on every platform.
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     let StudioOptions {
@@ -268,7 +270,7 @@ pub fn run_studio_with(
             // In the browser, automation starts once the autosave has been
             // restored, so it never edits a scene the restore then replaces.
             #[cfg(target_family = "wasm")]
-            if let Ok(restored) = window.update(cx, |s, _, cx| s.start_autosave(cx)) {
+            if let Ok(restored) = window.update(cx, |s, w, cx| s.start_autosave(w, cx)) {
                 cx.spawn(async move |cx| {
                     let _ = restored.await;
                     cx.update(|cx| on_open(agent::StudioHandle::new(window), cx));

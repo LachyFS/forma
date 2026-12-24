@@ -85,7 +85,7 @@ pub(super) fn overlay(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> AnyEle
                 .child(div().flex_1().text_color(rgb(t.text)).child(if locked {
                     "Saving and preparing to restart…".into()
                 } else {
-                    state.label()
+                    s.updates.status()
                 })),
         )
         .when(!locked, |d| {

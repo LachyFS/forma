@@ -364,10 +364,11 @@ impl StudioHandle {
 
     fn history_step(&self, cx: &mut App, command: Command) -> Result<bool> {
         self.update(cx, |studio, window, cx| {
-            // A step that changes the scene bumps its revision.
-            let before = studio.scene_revision;
+            // Not the scene revision: undoing a sculpt stroke moves vertices
+            // in place and leaves that alone.
+            let before = studio.history_version();
             studio.agent_command(command, window, cx);
-            studio.scene_revision != before
+            studio.history_version() != before
         })
     }
 
@@ -542,16 +543,61 @@ impl Studio {
     }
 
     fn ensure_idle_for_agent(&self) -> Result<()> {
-        if self.transform_drag.is_some() {
-            bail!("The user is transforming objects; try again when they finish");
-        }
-        if self.holds_earlier_scene() {
-            bail!("The user is in the middle of an edit; try again when they finish");
+        if let Some(doing) = self.unfinished_edit() {
+            bail!("The user is {doing}; try again when they finish");
         }
         if self.updates.restart_pending {
             bail!("Supersolid is restarting to install an update");
         }
         Ok(())
+    }
+
+    /// What the user is in the middle of. Each of these remembers the scene
+    /// from before it, to put back on Esc or to record as the undo step at
+    /// the end, so a change made meanwhile would be lost.
+    pub(crate) fn unfinished_edit(&self) -> Option<&'static str> {
+        let sculpting = self.sculpt.session.as_ref();
+        let drawing = self.sketch.session.as_ref();
+        [
+            (self.transform_drag.is_some(), "transforming objects"),
+            (self.model.tool.is_some(), "using a mesh tool"),
+            (
+                self.model.modifiers.width_drag.is_some(),
+                "setting a bevel width",
+            ),
+            (self.model.uv.drag.is_some(), "moving UVs"),
+            (
+                self.cad_tool.feature.drag.is_some(),
+                "dragging a part feature",
+            ),
+            (
+                self.panels.timeline.marker.is_some(),
+                "moving the history marker",
+            ),
+            (self.panels.holds_scrub(), "changing a value"),
+            (self.panels.props.color.dragging(), "choosing a color"),
+            (self.anim.dock.dragging(), "dragging in the timeline"),
+            (
+                self.material_editor.nodes.drag.is_some(),
+                "dragging in the node editor",
+            ),
+            (drawing.is_some_and(|s| s.drag.is_some()), "moving curves"),
+            (
+                sculpting.is_some_and(|s| s.stroke.is_some() || s.busy.is_some()),
+                "sculpting",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(active, doing)| active.then_some(doing))
+    }
+
+    /// Whether `edited` changes the object being sculpted, which Sculpt mode
+    /// works on in a copy of its own.
+    fn sculpt_outdated_by(&self, edited: &Scene) -> bool {
+        self.sculpt_object().is_some_and(|id| {
+            edited.object_mesh(id) != self.scene.object_mesh(id)
+                || edited.world_transform(id) != self.scene.world_transform(id)
+        })
     }
 
     pub(crate) fn agent_apply(
@@ -570,6 +616,7 @@ impl Studio {
             self.edit_views.push([self.scene.camera, staged.camera]);
         }
         let render_changed = staged.render != self.scene.render;
+        let resculpt = self.sculpt_outdated_by(&staged);
         self.scene = staged;
         if render_changed {
             self.restore_render_preferences();
@@ -592,6 +639,9 @@ impl Studio {
             ops.iter().map(Op::name).collect::<Vec<_>>().join(", ")
         );
         self.invalidate(true, cx);
+        if resculpt {
+            self.restart_sculpt_session(cx);
+        }
         Ok(outcomes)
     }
 
@@ -656,6 +706,8 @@ impl Studio {
         self.ensure_idle_for_agent()?;
         scene.validate()?;
         // Ending the tools first leaves the undo step as they leave the scene.
+        // Finishing Draw also takes out a sketch that is still empty.
+        self.finish_draw(cx);
         self.leave_all_modes(cx);
         self.history.checkpoint(&self.scene);
         self.replace_document(scene, cx);
@@ -685,6 +737,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         let render_changed = scene.render != self.scene.render;
+        let resculpt = self.sculpt_outdated_by(&scene);
         self.scene = scene;
         if render_changed {
             self.restore_render_preferences();
@@ -704,16 +757,21 @@ impl Studio {
         self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
+        if resculpt {
+            self.restart_sculpt_session(cx);
+        }
         Ok(())
     }
 
     /// Adopt a scene restored from storage as a fresh document: no undo
-    /// history, no file, not dirty. Used by the browser's autosave.
+    /// history and no file. `unsaved` says that no file has all of it, so
+    /// New and Open ask first. Used by the browser's autosave.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn adopt_restored_scene(
         &mut self,
         scene: Scene,
         name: &str,
+        unsaved: bool,
         cx: &mut Context<Self>,
     ) {
         self.replace_document(scene, cx);
@@ -722,7 +780,7 @@ impl Studio {
             .or_else(|| self.scene.objects.first().map(|object| object.id));
         self.path = None;
         self.project_name = name.into();
-        self.dirty = false;
+        self.dirty = unsaved;
         self.status = "Restored your last session from this browser".into();
         self.invalidate(true, cx);
     }

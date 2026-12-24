@@ -149,6 +149,10 @@ impl TimelineDockState {
         self.drag = None;
     }
 
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Drop selected keys that no longer exist.
     pub(crate) fn forget_missing_keys(&mut self, scene: &Scene) {
         self.selection.retain(|key| {
