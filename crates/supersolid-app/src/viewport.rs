@@ -279,6 +279,68 @@ pub(crate) fn project(world: Vec3, matrix: Mat4, bounds: Bounds<Pixels>) -> Opti
     ))
 }
 
+/// The part of the endless line through `center` along `direction` that
+/// crosses the viewport. It is clipped before the perspective divide: in most
+/// views one end runs behind the camera, where a point has no place on screen,
+/// and near the camera plane coordinates grow past what a path can hold.
+fn guide_line(
+    center: Vec3,
+    direction: Vec3,
+    matrix: Mat4,
+    bounds: Bounds<Pixels>,
+) -> Option<[Point<Pixels>; 2]> {
+    let at = (matrix * center.extend(1.)).as_dvec4();
+    let along = (matrix * direction.extend(0.)).as_dvec4();
+    let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+    // In front of the camera, and inside each side of the view.
+    for (value, slope) in [
+        (at.w - 1e-5, along.w),
+        (at.w + at.x, along.w + along.x),
+        (at.w - at.x, along.w - along.x),
+        (at.w + at.y, along.w + along.y),
+        (at.w - at.y, along.w - along.y),
+    ] {
+        if slope.abs() < 1e-12 {
+            if value < 0. {
+                return None;
+            }
+        } else if slope > 0. {
+            from = from.max(-value / slope);
+        } else {
+            to = to.min(-value / slope);
+        }
+    }
+    // A line straight at the viewer is a point, with no end to draw to.
+    if !(from < to && from.is_finite() && to.is_finite()) {
+        return None;
+    }
+    Some([from, to].map(|t| {
+        let clip = at + along * t;
+        point(
+            bounds.origin.x + bounds.size.width * ((clip.x / clip.w) as f32 * 0.5 + 0.5),
+            bounds.origin.y + bounds.size.height * (0.5 - (clip.y / clip.w) as f32 * 0.5),
+        )
+    }))
+}
+
+/// Where a finished frame is drawn in `bounds`. One rendered before the
+/// viewport was resized keeps its shape instead of stretching: the field of
+/// view is measured up the view, so at the full height it still lines up with
+/// everything drawn over it.
+fn frame_bounds(width: u32, height: u32, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let shape = width as f32 / height.max(1) as f32;
+    let current = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
+    // Frame sizes round up to even pixels, which is not a different shape.
+    if (shape / current.max(0.001) - 1.).abs() < 0.01 {
+        return bounds;
+    }
+    let width = bounds.size.height * shape;
+    Bounds::new(
+        point(bounds.center().x - width * 0.5, bounds.origin.y),
+        size(width, bounds.size.height),
+    )
+}
+
 fn line(window: &mut Window, points: &[Point<Pixels>], color: u32, width: f32) {
     if points.len() < 2 {
         return;
@@ -1427,6 +1489,10 @@ impl Studio {
             .and_then(|frame| frame.native_surface())
             .map(gpui_surface);
         let frame_image = self.frame_image.clone();
+        let frame_size = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.width(), frame.height()));
         let view = self.scene.camera.view_matrix();
         let camera = self.scene.camera;
         let bounds_cell = self.bounds.clone();
@@ -1478,13 +1544,16 @@ impl Studio {
                         released(event, window, cx);
                     }
                 });
+                let frame_at = frame_size.map_or(bounds, |(width, height)| {
+                    frame_bounds(width, height, bounds)
+                });
                 #[cfg(target_os = "macos")]
                 if let Some(surface) = surface {
-                    window.paint_surface(bounds, surface);
+                    window.paint_surface(frame_at, surface);
                 }
                 if let Some(image) = frame_image
                     && let Err(error) =
-                        window.paint_image(bounds, bounds, Default::default(), image, 0, false)
+                        window.paint_image(bounds, frame_at, Default::default(), image, 0, false)
                 {
                     let error = format!("Viewport presentation failed: {error:#}");
                     cx.defer(move |cx| {
@@ -1621,20 +1690,12 @@ impl Studio {
                         for (i, color) in t.axis.into_iter().enumerate() {
                             let active = axis
                                 .is_some_and(|a| if constraint.plane { a != i } else { a == i });
-                            if transforming && active {
-                                let a = project(
-                                    *center - gizmo_basis.col(i) * camera.distance * 100.,
-                                    matrix,
-                                    bounds,
-                                );
-                                let b = project(
-                                    *center + gizmo_basis.col(i) * camera.distance * 100.,
-                                    matrix,
-                                    bounds,
-                                );
-                                if let (Some(a), Some(b)) = (a, b) {
-                                    line(window, &[a, b], color, 1.);
-                                }
+                            if transforming
+                                && active
+                                && let Some(guide) =
+                                    guide_line(*center, gizmo_basis.col(i), matrix, bounds)
+                            {
+                                line(window, &guide, color, 1.);
                             }
                             if tool == Tool::Rotate {
                                 let ring =
@@ -2780,6 +2841,47 @@ mod tests {
         assert!((f32::from(p.y) - 520.).abs() < 0.01);
         assert!(project(ray.origin - ray.direction, matrix, bounds).is_none());
     }
+
+    /// The guide runs from one side of the view to the other through the
+    /// object, though one end of the axis is behind the camera.
+    #[test]
+    fn axis_guides_cross_the_view_from_any_side() {
+        let bounds = Bounds::new(point(px(200.), px(100.)), size(px(800.), px(600.)));
+        let edge = |p: Point<Pixels>| {
+            let (x, y) = (f32::from(p.x), f32::from(p.y));
+            (x - 200.).abs().min((x - 1000.).abs()) < 0.01
+                || (y - 100.).abs().min((y - 700.).abs()) < 0.01
+        };
+        for orthographic in [false, true] {
+            let camera = supersolid_core::Camera {
+                orthographic,
+                ..Default::default()
+            };
+            let matrix = camera.projection_matrix(4. / 3.) * camera.view_matrix();
+            let center = Vec3::new(0.4, 0.2, -0.3);
+            let at = mouse_point(project(center, matrix, bounds).unwrap());
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let ends = guide_line(center, axis, matrix, bounds).unwrap();
+                let [a, b] = ends.map(mouse_point);
+                assert!(
+                    ends.into_iter().all(edge) || a.distance(b) > 40.,
+                    "{ends:?}"
+                );
+                assert!(segment_distance(at, a, b) < 0.05, "{axis}: {a} {b} {at}");
+            }
+        }
+        // Looking down an axis there is no line to draw.
+        let front = supersolid_core::Camera {
+            yaw: 0.,
+            pitch: 0.,
+            orthographic: true,
+            ..Default::default()
+        };
+        let matrix = front.projection_matrix(4. / 3.) * front.view_matrix();
+        assert!(guide_line(Vec3::ZERO, Vec3::Z, matrix, bounds).is_none());
+        assert!(guide_line(Vec3::ZERO, Vec3::X, matrix, bounds).is_some());
+    }
+
     /// Orbiting with everything selected clips every outline again on each
     /// frame, so the work must not grow with the selection.
     #[test]
@@ -2817,5 +2919,15 @@ mod tests {
             outline(&scene.mesh_instance(cube).unwrap(), share),
             Some(Outline::Edges(edges)) if edges.len() == 12
         ));
+    }
+
+    #[test]
+    fn a_frame_from_before_a_resize_keeps_its_shape() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(400.)));
+        assert_eq!(frame_bounds(1202, 800, bounds), bounds);
+        // The window was wider: the frame is cut evenly at both sides.
+        let placed = frame_bounds(1600, 800, bounds);
+        assert_eq!(placed.size, size(px(800.), px(400.)));
+        assert_eq!(placed.center(), bounds.center());
     }
 }
