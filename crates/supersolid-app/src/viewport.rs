@@ -2137,7 +2137,16 @@ impl Studio {
             return;
         }
         let position = mouse_point(event.position);
-        self.held_modifiers = event.modifiers;
+        // While a button is down, macOS sends the last motion again and again
+        // with the modifiers it had then. Only a pointer that moved knows
+        // which are held now.
+        if event.pressed_button.is_none() || position != self.last_mouse {
+            self.held_modifiers = event.modifiers;
+        }
+        let event = &MouseMoveEvent {
+            modifiers: self.held_modifiers,
+            ..event.clone()
+        };
         if self.preview_open {
             cx.stop_propagation();
             return;

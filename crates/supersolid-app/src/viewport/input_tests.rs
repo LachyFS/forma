@@ -152,12 +152,17 @@ fn a_gizmo_drag_ends_with_its_button_whatever_is_held() {
     // Ctrl went down during the drag, so macOS renames only the release.
     test.press(start, MouseButton::Left, NONE);
     test.drag(end, LEFT, NONE);
+    let free = location(&mut test, id);
+    assert_ne!(free, free.round());
     test.hold(CTRL);
-    test.drag(end, LEFT, CTRL);
-    test.release(end, MouseButton::Right, NONE);
-    assert!(!dragging(&mut test));
+    // The pointer is still, and macOS repeats its last motion as it was.
+    test.drag(end, LEFT, NONE);
     let placed = location(&mut test, id);
     assert_ne!(placed, Vec3::ZERO);
+    assert_eq!(placed, placed.round(), "the snap stays");
+    test.release(end, MouseButton::Right, NONE);
+    assert!(!dragging(&mut test));
+    assert_eq!(location(&mut test, id), placed);
     test.hold(NONE);
     test.drag(start, None, NONE);
     assert_eq!(location(&mut test, id), placed);
@@ -176,6 +181,72 @@ fn a_gizmo_drag_ends_with_its_button_whatever_is_held() {
     test.drag(start + Vec2::new(40., 0.), LEFT, NONE);
     test.release(Vec2::splat(-30.), MouseButton::Left, NONE);
     assert!(!dragging(&mut test));
+}
+
+/// While a button is held, GPUI on macOS sends the last motion again every
+/// 16 ms with the modifiers it had then, whatever happened to the keys since.
+#[test]
+fn a_repeated_motion_does_not_change_which_keys_are_held() {
+    // Ctrl let go of during a drag: a right click after it is a right click.
+    let (mut test, id) = cube();
+    let start = move_handle(&mut test);
+    let end = start + Vec2::new(70., 0.);
+    test.press(start, MouseButton::Left, NONE);
+    test.hold(CTRL);
+    test.drag(end, LEFT, CTRL);
+    let snapped = location(&mut test, id);
+    assert_eq!(snapped, snapped.round());
+    test.hold(NONE);
+    test.drag(end, LEFT, CTRL);
+    let free = location(&mut test, id);
+    assert_ne!(free, free.round());
+    test.release(end, MouseButton::Left, NONE);
+    test.press(end, MouseButton::Right, NONE);
+    assert!(!dragging(&mut test));
+    assert!(test.update(|s, _, _| matches!(s.navigation, Some((MouseButton::Right, _)))));
+
+    // A sculpt stroke ends with its button though Ctrl went down after it.
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Sphere);
+    let mut test = TestStudio::open(scene);
+    test.update(|s, w, cx| {
+        s.select_objects([id].into(), Some(id));
+        s.execute(Command::Sculpt(crate::sculpt::SculptCommand::Toggle), w, cx);
+    });
+    let end = test.at(Vec3::ZERO) + Vec2::splat(12.);
+    let stroking = |s: &mut Studio| s.sculpt.session.as_ref().unwrap().stroke.is_some();
+    test.press(end - 12., MouseButton::Left, NONE);
+    test.drag(end, LEFT, NONE);
+    test.hold(CTRL);
+    test.drag(end, LEFT, NONE);
+    assert!(test.update(|s, _, _| stroking(s)));
+    test.release(end, MouseButton::Right, NONE);
+    assert!(!test.update(|s, _, _| stroking(s)));
+}
+
+/// The same while a line is drawn by dragging: Ctrl places its end freely.
+#[test]
+fn ctrl_frees_the_end_of_a_line_being_dragged() {
+    use crate::sketch::DrawCommand;
+    let (mut test, _) = cube();
+    test.update(|s, w, cx| {
+        s.execute(Command::Draw(DrawCommand::NewGroundSketch), w, cx);
+        s.complete_camera_animation(cx);
+    });
+    let start = test.update(|s, _, _| super::mouse_point(s.bounds.get().center())) + 60.;
+    // Nearly level with the start, which draws the end into line with it.
+    let end = start + Vec2::new(150., 2.);
+    let offset = |s: &mut Studio| {
+        let pointer = s.sketch.session.as_ref().unwrap().pointer.as_ref().unwrap();
+        pointer.snap.point.distance(pointer.raw)
+    };
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(end, LEFT, NONE);
+    assert!(test.update(|s, _, _| offset(s)) > 0.);
+    test.hold(CTRL);
+    assert_eq!(test.update(|s, _, _| offset(s)), 0.);
+    test.drag(end, LEFT, NONE);
+    assert_eq!(test.update(|s, _, _| offset(s)), 0.);
 }
 
 #[test]
