@@ -887,3 +887,134 @@ fn dissolve_options_round_trip_through_serde() {
     let limited: LimitedDissolveOptions = serde_json::from_str("{}").unwrap();
     assert!((limited.angle_limit - 5f32.to_radians()).abs() < 1e-6);
 }
+
+#[test]
+fn limited_dissolve_keeps_a_seam_that_ends_inside_a_flat_area() {
+    // One seam edge from the centre of a 2 x 2 grid to its border, and three
+    // in a row ending in the middle of a 6 x 6 grid.
+    for (n, seam) in [
+        (2, vec![[at(2, 1, 1), at(2, 2, 1)]]),
+        (
+            6,
+            (3..6)
+                .map(|x| [at(6, x, 3), at(6, x + 1, 3)])
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        let mut mesh = grid(n, n);
+        mesh.set_seams(seam.iter().copied(), true).unwrap();
+        let options = LimitedDissolveOptions {
+            delimit_seams: true,
+            ..Default::default()
+        };
+        let mut free = mesh.clone();
+        mesh.limited_dissolve(&MeshSelection::new(), &options)
+            .unwrap();
+        mesh.validate().unwrap();
+        assert_eq!(mesh.faces.len(), 2);
+        // Straight pieces of the seam join up; its ends stay where they were.
+        let length: f32 = mesh
+            .attributes
+            .seams
+            .iter()
+            .map(|&[a, b]| mesh.positions[a as usize].distance(mesh.positions[b as usize]))
+            .sum();
+        assert_eq!(length, seam.len() as f32);
+        assert_linear_uvs_and_weights(&mesh);
+        free.limited_dissolve(&MeshSelection::new(), &LimitedDissolveOptions::default())
+            .unwrap();
+        assert_eq!(free.faces.len(), 1);
+    }
+}
+
+/// A closed UV sphere, or a torus with `tube` set.
+fn round(segments: u32, rings: u32, tube: Option<f32>) -> Mesh {
+    use std::f32::consts::{PI, TAU};
+    let mut positions = Vec::new();
+    let mut faces = Vec::new();
+    let quad = |a: u32, b: u32, c: u32, d: u32| vec![a, b, c, d];
+    if let Some(tube) = tube {
+        for s in 0..segments {
+            let (sin, cos) = (TAU * s as f32 / segments as f32).sin_cos();
+            for r in 0..rings {
+                let (up, out) = (TAU * r as f32 / rings as f32).sin_cos();
+                let radius = 1.0 + tube * out;
+                positions.push(Vec3::new(radius * cos, tube * up, -radius * sin));
+            }
+        }
+        for s in 0..segments {
+            for r in 0..rings {
+                let (n, q) = ((s + 1) % segments, (r + 1) % rings);
+                faces.push(quad(
+                    s * rings + r,
+                    n * rings + r,
+                    n * rings + q,
+                    s * rings + q,
+                ));
+            }
+        }
+        return Mesh::new(positions, faces);
+    }
+    positions.push(Vec3::Y);
+    for r in 1..rings {
+        let (sin, cos) = (PI * r as f32 / rings as f32).sin_cos();
+        for s in 0..segments {
+            let (z, x) = (TAU * s as f32 / segments as f32).sin_cos();
+            positions.push(Vec3::new(sin * x, cos, -sin * z));
+        }
+    }
+    let south = positions.len() as u32;
+    positions.push(-Vec3::Y);
+    for s in 0..segments {
+        let n = (s + 1) % segments;
+        faces.push(vec![0, 1 + s, 1 + n]);
+        for r in 0..rings - 2 {
+            let row = 1 + r * segments;
+            faces.push(quad(
+                row + s,
+                row + segments + s,
+                row + segments + n,
+                row + n,
+            ));
+        }
+        let last = 1 + (rings - 2) * segments;
+        faces.push(vec![south, last + n, last + s]);
+    }
+    Mesh::new(positions, faces)
+}
+
+#[test]
+fn limited_dissolve_finds_a_result_at_every_angle() {
+    for (name, base) in [
+        ("24 x 12 sphere", round(24, 12, None)),
+        ("32 x 16 sphere", round(32, 16, None)),
+        ("64 x 32 sphere", round(64, 32, None)),
+        ("48 x 16 torus", round(48, 16, Some(0.4))),
+    ] {
+        base.validate().unwrap();
+        assert_closed_manifold(&base);
+        let mut at_thirty = usize::MAX;
+        for degrees in (5..=180).step_by(5) {
+            let mut mesh = base.clone();
+            let options = LimitedDissolveOptions {
+                angle_limit: (degrees as f32).to_radians(),
+                ..Default::default()
+            };
+            mesh.limited_dissolve(&MeshSelection::new(), &options)
+                .unwrap_or_else(|error| panic!("{name} at {degrees}: {error}"));
+            mesh.validate().unwrap();
+            println!("{name} at {degrees}: {} faces", mesh.faces.len());
+            if degrees == 30 {
+                at_thirty = mesh.faces.len();
+            }
+            // A wider limit does not bring the merged faces back.
+            if degrees > 30 {
+                assert!(
+                    mesh.faces.len() <= at_thirty,
+                    "{name} at {degrees}: {} faces, {at_thirty} at 30",
+                    mesh.faces.len()
+                );
+            }
+        }
+    }
+}
