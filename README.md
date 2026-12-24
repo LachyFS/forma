@@ -301,8 +301,9 @@ the dock offers a voxel remesh to even faces first.
 A bounding volume hierarchy keeps each dab's cost in proportion to the
 vertices under the brush, and the renderer patches only the triangles a dab
 moved, so strokes stay smooth on dense meshes in every shading mode. Each
-stroke is one undo step that stores only the vertices it touched. Object
-and mesh tools wait until you leave Sculpt mode (`Ctrl+Tab` again).
+stroke is one undo step that stores only the vertices it touched. A brush
+stays round on an object with uneven scale. Object and mesh tools wait until
+you leave Sculpt mode (`Ctrl+Tab` again).
 
 ## UV editing
 

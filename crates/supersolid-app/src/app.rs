@@ -833,6 +833,7 @@ impl Studio {
             self.local_dimension_cache.get_mut().take();
             // Edits, undo and loads can leave part tessellations stale.
             self.sync_parts();
+            self.follow_sculpted_object();
         }
         self.generation += 1;
         self.denoised_generation = None;
@@ -1707,6 +1708,7 @@ impl Studio {
     }
 
     fn new_scene(&mut self, cx: &mut Context<Self>) {
+        self.leave_mesh_tools(cx);
         self.preview_load_id += 1;
         self.preview_loading = false;
         self.project_epoch += 1;
@@ -1993,6 +1995,7 @@ impl Studio {
                 }
                 match result {
                     Ok((scene, Some((ids, notes)))) => {
+                        s.leave_mesh_tools(cx);
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
@@ -2010,6 +2013,7 @@ impl Studio {
                         s.invalidate(true, cx);
                     }
                     Ok((scene, None)) => {
+                        s.leave_mesh_tools(cx);
                         s.project_epoch += 1;
                         s.reset_cad_tools();
                         s.scene = scene;

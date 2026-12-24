@@ -1702,7 +1702,7 @@ impl Studio {
                 selection.start = Some(self.last_mouse);
                 selection.current = self.last_mouse;
                 selection.extend = event.modifiers.shift;
-                selection.subtract = event.modifiers.control;
+                selection.subtract = crate::command_modifier(event.modifiers);
             } else {
                 self.box_select = None;
             }

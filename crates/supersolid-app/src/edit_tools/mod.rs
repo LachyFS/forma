@@ -548,6 +548,13 @@ impl Studio {
         }
     }
 
+    /// Leave the tools that hold on to the scene's meshes, before another
+    /// scene replaces it.
+    pub(crate) fn leave_mesh_tools(&mut self, cx: &mut Context<Self>) {
+        self.end_uv_drag(false, cx);
+        self.exit_sculpt(cx);
+    }
+
     /// Keyboard for the open menu, a running tool, proportional editing
     /// during transforms and the Edit-mode shortcuts. Returns whether it used
     /// the key.
