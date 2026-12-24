@@ -1077,8 +1077,13 @@ mod tests {
             vec![line((0.0, 0.0), (1.0, 0.0)), circle((0.0, 0.0), 2.0)],
         );
         let value = serde_json::to_value(&sketch).unwrap();
-        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["entities", "plane"]);
+        let keys: BTreeSet<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, BTreeSet::from(["entities", "plane"]));
         for entity in value["entities"].as_array().unwrap() {
             assert!(entity.get("id").is_none());
         }
