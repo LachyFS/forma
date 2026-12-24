@@ -23,6 +23,10 @@ const WIRE_SPACING: f32 = 5.;
 /// dots are left out: they would read as a texture, not as things to pick.
 pub(super) const EDGE_DOT_SPACING: f32 = 14.;
 pub(super) const FACE_DOT_SPACING: f32 = 18.;
+/// From this part of those limits on, the points are traced and the painter,
+/// which then knows the real spacing, decides: up to half of the points that
+/// face the camera may be hidden behind something.
+const TRACE_FROM: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Above this many vertices or faces the dots are left out: one ray each
 /// per view change, and at that density they would read as a texture.
 const DOT_LIMIT: usize = 20_000;
@@ -170,6 +174,57 @@ pub(super) fn screen_spacing(points: impl Iterator<Item = Point<Pixels>>) -> f32
     (extent.x * extent.y / count as f32).sqrt()
 }
 
+/// [`screen_spacing`] of the points the camera sees, estimated before a ray is
+/// spent on each: of those whose surface faces it, or of all of them where
+/// that is wider, as on a sheet seen from behind.
+fn spacing_in_view(points: &[(Point<Pixels>, bool)]) -> f32 {
+    let all = screen_spacing(points.iter().map(|(p, _)| *p));
+    let facing = screen_spacing(points.iter().filter(|(_, facing)| *facing).map(|(p, _)| *p));
+    // Fewer than two have no spacing.
+    if facing == f32::MAX {
+        all
+    } else {
+        facing.max(all)
+    }
+}
+
+/// Which faces of a cage show their front to the camera, told in object space
+/// so that a mirrored object needs no special case.
+struct FacingCamera<'a> {
+    mesh: &'a supersolid_core::Mesh,
+    /// The camera's position, or for a parallel view the direction to it.
+    eye: Vec3,
+    parallel: bool,
+}
+
+impl<'a> FacingCamera<'a> {
+    fn new(camera: supersolid_core::Camera, cage: &MeshInstance<'a>) -> Self {
+        let inverse = cage.world_transform.inverse();
+        let parallel = camera.orthographic;
+        Self {
+            mesh: cage.mesh,
+            eye: if parallel {
+                inverse.transform_vector3(camera.view_matrix().inverse().z_axis.truncate())
+            } else {
+                inverse.transform_point3(camera.position())
+            },
+            parallel,
+        }
+    }
+
+    fn face(&self, face: usize) -> bool {
+        let Some(&corner) = self.mesh.faces[face].first() else {
+            return false;
+        };
+        let toward = if self.parallel {
+            self.eye
+        } else {
+            self.eye - self.mesh.positions[corner as usize]
+        };
+        self.mesh.face_normal(face).dot(toward) > 0.
+    }
+}
+
 /// What the camera sees of `cage`, whose adjacency is `topology`: the wire
 /// when `wire` is set, the dots for `mode` where they are not too dense to
 /// draw, and the marked edges. `in_view` tests one point, and is not called
@@ -195,13 +250,34 @@ pub(crate) fn visible_cage(
     };
     // Only vertices some face uses: stray points are not handles.
     let used = |i: u32| !topology.vertex_edges(i).is_empty();
-    // Spacing as it will be once drawn, estimated before spending a ray on
-    // each point: about half of a closed surface's points face away.
-    let spacing = |points: &mut dyn Iterator<Item = Vec3>| {
-        screen_spacing(points.filter_map(|p| project(p, matrix, bounds))) * std::f32::consts::SQRT_2
+    // Each point's place on screen and whether its surface faces the camera.
+    let spacing = |points: &mut dyn Iterator<Item = (Vec3, bool)>| {
+        let points: Vec<(Point<Pixels>, bool)> = points
+            .filter_map(|(p, facing)| Some((project(p, matrix, bounds)?, facing)))
+            .collect();
+        spacing_in_view(&points)
     };
-    let vertex_spacing = if wire || (mode == EditMode::Edge && count <= DOT_LIMIT) {
-        spacing(&mut (0..count as u32).filter(|&i| used(i)).map(world))
+    let facing = FacingCamera::new(camera, cage);
+    let vertex_spacing = if count <= DOT_LIMIT && (wire || mode == EditMode::Edge) {
+        let mut front = vec![false; count];
+        for (f, face) in cage.mesh.faces.iter().enumerate() {
+            if facing.face(f) {
+                face.iter().for_each(|&i| front[i as usize] = true);
+            }
+        }
+        spacing(
+            &mut (0..count as u32)
+                .filter(|&i| used(i))
+                .map(|i| (world(i), front[i as usize])),
+        )
+    } else if wire {
+        // Too many for a closer look: about half face the camera.
+        std::f32::consts::SQRT_2
+            * spacing(
+                &mut (0..count as u32)
+                    .filter(|&i| used(i))
+                    .map(|i| (world(i), true)),
+            )
     } else {
         f32::MAX
     };
@@ -222,7 +298,7 @@ pub(crate) fn visible_cage(
     }
     let dots = match mode {
         EditMode::Vertex => true,
-        EditMode::Edge => vertex_spacing >= EDGE_DOT_SPACING,
+        EditMode::Edge => vertex_spacing >= EDGE_DOT_SPACING * TRACE_FROM,
         _ => false,
     };
     if dots && count <= DOT_LIMIT {
@@ -237,7 +313,13 @@ pub(crate) fn visible_cage(
             .iter()
             .map(|face| face_center(face, world))
             .collect();
-        if spacing(&mut centers.iter().flatten().copied()) >= FACE_DOT_SPACING {
+        let estimate = spacing(
+            &mut centers
+                .iter()
+                .enumerate()
+                .filter_map(|(f, center)| Some(((*center)?, facing.face(f)))),
+        );
+        if estimate >= FACE_DOT_SPACING * TRACE_FROM {
             visible.faces = (0..centers.len())
                 .filter(|&f| centers[f].is_some_and(|p| dot_visible(camera, in_view, p, pixel)))
                 .collect();
@@ -761,6 +843,87 @@ mod tests {
         );
         scene.camera.distance *= 8.;
         assert!(view(&scene, id, EditMode::Vertex, true).runs.is_empty());
+    }
+
+    /// A sphere of radius 1 with `rings` circles of `around` vertices and two
+    /// poles.
+    fn dense_sphere(rings: u32, around: u32) -> supersolid_core::Mesh {
+        use std::f32::consts::{PI, TAU};
+        let mut positions = vec![Vec3::Y];
+        for ring in 1..=rings {
+            let (sin, cos) = (ring as f32 / (rings + 1) as f32 * PI).sin_cos();
+            positions.extend((0..around).map(|i| {
+                let turn = i as f32 / around as f32 * TAU;
+                Vec3::new(sin * turn.sin(), cos, sin * turn.cos())
+            }));
+        }
+        positions.push(Vec3::NEG_Y);
+        let last = positions.len() as u32 - 1;
+        let at = |ring: u32, i: u32| 1 + ring * around + i % around;
+        let faces = (0..around)
+            .flat_map(|i| {
+                let mut column = vec![
+                    vec![0, at(0, i), at(0, i + 1)],
+                    vec![last, at(rings - 1, i + 1), at(rings - 1, i)],
+                ];
+                column.extend((0..rings - 1).map(|ring| {
+                    vec![
+                        at(ring, i),
+                        at(ring + 1, i),
+                        at(ring + 1, i + 1),
+                        at(ring, i + 1),
+                    ]
+                }));
+                column
+            })
+            .collect();
+        supersolid_core::Mesh::new(positions, faces)
+    }
+
+    #[test]
+    fn dots_stay_where_a_close_view_spreads_them_out() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        *scene.object_mesh_mut(id).unwrap() = dense_sphere(62, 122);
+        scene.camera.target = Vec3::ZERO;
+        let bounds = Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(gpui::px(1000.), gpui::px(800.)),
+        );
+        // What the painter measures once it has the dots.
+        let drawn = |scene: &Scene, points: Vec<Vec3>| {
+            let camera = scene.camera;
+            let matrix = camera.projection_matrix(1.25) * camera.view_matrix();
+            screen_spacing(
+                points
+                    .into_iter()
+                    .filter_map(|p| project(p, matrix, bounds)),
+            )
+        };
+        let vertices = |scene: &Scene, mode| -> Vec<Vec3> {
+            let wire = view(scene, id, mode, false);
+            wire.vertices.iter().map(|(_, p)| *p).collect()
+        };
+        // Only a quarter to a fifth of a sphere this close is in view.
+        for (distance, orthographic) in [(2.5, false), (2., false), (1.3, false), (2., true)] {
+            scene.camera.distance = distance;
+            scene.camera.orthographic = orthographic;
+            let every = vertices(&scene, EditMode::Vertex);
+            assert!(drawn(&scene, every.clone()) >= EDGE_DOT_SPACING);
+            assert_eq!(vertices(&scene, EditMode::Edge), every, "{distance}");
+            let faces = view(&scene, id, EditMode::Face, false).faces;
+            let spacing = drawn(&scene, faces.iter().map(|(_, p)| *p).collect());
+            if distance < 2.5 && !orthographic {
+                assert!(!faces.is_empty(), "no face dots at {distance}");
+                assert!(spacing >= FACE_DOT_SPACING, "{spacing} at {distance}");
+            }
+        }
+        // Farther out they are too close together, and cost no rays.
+        scene.camera.orthographic = false;
+        scene.camera.distance = 6.;
+        let every = vertices(&scene, EditMode::Vertex);
+        assert!(drawn(&scene, every) < EDGE_DOT_SPACING);
+        assert!(vertices(&scene, EditMode::Edge).is_empty());
     }
 
     #[test]
