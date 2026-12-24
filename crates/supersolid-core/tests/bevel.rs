@@ -93,6 +93,19 @@ fn max_nonplanarity(mesh: &Mesh) -> f32 {
     worst
 }
 
+/// Area of a flat face.
+fn face_area(mesh: &Mesh, face: usize) -> f32 {
+    let points: Vec<Vec3> = mesh.faces[face]
+        .iter()
+        .map(|&v| mesh.positions[v as usize])
+        .collect();
+    let mut area = Vec3::ZERO;
+    for pair in points[1..].windows(2) {
+        area += (pair[0] - points[0]).cross(pair[1] - points[0]);
+    }
+    area.length() * 0.5
+}
+
 fn face_sizes(mesh: &Mesh) -> BTreeMap<usize, usize> {
     let mut sizes = BTreeMap::new();
     for face in &mesh.faces {
@@ -1154,4 +1167,147 @@ fn beveled_matches_bevel_and_leaves_the_source_alone() {
             .beveled(&BTreeSet::from([[0, 99]]), &options)
             .is_err()
     );
+}
+
+// ------------------------------------------------------- flat triangulations
+
+/// A box of the given half extents, every face split into two triangles along
+/// one of its diagonals.
+fn triangulated_box(half: Vec3) -> Mesh {
+    let mut mesh = cube();
+    for p in &mut mesh.positions {
+        *p *= half;
+    }
+    mesh.clear_attributes();
+    mesh.faces = mesh
+        .faces
+        .iter()
+        .flat_map(|f| [vec![f[0], f[1], f[2]], vec![f[0], f[2], f[3]]])
+        .collect();
+    mesh.validate().unwrap();
+    mesh
+}
+
+/// Every new vertex on the outer planes of a box keeps `width` from both of
+/// the edges it moved in from.
+fn assert_even_offsets(mesh: &Mesh, half: Vec3, width: f32, what: &str) {
+    for p in &mesh.positions {
+        let inset = half - p.abs();
+        let mut offsets = inset.to_array();
+        offsets.sort_by(f32::total_cmp);
+        assert!(
+            offsets[0].abs() < 1e-5
+                && (offsets[1] - width).abs() < 1e-5
+                && (offsets[2] - width).abs() < 1e-5,
+            "{what}: {p} is inset by {inset}"
+        );
+    }
+}
+
+#[test]
+fn flat_diagonals_do_not_skew_a_bevel() {
+    for half in [
+        Vec3::ONE,
+        Vec3::new(2.0, 1.0, 1.0),
+        Vec3::new(10.0, 1.0, 1.0),
+        Vec3::new(1.0, 0.2, 5.0),
+    ] {
+        let width = 0.1 * half.min_element();
+        let base = triangulated_box(half);
+        let creases = base.edges_above_angle(0.5);
+        assert_eq!(creases.len(), 12);
+        let mut mesh = base.clone();
+        mesh.bevel(&MeshSelection::from_edges(creases), &options(width, 1))
+            .unwrap();
+        assert_closed(&mesh);
+        assert_even_offsets(&mesh, half, width, &format!("{half}"));
+        assert!(max_nonplanarity(&mesh) < 1e-5);
+    }
+}
+
+#[test]
+fn a_single_bevel_ends_square_on_a_triangulated_box() {
+    let half = Vec3::new(4.0, 1.0, 2.0);
+    let whole = {
+        let mut mesh = cube();
+        for p in &mut mesh.positions {
+            *p *= half;
+        }
+        mesh.clear_attributes();
+        mesh
+    };
+    let split = triangulated_box(half);
+    for edge in whole.edges() {
+        for segments in [1, 4] {
+            let [a, b] = [&whole, &split].map(|base| {
+                let mut mesh = base.clone();
+                mesh.bevel(&MeshSelection::from_edges([edge]), &options(0.2, segments))
+                    .unwrap();
+                assert_closed(&mesh);
+                mesh
+            });
+            // The same solid, however its faces are divided.
+            assert!((volume(&a) - volume(&b)).abs() < 1e-4, "{edge:?}");
+            for p in &a.positions {
+                assert!(
+                    b.positions.iter().any(|q| q.distance(*p) < 1e-5),
+                    "{edge:?} with {segments} segments: {p} is missing"
+                );
+            }
+            assert!(max_nonplanarity(&b) < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn clamp_overlap_stops_before_a_nearby_hole() {
+    // A 40 x 40 plate with a square hole 3 from its edge. Two bevels of width
+    // 2 do not fit into the 3 between them.
+    let block = |low: Vec3, high: Vec3| {
+        let mut mesh = cube();
+        for p in &mut mesh.positions {
+            *p = (low + high) * 0.5 + *p * (high - low) * 0.5;
+        }
+        mesh.clear_attributes();
+        mesh
+    };
+    let plate = block(Vec3::ZERO, Vec3::new(40.0, 10.0, 40.0))
+        .boolean(
+            &block(Vec3::new(10.0, -1.0, 3.0), Vec3::new(30.0, 11.0, 20.0)),
+            supersolid_core::BooleanOperation::Difference,
+            &Default::default(),
+        )
+        .unwrap();
+    let creases = MeshSelection::from_edges(plate.edges_above_angle(0.5));
+    let mut mesh = plate.clone();
+    mesh.bevel(&creases, &options(2.0, 1)).unwrap();
+    assert_closed(&mesh);
+    // The outer bevel stops just short of the hole's, not at half the width.
+    let inset = mesh
+        .positions
+        .iter()
+        .filter(|p| p.y > 9.999 && p.z < 3.0)
+        .map(|p| p.z)
+        .fold(f32::MAX, f32::min);
+    assert!((1.4..1.5).contains(&inset), "{inset}");
+    // Nothing overlaps: the flat top covers the outline less the hole.
+    let top: f32 = (0..mesh.faces.len())
+        .filter(|&f| mesh.face_normal(f).y > 0.999)
+        .map(|f| face_area(&mesh, f))
+        .sum();
+    let expected = (40.0 - 2.0 * inset).powi(2) - (20.0 + 2.0 * inset) * (17.0 + 2.0 * inset);
+    assert!((top - expected).abs() < 0.05, "{top} against {expected}");
+    // Without the clamp it is refused, not folded.
+    let mut unclamped = plate.clone();
+    let error = unclamped
+        .bevel(
+            &creases,
+            &BevelOptions {
+                clamp_overlap: false,
+                ..options(2.0, 1)
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("overlap"), "{error}");
+    assert_eq!(unclamped, plate);
 }

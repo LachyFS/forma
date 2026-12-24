@@ -29,7 +29,8 @@ pub enum BevelLimitMethod {
 #[serde(default)]
 pub struct BevelModifier {
     pub affect: BevelAffect,
-    /// Bevel size in mesh units (a percentage for `Percent`).
+    /// Bevel size in mesh units (a percentage for `Percent`). 0 leaves the
+    /// mesh as it is.
     pub width: f32,
     pub width_mode: BevelWidthMode,
     /// Faces across each bevel, 1 to [`crate::MAX_BEVEL_SEGMENTS`].
@@ -82,8 +83,13 @@ impl BevelModifier {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.options().check()?;
         util::check_range(self.width, 0.0, 1.0e6, "Bevel width")?;
+        let mut options = self.options();
+        if options.width == 0.0 {
+            // No bevel: fine for a modifier, though the operator rejects it.
+            options.width = 1.0;
+        }
+        options.check()?;
         util::check_range(
             self.angle_limit,
             0.0,
@@ -102,7 +108,7 @@ impl BevelModifier {
         self.validate()?;
         mesh.validate()?;
         let selection = self.selection(mesh)?;
-        if selection.is_empty() {
+        if selection.is_empty() || self.width == 0.0 {
             return Ok(mesh.clone());
         }
         let mut output = mesh.clone();

@@ -3,6 +3,10 @@ use crate::{Mesh, MeshTopology};
 use anyhow::{Result, ensure};
 use glam::DVec3;
 
+/// Cosine of 1 degree: faces closer than this to one plane count as flat, with
+/// room for the rounding of imported triangles.
+const FLAT_COS: f64 = 0.999_847_695;
+
 /// Faces and edges around one vertex in counter-clockwise order, seen from
 /// the front of the faces. Face `k` lies between edge `k` (its outgoing edge
 /// at the vertex) and edge `k + 1` (its incoming edge). A closed fan has as
@@ -165,6 +169,15 @@ impl Fan {
     /// outgoing edge it is).
     pub fn ccw_face(&self, k: usize) -> Option<usize> {
         (k < self.faces.len()).then_some(k)
+    }
+
+    /// Whether edge `k` only divides a flat area, as the diagonals of a
+    /// triangulated face do, rather than marking a crease or a boundary.
+    pub fn is_flat(&self, k: usize) -> bool {
+        match (self.cw_face(k), self.ccw_face(k)) {
+            (Some(a), Some(b)) => self.normals[a].dot(self.normals[b]) > FLAT_COS,
+            _ => false,
+        }
     }
 
     /// Direction `d` projected into the plane of fan face `f`.
