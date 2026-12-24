@@ -61,11 +61,14 @@ It checks, with a screenshot at each step and a JSON report:
    in the status bar, and two files of the same name through stand-ins for
    Chrome's pickers;
 7. what the autosave protects: New asks before it replaces a restored
-   session, an orbit stores only the view, curves are stored while Draw
-   mode is open, and a session that does not open or cannot be read is
-   kept;
-8. an agent and the user at once: a sculpt stroke holds off an agent's
+   session, an orbit stores only the view, and curves are stored while Draw
+   mode is open;
+8. a session that does not open is kept and offered as a download, and one
+   that cannot be read is not written over;
+9. an agent and the user at once: a sculpt stroke holds off an agent's
    edit, and the undo tool reports the stroke it takes back.
+
+`--steps 7,8` runs only those after startup.
 
 `node --test scripts/tests/web-platform.test.mjs` covers the file and
 autosave JavaScript of `platform/web.rs` without a browser.

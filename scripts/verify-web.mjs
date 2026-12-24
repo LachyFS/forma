@@ -19,9 +19,11 @@
 //      and the exported STL and STEP imported back; two files of one name
 //      through stand-ins for Chrome's file pickers;
 //   7. what the autosave protects: a restored session is not replaced without
-//      asking, an orbit stores only the view, curves drawn in Draw mode are
-//      stored, and a session that does not open or cannot be read is kept;
-//   8. an agent and the user at once: a stroke in Sculpt mode holds off an
+//      asking, an orbit stores only the view, and curves drawn in Draw mode
+//      are stored;
+//   8. a session that does not open is kept and offered as a download, and
+//      one that cannot be read is not written over;
+//   9. an agent and the user at once: a stroke in Sculpt mode holds off an
 //      agent's edit, and the undo tool reports the stroke it takes back.
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
@@ -30,12 +32,13 @@
 //   node scripts/verify-web.mjs [--out DIR] [--label NAME] [--size 1512x960]
 //                               [--scale 2] [--native-webmcp] [--harness]
 //                               [--headed] [--chrome PATH] [--quick]
-//                               [--webgl | --no-gpu]
+//                               [--steps 7,8] [--webgl | --no-gpu]
 //
 // --native-webmcp starts Chrome with --enable-features=WebMCP and skips the
 // shim, so the tools register with the browser's own document.modelContext,
 // and also lists and calls them through the DevTools WebMCP domain as an
 // agent connected over CDP would. --harness also runs web/webmcp-harness.js.
+// --steps runs only these steps after startup; 4 to 6 build on each other.
 // --quick stops after the shading screenshots. --webgl hides WebGPU: the UI
 // falls back to WebGL2 and the check expects the viewport to report that it
 // needs WebGPU. --no-gpu hides both and expects the page's error.
@@ -66,6 +69,8 @@ const label = option("--label", nativeWebMcp ? "native-webmcp" : "web");
 const [width, height] = option("--size", "1512x960").split("x").map(Number);
 const scale = Number(option("--scale", "1"));
 const quick = flag("--quick");
+const only = option("--steps", null)?.split(",").map(Number);
+const runs = (step) => !only || only.includes(step);
 mkdirSync(out, { recursive: true });
 
 if (!existsSync(join(dist, "index.html"))) {
@@ -396,193 +401,199 @@ try {
   }
 
   // 2. Shading modes at the default view.
-  await screenshot("material-preview");
-  await direct("set_view", { shading: "solid" });
-  const solid = await settle();
-  check("Solid settles", solid.viewport?.settled && solid.viewport.mode === "solid", solid);
-  await screenshot("solid");
-  const renderedStart = await renderStats();
-  await direct("set_view", { shading: "rendered" });
-  const rendered = await settle(120_000);
-  const renderedEnd = await renderStats();
-  const sampleRecent = (renderedEnd?.recent ?? [])
-    .filter(([, at]) => at > (renderedStart?.last?.at ?? 0));
-  const sampleFrames = sampleRecent.map(([ms]) => ms);
-  report.rendered = {
-    secondsToTarget: +(rendered.ms / 1000).toFixed(2),
-    samples: rendered.viewport?.samples,
-    target: rendered.viewport?.target_samples,
-    frameMs: stats(sampleFrames),
-    gpuAndReadbackMs: stats(sampleRecent.map(([, , gpu]) => gpu)),
-    size: renderedEnd?.last ? `${renderedEnd.last.width}x${renderedEnd.last.height}` : null,
-  };
-  check("Rendered reaches its sample target", rendered.viewport?.settled && rendered.viewport.mode === "rendered", report.rendered);
-  await screenshot("rendered");
-  await direct("set_view", { shading: "material_preview" });
-  await settle();
-
-  if (!quick) {
-    // 3. Frame times while orbiting.
-    report.frames = {};
-    report.frames.materialPreview = await orbit(3000);
-    await settle();
+  if (runs(2)) {
+    await screenshot("material-preview");
     await direct("set_view", { shading: "solid" });
-    await settle();
-    report.frames.solid = await orbit(3000);
+    const solid = await settle();
+    check("Solid settles", solid.viewport?.settled && solid.viewport.mode === "solid", solid);
+    await screenshot("solid");
+    const renderedStart = await renderStats();
+    await direct("set_view", { shading: "rendered" });
+    const rendered = await settle(120_000);
+    const renderedEnd = await renderStats();
+    const sampleRecent = (renderedEnd?.recent ?? [])
+      .filter(([, at]) => at > (renderedStart?.last?.at ?? 0));
+    const sampleFrames = sampleRecent.map(([ms]) => ms);
+    report.rendered = {
+      secondsToTarget: +(rendered.ms / 1000).toFixed(2),
+      samples: rendered.viewport?.samples,
+      target: rendered.viewport?.target_samples,
+      frameMs: stats(sampleFrames),
+      gpuAndReadbackMs: stats(sampleRecent.map(([, , gpu]) => gpu)),
+      size: renderedEnd?.last ? `${renderedEnd.last.width}x${renderedEnd.last.height}` : null,
+    };
+    check("Rendered reaches its sample target", rendered.viewport?.settled && rendered.viewport.mode === "rendered", report.rendered);
+    await screenshot("rendered");
     await direct("set_view", { shading: "material_preview" });
     await settle();
-    await direct("frame_all");
-    await settle();
-    check("orbiting draws frames", report.frames.materialPreview.viewportFrames >= 3 && report.frames.solid.viewportFrames >= 3, report.frames);
+  }
 
-    // 4. An agent session through document.modelContext.
-    const tools = await evaluate(`document.modelContext.getTools().then((tools) =>
-      tools.map(({ name, annotations }) => ({ name, annotations })))`, true);
-    report.tools = tools.map((tool) => tool.name);
-    check("WebMCP lists every tool", tools.length >= 29, report.tools);
-    check("read tools are marked read-only",
-      tools.find((tool) => tool.name === "get_scene_info")?.annotations?.readOnlyHint === true &&
-      tools.find((tool) => tool.name === "add")?.annotations?.readOnlyHint === false);
+  if (!quick) {
     // The untouched startup scene, for the Open check further down.
     const pristine = await direct("save_scene_json");
-    const before = await agent("get_scene_info", { include_objects: false });
-    const added = await agent("add", { kind: "sphere", name: "Agent Sphere", at: [1.35, 0.4, 1.45], size: 0.8 });
-    check("add a sphere", added.ok && added.outcome.name === "Agent Sphere" && added.selection.active?.name === "Agent Sphere", added);
-    await settle();
-    await screenshot("agent-added");
-    const material = await agent("material", { target: "Agent Sphere", preset: "gold" });
-    check("apply the gold preset", material.ok, material.outcome);
-    const object = await agent("get_object", { target: "Agent Sphere" });
-    const metal = object.materials?.[0]?.material?.base_metalness;
-    check("the sphere is metallic now", metal > 0.5, { base_metalness: metal });
-    await settle();
-    await screenshot("agent-gold");
-    const undone = await agent("undo");
-    const plain = await agent("get_object", { target: "Agent Sphere" });
-    const redone = await agent("redo");
-    check("undo and redo step over the material edit",
-      undone.changed && redone.changed && plain.materials?.[0]?.material?.base_metalness < 0.5);
-    const failingBatch = { ops: [
-      { op: "add", kind: "cube", name: "Never" },
-      { op: "set", target: "Missing object", values: { visible: false } },
-    ] };
-    const failure = await agentError("run_batch", failingBatch);
-    const after = await agent("get_scene_info", { include_objects: false });
-    check("a failing batch changes nothing and says why",
-      !!failure?.includes("op 1") && after.stats.objects === before.stats.objects + 1, failure);
-    const rejected = await agentError("set", { target: "Agent Sphere", values: { "material.sparkle": 1 } });
-    check("unknown fields are rejected", !!rejected, rejected);
-    await agent("set_view", { shading: "rendered" });
-    const image = await agent("render_viewport_png", { max_size: 768, samples: 64, timeout_ms: 60_000 });
-    if (image.image?.startsWith("data:image/png;base64,")) {
-      writeFileSync(join(out, `${label}-agent-render_viewport_png.png`), Buffer.from(image.image.split(",")[1], "base64"));
+
+    // 3. Frame times while orbiting.
+    if (runs(3)) {
+      report.frames = {};
+      report.frames.materialPreview = await orbit(3000);
+      await settle();
+      await direct("set_view", { shading: "solid" });
+      await settle();
+      report.frames.solid = await orbit(3000);
+      await direct("set_view", { shading: "material_preview" });
+      await settle();
+      await direct("frame_all");
+      await settle();
+      check("orbiting draws frames", report.frames.materialPreview.viewportFrames >= 3 && report.frames.solid.viewportFrames >= 3, report.frames);
     }
-    check("render_viewport_png returns a PNG", image.image?.startsWith("data:image/png;base64,") && image.width <= 768 && image.mode === "rendered",
-      { width: image.width, height: image.height, samples: image.samples, settled: image.settled, bytes: image.bytes });
-    await screenshot("agent-rendered");
-    // Geometry nodes: the scatter preset evaluates in the browser.
-    await agent("set_view", { shading: "material_preview" });
-    const scatter = await agent("add_geometry_nodes", { target: "Agent Sphere", preset: "scatter_on_surface" });
-    const graph = await agent("get_node_graph", { target: "Agent Sphere" });
-    const scatterFaces = graph.result?.faces;
-    check("geometry nodes scatter evaluates", scatter.ok && scatterFaces > 1000 && !graph.error,
-      { notes: scatter.outcome?.notes ?? scatter.notes, result: graph.result, error: graph.error });
-    await settle();
-    await screenshot("agent-geometry-nodes");
-    // glTF: export the scene and import it back, both in WebAssembly.
-    const exported = await agent("export_gltf", { format: "glb" });
-    const glb = exported.data ?? "";
-    const imported = glb ? await agent("import_gltf", { data: glb, name: "roundtrip.glb" }) : {};
-    check("glTF export and import round trip",
-      glb.startsWith("Z2xURg") && imported.ok && imported.objects?.length > 0,
-      { bytes: Math.floor(glb.length * 3 / 4), imported: imported.objects?.length, notes: imported.notes });
-    await agent("undo");
-    await agent("undo");
-    await settle();
-    const log = await evaluate("(globalThis.supersolidAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
-    report.agentLog = log;
-    check("every agent call is in the log", log.length >= 10 && log.some((call) => call.tool === "add" && call.mutated));
 
-    // Cancelling: restart the accumulation, ask for every sample, abort
-    // after 100 ms. The call rejects with the signal's reason and stops (it
-    // never reaches the agent log). Once through WebMCP, once through
-    // window.supersolid.callTool, which has no abort handling of its own.
-    report.cancel = await evaluate(`(async () => {
-      const tools = await document.modelContext.getTools();
-      const tool = tools.find((tool) => tool.name === "render_viewport_png");
-      const input = { samples: 128, timeout_ms: 60000 };
-      const logged = () => (globalThis.supersolidAgentLog ?? []).filter((call) => call.tool === "render_viewport_png").length;
-      const attempt = async (run) => {
-        await window.supersolid.callTool("set_view", { shading: "solid" });
-        await window.supersolid.callTool("set_view", { shading: "rendered" });
-        const before = logged();
-        const controller = new AbortController();
-        const started = performance.now();
-        setTimeout(() => controller.abort(), 100);
-        try {
-          await run(controller.signal);
-          return { rejected: false };
-        } catch (error) {
-          const ms = Math.round(performance.now() - started);
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          return { rejected: true, name: error.name, ms, logged: logged() - before };
-        }
-      };
-      return {
-        webmcp: await attempt((signal) => document.modelContext.executeTool(tool, input, { signal })),
-        direct: await attempt((signal) => window.supersolid.callTool("render_viewport_png", input, { signal })),
-      };
-    })()`, true);
-    const cancelled = (result) => result?.rejected && result.name === "AbortError" && result.ms < 1500 && result.logged === 0;
-    check("aborting a tool call cancels it", cancelled(report.cancel?.webmcp) && cancelled(report.cancel?.direct), report.cancel);
-    await agent("set_view", { shading: "material_preview" });
-    await settle();
+    // 4. An agent session through document.modelContext.
+    if (runs(4)) {
+      const tools = await evaluate(`document.modelContext.getTools().then((tools) =>
+        tools.map(({ name, annotations }) => ({ name, annotations })))`, true);
+      report.tools = tools.map((tool) => tool.name);
+      check("WebMCP lists every tool", tools.length >= 29, report.tools);
+      check("read tools are marked read-only",
+        tools.find((tool) => tool.name === "get_scene_info")?.annotations?.readOnlyHint === true &&
+        tools.find((tool) => tool.name === "add")?.annotations?.readOnlyHint === false);
+      const before = await agent("get_scene_info", { include_objects: false });
+      const added = await agent("add", { kind: "sphere", name: "Agent Sphere", at: [1.35, 0.4, 1.45], size: 0.8 });
+      check("add a sphere", added.ok && added.outcome.name === "Agent Sphere" && added.selection.active?.name === "Agent Sphere", added);
+      await settle();
+      await screenshot("agent-added");
+      const material = await agent("material", { target: "Agent Sphere", preset: "gold" });
+      check("apply the gold preset", material.ok, material.outcome);
+      const object = await agent("get_object", { target: "Agent Sphere" });
+      const metal = object.materials?.[0]?.material?.base_metalness;
+      check("the sphere is metallic now", metal > 0.5, { base_metalness: metal });
+      await settle();
+      await screenshot("agent-gold");
+      const undone = await agent("undo");
+      const plain = await agent("get_object", { target: "Agent Sphere" });
+      const redone = await agent("redo");
+      check("undo and redo step over the material edit",
+        undone.changed && redone.changed && plain.materials?.[0]?.material?.base_metalness < 0.5);
+      const failingBatch = { ops: [
+        { op: "add", kind: "cube", name: "Never" },
+        { op: "set", target: "Missing object", values: { visible: false } },
+      ] };
+      const failure = await agentError("run_batch", failingBatch);
+      const after = await agent("get_scene_info", { include_objects: false });
+      check("a failing batch changes nothing and says why",
+        !!failure?.includes("op 1") && after.stats.objects === before.stats.objects + 1, failure);
+      const rejected = await agentError("set", { target: "Agent Sphere", values: { "material.sparkle": 1 } });
+      check("unknown fields are rejected", !!rejected, rejected);
+      await agent("set_view", { shading: "rendered" });
+      const image = await agent("render_viewport_png", { max_size: 768, samples: 64, timeout_ms: 60_000 });
+      if (image.image?.startsWith("data:image/png;base64,")) {
+        writeFileSync(join(out, `${label}-agent-render_viewport_png.png`), Buffer.from(image.image.split(",")[1], "base64"));
+      }
+      check("render_viewport_png returns a PNG", image.image?.startsWith("data:image/png;base64,") && image.width <= 768 && image.mode === "rendered",
+        { width: image.width, height: image.height, samples: image.samples, settled: image.settled, bytes: image.bytes });
+      await screenshot("agent-rendered");
+      // Geometry nodes: the scatter preset evaluates in the browser.
+      await agent("set_view", { shading: "material_preview" });
+      const scatter = await agent("add_geometry_nodes", { target: "Agent Sphere", preset: "scatter_on_surface" });
+      const graph = await agent("get_node_graph", { target: "Agent Sphere" });
+      const scatterFaces = graph.result?.faces;
+      check("geometry nodes scatter evaluates", scatter.ok && scatterFaces > 1000 && !graph.error,
+        { notes: scatter.outcome?.notes ?? scatter.notes, result: graph.result, error: graph.error });
+      await settle();
+      await screenshot("agent-geometry-nodes");
+      // glTF: export the scene and import it back, both in WebAssembly.
+      const exported = await agent("export_gltf", { format: "glb" });
+      const glb = exported.data ?? "";
+      const imported = glb ? await agent("import_gltf", { data: glb, name: "roundtrip.glb" }) : {};
+      check("glTF export and import round trip",
+        glb.startsWith("Z2xURg") && imported.ok && imported.objects?.length > 0,
+        { bytes: Math.floor(glb.length * 3 / 4), imported: imported.objects?.length, notes: imported.notes });
+      await agent("undo");
+      await agent("undo");
+      await settle();
+      const log = await evaluate("(globalThis.supersolidAgentLog ?? []).map(({ tool, ok, mutated }) => ({ tool, ok, mutated }))");
+      report.agentLog = log;
+      check("every agent call is in the log", log.length >= 10 && log.some((call) => call.tool === "add" && call.mutated));
 
-    // The DevTools WebMCP domain: an agent connected over CDP.
-    if (nativeWebMcp) {
-      try {
-        await send("WebMCP.enable");
-        const waitFor = async (find) => {
-          for (let attempt = 0; attempt < 200; attempt += 1) {
-            const found = find();
-            if (found) return found;
-            await sleep(50);
+      // Cancelling: restart the accumulation, ask for every sample, abort
+      // after 100 ms. The call rejects with the signal's reason and stops (it
+      // never reaches the agent log). Once through WebMCP, once through
+      // window.supersolid.callTool, which has no abort handling of its own.
+      report.cancel = await evaluate(`(async () => {
+        const tools = await document.modelContext.getTools();
+        const tool = tools.find((tool) => tool.name === "render_viewport_png");
+        const input = { samples: 128, timeout_ms: 60000 };
+        const logged = () => (globalThis.supersolidAgentLog ?? []).filter((call) => call.tool === "render_viewport_png").length;
+        const attempt = async (run) => {
+          await window.supersolid.callTool("set_view", { shading: "solid" });
+          await window.supersolid.callTool("set_view", { shading: "rendered" });
+          const before = logged();
+          const controller = new AbortController();
+          const started = performance.now();
+          setTimeout(() => controller.abort(), 100);
+          try {
+            await run(controller.signal);
+            return { rejected: false };
+          } catch (error) {
+            const ms = Math.round(performance.now() - started);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return { rejected: true, name: error.name, ms, logged: logged() - before };
           }
-          return null;
         };
-        await waitFor(() => webmcpEvents.find((event) => event.method === "WebMCP.toolsAdded"));
-        const listed = webmcpEvents.filter((event) => event.method === "WebMCP.toolsAdded").flatMap((event) => event.params.tools);
-        const tool = listed.find((candidate) => candidate.name === "get_selection");
-        const { invocationId } = await send("WebMCP.invokeTool", {
-          frameId: tool.frameId,
-          ...(tool.toolId ? { toolId: tool.toolId } : { toolName: tool.name }),
-          input: {},
-        });
-        const response = await waitFor(() => webmcpEvents.find((event) =>
-          event.method === "WebMCP.toolResponded" && event.params.invocationId === invocationId));
-        const output = response?.params.output;
-        const result = typeof output === "string" ? JSON.parse(output) : output;
-        report.devtools = { tools: listed.length, status: response?.params.status, selection: result?.active?.name };
-        check("DevTools WebMCP domain lists and calls the tools", listed.length >= 29 && response?.params.status === "Completed", report.devtools);
-        // A failing call completes with { ok: false, error } as its output.
-        const batch = listed.find((candidate) => candidate.name === "run_batch");
-        const failed = await send("WebMCP.invokeTool", {
-          frameId: batch.frameId,
-          ...(batch.toolId ? { toolId: batch.toolId } : { toolName: batch.name }),
-          input: failingBatch,
-        });
-        const failedResponse = await waitFor(() => webmcpEvents.find((event) =>
-          event.method === "WebMCP.toolResponded" && event.params.invocationId === failed.invocationId));
-        const failedOutput = failedResponse?.params.output;
-        const message = (typeof failedOutput === "string" ? JSON.parse(failedOutput) : failedOutput)?.error;
-        report.devtools.error = { status: failedResponse?.params.status, message };
-        check("DevTools WebMCP domain reports a tool's error", /op 1 \(set\)/.test(message ?? ""), report.devtools.error);
-      } catch (error) {
-        check("DevTools WebMCP domain lists and calls the tools", false, String(error.message ?? error));
+        return {
+          webmcp: await attempt((signal) => document.modelContext.executeTool(tool, input, { signal })),
+          direct: await attempt((signal) => window.supersolid.callTool("render_viewport_png", input, { signal })),
+        };
+      })()`, true);
+      const cancelled = (result) => result?.rejected && result.name === "AbortError" && result.ms < 1500 && result.logged === 0;
+      check("aborting a tool call cancels it", cancelled(report.cancel?.webmcp) && cancelled(report.cancel?.direct), report.cancel);
+      await agent("set_view", { shading: "material_preview" });
+      await settle();
+
+      // The DevTools WebMCP domain: an agent connected over CDP.
+      if (nativeWebMcp) {
+        try {
+          await send("WebMCP.enable");
+          const waitFor = async (find) => {
+            for (let attempt = 0; attempt < 200; attempt += 1) {
+              const found = find();
+              if (found) return found;
+              await sleep(50);
+            }
+            return null;
+          };
+          await waitFor(() => webmcpEvents.find((event) => event.method === "WebMCP.toolsAdded"));
+          const listed = webmcpEvents.filter((event) => event.method === "WebMCP.toolsAdded").flatMap((event) => event.params.tools);
+          const tool = listed.find((candidate) => candidate.name === "get_selection");
+          const { invocationId } = await send("WebMCP.invokeTool", {
+            frameId: tool.frameId,
+            ...(tool.toolId ? { toolId: tool.toolId } : { toolName: tool.name }),
+            input: {},
+          });
+          const response = await waitFor(() => webmcpEvents.find((event) =>
+            event.method === "WebMCP.toolResponded" && event.params.invocationId === invocationId));
+          const output = response?.params.output;
+          const result = typeof output === "string" ? JSON.parse(output) : output;
+          report.devtools = { tools: listed.length, status: response?.params.status, selection: result?.active?.name };
+          check("DevTools WebMCP domain lists and calls the tools", listed.length >= 29 && response?.params.status === "Completed", report.devtools);
+          // A failing call completes with { ok: false, error } as its output.
+          const batch = listed.find((candidate) => candidate.name === "run_batch");
+          const failed = await send("WebMCP.invokeTool", {
+            frameId: batch.frameId,
+            ...(batch.toolId ? { toolId: batch.toolId } : { toolName: batch.name }),
+            input: failingBatch,
+          });
+          const failedResponse = await waitFor(() => webmcpEvents.find((event) =>
+            event.method === "WebMCP.toolResponded" && event.params.invocationId === failed.invocationId));
+          const failedOutput = failedResponse?.params.output;
+          const message = (typeof failedOutput === "string" ? JSON.parse(failedOutput) : failedOutput)?.error;
+          report.devtools.error = { status: failedResponse?.params.status, message };
+          check("DevTools WebMCP domain reports a tool's error", /op 1 \(set\)/.test(message ?? ""), report.devtools.error);
+        } catch (error) {
+          check("DevTools WebMCP domain lists and calls the tools", false, String(error.message ?? error));
+        }
       }
     }
 
-    // 5. Reload: the autosave restores the agent's work.
     const reload = async () => {
       await send("Page.reload", { ignoreCache: false });
       const started = Date.now();
@@ -592,16 +603,19 @@ try {
       }
       return { ...(await boot()), totalMs: Date.now() - started };
     };
-    await sleep(2500);
-    const restarted = await reload();
-    report.restart = restarted;
-    const restored = await direct("get_scene_info", {});
-    const sphere = restored.objects?.find((object) => object.name === "Agent Sphere");
-    check("reload restores the autosave", restarted.state === "running" && !!sphere, { objects: restored.stats?.objects, project: restored.project });
-    await screenshot("restored");
 
-    // 6. Files, through the Studio's own commands and the browser's file
-    // input and downloads (File System Access pickers need a person).
+    // 5. Reload: the autosave restores the agent's work.
+    if (runs(5)) {
+      await sleep(2500);
+      const restarted = await reload();
+      report.restart = restarted;
+      const restored = await direct("get_scene_info", {});
+      const sphere = restored.objects?.find((object) => object.name === "Agent Sphere");
+      check("reload restores the autosave", restarted.state === "running" && !!sphere, { objects: restored.stats?.objects, project: restored.project });
+      await screenshot("restored");
+    }
+
+    // For the steps that use the keyboard, the pointer and files.
     const downloads = join(out, `${label}-downloads`);
     rmSync(downloads, { recursive: true, force: true });
     mkdirSync(downloads, { recursive: true });
@@ -688,8 +702,23 @@ try {
     // Focus the window: a click on the status bar's hints, which does nothing.
     const focusPage = () => click(300, height - 10);
     const status = async () => (await direct("get_scene_info", { include_objects: false })).project.status;
-    await focusPage();
-    try {
+    const names = async () => (await direct("get_scene_info", {})).objects.map((object) => object.name);
+    // Run a step from a page with the keyboard focus. What goes wrong in it
+    // fails that step and leaves the others to run.
+    const step = async (number, name, run) => {
+      if (!runs(number)) return;
+      try {
+        await focusPage();
+        await run();
+      } catch (error) {
+        check(name, false, String(error.stack ?? error));
+        await screenshot(`${name}-failed`);
+      }
+    };
+
+    // 6. Files, through the Studio's own commands and the browser's file
+    // input and downloads (File System Access pickers need a person).
+    await step(6, "files", async () => {
       let count = await written();
       await key("s", "KeyS", 83, command);
       const saved = await waitFor(async () => (await written()) > count && download(".supersolid"));
@@ -826,18 +855,14 @@ try {
         globalThis.showOpenFilePicker = verifyFiles.picker;
         supersolidFiles.download = true;
       })()`);
-    } catch (error) {
-      check("files", false, String(error.message ?? error));
-      await screenshot("files-failed");
-    }
+    });
 
-    // 7. What the autosave protects.
-    try {
+    // 7. What the autosave protects while the user works.
+    await step(7, "sessions", async () => {
       await direct("add", { kind: "sphere", name: "Unsaved work", at: [0, 0.5, 0], size: 1 });
       await sleep(2500);
       await reload();
       await focusPage();
-      const names = async () => (await direct("get_scene_info", {})).objects.map((object) => object.name);
       // Chrome keeps Ctrl+N for itself.
       await palette("New project");
       await sleep(1000);
@@ -879,7 +904,10 @@ try {
         return !now.includes("Unsaved work") && now;
       }, 5000);
       check("New replaces the project once that is confirmed", !!renewed, renewed ?? await names());
+    });
 
+    // 8. Sessions this page cannot open or read.
+    await step(8, "recovery", async () => {
       // A session from a newer page.
       const put = (key, value) => evaluate(`new Promise((done, fail) => {
         const open = indexedDB.open("supersolid", 1);
@@ -937,10 +965,12 @@ try {
         key.startsWith("unopened-") && value.objects?.some((object) => object.name === "Started afresh"));
       check("once it can be read it is set aside and saving goes on", !!setAside, Object.keys(both ?? {}));
       await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    });
+
+    // 9. An agent and the user at once.
+    await step(9, "together", async () => {
       await reload();
       await focusPage();
-
-      // 8. An agent and the user at once.
       await direct("new_scene", {});
       await direct("add", { kind: "sphere", name: "Clay", at: [0, 0.5, 0], size: 1.5 });
       await direct("select", { targets: ["Clay"] });
@@ -974,10 +1004,7 @@ try {
       await sleep(500);
       check("a new scene ends Sculpt mode", (await mesh()) === fresh, { before: nothing?.mode });
       await screenshot("sculpt-ended");
-    } catch (error) {
-      check("sessions", false, String(error.stack ?? error));
-      await screenshot("sessions-failed");
-    }
+    });
   }
 
   const expected = [
