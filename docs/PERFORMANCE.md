@@ -47,6 +47,28 @@ nothing at rest is, and exports never are. The first frame after a rest is at fu
 size unless a drag is known to be under way, so a click that selects something
 costs one full frame.
 
+### What misses the budget
+
+Hover, tool switches, the sketch cursor and the tools' ghosts were on time for every
+measured input. The rest is not there yet. This is how many refreshes late it is in
+Material Preview, over two runs of the bench at 2362 × 1600 pixels on an M4 Pro that
+was busy compiling (load 13 to 19; a development build with the app crate at
+`opt-level = 2`):
+
+| Input | Median | 95th percentile | Because |
+| --- | --- | --- | --- |
+| Orbit, pan, zoom, moving an object, dragging an extrude | 1–2 | 1–5 | 6–11 ms of ray tracing, even at a quarter of the size |
+| Dragging a feature's value or Push/Pull | 2–4 | 3–7 | the same, and 5–11 ms to bend the mesh, upload it and build its structure |
+| Moving a mesh of 560,000 triangles | 4–5 | 6–10 | the same, and 16–18 ms to write its 108 MB of world-space triangles again |
+| A click that selects something after a rest | 11–16 | | one frame at full size, on screen 105–147 ms after the click |
+
+Orbits in Solid and Rendered are 0–1 late at the median. Clicks in quick succession
+count as movement, so the bench's `select` gives 1 at the median; the last row is its
+`first_latency_ms` in the two smaller scenes.
+
+A rasterised view with buffers in the mesh's own space removes the ray tracing, the
+structures and the rewrite, and has no need for a smaller picture.
+
 ## Rules
 
 - **Nothing slow on the UI thread.** No kernel call, tree build, mesh copy, hash of
@@ -157,6 +179,11 @@ SUPERSOLID_BENCH_PROFILE="dev" target/debug/supersolid \
 target/debug/supersolid \
   --latency-bench artifacts/latency.json 200-objects/move-object orbit
 ```
+
+`cargo build` leaves the app crate itself unoptimised, which adds to every handler
+and draw. Pass `--config 'profile.dev.package.supersolid.opt-level=2'` before you
+compare with the figures above, and name the profile in `SUPERSOLID_BENCH_PROFILE`:
+the program cannot see it.
 
 Filters match parts of `scene/interaction`. The scenes are `cad-part`,
 `200-objects` and `mesh-500k` (more than 500,000 triangles). The interactions are
