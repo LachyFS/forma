@@ -1539,18 +1539,21 @@ pub(super) fn checked_gpu<T>(
     }
 }
 
-/// Runs both, on two threads where there are threads.
+/// Runs both, each on its own thread.
+#[cfg(not(target_family = "wasm"))]
 fn side_by_side<T: Send>(first: impl FnOnce() -> T, second: impl FnOnce() -> T + Send) -> (T, T) {
-    #[cfg(not(target_family = "wasm"))]
-    return std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let second = scope.spawn(second);
         let first = first();
         match second.join() {
             Ok(second) => (first, second),
             Err(panic) => std::panic::resume_unwind(panic),
         }
-    });
-    #[cfg(target_family = "wasm")]
+    })
+}
+/// Runs both in turn: browsers keep the device on one thread.
+#[cfg(target_family = "wasm")]
+fn side_by_side<T>(first: impl FnOnce() -> T, second: impl FnOnce() -> T) -> (T, T) {
     (first(), second())
 }
 
