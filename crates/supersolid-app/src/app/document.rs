@@ -245,6 +245,7 @@ impl Studio {
         self.finish_transform(false, cx);
         self.finish_transform(true, cx);
         self.finish_panel_drag(cx);
+        self.finish_dock_drag(cx);
         self.finish_width_drag(false, cx);
         self.cancel_model_tool(cx);
         self.feature_drag_cancel(cx);
@@ -409,6 +410,18 @@ impl Studio {
             || self.model.uv.drag.is_some()
             || self.cad_tool.feature.drag.is_some()
             || self.panels.timeline.marker.is_some()
+            || self.anim.dock.holds_earlier_scene()
+    }
+
+    /// Whether the user is working on what is selected: typing a value for
+    /// it, or in a mode or tool that edits it. Objects that arrive meanwhile
+    /// must not take the selection, or the work would go into them.
+    pub(crate) fn selection_in_use(&self) -> bool {
+        self.active_field.is_some()
+            || self.edit_mode.is_component()
+            || self.is_sculpting()
+            || self.is_drawing()
+            || self.cad_tool_active()
     }
 
     /// Add what an import brought in to the scene, as one undo step. `None`
@@ -434,12 +447,8 @@ impl Studio {
         }
         self.history.checkpoint_owned(before);
         self.mark_edited();
-        // Someone modelling meanwhile keeps their selection and their view.
-        let working = self.edit_mode.is_component()
-            || self.is_sculpting()
-            || self.is_drawing()
-            || self.cad_tool_active();
-        if !working {
+        // Someone working meanwhile keeps their selection and their view.
+        if !self.selection_in_use() {
             self.reset_cad_tools();
             self.navigation = None;
             let active = selected.first().copied();
