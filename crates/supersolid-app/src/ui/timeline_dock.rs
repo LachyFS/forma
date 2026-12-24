@@ -138,6 +138,17 @@ pub(crate) struct TimelineDockState {
 }
 
 impl TimelineDockState {
+    /// Drop what names objects of a document about to be replaced. Copied
+    /// keys stay: they paste onto the selected object.
+    pub(crate) fn forget_document(&mut self) {
+        self.expanded.clear();
+        self.groups.clear();
+        self.selection.clear();
+        self.channel = None;
+        self.range_lock = None;
+        self.drag = None;
+    }
+
     /// Drop selected keys that no longer exist.
     pub(crate) fn forget_missing_keys(&mut self, scene: &Scene) {
         self.selection.retain(|key| {
@@ -2687,7 +2698,7 @@ impl Studio {
             } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let kind = self
                         .scene
                         .animation
@@ -2710,7 +2721,7 @@ impl Studio {
             } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let shift = i64::from(frames) * 1000;
                     self.anim.dock.selection = std::mem::take(&mut self.anim.dock.selection)
                         .into_iter()
@@ -2746,7 +2757,7 @@ impl Studio {
             DockDrag::Range { before, .. } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let animation = &self.scene.animation;
                     self.status = format!(
                         "Playback range {} to {}",
@@ -2757,7 +2768,7 @@ impl Studio {
             DockDrag::Keys { delta, before, .. } => {
                 if delta != 0 {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let shift = i64::from(delta) * 1000;
                     self.anim.dock.selection = std::mem::take(&mut self.anim.dock.selection)
                         .into_iter()
@@ -2866,7 +2877,7 @@ impl Studio {
         self.scene.animation.prune();
         if removed > 0 {
             self.history.checkpoint(&before);
-            self.dirty = true;
+            self.mark_edited();
         }
         self.status = format!(
             "Deleted {removed} key{}",
@@ -2942,7 +2953,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Pasted {} key{} at frame {frame}",
             pasted.len(),

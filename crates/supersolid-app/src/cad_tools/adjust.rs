@@ -518,7 +518,7 @@ impl Studio {
         };
         match result {
             Ok(()) => {
-                self.dirty = true;
+                self.mark_edited();
                 self.cad.announce = true;
                 self.refresh_pending_for(&last);
                 self.status = format!(

@@ -559,6 +559,9 @@ impl Studio {
             return Ok(outcomes);
         }
         self.history.checkpoint(&self.scene);
+        if staged.camera != self.scene.camera {
+            self.agent_views.push([self.scene.camera, staged.camera]);
+        }
         let render_changed = staged.render != self.scene.render;
         self.scene = staged;
         if render_changed {
@@ -576,7 +579,7 @@ impl Studio {
         } else {
             self.drop_missing_selection();
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Agent · {}",
             ops.iter().map(Op::name).collect::<Vec<_>>().join(", ")
@@ -645,19 +648,15 @@ impl Studio {
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
         scene.validate()?;
-        self.reset_cad_tools();
+        // Ending the tools first leaves the undo step as they leave the scene.
+        self.leave_all_modes(cx);
         self.history.checkpoint(&self.scene);
-        self.scene = scene;
-        self.restore_render_preferences();
+        self.replace_document(scene, cx);
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
-        self.objects_selected.clear();
-        self.clear_components();
-        self.edit_mode = EditMode::Object;
-        self.navigation = None;
         self.path = None;
         self.project_name = name.into();
-        self.dirty = true;
+        self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
         Ok(())
@@ -695,7 +694,7 @@ impl Studio {
             selected.iter().copied().collect(),
             selected.first().copied(),
         );
-        self.dirty = true;
+        self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
         Ok(())
@@ -710,16 +709,10 @@ impl Studio {
         name: &str,
         cx: &mut Context<Self>,
     ) {
-        self.project_epoch += 1;
-        self.reset_cad_tools();
-        self.scene = scene;
-        self.restore_render_preferences();
+        self.replace_document(scene, cx);
         self.history = History::default();
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
-        self.objects_selected.clear();
-        self.clear_components();
-        self.navigation = None;
         self.path = None;
         self.project_name = name.into();
         self.dirty = false;

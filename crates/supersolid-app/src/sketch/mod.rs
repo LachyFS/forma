@@ -495,7 +495,7 @@ impl Studio {
                 self.history.checkpoint(&self.scene);
                 self.scene.remove(id);
                 self.sketch.revision += 1;
-                self.dirty = true;
+                self.mark_edited();
                 summary = "Draw finished · Removed the empty sketch".into();
                 if self.selected == Some(id) {
                     self.select_objects(Default::default(), None);
@@ -772,7 +772,7 @@ impl Studio {
             }
         }
         self.sketch.revision += 1;
-        self.dirty = true;
+        self.mark_edited();
         // Features made from this sketch follow it, in the same undo step.
         if let Some(id) = self.session_object() {
             self.sync_sketch_links(id, cx);

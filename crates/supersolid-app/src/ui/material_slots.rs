@@ -25,6 +25,12 @@ pub(crate) struct SlotUi {
     active: HashMap<u64, usize>,
 }
 
+impl SlotUi {
+    pub(crate) fn forget_document(&mut self) {
+        self.active.clear();
+    }
+}
+
 /// The material in `slot` of `object`, for editing.
 pub(crate) fn slot_material_mut(
     scene: &mut Scene,

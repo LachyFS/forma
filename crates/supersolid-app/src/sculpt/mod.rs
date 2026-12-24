@@ -806,7 +806,6 @@ impl Studio {
             return;
         }
         let invalid = session.mesh.invalid_faces(mesh, &delta.indices);
-        self.dirty = true;
         let live = session.live.is_some();
         if invalid.is_empty() {
             self.history.checkpoint_vertices(delta);
@@ -845,6 +844,7 @@ impl Studio {
                 }
             }
         }
+        self.mark_edited();
         if !live {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
@@ -881,12 +881,7 @@ impl Studio {
             self.status = "Wait for the remesh to finish".into();
             return;
         }
-        let restored = if redo {
-            self.history.redo_step(&mut self.scene)
-        } else {
-            self.history.undo_step(&mut self.scene)
-        };
-        let Some(restored) = restored else {
+        let Some(restored) = self.step_history(redo) else {
             self.status = if redo {
                 "Nothing to redo"
             } else {
@@ -895,7 +890,7 @@ impl Studio {
             .into();
             return;
         };
-        self.dirty = true;
+        self.mark_edited();
         self.status = if redo { "Redone" } else { "Undone" }.into();
         let object = self.sculpt_object();
         match restored {
@@ -996,7 +991,7 @@ impl Studio {
         };
         *target = mesh;
         self.history.checkpoint_owned(before);
-        self.dirty = true;
+        self.mark_edited();
         self.restart_sculpt_session(cx);
         self.status = match rebuild {
             Rebuild::Remesh(size) => format!(

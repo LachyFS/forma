@@ -219,6 +219,11 @@ impl Studio {
     ) {
         // Any object moves in Object mode (lights too); components need a mesh,
         // which the component check below ensures.
+        if self.is_drawing() {
+            // Draw owns the pointer, so this would move the whole sketch by
+            // what is typed next, out of sight.
+            return;
+        }
         let Some(original) = self.selected.and_then(|id| self.scene.object(id)).cloned() else {
             self.status = "Select an object first".into();
             cx.notify();
@@ -229,6 +234,13 @@ impl Studio {
             cx.notify();
             return;
         }
+        // A hidden or locked object stays selected but has no centre to turn
+        // about, and must not move.
+        let Some(pivot) = self.selection_center() else {
+            self.status = "Show or unlock the object to move it".into();
+            cx.notify();
+            return;
+        };
         self.tool = tool;
         self.transform_drag = Some(TransformDrag {
             tool,
@@ -237,7 +249,7 @@ impl Studio {
                 ..Default::default()
             },
             motion: crate::transform::PointerMotion::new(self.last_mouse),
-            pivot: self.selection_center().unwrap(),
+            pivot,
             basis: glam::Mat3::from_quat(
                 self.scene
                     .world_transform(original.id)
@@ -552,7 +564,7 @@ impl Studio {
             } else {
                 self.history
                     .checkpoint(drag.history_before.as_ref().unwrap_or(&drag.before));
-                self.dirty = true;
+                self.mark_edited();
                 if drag.mesh_tool == Some(MeshTool::Bevel) {
                     // Object mode can retain a dormant component selection,
                     // whose indices no longer refer to the replaced topology.

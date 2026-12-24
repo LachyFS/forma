@@ -1848,7 +1848,7 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
     std::fs::write(
         output.join("native-smoke.txt"),
         format!(
-            "PASS: real GPUI window; deterministic material preview; studio/world/contact lighting; preview numeric input without document or history mutation; valid/invalid/stale HDR loading; preview export with a 4096-sample path target; material-preview orbit; searchable command palette; four mode keyboard shortcuts and GPU frames; continuous orbit through pointer handlers at 8ms intervals ({presentations} frames presented); constrained numeric move; undo/redo; cancel; face extrusion; subdivision; numeric exposure; object rename; sRGB material input; exact top view; project/OBJ persistence; duplicate/delete/undo; resize; background save snapshot and dirty guard; stale-open rejection; background open/import/export; concurrent PNG export.\nPrecision: contextual units and arithmetic; dimensions; bevel including mirrored winding; triangulation and normals; framing and measurements; object scale/rotation/origin transactions; STL units, selected scope, immutable export, atomic import and stale guard; exact clipboard input; Tab/Shift+Tab validation and minimal scrolling at minimum window size.\nRenderer: {device}. Native file-picker and OS pointer routing are separate manual checks.\n"
+            "PASS: real GPUI window; deterministic material preview; studio/world/contact lighting; preview numeric input without document or history mutation; valid/invalid/stale HDR loading; preview export with a 4096-sample path target; material-preview orbit; searchable command palette; four mode keyboard shortcuts and GPU frames; continuous orbit through pointer handlers at 8ms intervals ({presentations} frames presented); constrained numeric move; undo/redo; cancel; face extrusion; subdivision; numeric exposure; object rename; sRGB material input; exact top view; project/OBJ persistence; duplicate/delete/undo; resize; background save snapshot and dirty guard; stale-open rejection; background open/import/export; concurrent PNG export.\nPrecision: contextual units and arithmetic; dimensions; bevel including mirrored winding; triangulation and normals; framing and measurements; object scale/rotation/origin transactions; STL units, selected scope, immutable export, atomic import beside newer edits; exact clipboard input; Tab/Shift+Tab validation and minimal scrolling at minimum window size.\nRenderer: {device}. Native file-picker and OS pointer routing are separate manual checks.\n"
         ),
     )?;
     Ok(())
@@ -3003,9 +3003,19 @@ async fn check_exchange_object_workflow(
         s.invalidate(true, cx);
     })?;
     let changed = window.update(cx, |s, _, _| s.scene.clone())?;
-    wait_for(window, cx, |s| s.status.starts_with("Import skipped")).await?;
+    wait_for(window, cx, |s| s.status.starts_with("Imported")).await?;
     window.update(cx, |s, _, cx| -> Result<()> {
-        ensure!(s.scene == changed, "Stale STL import replaced a newer edit");
+        ensure!(
+            changed
+                .objects
+                .iter()
+                .all(|object| s.scene.object(object.id) == Some(object)),
+            "STL import replaced a newer edit"
+        );
+        ensure!(
+            s.scene.objects.len() == changed.objects.len() + 1,
+            "STL import was lost to a newer edit"
+        );
         s.scene = saved.0;
         s.history = saved.1;
         s.selected = saved.2;
@@ -3022,7 +3032,7 @@ async fn check_exchange_object_workflow(
         Ok(())
     })??;
     println!(
-        "exchange_object=apply_scale,apply_rotation,origin,undo,redo,stl_units,scope,snapshot,import,rollback,stale_guard PASS"
+        "exchange_object=apply_scale,apply_rotation,origin,undo,redo,stl_units,scope,snapshot,import,rollback,keeps_newer_edits PASS"
     );
     Ok(())
 }

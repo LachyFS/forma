@@ -441,6 +441,11 @@ impl PanelState {
         )
     }
 
+    /// A numeric scrub holds the scene it began with until it ends.
+    pub(crate) fn dragging(&self) -> bool {
+        matches!(self.drag, Some(PanelDrag::Scrub { .. })) || self.props.color.dragging()
+    }
+
     /// True while a numeric scrub is applying live values.
     pub(crate) fn is_scrubbing(&self) -> bool {
         matches!(self.drag, Some(PanelDrag::Scrub { moved: true, .. }))
@@ -882,7 +887,7 @@ impl Studio {
             && *before != self.scene
         {
             self.history.checkpoint(&before);
-            self.dirty = true;
+            self.mark_edited();
         }
         cx.notify();
     }
@@ -934,8 +939,7 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|(field, _)| section.contains_field(*field))
         {
-            self.active_field = None;
-            self.status = "Edit cancelled".into();
+            self.end_field_edit(cx);
         }
         cx.notify();
     }
@@ -971,8 +975,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|(field, _)| *field != Field::Name)
         {
-            self.active_field = None;
-            self.status = "Edit cancelled".into();
+            self.end_field_edit(cx);
         }
         cx.notify();
     }
@@ -986,7 +989,7 @@ impl Studio {
         {
             self.panels.menu = None;
         } else {
-            self.active_field = None;
+            self.end_field_edit(cx);
             self.palette_open = false;
             self.preview_open = false;
             self.panels.menu = Some(OpenMenu {

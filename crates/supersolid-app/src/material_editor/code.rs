@@ -270,6 +270,55 @@ impl Studio {
         })
     }
 
+    /// Whether code was typed that is in no material yet: in the editor, or
+    /// left behind when another material was selected. It is not part of the
+    /// project, so saving does not keep it.
+    pub(crate) fn has_unapplied_code(&self, cx: &App) -> bool {
+        self.code_draft_pending(cx)
+            || self
+                .material_editor
+                .code
+                .drafts
+                .keys()
+                .any(|id| self.scene.material(*id).is_some())
+    }
+
+    /// Drop code and node editor state that belongs to the materials of a
+    /// document about to be replaced: the next one uses the same small ids.
+    pub(crate) fn forget_material_drafts(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .shader_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text.clone())
+            .unwrap_or_default();
+        self.shader_target = None;
+        self.shader_compiling = false;
+        self.shader_message = None;
+        // Answers to checks and compiles in flight are for the old document.
+        self.shader_request_id += 1;
+        let code = &mut self.material_editor.code;
+        code.check_request += 1;
+        code.checking = false;
+        code.drafts.clear();
+        // The editor's text is no draft of the next material shown in it.
+        code.loaded = text;
+        code.drag = None;
+        code.reapply = false;
+        code.burst_open = false;
+        self.material_editor.color = None;
+        self.material_editor.sync_pending = false;
+        let nodes = &mut self.material_editor.nodes;
+        nodes.framed_for = None;
+        nodes.selected.clear();
+        nodes.selected_wire = None;
+        nodes.drag = None;
+        nodes.search = None;
+        nodes.menu = None;
+        nodes.typing = None;
+        nodes.materials = None;
+        nodes.geometry = None;
+    }
+
     pub(crate) fn code_editor_focused(&self, window: &Window, cx: &App) -> bool {
         self.shader_editor
             .as_ref()
@@ -397,7 +446,7 @@ impl Studio {
                             if reset_params {
                                 material.custom_params.clear();
                             }
-                            s.dirty = true;
+                            s.mark_edited();
                             s.invalidate(true, cx);
                         }
                         let state = &mut s.material_editor.code;
@@ -473,7 +522,7 @@ impl Studio {
             return;
         };
         data.material.custom_params.insert(param.name, values);
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(true, cx);
         cx.notify();
     }

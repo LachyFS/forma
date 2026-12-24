@@ -39,7 +39,8 @@ mod startup;
 mod text_entry;
 mod theme;
 mod timeline;
-#[cfg(target_os = "macos")]
+// GPUI's test window has no native view to watch.
+#[cfg(all(target_os = "macos", not(test)))]
 mod trackpad;
 mod transform;
 mod ui;
@@ -237,7 +238,7 @@ pub fn run_studio_with(
                 None => {}
             }
             if let Some(path) = project {
-                let _ = window.update(cx, |s, _, cx| s.open_from(path, false, cx));
+                let _ = window.update(cx, |s, _, cx| s.open_at_launch(path, cx));
             }
             // In the browser, automation starts once the autosave has been
             // restored, so it never edits a scene the restore then replaces.

@@ -349,7 +349,8 @@ fn object_row(
                 if s.transform_drag.is_some() {
                     return;
                 }
-                let mut ids = s.selected_ids();
+                s.end_field_edit(cx);
+                let mut ids = s.listed_ids();
                 if !ids.insert(id) {
                     ids.remove(&id);
                 }
@@ -466,7 +467,7 @@ fn collection_rows(
 }
 
 pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
-    let tree = Tree::new(&s.scene, s.selected_ids(), s.selected);
+    let tree = Tree::new(&s.scene, s.listed_ids(), s.selected);
     let mut rows = Vec::with_capacity(s.scene.objects.len() + s.scene.collections.len());
     if let Some(root) = s.scene.collection(s.scene.root_collection) {
         collection_rows(t, s, &tree, root, 0, &mut rows, cx);
@@ -566,7 +567,7 @@ impl Studio {
             },
             object.name
         );
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(true, cx);
     }
 
@@ -587,7 +588,7 @@ impl Studio {
             },
             object.name
         );
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(false, cx);
     }
 }

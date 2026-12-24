@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use supersolid::{Backend, Harness, StudioOptions};
 
 #[cfg(not(target_family = "wasm"))]
-const USAGE: &str = "Supersolid: 3D modelling and GPU rendering\n\nUsage: supersolid [--open PROJECT] [--renderer BACKEND] [--smoke-test [DIRECTORY]]\n             [--ui-capture DIRECTORY [SCENARIO...]]\n\nBackends: auto, wgpu, native-metal, metal, dx12, vulkan\n  auto          wgpu: Metal on macOS, DX12 on Windows, Vulkan on Linux\n  wgpu          wgpu using the platform's default GPU backend\n  native-metal  Legacy native Metal renderer (macOS; no new features)\n  metal         wgpu Metal (macOS)\n  dx12          wgpu DirectX 12 (Windows)\n  vulkan        wgpu Vulkan (Windows/Linux)\n\nSUPERSOLID_RENDERER sets the default backend; --renderer overrides it.\n";
+const USAGE: &str = "Supersolid: 3D modelling and GPU rendering\n\nUsage: supersolid [PROJECT] [--open PROJECT] [--renderer BACKEND] [--smoke-test [DIRECTORY]]\n             [--ui-capture DIRECTORY [SCENARIO...]]\n\nBackends: auto, wgpu, native-metal, metal, dx12, vulkan\n  auto          wgpu: Metal on macOS, DX12 on Windows, Vulkan on Linux\n  wgpu          wgpu using the platform's default GPU backend\n  native-metal  Legacy native Metal renderer (macOS; no new features)\n  metal         wgpu Metal (macOS)\n  dx12          wgpu DirectX 12 (Windows)\n  vulkan        wgpu Vulkan (Windows/Linux)\n\nSUPERSOLID_RENDERER sets the default backend; --renderer overrides it.\n";
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
@@ -68,6 +68,10 @@ impl LaunchOptions {
                             .parse()
                             .context("invalid --renderer backend")?,
                     );
+                }
+                // File managers pass the file to open on its own.
+                _ if project.is_none() && !arg.starts_with('-') && !arg.is_empty() => {
+                    project = Some(arg.into());
                 }
                 _ => anyhow::bail!("unknown argument {arg:?}; use --help for available options"),
             }
@@ -168,6 +172,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_on_its_own_is_the_project_to_open() {
+        for path in ["part.supersolid", "/home/me/my parts/plate.step"] {
+            let parsed = options(&[path], None).unwrap();
+            assert_eq!(parsed.project, Some(std::path::PathBuf::from(path)));
+        }
+        let parsed = options(&["--renderer", "vulkan", "part.supersolid"], None).unwrap();
+        assert_eq!(parsed.project, Some("part.supersolid".into()));
+    }
+
+    #[test]
     fn invalid_backends_and_unknown_arguments_report_errors_before_opening_a_window() {
         assert!(options(&["--renderer"], None).is_err());
         assert!(options(&["--renderer", "bogus"], None).is_err());
@@ -175,6 +189,7 @@ mod tests {
         assert!(options(&["--unknown"], None).is_err());
         assert!(options(&["--help"], Some("bogus")).unwrap().help);
         assert!(options(&["--open"], None).is_err());
+        assert!(options(&["one.supersolid", "two.supersolid"], None).is_err());
         assert_eq!(
             options(
                 &[

@@ -20,6 +20,11 @@ fn suppress_snapping(modifiers: gpui::Modifiers) -> bool {
     modifiers.control || modifiers.platform
 }
 
+/// Letters that start a mesh tool or transform outside Draw.
+fn is_mesh_letter(key: &str) -> bool {
+    matches!(key, "g" | "r" | "s" | "e" | "i" | "b" | "l" | "d")
+}
+
 impl Studio {
     fn session_mut(&mut self) -> Option<&mut super::DrawSession> {
         self.sketch.session.as_mut()
@@ -549,7 +554,7 @@ impl Studio {
                     self.session_mut().unwrap().numeric.push(&text);
                     true
                 } else if mods.alt {
-                    false
+                    is_mesh_letter(key)
                 } else {
                     self.draw_letter(key, mods.shift, window, cx)
                 }
@@ -587,7 +592,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         if shift {
-            return false;
+            // Shift is often still down from picking curves. The letters of
+            // mesh tools would act on the sketch object behind Draw's back.
+            return is_mesh_letter(key);
         }
         let session = self.sketch.session.as_ref().unwrap();
         let (tool, step) = (session.tool, session.step);
@@ -1258,7 +1265,7 @@ impl Studio {
         self.set_sketch_entities_live(drag.before);
         self.history.checkpoint(&self.scene);
         self.set_sketch_entities_live(after);
-        self.dirty = true;
+        self.mark_edited();
         self.status = "Moved".into();
         if let Some(id) = self.session_object() {
             self.sync_sketch_links(id, cx);

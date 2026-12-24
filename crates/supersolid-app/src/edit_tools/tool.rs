@@ -979,6 +979,11 @@ impl Studio {
             return;
         };
         let object = tool.object;
+        if self.scene.object_mesh(object).is_none() {
+            // The object went away under the tool, by an agent's edit say.
+            self.cancel_model_tool(cx);
+            return;
+        }
         let Some(base) = tool.before.object_mesh(object) else {
             return;
         };
@@ -1085,6 +1090,11 @@ impl Studio {
         let Some(last) = self.model.last.as_mut() else {
             return;
         };
+        if self.scene.object_mesh(last.object).is_none() {
+            self.model.last = None;
+            cx.notify();
+            return;
+        }
         let Some(base) = last.before.object_mesh(last.object) else {
             return;
         };
@@ -1106,7 +1116,7 @@ impl Studio {
                 self.edit_mode = result_mode(kind, mode);
                 let elements = selection.to_elements(self.select_mode());
                 self.set_components(elements);
-                self.dirty = true;
+                self.mark_edited();
                 self.invalidate(true, cx);
                 if let Some(last) = self.model.last.as_mut() {
                     last.revision = self.scene_revision;
@@ -1166,7 +1176,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&tool.before);
-        self.dirty = true;
+        self.mark_edited();
         let world = tool.before.world_transform(tool.object).unwrap_or_default();
         let inverse = world.inverse();
         let view = inverse

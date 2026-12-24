@@ -106,7 +106,7 @@ impl FeatureField {
     /// Example input for an error message.
     pub fn example(self) -> &'static str {
         match self.unit() {
-            Unit::Text => "Use a name between 1 and 128 bytes",
+            Unit::Text => "Enter a name",
             Unit::Length => "Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm",
             Unit::Angle => "Enter an angle expression, e.g. 90, 45deg or 1.57rad",
         }

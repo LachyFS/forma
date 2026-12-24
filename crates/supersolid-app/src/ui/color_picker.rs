@@ -327,6 +327,17 @@ pub(crate) struct ColorPickerUi {
 const RECENT: usize = 6;
 
 impl ColorPickerUi {
+    /// Close the picker with the document its colour belongs to.
+    pub(crate) fn forget_document(&mut self) {
+        self.open = None;
+        self.hsv = None;
+        self.drag = None;
+    }
+
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(crate) fn is_open(&self, target: ColorTarget) -> bool {
         self.open == Some(target)
     }
@@ -437,7 +448,7 @@ impl Studio {
         };
         if *drag.before != self.scene {
             self.history.checkpoint(&drag.before);
-            self.dirty = true;
+            self.mark_edited();
             self.status = "Color updated".into();
             if let Some(linear) = drag.target.get(self) {
                 self.panels.props.color.remember(to_srgb(linear));

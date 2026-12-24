@@ -953,7 +953,7 @@ impl Studio {
             return;
         };
         mesh.transform_vertices(&vertices, world, glam::Mat4::from_translation(delta));
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Moved {} · median {} {} m",
             crate::ui::format::plural(vertices.len(), "vertex", "vertices"),

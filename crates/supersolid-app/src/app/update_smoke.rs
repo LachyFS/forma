@@ -20,7 +20,7 @@ pub(crate) async fn check(
         s.execute(Command::CheckForUpdates, w, cx);
         saved
     })?;
-    let original = window.update(cx, |s, _, _| (s.project_epoch, s.generation))?;
+    let original = window.update(cx, |s, _, _| (s.project_epoch, s.edits))?;
     keys(window, &["cmd-n", "g", "delete"], cx).await?;
     window.update(cx, |s, w, cx| -> Result<()> {
         s.execute(Command::New, w, cx);
@@ -29,7 +29,7 @@ pub(crate) async fn check(
             "update dialog did not block editor input"
         );
         ensure!(
-            original == (s.project_epoch, s.generation),
+            original == (s.project_epoch, s.edits),
             "update dialog let an edit through"
         );
         s.updates.receive(State::Ready("1.0.1".into()));
@@ -56,12 +56,12 @@ pub(crate) async fn check(
         s.updates.restart_pending = true;
         s.save_to(path.clone(), cx);
         ensure!(
-            !s.accepts_document_result(original.0, original.1),
+            !s.accepts_document_result(original.0),
             "late file dialog could change the project during restart"
         );
         s.execute(Command::New, w, cx);
         ensure!(
-            original == (s.project_epoch, s.generation),
+            original == (s.project_epoch, s.edits),
             "input changed the project during update save"
         );
         Ok(())

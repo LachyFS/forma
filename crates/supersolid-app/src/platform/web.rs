@@ -216,6 +216,12 @@ pub(crate) fn smoke_session() -> bool {
     false
 }
 
+/// A save becomes a download or goes through the browser's own picker, which
+/// asks before it replaces a file.
+pub(crate) fn file_exists(_: &Path) -> bool {
+    false
+}
+
 /// There is no process id in a page; nothing relies on its value.
 pub(crate) fn process_id() -> u32 {
     0

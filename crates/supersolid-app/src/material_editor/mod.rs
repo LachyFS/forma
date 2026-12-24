@@ -201,7 +201,7 @@ impl Studio {
                 if let Some(snapshot) = snapshot {
                     self.history.checkpoint(&snapshot);
                 }
-                self.dirty = true;
+                self.mark_edited();
                 if !layout_only {
                     self.invalidate(true, cx);
                 }
@@ -315,7 +315,7 @@ impl Studio {
             a != b
         };
         let graph_changed = before.graph != material.graph;
-        self.dirty = true;
+        self.mark_edited();
         if surface_changed {
             self.invalidate(true, cx);
         }

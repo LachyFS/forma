@@ -120,6 +120,16 @@ impl TimelineState {
         self.menu = None;
     }
 
+    /// Drop everything that names parts and sketches of a document about to
+    /// be replaced.
+    pub(crate) fn forget_document(&mut self) {
+        self.clear_selection();
+        self.marker = None;
+        self.sketch_return = None;
+        self.warnings.get_mut().clear();
+        *self.manifold.get_mut() = None;
+    }
+
     pub(crate) fn select(&mut self, selection: Selection) {
         self.selection = Some(selection);
         self.reveal.set(true);
@@ -312,8 +322,14 @@ pub(crate) fn numbered_name(part: &PartData, stem: &str) -> String {
 /// stamp and nothing regenerates.
 pub(crate) fn rename_feature(part: &mut PartData, id: u64, name: &str) -> Result<bool, String> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err("Use a single-line name between 1 and 128 bytes".into());
+    if name.is_empty() {
+        return Err("Enter a name".into());
+    }
+    if name.len() > crate::text_entry::MAX_BYTES {
+        return Err("That name is too long".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Names must be a single line".into());
     }
     let feature = part
         .features
@@ -729,7 +745,7 @@ impl Studio {
                 }
                 self.history.checkpoint(&self.scene);
                 *self.scene.object_part_mut(object).unwrap() = candidate;
-                self.dirty = true;
+                self.mark_edited();
                 self.status = status;
                 self.invalidate(true, cx);
                 true
@@ -777,7 +793,7 @@ impl Studio {
         else {
             return;
         };
-        self.active_field = None;
+        self.end_field_edit(cx);
         self.panels.close_menu();
         let selection = Selection { object, feature };
         self.panels.timeline.select(selection);
@@ -805,7 +821,7 @@ impl Studio {
             return;
         };
         let _ = event;
-        self.active_field = None;
+        self.end_field_edit(cx);
         self.panels.timeline.menu = None;
         self.panels.timeline.marker = Some(MarkerDrag {
             object,
@@ -882,7 +898,7 @@ impl Studio {
         };
         if drag.moved && *drag.before != self.scene {
             self.history.checkpoint_owned(*drag.before);
-            self.dirty = true;
+            self.mark_edited();
         }
         cx.notify();
     }
@@ -1067,7 +1083,7 @@ impl Studio {
                     self.history.checkpoint(&self.scene);
                 }
                 *self.scene.object_part_mut(object).unwrap() = candidate;
-                self.dirty = true;
+                self.mark_edited();
                 self.status = status;
                 if field == FeatureField::Name {
                     cx.notify();
@@ -1087,7 +1103,7 @@ impl Studio {
         if links::propagate(&mut self.scene, sketch).is_empty() {
             return;
         }
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(true, cx);
     }
 
@@ -1155,7 +1171,7 @@ impl Studio {
         };
         if changed {
             self.history.checkpoint_owned(before);
-            self.dirty = true;
+            self.mark_edited();
         }
         let part_name = self
             .scene

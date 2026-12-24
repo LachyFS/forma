@@ -553,7 +553,7 @@ impl Studio {
             Err(message) => self.status = message,
             Ok(()) if changed => {
                 *self.scene.object_part_mut(object).unwrap() = candidate;
-                self.dirty = true;
+                self.mark_edited();
                 self.status = format!(
                     "{}{} · Release to apply",
                     handle.prefix,
@@ -574,7 +574,7 @@ impl Studio {
         };
         if drag.moved && *drag.before != self.scene {
             self.history.checkpoint(&drag.before);
-            self.dirty = true;
+            self.mark_edited();
             self.status = "Value updated · Regenerating…".into();
         } else {
             self.status = "Drag the arrow to change the value".into();

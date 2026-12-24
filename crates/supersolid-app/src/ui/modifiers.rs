@@ -1251,7 +1251,7 @@ impl Studio {
         if !self.panels.is_scrubbing() {
             self.history.checkpoint(&before);
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
         true
@@ -1460,7 +1460,7 @@ impl Studio {
             self.status = "Bevel modifier cancelled".into();
         } else {
             self.history.checkpoint(&drag.before);
-            self.dirty = true;
+            self.mark_edited();
             self.status = format!(
                 "Added Bevel · {} · adjust it in the Modifiers panel",
                 crate::sketch::overlay::format_length(drag.width)

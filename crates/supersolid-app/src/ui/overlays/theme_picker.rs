@@ -147,10 +147,17 @@ pub(super) fn overlay(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> AnyEle
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |s, _, _, cx| s.apply_theme(theme, cx)))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.apply_theme(theme, cx);
+                    s.return_focus(w, cx);
+                }))
         }));
     let count = picker.matches().len();
-    backdrop(t, "theme-overlay", true, |s, _, cx| s.cancel_theme(cx), cx)
+    let dismiss = |s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>| {
+        s.cancel_theme(cx);
+        s.return_focus(w, cx);
+    };
+    backdrop(t, "theme-overlay", true, dismiss, cx)
         .flex()
         .flex_col()
         .items_center()

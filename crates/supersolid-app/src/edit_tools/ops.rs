@@ -124,7 +124,7 @@ impl Studio {
             Some(selection) => self.set_mesh_selection(selection),
             None => self.clear_components(),
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = status;
         self.invalidate(true, cx);
     }

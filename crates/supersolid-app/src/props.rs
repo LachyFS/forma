@@ -253,7 +253,7 @@ impl Studio {
         if !self.panels.is_scrubbing() {
             self.history.checkpoint(&before);
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = status;
         self.restore_render_preferences();
         self.invalidate(true, cx);
@@ -279,7 +279,7 @@ impl Studio {
                 self.status = status;
                 if self.scene != before {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     self.restore_render_preferences();
                     self.invalidate(true, cx);
                     return;

@@ -11,6 +11,7 @@ use crate::app::{Command, EditMode, Field, Studio};
 use crate::platform::Instant;
 use crate::ui::timeline_dock::TimelineDockState;
 use gpui::{Context, KeyDownEvent, Window};
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 use supersolid_core::Scene;
@@ -128,10 +129,30 @@ pub(crate) struct AnimState {
     playback_id: u64,
     /// The inspector field under the pointer, for `I`.
     hovered_field: Option<Field>,
+    /// Object rotations as they were typed, by object and axis. A typed 360
+    /// means a full turn, where a dragged one is no turn at all.
+    typed_rotations: HashMap<(u64, usize), f32>,
     pub dock: TimelineDockState,
 }
 
 impl AnimState {
+    /// Drop what names objects of a document about to be replaced.
+    pub(crate) fn forget_document(&mut self) {
+        self.typed_rotations.clear();
+        self.dock.forget_document();
+    }
+
+    pub(crate) fn note_typed_rotation(&mut self, object: u64, axis: usize, value: f32) {
+        self.typed_rotations.insert((object, axis), value);
+    }
+
+    /// Whether `value` is still the rotation that was typed for `path`.
+    fn is_typed(&self, object: u64, path: &str, value: f32) -> bool {
+        rotation_axis(path)
+            .and_then(|axis| self.typed_rotations.get(&(object, axis)))
+            .is_some_and(|typed| *typed == value)
+    }
+
     pub(crate) fn hover_field(&mut self, field: Field, hovered: bool) {
         if hovered {
             self.hovered_field = Some(field);
@@ -224,8 +245,12 @@ pub(crate) fn channel_label(path: &str) -> String {
     }
 }
 
-fn is_rotation(path: &str) -> bool {
-    path.starts_with("transform.rotation.")
+fn rotation_axis(path: &str) -> Option<usize> {
+    match path.strip_prefix("transform.rotation.")? {
+        "x" => Some(0),
+        "y" => Some(1),
+        _ => Some(2),
+    }
 }
 
 /// `value` moved by whole turns to lie within half a turn of `near`, so a
@@ -234,8 +259,10 @@ fn unwrap_angle(value: f32, near: f32) -> f32 {
     value + ((near - value) / TAU).round() * TAU
 }
 
-fn differs(path: &str, value: f32, expected: f32) -> bool {
-    let delta = if is_rotation(path) {
+/// Whether a value is not what its curve gives. Whole turns count only when
+/// the angle was typed: that is how they get there on purpose.
+fn differs(path: &str, value: f32, expected: f32, typed: bool) -> bool {
+    let delta = if rotation_axis(path).is_some() && !typed {
         (value - expected + PI).rem_euclid(TAU) - PI
     } else {
         value - expected
@@ -269,8 +296,11 @@ impl Studio {
         if let Some(warning) = report.warnings.first() {
             self.status = warning.clone();
         }
-        // The playhead is saved with the document.
-        self.dirty = true;
+        // The playhead is saved with the document. Playing it back is no
+        // edit though: nobody put it there.
+        if !self.is_playing() {
+            self.mark_edited();
+        }
         self.invalidate(true, cx);
     }
 
@@ -455,7 +485,8 @@ impl Studio {
             let Ok(mut value) = animation::channel_value(&self.scene, id, path) else {
                 continue;
             };
-            if is_rotation(path)
+            if let Some(axis) = rotation_axis(path)
+                && !self.anim.is_typed(id, path, value)
                 && let Some(curve) = self.scene.animation.curve(id, path)
                 && !curve.keys.is_empty()
             {
@@ -463,11 +494,6 @@ impl Studio {
                 let unwrapped = unwrap_angle(value, near);
                 if unwrapped != value {
                     value = unwrapped;
-                    let axis = match path.as_str() {
-                        "transform.rotation.x" => 0,
-                        "transform.rotation.y" => 1,
-                        _ => 2,
-                    };
                     if let Some(object) = self.scene.object_mut(id) {
                         object.transform.rotation[axis] = value;
                     }
@@ -489,13 +515,20 @@ impl Studio {
         keyed
     }
 
+    /// The channels keying `field` writes. A material's channels are those of
+    /// the object's first slot, so a value of another slot has none.
+    fn keyable_group(&self, field: Field) -> Option<&'static str> {
+        field_group(field)
+            .filter(|group| !group.starts_with("material.") || self.active_slot() == 0)
+    }
+
     fn channels_of(&self, id: u64, key: &str) -> Vec<String> {
         animation::resolve_channels(&self.scene, id, key).unwrap_or_default()
     }
 
     /// `I` over an inspector field: key it (the whole vector for axis fields).
     pub(crate) fn key_field(&mut self, field: Field, cx: &mut Context<Self>) -> bool {
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.keyable_group(field), self.selected) else {
             return false;
         };
         let paths = self.channels_of(id, group);
@@ -508,7 +541,7 @@ impl Studio {
             return false;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Keyed {} at frame {}",
             channel_label(group),
@@ -522,7 +555,7 @@ impl Studio {
     /// Remove the key on the playhead's frame from a field's channels (the
     /// whole vector for axis fields): the inspector's key toggle.
     pub(crate) fn unkey_field(&mut self, field: Field, cx: &mut Context<Self>) -> bool {
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.keyable_group(field), self.selected) else {
             return false;
         };
         let before = self.scene.clone();
@@ -532,7 +565,7 @@ impl Studio {
             return false;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.anim.dock.forget_missing_keys(&self.scene);
         self.status = format!("Deleted the {} key on frame {frame}", channel_label(group));
         self.reevaluate(cx);
@@ -559,7 +592,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Keyed location, rotation and scale of {} object{} at frame {}",
             ids.len(),
@@ -591,7 +624,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.anim.dock.forget_missing_keys(&self.scene);
         self.status = format!(
             "Deleted {removed} key{}",
@@ -618,7 +651,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "{what} on {changed} key{}",
             if changed == 1 { "" } else { "s" }
@@ -635,7 +668,7 @@ impl Studio {
             }
             return;
         }
-        let (Some(group), Some(id)) = (field_group(field), self.selected) else {
+        let (Some(group), Some(id)) = (self.keyable_group(field), self.selected) else {
             return;
         };
         let paths = self.channels_of(id, group);
@@ -703,12 +736,13 @@ impl Studio {
         self.selected
             .is_some_and(|id| self.scene.animation.action(id).is_some())
             && !matches!(field, Field::Dimensions(_))
-            && field_group(field).is_some()
+            && self.keyable_group(field).is_some()
     }
 
     /// The keyed state of a field of the selected object, if it is animated.
     pub(crate) fn field_key_state(&self, field: Field) -> Option<KeyState> {
         let id = self.selected?;
+        self.keyable_group(field)?;
         let path = field_channel(field)?;
         let curve = self.scene.animation.curve(id, &path)?;
         if curve.keys.is_empty() {
@@ -716,7 +750,8 @@ impl Studio {
         }
         let frame = self.scene.animation.frame;
         let value = animation::channel_value(&self.scene, id, &path).ok()?;
-        Some(if differs(&path, value, curve.evaluate(frame)) {
+        let typed = self.anim.is_typed(id, &path, value);
+        Some(if differs(&path, value, curve.evaluate(frame), typed) {
             KeyState::Changed
         } else if curve.key_at(frame).is_some() {
             KeyState::Keyed
@@ -964,11 +999,10 @@ mod tests {
     fn rotations_unwrap_toward_their_curve() {
         let value = unwrap_angle(350f32.to_radians(), 0.0);
         assert!((value.to_degrees() + 10.0).abs() < 1e-3);
-        assert!(!differs(
-            "transform.rotation.z",
-            350f32.to_radians(),
-            -10f32.to_radians()
-        ));
-        assert!(differs("transform.translation.x", 1.0, 1.1));
+        let turned = 350f32.to_radians();
+        let back = -10f32.to_radians();
+        assert!(!differs("transform.rotation.z", turned, back, false));
+        assert!(differs("transform.rotation.z", turned, back, true));
+        assert!(differs("transform.translation.x", 1.0, 1.1, false));
     }
 }

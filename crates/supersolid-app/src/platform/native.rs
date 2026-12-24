@@ -9,9 +9,10 @@ use supersolid_render::Backend;
 
 pub(crate) use std::time::Instant;
 
-/// The native smoke harness changes a few startup defaults.
+/// The native smoke harness changes a few startup defaults, and so do unit
+/// tests: neither looks for updates.
 pub(crate) fn smoke_session() -> bool {
-    std::env::args().any(|arg| arg == "--smoke-test")
+    cfg!(test) || std::env::args().any(|arg| arg == "--smoke-test")
 }
 
 pub(crate) fn process_id() -> u32 {
@@ -39,6 +40,10 @@ pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
 
 pub(crate) fn file_len(path: &Path) -> std::io::Result<u64> {
     Ok(std::fs::metadata(path)?.len())
+}
+
+pub(crate) fn file_exists(path: &Path) -> bool {
+    path.exists()
 }
 
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

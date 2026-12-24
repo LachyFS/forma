@@ -747,7 +747,7 @@ impl Studio {
         let first = &active.faces[0];
         self.scene = scene;
         self.history.checkpoint_owned(before);
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         // Every face of one part shares the part's final content: each
         // ghost waits for that stamp, not the one after its own feature.

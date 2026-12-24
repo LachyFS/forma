@@ -1662,12 +1662,13 @@ impl Studio {
         }
         if self.theme_picker.is_some() {
             self.cancel_theme(cx);
+            self.return_focus(window, cx);
             cx.stop_propagation();
             return;
         }
         if self.preview_open {
             self.preview_open = false;
-            self.active_field = None;
+            self.end_field_edit(cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1689,7 +1690,7 @@ impl Studio {
             return;
         }
         window.focus(&self.focus, cx);
-        self.active_field = None;
+        self.end_field_edit(cx);
         self.last_mouse = mouse_point(event.position);
         if self.draw_mouse_down(event, window, cx) {
             return;

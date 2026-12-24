@@ -95,6 +95,8 @@ pub(crate) struct CadState {
     pub(crate) busy: usize,
     /// Show the next regeneration's outcome in the status line.
     pub(crate) announce: bool,
+    /// STEP files being written after the worker has made their text.
+    writing_step: usize,
 }
 
 impl CadState {
@@ -118,7 +120,23 @@ impl CadState {
             last_stats: None,
             busy: 0,
             announce: false,
+            writing_step: 0,
         }
+    }
+
+    /// Whether a STEP export is still on its way to its file.
+    pub(crate) fn exporting_step(&self) -> bool {
+        self.writing_step > 0
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export { .. }))
+    }
+
+    /// Drop results kept by part id with the document they belong to.
+    pub(crate) fn forget_document(&mut self) {
+        self.faces.clear();
+        self.last_stats = None;
     }
 
     fn host(&mut self) -> Result<&dyn CadBackend, String> {
@@ -126,14 +144,25 @@ impl CadState {
             // Natively the worker process (this executable); in a browser the
             // kernel runs in the page, without crash isolation.
             let events = self.events.clone();
-            self.host = Some(
-                supersolid_cad::default_backend(move |event| {
+            // Unit tests have no worker: this executable is the test runner.
+            // Their jobs wait, and the tests send the results they need.
+            #[cfg(test)]
+            {
+                self.host = Some(Box::new(supersolid_cad::InProcessHost::new(move |event| {
                     let _ = events.try_send(event);
-                })
-                .map_err(|error| {
-                    format!("Could not locate Supersolid to start the CAD worker: {error}")
-                })?,
-            );
+                })));
+            }
+            #[cfg(not(test))]
+            {
+                self.host = Some(
+                    supersolid_cad::default_backend(move |event| {
+                        let _ = events.try_send(event);
+                    })
+                    .map_err(|error| {
+                        format!("Could not locate Supersolid to start the CAD worker: {error}")
+                    })?,
+                );
+            }
         }
         Ok(self.host.as_deref().unwrap())
     }
@@ -307,7 +336,7 @@ impl Studio {
             Ok(id) => {
                 self.history.checkpoint(&before);
                 self.select_objects([id].into_iter().collect(), Some(id));
-                self.dirty = true;
+                self.mark_edited();
                 self.cad.announce = true;
                 self.status = format!("Added part {} · Regenerating…", shape.label());
                 self.invalidate(true, cx);
@@ -346,7 +375,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.clear_components();
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = format!(
             "Converted {} to part{} · Regenerating…",
@@ -469,7 +498,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.select_objects([target].into_iter().collect(), Some(target));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = format!(
             "{verb} with {count} tool{} · Regenerating…",
@@ -526,7 +555,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.select_objects([object].into_iter().collect(), Some(object));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = "Extruded sketch 1 m · Regenerating…".into();
         self.invalidate(true, cx);
@@ -625,16 +654,17 @@ impl Studio {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let name = format!("{}.step", parts[0].name);
+        let window = self.window_handle;
         let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = receiver.await else {
-                return;
-            };
-            if path.extension().is_none() {
-                path.set_extension("step");
-            }
+            let answer = receiver.await;
+            let answer = crate::app::document::confirm_path(answer, "step", window, cx).await;
             let _ = this.update(cx, |s, cx| {
-                s.export_step_to(path, parts);
+                match answer {
+                    Ok(Some(path)) => s.export_step_to(path, parts),
+                    Ok(None) => {}
+                    Err(error) => s.status = format!("File dialog: {error}"),
+                }
                 cx.notify();
             });
         })
@@ -786,12 +816,14 @@ impl Studio {
                     match result {
                         Ok(text) => {
                             let destination = path.clone();
+                            self.cad.writing_step += 1;
                             let write = cx.background_executor().spawn(async move {
                                 crate::platform::write_file(&destination, text.as_bytes())
                             });
                             cx.spawn(async move |this, cx| {
                                 let result = write.await;
                                 let _ = this.update(cx, |s, cx| {
+                                    s.cad.writing_step -= 1;
                                     s.status = match result {
                                         Ok(()) => format!("STEP exported · {}", path.display()),
                                         Err(error) => format!("STEP export failed: {error}"),
@@ -818,7 +850,7 @@ impl Studio {
                                 Ok(id) => {
                                     self.history.checkpoint(&before);
                                     self.select_objects([id].into_iter().collect(), Some(id));
-                                    self.dirty = true;
+                                    self.mark_edited();
                                     self.cad.announce = true;
                                     self.status = format!("Imported STEP {name}");
                                     self.invalidate(true, cx);
@@ -878,7 +910,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         self.scene = edited;
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!("{name} is now an editable mesh · Tab to edit polygons");
         self.invalidate(true, cx);
     }

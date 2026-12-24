@@ -1171,7 +1171,7 @@ impl Studio {
         let (part_id, stamp) = (part.id, part.stamp);
         self.history.checkpoint_owned(before);
         self.cad_tool.tool = None;
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         let color = self.theme_colors().accent;
         self.prune_pending_ghosts();

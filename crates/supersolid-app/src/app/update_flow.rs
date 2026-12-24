@@ -39,9 +39,7 @@ impl Studio {
     fn update_busy(&self) -> bool {
         self.saving
             || self.loading
-            || self.exporting
-            || self.exporting_obj
-            || self.exporting_stl
+            || self.exports_running()
             || self.texture_loading
             || self.preview_loading
             || self.shader_compiling
@@ -55,7 +53,7 @@ impl Studio {
             self.status = "Finish the current save, import or export before restarting".into();
             return;
         }
-        if self.transform_drag.is_some() || self.code_draft_pending(cx) {
+        if self.transform_drag.is_some() || self.has_unapplied_code(cx) {
             self.status = "Finish the current edit before restarting".into();
             return;
         }
@@ -70,7 +68,7 @@ impl Studio {
             return;
         }
         self.prompt_open = true;
-        let original = (self.project_epoch, self.generation);
+        let original = (self.project_epoch, self.edits);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Restart Supersolid to update?",
@@ -82,7 +80,7 @@ impl Studio {
             let choice = answer.await.ok();
             let _ = this.update(cx, |s, cx| {
                 s.prompt_open = false;
-                if original != (s.project_epoch, s.generation) || s.update_busy() {
+                if original != (s.project_epoch, s.edits) || s.update_busy() {
                     s.status =
                         "Project changed while confirming. Restart the update when ready.".into();
                     cx.notify();
@@ -112,17 +110,16 @@ impl Studio {
             &directory,
             Some(&format!("{}.supersolid", self.project_name)),
         );
-        let original = (self.project_epoch, self.generation);
+        let window = self.window_handle;
+        let original = (self.project_epoch, self.edits);
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
+            let result = document::confirm_path(result, "supersolid", window, cx).await;
             let _ = this.update(cx, |s, cx| {
                 match result {
-                    Ok(Ok(Some(mut path)))
-                        if original == (s.project_epoch, s.generation) && !s.update_busy() =>
+                    Ok(Some(path))
+                        if original == (s.project_epoch, s.edits) && !s.update_busy() =>
                     {
-                        if path.extension().is_none() {
-                            path.set_extension("supersolid");
-                        }
                         s.save_to(path, cx);
                     }
                     _ => {
@@ -147,7 +144,7 @@ impl Studio {
             self.dirty,
             self.update_busy(),
             original,
-            (self.project_epoch, self.generation),
+            (self.project_epoch, self.edits),
         ) {
             self.begin_update_install(cx);
         } else {

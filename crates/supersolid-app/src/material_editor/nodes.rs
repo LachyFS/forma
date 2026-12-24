@@ -1356,7 +1356,7 @@ impl Studio {
                     .map(|data| data.name.clone())
                     .unwrap_or_default();
                 self.status = format!("Material slot uses {name}");
-                self.dirty = true;
+                self.mark_edited();
             }
             Err(error) => self.status = format!("{error:#}"),
         }
@@ -1400,7 +1400,7 @@ impl Studio {
                 } else {
                     format!("New material {name}")
                 };
-                self.dirty = true;
+                self.mark_edited();
             }
             Err(error) => self.status = format!("{error:#}"),
         }

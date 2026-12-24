@@ -582,7 +582,7 @@ impl Studio {
             && *drag.before != self.scene
         {
             self.history.checkpoint(&drag.before);
-            self.dirty = true;
+            self.mark_edited();
             self.status = format!(
                 "{} {} · ⌘Z to undo",
                 match drag.gesture {

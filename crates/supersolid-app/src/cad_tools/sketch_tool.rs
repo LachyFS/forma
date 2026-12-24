@@ -1445,7 +1445,7 @@ impl Studio {
         let before = std::mem::replace(&mut self.scene, scene);
         self.history.checkpoint_owned(before);
         self.select_objects([applied.object].into_iter().collect(), Some(applied.object));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         let stamp = self.scene.part(applied.part).map(|p| p.stamp).unwrap_or(0);
         let color = super::operation_color(&self.theme_colors(), operation);
