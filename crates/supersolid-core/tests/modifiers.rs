@@ -2217,7 +2217,7 @@ fn mirror_merge_accepts_shallow_features_at_the_joint() {
         .collect();
     // Name, size of the half, its corners between the top and the bottom of
     // the cut face, and the merge distance.
-    let cases: Vec<(&str, [f32; 2], Vec<[f32; 2]>, f32)> = vec![
+    let cases = vec![
         ("0.1 mm slot", [0.04, 0.06], slot(1.0, 0.0001), default),
         ("0.3 mm slot", [0.04, 0.06], slot(1.0, 0.0003), default),
         ("0.5 mm slot", [0.04, 0.06], slot(1.0, 0.0005), default),
