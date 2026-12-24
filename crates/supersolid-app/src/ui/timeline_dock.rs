@@ -2305,6 +2305,13 @@ impl Studio {
         (Map::new(bounds, Timing::of(&self.scene.animation)), bounds)
     }
 
+    /// Show the keys of `edited` while a drag shapes them. The playhead and
+    /// the range stay live, so an animation that is playing plays on.
+    fn show_dragged_keys(&mut self, mut edited: Animation, cx: &mut Context<Self>) {
+        std::mem::swap(&mut self.scene.animation.actions, &mut edited.actions);
+        self.reevaluate(&edited, cx);
+    }
+
     fn toggle_dock_row(&mut self, kind: &RowKind, cx: &mut Context<Self>) {
         let dock = &mut self.anim.dock;
         match kind {
@@ -2608,8 +2615,7 @@ impl Studio {
                 {
                     drag_handle(curve, *key, *right, map.frame(x), values.value(y));
                 }
-                self.scene.animation = animation;
-                self.reevaluate(cx);
+                self.show_dragged_keys(animation, cx);
             }
             DockDrag::CurveKeys {
                 origin,
@@ -2630,8 +2636,7 @@ impl Studio {
                 *value = lift;
                 let mut animation = before.animation.clone();
                 move_keys(&mut animation, keys, moved as f32, lift);
-                self.scene.animation = animation;
-                self.reevaluate(cx);
+                self.show_dragged_keys(animation, cx);
             }
             DockDrag::Scrub => {
                 let frame = map.frame(x).round();
@@ -2664,8 +2669,7 @@ impl Studio {
                 *delta = moved;
                 let mut animation = before.animation.clone();
                 move_keys(&mut animation, &self.anim.dock.selection, moved as f32, 0.);
-                self.scene.animation = animation;
-                self.reevaluate(cx);
+                self.show_dragged_keys(animation, cx);
             }
         }
         cx.stop_propagation();
@@ -2676,6 +2680,8 @@ impl Studio {
             return;
         };
         self.anim.dock.range_lock = None;
+        // Compared below without the playhead, which playback moves on.
+        let range = |animation: &Animation| (animation.frame_start, animation.frame_end);
         match drag {
             DockDrag::Scrub => {}
             DockDrag::Handle {
@@ -2685,7 +2691,7 @@ impl Studio {
                 before,
                 ..
             } => {
-                if before.animation != self.scene.animation {
+                if before.animation.actions != self.scene.animation.actions {
                     self.history.checkpoint(&before);
                     self.dirty = true;
                     let kind = self
@@ -2708,7 +2714,7 @@ impl Studio {
                 before,
                 ..
             } => {
-                if before.animation != self.scene.animation {
+                if before.animation.actions != self.scene.animation.actions {
                     self.history.checkpoint(&before);
                     self.dirty = true;
                     let shift = i64::from(frames) * 1000;
@@ -2744,7 +2750,7 @@ impl Studio {
                 }
             }
             DockDrag::Range { before, .. } => {
-                if before.animation != self.scene.animation {
+                if range(&before.animation) != range(&self.scene.animation) {
                     self.history.checkpoint(&before);
                     self.dirty = true;
                     let animation = &self.scene.animation;
@@ -2872,7 +2878,7 @@ impl Studio {
             "Deleted {removed} key{}",
             if removed == 1 { "" } else { "s" }
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     fn copy_keys(&mut self, cx: &mut Context<Self>) {
@@ -2949,7 +2955,7 @@ impl Studio {
             if pasted.len() == 1 { "" } else { "s" }
         );
         self.anim.dock.selection = pasted;
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     fn select_all_keys(&mut self, cx: &mut Context<Self>) {

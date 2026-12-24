@@ -2877,8 +2877,9 @@ impl Studio {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
                         Field::Rotation(axis) => {
-                            self.scene.object_mut(id).unwrap().transform.rotation[axis] =
-                                value.rem_euclid(std::f32::consts::TAU)
+                            // As typed: 360 is a turn to animate, and 270 is
+                            // not a quarter turn the other way.
+                            self.scene.object_mut(id).unwrap().transform.rotation[axis] = value
                         }
                         Field::Scale(axis) => {
                             self.scene.object_mut(id).unwrap().transform.scale[axis] = value

@@ -7,14 +7,15 @@
 //! so the viewport, picking and every inspector read the scene at the
 //! playhead with no extra plumbing. Moving the playhead re-evaluates and is
 //! not an undo step; keys and the frame range are part of the document.
-use crate::app::{Command, EditMode, Field, Studio};
+use crate::app::{Command, EditMode, Field, Studio, Tool, TransformDrag};
 use crate::platform::Instant;
 use crate::ui::timeline_dock::TimelineDockState;
 use gpui::{Context, KeyDownEvent, Window};
-use std::f32::consts::{PI, TAU};
 use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
 use supersolid_core::Scene;
-use supersolid_core::animation::{self, EasePreset, HandleType, KeyOptions};
+use supersolid_core::Transform;
+use supersolid_core::animation::{self, Animation, EasePreset, HandleType, KeyOptions};
 
 /// Editor commands for animation (palette, buttons and shortcuts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,23 +225,43 @@ pub(crate) fn channel_label(path: &str) -> String {
     }
 }
 
-fn is_rotation(path: &str) -> bool {
-    path.starts_with("transform.rotation.")
+/// Whether a value was edited away from its curve. Whole turns count: a
+/// rotation of 360 degrees over a curve at 0 is a turn still to key.
+fn differs(value: f32, expected: f32) -> bool {
+    (value - expected).abs() > 1.0e-4 * expected.abs().max(1.0)
 }
 
-/// `value` moved by whole turns to lie within half a turn of `near`, so a
-/// key never spins the long way round.
-fn unwrap_angle(value: f32, near: f32) -> f32 {
-    value + ((near - value) / TAU).round() * TAU
-}
-
-fn differs(path: &str, value: f32, expected: f32) -> bool {
-    let delta = if is_rotation(path) {
-        (value - expected + PI).rem_euclid(TAU) - PI
-    } else {
-        value - expected
-    };
-    delta.abs() > 1.0e-4 * expected.abs().max(1.0)
+/// The transform groups a finished drag changed. The group the tool edits
+/// counts at any difference. The others are recomputed through matrices, and
+/// count only beyond the rounding that leaves, so that recording a turn does
+/// not key a location that never moved.
+fn changed_groups(tool: Tool, now: Transform, then: Transform) -> Vec<&'static str> {
+    [
+        (
+            Tool::Move,
+            now.translation,
+            then.translation,
+            "transform.translation",
+        ),
+        (
+            Tool::Rotate,
+            now.rotation,
+            then.rotation,
+            "transform.rotation",
+        ),
+        (Tool::Scale, now.scale, then.scale, "transform.scale"),
+    ]
+    .into_iter()
+    .filter(|(edits, now, then, _)| {
+        let rounding = if *edits == tool {
+            0.
+        } else {
+            1.0e-5 * then.abs().max_element().max(1.)
+        };
+        (*now - *then).abs().max_element() > rounding
+    })
+    .map(|(_, _, _, group)| group)
+    .collect()
 }
 
 impl Studio {
@@ -274,9 +295,9 @@ impl Studio {
         self.invalidate(true, cx);
     }
 
-    /// Re-evaluate at the playhead after keys changed.
-    pub(crate) fn reevaluate(&mut self, cx: &mut Context<Self>) {
-        animation::apply(&mut self.scene);
+    /// Evaluate the curves that changed since `before` at the playhead.
+    pub(crate) fn reevaluate(&mut self, before: &Animation, cx: &mut Context<Self>) {
+        animation::apply_changed(&mut self.scene, before);
         self.invalidate(true, cx);
     }
 
@@ -447,32 +468,15 @@ impl Studio {
     }
 
     /// Key `paths` (canonical channels) of `id` at the playhead with their
-    /// current values. Rotations are unwrapped toward their curves.
+    /// current values. Rotations keep the turns they were given: a typed 270
+    /// is not a quarter turn back, and a drag has already followed its turn.
     fn key_channels(&mut self, id: u64, paths: &[String]) -> usize {
         let frame = self.scene.animation.frame;
         let mut keyed = 0;
         for path in paths {
-            let Ok(mut value) = animation::channel_value(&self.scene, id, path) else {
+            let Ok(value) = animation::channel_value(&self.scene, id, path) else {
                 continue;
             };
-            if is_rotation(path)
-                && let Some(curve) = self.scene.animation.curve(id, path)
-                && !curve.keys.is_empty()
-            {
-                let near = curve.evaluate(frame);
-                let unwrapped = unwrap_angle(value, near);
-                if unwrapped != value {
-                    value = unwrapped;
-                    let axis = match path.as_str() {
-                        "transform.rotation.x" => 0,
-                        "transform.rotation.y" => 1,
-                        _ => 2,
-                    };
-                    if let Some(object) = self.scene.object_mut(id) {
-                        object.transform.rotation[axis] = value;
-                    }
-                }
-            }
             if animation::insert_key(
                 &mut self.scene,
                 id,
@@ -515,7 +519,7 @@ impl Studio {
             self.scene.animation.frame
         );
         self.anim.shown.get_or_insert(true);
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
         true
     }
 
@@ -535,7 +539,7 @@ impl Studio {
         self.dirty = true;
         self.anim.dock.forget_missing_keys(&self.scene);
         self.status = format!("Deleted the {} key on frame {frame}", channel_label(group));
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
         true
     }
 
@@ -566,7 +570,7 @@ impl Studio {
             if ids.len() == 1 { "" } else { "s" },
             self.scene.animation.frame
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     /// Delete the selection's keys at `frame` (all keys with `None`), or the
@@ -597,7 +601,7 @@ impl Studio {
             "Deleted {removed} key{}",
             if removed == 1 { "" } else { "s" }
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     /// Apply interpolation or handle types to the timeline's selected keys,
@@ -623,7 +627,7 @@ impl Studio {
             "{what} on {changed} key{}",
             if changed == 1 { "" } else { "s" }
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     /// After an inspector edit: while recording, key the edited field's
@@ -649,24 +653,17 @@ impl Studio {
     }
 
     /// After a move, rotate or scale: while recording, key each transform
-    /// group that changed on each object; otherwise warn when an animated
-    /// object moved unkeyed.
-    pub(crate) fn after_transform(&mut self, before: &Scene) {
-        let changed: Vec<(u64, &'static str)> = self
-            .scene
+    /// group that changed on each dragged object; otherwise warn when an
+    /// animated object moved unkeyed.
+    pub(crate) fn after_transform(&mut self, drag: &TransformDrag) {
+        let changed: Vec<(u64, &'static str)> = drag
             .objects
             .iter()
-            .filter_map(|object| Some((object, before.object(object.id)?)))
+            .filter_map(|then| Some((self.scene.object(then.id)?, then)))
             .flat_map(|(now, then)| {
-                let (a, b) = (now.transform, then.transform);
-                [
-                    (a.translation != b.translation, "transform.translation"),
-                    (a.rotation != b.rotation, "transform.rotation"),
-                    (a.scale != b.scale, "transform.scale"),
-                ]
-                .into_iter()
-                .filter(|(changed, _)| *changed)
-                .map(move |(_, group)| (now.id, group))
+                changed_groups(drag.tool, now.transform, then.transform)
+                    .into_iter()
+                    .map(|group| (now.id, group))
             })
             .collect();
         if !self.anim.autokey {
@@ -716,7 +713,7 @@ impl Studio {
         }
         let frame = self.scene.animation.frame;
         let value = animation::channel_value(&self.scene, id, &path).ok()?;
-        Some(if differs(&path, value, curve.evaluate(frame)) {
+        Some(if differs(value, curve.evaluate(frame)) {
             KeyState::Changed
         } else if curve.key_at(frame).is_some() {
             KeyState::Keyed
@@ -961,14 +958,41 @@ mod tests {
     }
 
     #[test]
-    fn rotations_unwrap_toward_their_curve() {
-        let value = unwrap_angle(350f32.to_radians(), 0.0);
-        assert!((value.to_degrees() + 10.0).abs() < 1e-3);
-        assert!(!differs(
-            "transform.rotation.z",
-            350f32.to_radians(),
-            -10f32.to_radians()
-        ));
-        assert!(differs("transform.translation.x", 1.0, 1.1));
+    fn a_whole_turn_is_a_change_to_key() {
+        assert!(differs(360f32.to_radians(), 0.));
+        assert!(differs(1.0, 1.1));
+        assert!(!differs(1.0, 1.00001));
+    }
+
+    #[test]
+    fn a_drag_changes_what_its_tool_edits_and_ignores_rounding() {
+        let then = Transform {
+            translation: glam::Vec3::new(3., 0., -2.),
+            rotation: glam::Vec3::new(0., 2., 0.),
+            scale: glam::Vec3::new(1.1, 0.7, 1.3),
+        };
+        let rounding = Transform {
+            translation: then.translation + 2.0e-6,
+            rotation: then.rotation + 2.0e-6,
+            scale: then.scale + 2.0e-6,
+        };
+        for (tool, group) in [
+            (Tool::Move, "transform.translation"),
+            (Tool::Rotate, "transform.rotation"),
+            (Tool::Scale, "transform.scale"),
+        ] {
+            assert_eq!(changed_groups(tool, rounding, then), [group]);
+            assert!(changed_groups(tool, then, then).is_empty());
+        }
+        // Turning about another pivot moves the object too.
+        let orbited = Transform {
+            translation: then.translation + 0.5,
+            rotation: then.rotation + 0.5,
+            ..then
+        };
+        assert_eq!(
+            changed_groups(Tool::Rotate, orbited, then),
+            ["transform.translation", "transform.rotation"]
+        );
     }
 }

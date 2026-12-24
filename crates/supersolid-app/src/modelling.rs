@@ -1,6 +1,7 @@
 //! Transactional modelling tools: preview from immutable input, commit once,
 //! and restore both geometry and selection when the operation is cancelled.
 use crate::app::{EditMode, Studio, Tool, TransformDrag};
+use crate::transform::{nearest_euler, turned_euler};
 use crate::viewport::{mouse_point, project};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use gpui::Context;
@@ -229,6 +230,8 @@ impl Studio {
             cx.notify();
             return;
         }
+        // Playback would write the curves over the drag on every frame.
+        self.stop_playback();
         self.tool = tool;
         self.transform_drag = Some(TransformDrag {
             tool,
@@ -464,29 +467,50 @@ impl Studio {
                 }
             }
         } else {
+            // A whole turn ends where it began but is still a turn to key.
+            let unmoved = match drag.tool {
+                Tool::Rotate => angle.abs() < 1e-7,
+                _ => operation.abs_diff_eq(Mat4::IDENTITY, 1e-7),
+            };
             let ids: std::collections::BTreeSet<_> = drag.objects.iter().map(|o| o.id).collect();
             for object in &drag.objects {
                 let world = drag.before.world_transform(object.id).unwrap();
-                let mut parent = world * object.transform.matrix().inverse();
+                let parent = world * object.transform.matrix().inverse();
                 let mut ancestor = object.parent;
-                while let Some(id) = ancestor {
-                    if ids.contains(&id) {
-                        parent = operation * parent;
-                        break;
-                    }
+                while let Some(id) = ancestor.filter(|id| !ids.contains(id)) {
                     ancestor = drag.before.object(id).and_then(|o| o.parent);
                 }
-                let local = parent.inverse() * operation * world;
-                let (scale, rotation, translation) = local.to_scale_rotation_translation();
-                let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+                let carried = ancestor.is_some();
+                let to_local = parent.inverse();
+                let (scale, rotation, translation) =
+                    (to_local * operation * world).to_scale_rotation_translation();
                 if let Some(edited) = self.scene.object_mut(object.id) {
-                    edited.transform = if operation.abs_diff_eq(Mat4::IDENTITY, 1e-7) {
+                    // Values the tool does not change stay as they were: read
+                    // back from a matrix they would differ in the last digits,
+                    // and rotations in their angles too.
+                    edited.transform = if carried || unmoved {
                         object.transform
                     } else {
-                        supersolid_core::Transform {
-                            translation,
-                            rotation: Vec3::new(x, y, z),
-                            scale,
+                        let from = object.transform.rotation;
+                        match drag.tool {
+                            Tool::Move | Tool::Select => supersolid_core::Transform {
+                                translation,
+                                ..object.transform
+                            },
+                            Tool::Rotate => supersolid_core::Transform {
+                                translation,
+                                rotation: turned_euler(from, angle, |part| {
+                                    let turn =
+                                        Mat4::from_quat(Quat::from_axis_angle(rotation_axis, part));
+                                    (to_local * turn * world).to_scale_rotation_translation().1
+                                }),
+                                scale,
+                            },
+                            Tool::Scale => supersolid_core::Transform {
+                                translation,
+                                rotation: nearest_euler(rotation, from),
+                                scale,
+                            },
                         }
                     };
                 }
@@ -563,7 +587,7 @@ impl Studio {
                     .map(|tool| format!("{tool:?} applied"))
                     .unwrap_or_else(|| format!("{:?} applied", drag.tool));
                 if drag.mesh_tool.is_none() {
-                    self.after_transform(&drag.before);
+                    self.after_transform(&drag);
                 }
                 cx.notify();
             }
