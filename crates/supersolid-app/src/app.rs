@@ -961,6 +961,9 @@ impl Studio {
             self.sync_parts();
             self.follow_sculpted_object();
         }
+        if geometry || cfg!(target_family = "wasm") {
+            self.request_faces();
+        }
         self.generation += 1;
         self.pacing.rendering(self.settings.mode, self.generation);
         self.denoised_generation = None;

@@ -1234,6 +1234,21 @@ fn pending_row(t: Colors, number: usize, glyph: Icon, name: String, hint: String
         ))
 }
 
+/// How many faces the part `object` shows has: the kernel's list, or the
+/// groups its mesh came with until the kernel has given one.
+pub(crate) fn face_count(s: &Studio, object: u64, part: &PartData) -> Option<usize> {
+    if let Some(faces) = crate::sketch::plane::exact_faces(&s.cad.faces, part) {
+        return Some(faces.len());
+    }
+    let mesh = s
+        .scene
+        .object_mesh(object)
+        .filter(|mesh| mesh.has_groups())?;
+    // The polygons of one face follow each other.
+    let first = mesh.groups.chunk_by(|a, b| a == b).map(|run| run[0]);
+    Some(first.collect::<std::collections::HashSet<_>>().len())
+}
+
 /// Summary of a part with no feature selected: health, size, history and
 /// part-level actions.
 fn part_summary(
@@ -1272,7 +1287,7 @@ fn part_summary(
         )
     };
     let suppressed = part.features.iter().filter(|f| f.suppressed).count();
-    let faces = s.cad.faces.get(&part.id).map(Vec::len);
+    let faces = face_count(s, object, part);
     let triangles = s.scene.object_mesh(object).map(|mesh| mesh.faces.len());
     let marker = timeline::marker(part);
     // One line of facts after a status dot; timings are on hover.
@@ -1644,5 +1659,88 @@ pub(super) fn part_section(
                 Some(format!("{count} feature{}", if count == 1 { "" } else { "s" }).into()),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::face_count;
+    use crate::app::{Command, Studio};
+    use crate::sketch::plane::exact_faces;
+    use crate::testing::TestStudio;
+    use supersolid_core::{
+        ChamferFeature, EdgeRef, FeatureKind, FeatureOperation, PartData, Placement,
+        PrimitiveFeature, PrimitiveShape, Scene, Vec3,
+    };
+
+    /// Undo brings a finished mesh back and a file comes with one, so the
+    /// kernel regenerates nothing in either case.
+    #[test]
+    fn the_faces_of_a_part_follow_undo_and_an_opened_file() {
+        let mut part = PartData::new(0, "Block");
+        part.push_feature(
+            "Block",
+            FeatureKind::Primitive(PrimitiveFeature {
+                shape: PrimitiveShape::Box {
+                    size: Vec3::splat(2.),
+                },
+                placement: Placement::default(),
+                operation: FeatureOperation::Join,
+            }),
+        );
+        let mut scene = Scene::empty();
+        let object = scene.add_part("Block", part).unwrap();
+        let mut test = TestStudio::open(scene);
+        // What the panel counts, and the exact faces a sketch snaps to.
+        let faces = |s: &Studio| {
+            let part = s.scene.object_part(object).unwrap();
+            assert!(part.is_evaluated());
+            let exact = exact_faces(&s.cad.faces, part).map(Vec::len);
+            (face_count(s, object, part), exact)
+        };
+        let block = (Some(6), Some(6));
+        let chamfered = (Some(7), Some(7));
+        assert_eq!(test.update(|s, _, _| faces(s)), block);
+        test.update(|s, _, cx| {
+            let chamfer = FeatureKind::Chamfer(ChamferFeature {
+                edges: vec![EdgeRef::line(Vec3::new(-1., 1., 1.), Vec3::ONE)],
+                distance: 0.2,
+                second_distance: None,
+                tangent_chain: false,
+            });
+            let add = |scene: &mut Scene| {
+                let part = scene.object_part_mut(object).unwrap();
+                part.push_feature("Chamfer", chamfer);
+                Ok("Chamfered".into())
+            };
+            s.edit_scene(add, cx);
+        });
+        assert_eq!(test.update(|s, _, _| faces(s)), chamfered);
+        // At once: nothing here waits for an answer.
+        test.update(|s, w, cx| {
+            s.execute(Command::Undo, w, cx);
+            assert_eq!(faces(s), block);
+            s.execute(Command::Redo, w, cx);
+            assert_eq!(faces(s), chamfered);
+        });
+
+        let name = format!("supersolid-faces-{}.supersolid", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        test.update(|s, _, cx| s.save_to(path.clone(), cx));
+        test.update(|s, _, cx| s.open_from(path.clone(), false, cx));
+        std::fs::remove_file(&path).unwrap();
+        test.update(|s, _, cx| {
+            assert_eq!(faces(s), chamfered, "{}", s.status);
+            // Asking for them is no edit.
+            assert!(!s.dirty && !s.history.can_undo());
+            assert!(s.cad_idle());
+            let status = s.status.clone();
+            // Until the kernel answers, the mesh knows how many there are.
+            s.cad.forget_document();
+            assert_eq!(faces(s), (Some(7), None));
+            s.invalidate(true, cx);
+            assert_eq!(s.status, status);
+        });
+        assert_eq!(test.update(|s, _, _| faces(s)), chamfered);
     }
 }

@@ -8,19 +8,20 @@
 //! Nothing here blocks the UI thread: the kernel runs in `supersolid --cad-worker`.
 use crate::app::{Command, EditMode, Studio};
 use crate::part_preview::PartPreviews;
+use crate::sketch::plane::{ExactFaces, exact_faces};
 use crate::ui::format::plural;
 use glam::{Mat4, Vec3};
 use gpui::{Context, PathPromptOptions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use supersolid_cad::CadBackend;
 use supersolid_cad::host::{HostEvent, Job};
 use supersolid_cad::{FaceInfo, RegenStats, StepPart};
 use supersolid_core::units::show_lengths;
 use supersolid_core::{
-    CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation,
-    HoleExtent, Mesh, ObjectData, PartData, Placement, PlaneDef, PrimitiveFeature, PrimitiveShape,
-    Scene, SharedMesh, ToolBody, Units,
+    CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureIssue, FeatureKind,
+    FeatureOperation, HoleExtent, Mesh, ObjectData, PartData, Placement, PlaneDef,
+    PrimitiveFeature, PrimitiveShape, Scene, SharedMesh, ToolBody, Units,
 };
 
 /// Parametric primitives offered as new parts.
@@ -84,6 +85,17 @@ enum Pending {
     },
 }
 
+/// Jobs at or above this, and below the previews of `cad_tools`, ask only for
+/// the faces of a part the document already shows.
+const FACE_JOBS: u64 = 1 << 61;
+
+fn is_face_job(id: u64) -> bool {
+    id >= FACE_JOBS && !crate::cad_tools::is_preview_job(id)
+}
+
+/// How many versions of parts keep their face list.
+const FACE_LISTS: usize = 64;
+
 /// A host event as the editor receives it: the mesh of a result comes
 /// validated and indexed, which takes too long for the UI thread.
 struct CadEvent {
@@ -94,7 +106,11 @@ struct CadEvent {
 impl CadEvent {
     fn new(mut event: HostEvent) -> Self {
         let mesh = match &mut event {
-            HostEvent::Regenerated(result) => result.mesh.take().map(SharedMesh::new),
+            HostEvent::Regenerated(result) => result
+                .mesh
+                .take()
+                .filter(|_| !is_face_job(result.part_id))
+                .map(SharedMesh::new),
             _ => None,
         };
         // An invalid mesh is refused, with its reason, where it is installed.
@@ -117,8 +133,15 @@ pub(crate) struct CadState {
     /// STEP files being written, after the kernel has produced them.
     writing: usize,
     next_ticket: u64,
-    /// Face groups of each part's latest tessellation, for face picking.
-    pub(crate) faces: HashMap<u64, Vec<FaceInfo>>,
+    /// Face groups of evaluated parts, for face picking. Undo brings a
+    /// finished mesh back without the kernel, so earlier versions keep theirs.
+    pub(crate) faces: ExactFaces,
+    /// The versions in `faces`, oldest first.
+    kept: Vec<u64>,
+    /// The version whose faces the kernel was asked for on their own.
+    asked: Option<u64>,
+    /// Versions the kernel could not give the faces of.
+    faceless: HashSet<u64>,
     pub(crate) last_stats: Option<(u64, RegenStats)>,
     /// What parts look like until their results arrive.
     pub(crate) previews: PartPreviews,
@@ -165,7 +188,10 @@ impl CadState {
             pending: HashMap::new(),
             writing: 0,
             next_ticket: 0,
-            faces: HashMap::new(),
+            faces: ExactFaces::new(),
+            kept: Vec::new(),
+            asked: None,
+            faceless: HashSet::new(),
             last_stats: None,
             previews: PartPreviews::default(),
             held: false,
@@ -197,9 +223,28 @@ impl CadState {
         self.next_ticket
     }
 
+    /// Keep the faces of version `stamp`, and drop the oldest list that
+    /// `scene` does not show when there are too many.
+    fn keep_faces(&mut self, stamp: u64, faces: Vec<FaceInfo>, scene: &Scene) {
+        self.kept.retain(|kept| *kept != stamp);
+        self.kept.push(stamp);
+        self.faces.insert(stamp, faces);
+        if self.kept.len() > FACE_LISTS {
+            let shown = |stamp: u64| {
+                let mut versions = scene.parts.iter().filter_map(|p| p.evaluated.as_ref());
+                versions.any(|version| version.stamp == stamp)
+            };
+            if let Some(oldest) = self.kept.iter().position(|stamp| !shown(*stamp)) {
+                self.faces.remove(&self.kept.remove(oldest));
+            }
+        }
+    }
+
     /// Drop results kept by part id with the document they belong to.
     pub(crate) fn forget_document(&mut self) {
         self.faces.clear();
+        self.kept.clear();
+        self.faceless.clear();
         self.last_stats = None;
         self.previews.clear();
         self.held = false;
@@ -818,9 +863,79 @@ impl Studio {
         self.cad.busy = self.cad.requested.len();
     }
 
+    /// Ask the kernel for the faces of a part whose mesh came without them,
+    /// from a file or from an old undo step. The document has its mesh and
+    /// does not change. Asks for one part at a time, and only while nothing
+    /// else waits for the kernel.
+    pub(crate) fn request_faces(&mut self) {
+        if self.cad.asked.is_some()
+            || self.cad.held
+            || !self.cad.requested.is_empty()
+            || !self.cad.pending.is_empty()
+            || self.preview_pending()
+            || self.view_held()
+        {
+            return;
+        }
+        let missing = |part: &&PartData| {
+            part.is_evaluated()
+                && exact_faces(&self.cad.faces, part).is_none()
+                && !self.cad.faceless.contains(&part.stamp)
+        };
+        let selected = self.selected.and_then(|id| self.scene.object_part(id));
+        let selected = selected.filter(missing);
+        let part = if cfg!(target_family = "wasm") {
+            // The browser's kernel runs in the page and holds it up, so there
+            // only the part whose faces are being picked is worth it.
+            selected.filter(|_| self.edit_mode.is_component())
+        } else {
+            selected.or_else(|| {
+                let mut parts = self.scene.parts.iter().filter(missing);
+                parts.find(|part| self.scene.part_users(part.id) > 0)
+            })
+        };
+        let Some(part) = part.cloned() else {
+            return;
+        };
+        let stamp = part.stamp;
+        match self.cad.host() {
+            Ok(host) => {
+                host.regenerate(FACE_JOBS | part.id, part);
+                self.cad.asked = Some(stamp);
+            }
+            // The next edit of a part says so.
+            Err(_) => {
+                self.cad.faceless.insert(stamp);
+            }
+        }
+    }
+
+    /// The faces of version `stamp` have arrived, or an evaluation that gave
+    /// something else than the document shows.
+    fn receive_faces(&mut self, stamp: u64, faces: Vec<FaceInfo>, issues: &[FeatureIssue]) {
+        let mut parts = self.scene.parts.iter();
+        match parts.find(|part| part.stamp == stamp && part.is_evaluated()) {
+            Some(part) if part.issues() == issues => {
+                self.cad.keep_faces(stamp, faces, &self.scene);
+            }
+            Some(_) => {
+                self.cad.faceless.insert(stamp);
+            }
+            None => {}
+        }
+    }
+
     fn receive_cad(&mut self, CadEvent { event, mesh }: CadEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::Started { .. } => {}
+            HostEvent::Regenerated(result) if is_face_job(result.part_id) => {
+                self.cad.asked = None;
+                self.receive_faces(result.stamp, result.faces, &result.issues);
+            }
+            HostEvent::RegenFailed { part_id, stamp, .. } if is_face_job(part_id) => {
+                self.cad.asked = None;
+                self.cad.faceless.insert(stamp);
+            }
             // These add to the document. A drag or a tool ends by going back
             // to the scene it began with, which would drop them again.
             event @ (HostEvent::Mesh { .. } | HostEvent::Imported { .. })
@@ -886,7 +1001,7 @@ impl Studio {
                     result.issues,
                 ) {
                     Ok(true) => {
-                        self.cad.faces.insert(result.part_id, result.faces);
+                        self.cad.keep_faces(result.stamp, result.faces, &self.scene);
                         self.cad.last_stats = Some((result.part_id, result.stats.clone()));
                         if let Some(issue) = issues.first() {
                             let issue = issue.shown(self.scene.units);
@@ -941,6 +1056,12 @@ impl Studio {
                     self.refresh_view(cx);
                 }
             }
+            // Nobody waits for the faces of an evaluated part.
+            HostEvent::WorkerRestarted { .. }
+                if self.cad.asked.is_some()
+                    && self.cad.requested.is_empty()
+                    && self.cad.pending.is_empty()
+                    && !self.preview_pending() => {}
             HostEvent::WorkerRestarted { reason } => {
                 self.status = format!("{reason} · The CAD worker restarted");
             }
@@ -1025,6 +1146,7 @@ impl Studio {
             HostEvent::Echo { .. } => {}
         }
         self.cad.busy = self.cad.requested.len();
+        self.request_faces();
         cx.notify();
     }
 
@@ -1484,6 +1606,48 @@ mod tests {
             install_regeneration(&mut scene, part_id, stamp ^ 1, None, Vec::new()),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn face_lists_are_bounded_and_asked_for_once() {
+        let mut test = crate::testing::TestStudio::open(demo_scene());
+        test.update(|s, _, cx| {
+            let versions = |s: &Studio| -> Vec<u64> {
+                let parts = s.scene.parts.iter();
+                parts
+                    .map(|part| part.evaluated.as_ref().unwrap().stamp)
+                    .collect()
+            };
+            let shown = versions(s);
+            assert!(shown.iter().all(|stamp| s.cad.faces.contains_key(stamp)));
+            for stamp in 0..2 * FACE_LISTS as u64 {
+                s.cad.keep_faces(stamp, Vec::new(), &s.scene);
+            }
+            assert_eq!(s.cad.faces.len(), FACE_LISTS);
+            assert_eq!(s.cad.kept.len(), FACE_LISTS);
+            assert!(shown.iter().all(|stamp| s.cad.faces.contains_key(stamp)));
+            // A part the kernel has no answer for is not asked about again.
+            s.shutdown_cad();
+            s.cad.forget_document();
+            s.request_faces();
+            let stamp = s.cad.asked.unwrap();
+            let part = s.scene.parts.iter().find(|part| part.stamp == stamp);
+            let event = HostEvent::RegenFailed {
+                part_id: FACE_JOBS | part.unwrap().id,
+                stamp,
+                issue: FeatureIssue {
+                    feature: 0,
+                    message: "Too slow".into(),
+                    suggestion: String::new(),
+                    warning: false,
+                },
+            };
+            let status = s.status.clone();
+            s.receive_cad(CadEvent::new(event), cx);
+            assert_ne!(s.cad.asked, Some(stamp));
+            assert_eq!(s.status, status);
+            assert!(s.scene.parts.iter().all(PartData::is_evaluated));
+        });
     }
 
     #[test]

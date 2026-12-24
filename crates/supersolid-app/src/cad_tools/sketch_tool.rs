@@ -1824,9 +1824,8 @@ mod tests {
         let mut cache = supersolid_cad::RegenCache::default();
         let result = regenerate_part(&mut scene, block, &mut cache);
         assert!(result.issues.is_empty(), "{:?}", result.issues);
-        let part_id = scene.object(block).unwrap().part_id().unwrap();
         let mut exact = ExactFaces::new();
-        exact.insert(part_id, result.faces.clone());
+        exact.insert(result.stamp, result.faces.clone());
         // The tilted top face.
         let (group, info) = result
             .faces

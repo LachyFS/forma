@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 use supersolid_cad::{FaceInfo, SurfaceKind};
-use supersolid_core::{Camera, Ray, Scene, SketchCurve, SketchPlane, Vec3};
+use supersolid_core::{Camera, PartData, Ray, Scene, SketchCurve, SketchPlane, Vec3};
 
 /// A plane for a new sketch, in world space.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,9 +19,15 @@ pub(crate) struct PlaneChoice {
     pub focus: Vec3,
 }
 
-/// The kernel's face groups of each regenerated part (`FaceInfo` per group,
-/// by part id): the exact planes that part faces snap to.
+/// The kernel's face groups of evaluated parts (`FaceInfo` per group): the
+/// exact planes that part faces snap to. They go by the stamp of the content
+/// they were made from, so a list never stands for another version of a part.
 pub(crate) type ExactFaces = HashMap<u64, Vec<FaceInfo>>;
+
+/// The list that goes with the mesh `part` shows.
+pub(crate) fn exact_faces<'a>(exact: &'a ExactFaces, part: &PartData) -> Option<&'a Vec<FaceInfo>> {
+    exact.get(&part.evaluated.as_ref()?.stamp)
+}
 
 /// Plane under the pointer: a planar face, else the named orthographic view's
 /// plane, else the ground.
@@ -185,7 +191,7 @@ pub(crate) fn group_plane_choice(
     if let Some((exact_normal, exact_point)) = instance
         .object
         .part_id()
-        .and_then(|part| exact.get(&part)?.get(group as usize))
+        .and_then(|part| exact_faces(exact, scene.part(part)?)?.get(group as usize))
         .and_then(|info| {
             exact_plane(
                 info,
