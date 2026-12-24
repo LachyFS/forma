@@ -10,7 +10,9 @@
 //! not kept.
 //!
 //! A stored session is never written over before it has been restored or set
-//! aside: it can be the only copy of the user's work.
+//! aside: it can be the only copy of the user's work. With two tabs open the
+//! one edited last is stored, and the other's unsaved work is kept apart and
+//! offered as a file once that tab is closed.
 use super::Studio;
 use super::autosave::{Activity, Pace, same_document};
 use anyhow::Result;
@@ -91,6 +93,9 @@ impl Studio {
                 return;
             };
             let _ = restored.send(());
+            if unread.is_none() {
+                offer_replaced_session(&this, cx).await;
+            }
             let mut pace = Pace::new(now);
             loop {
                 cx.background_executor().timer(AUTOSAVE_INTERVAL).await;
@@ -127,8 +132,10 @@ impl Studio {
                             crate::platform::autosave_store_view(&now.name, &view, now.unsaved)
                                 .await;
                         if let Ok(false) = written {
-                            // Another tab has stored its session since.
-                            stored = None;
+                            // Another tab has stored its session since. That
+                            // is newer work than this document, which has
+                            // not changed. The next edit replaces it.
+                            pace.stored(now);
                             continue;
                         }
                         written.map(|_| ())
@@ -201,24 +208,20 @@ impl Studio {
     }
 
     /// Offer a stored session that is not on screen as a file.
-    fn offer_last_session(
+    fn offer_session(
         &mut self,
-        name: &str,
+        title: &str,
+        detail: &str,
+        file: PathBuf,
         bytes: Vec<u8>,
-        reason: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.status = format!("Your last session was not restored: {reason}");
         self.prompt_open = true;
-        let file = PathBuf::from(format!("{name} (last session).supersolid"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Your last session was not restored",
-            Some(&format!(
-                "{reason}\n\nDownload a copy to keep that work. If this page cannot open the \
-                 file, a newer version of Supersolid may."
-            )),
+            title,
+            Some(detail),
             &["Not now", "Download a copy"],
             cx,
         );
@@ -245,6 +248,34 @@ fn unread_problem(error: &anyhow::Error) -> String {
         "Not saved in this browser: your last session could not be read ({error:#}), and \
          saving now would replace it. Reload the page to try again."
     )
+}
+
+/// Offer unsaved work from a tab that is closed, when another tab has stored
+/// its own session over it. Only one is restored, and that is the other one.
+async fn offer_replaced_session(this: &WeakEntity<Studio>, cx: &mut AsyncWindowContext) {
+    // One question at a time: the next page that opens asks this one.
+    if this.update(cx, |s, _| s.prompt_open).unwrap_or(true) {
+        return;
+    }
+    let session = match crate::platform::autosave_take_replaced().await {
+        Ok(Some(session)) => session,
+        Ok(None) => return,
+        Err(error) => {
+            let message = format!("Supersolid could not look for work from other tabs: {error:#}");
+            web_sys::console::warn_1(&message.into());
+            return;
+        }
+    };
+    let detail = format!(
+        "This browser restores the tab that changed last. “{}” was open in another one and has \
+         changes that no file has.\n\nDownload a copy to keep them.",
+        session.name
+    );
+    let file = PathBuf::from(format!("{} (other tab).supersolid", session.name));
+    let _ = this.update_in(cx, |s, window, cx| {
+        let title = "There is unsaved work from another tab";
+        s.offer_session(title, &detail, file, session.bytes, window, cx);
+    });
 }
 
 /// Put the stored session on screen and return its scene. One that does not
@@ -282,8 +313,15 @@ async fn take_last_session(
         Err(error) => format!("{error:#}"),
     };
     crate::platform::autosave_set_aside().await?;
+    let title = "Your last session was not restored";
+    let detail = format!(
+        "{reason}\n\nDownload a copy to keep that work. If this page cannot open the file, a \
+         newer version of Supersolid may."
+    );
+    let file = PathBuf::from(format!("{name} (last session).supersolid"));
     this.update_in(cx, |s, window, cx| {
-        s.offer_last_session(&name, session.bytes, &reason, window, cx)
+        s.status = format!("{title}: {reason}");
+        s.offer_session(title, &detail, file, session.bytes, window, cx)
     })?;
     Ok(None)
 }
