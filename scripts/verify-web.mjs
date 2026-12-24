@@ -115,6 +115,9 @@ const chromeArgs = [
     : []),
   ...(features.length ? [`--enable-features=${features.join(",")}`] : []),
   ...(flag("--headed") ? [] : ["--headless=new"]),
+  // Headless Chrome has no window for Vulkan to present to. Without this its
+  // GPU process fails on Linux, and the page gets neither WebGPU nor WebGL2.
+  ...(process.platform === "linux" && !flag("--headed") ? ["--disable-vulkan-surface"] : []),
   "about:blank",
 ];
 const browser = spawn(chrome, chromeArgs, { stdio: ["ignore", "ignore", "pipe"] });
