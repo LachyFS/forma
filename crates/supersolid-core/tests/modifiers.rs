@@ -2174,6 +2174,129 @@ fn mirror_merge_puts_the_seam_on_the_plane() {
     }
 }
 
+/// `profile` (x and y, anticlockwise) extruded 20 mm along z.
+fn extruded(profile: &[[f32; 2]]) -> Mesh {
+    let count = profile.len() as u32;
+    let positions = [0.0, 0.02]
+        .iter()
+        .flat_map(|&z| profile.iter().map(move |&[x, y]| Vec3::new(x, y, z)))
+        .collect();
+    let mut faces = vec![(0..count).rev().collect(), (count..2 * count).collect()];
+    faces.extend((0..count).map(|i| {
+        let next = (i + 1) % count;
+        vec![i, next, next + count, i + count]
+    }));
+    Mesh::new(positions, faces)
+}
+
+#[test]
+fn mirror_merge_accepts_shallow_features_at_the_joint() {
+    // Half parts, cut at x = 0, with something shallower than half the merge
+    // distance in the cut face. Moved onto the plane, its corners would meet
+    // or pass each other.
+    let default = MirrorModifier::default().merge_distance;
+    let slot = |scale: f32, depth: f32| {
+        vec![
+            [0.0, 0.035 * scale],
+            [depth, 0.035 * scale],
+            [depth, 0.03 * scale],
+            [0.0, 0.03 * scale],
+        ]
+    };
+    let teeth: Vec<[f32; 2]> = (0..6)
+        .flat_map(|i| {
+            let (y, depth) = (0.055 - 0.009 * i as f32, 0.0004 - 0.00006 * i as f32);
+            let lean = if i % 2 == 0 { 0.002 } else { -0.002 };
+            [
+                [0.0, y],
+                [depth, y + lean],
+                [depth * 0.7, y - 0.004 - lean],
+                [0.0, y - 0.004],
+            ]
+        })
+        .collect();
+    // Name, size of the half, its corners between the top and the bottom of
+    // the cut face, and the merge distance.
+    let cases = vec![
+        ("0.1 mm slot", [0.04, 0.06], slot(1.0, 0.0001), default),
+        ("0.3 mm slot", [0.04, 0.06], slot(1.0, 0.0003), default),
+        ("0.5 mm slot", [0.04, 0.06], slot(1.0, 0.0005), default),
+        ("wide merge", [0.4, 0.6], slot(10.0, 0.04), 0.1),
+        ("wider merge", [0.4, 0.6], slot(10.0, 0.04), 0.2),
+        (
+            "dovetail",
+            [0.04, 0.06],
+            vec![[0.0, 0.035], [0.0003, 0.037], [0.0003, 0.028], [0.0, 0.03]],
+            default,
+        ),
+        ("leaning teeth", [0.04, 0.06], teeth, default),
+        (
+            "rim",
+            [0.04, 0.06],
+            vec![[0.0, 0.058], [0.0004, 0.058], [0.0004, 0.002], [0.0, 0.002]],
+            default,
+        ),
+        (
+            "ridge past the plane",
+            [0.04, 0.06],
+            slot(1.0, -0.0003),
+            default,
+        ),
+    ];
+    for (name, [width, height], joint, merge_distance) in cases {
+        // The outer corners are a little off the plane too.
+        for (top, bottom) in [(0.0, 0.0), (0.00005, 0.00005)] {
+            let mut profile = vec![[bottom, 0.0], [width, 0.0], [width, height], [top, height]];
+            profile.extend(&joint);
+            let half = extruded(&profile);
+            assert_closed(&half);
+            let mirror = modifier(ModifierKind::Mirror(MirrorModifier {
+                merge_distance,
+                ..Default::default()
+            }));
+            let whole = evaluate_modifiers(&half, &[mirror])
+                .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            assert_closed(&whole);
+            assert_eq!(bounds(&whole).0.x, -width, "{name}");
+            // The feature closes up and nothing else changes.
+            let expected = 2.0 * width * height * 0.02;
+            assert!(
+                (volume(&whole) / expected - 1.0).abs() < 1.0e-3,
+                "{name}: {} against {expected}",
+                volume(&whole)
+            );
+            for p in &whole.positions {
+                // With many features, corners elsewhere may stay put as well.
+                let outer = joint.len() <= 4 && (p.y == 0.0 || p.y == height);
+                assert!(!outer || p.x.abs() == width || p.x == 0.0, "{name}: {p}");
+            }
+        }
+    }
+    // A step reaches the outer corner itself.
+    for depths in [[0.0003, 0.0], [0.0004, 0.0001]] {
+        let [upper, lower] = depths;
+        let half = extruded(&[
+            [lower, 0.0],
+            [0.04, 0.0],
+            [0.04, 0.06],
+            [upper, 0.06],
+            [upper, 0.03],
+            [lower, 0.03],
+        ]);
+        let mirror = modifier(ModifierKind::Mirror(MirrorModifier::default()));
+        let whole = evaluate_modifiers(&half, &[mirror]).unwrap();
+        assert_closed(&whole);
+        assert_eq!(bounds(&whole).0.x, -0.04);
+        // The lower half of the seam is still straightened.
+        assert!(
+            whole
+                .positions
+                .iter()
+                .all(|p| p.y != 0.0 || p.x == 0.0 || p.x.abs() == 0.04)
+        );
+    }
+}
+
 #[test]
 fn one_folded_quad_does_not_switch_displace_off() {
     let mut base = uv_grid(64);

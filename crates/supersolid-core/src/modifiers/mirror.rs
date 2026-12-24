@@ -1,5 +1,6 @@
 //! Mirror modifier.
 use super::{ModifierContext, util};
+use crate::mesh::{Triangulation, polygon_normal};
 use crate::{BisectOptions, Mesh, MeshBuilder, MeshSelection};
 use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3};
@@ -26,8 +27,9 @@ pub struct MirrorModifier {
     /// Mirror across this object's origin and axes instead of the modified
     /// object's own.
     pub mirror_object: Option<u64>,
-    /// Weld each vertex to its mirror image, on the plane, when they are
-    /// closer than `merge_distance` (joins the halves).
+    /// Weld each vertex to its mirror image when they are closer than
+    /// `merge_distance` (joins the halves). The joint moves onto the plane,
+    /// except for corners of features too shallow to survive that.
     pub merge: bool,
     pub merge_distance: f32,
     /// Keep vertices from crossing the mirror plane while editing; applied
@@ -142,19 +144,18 @@ impl MirrorModifier {
         }
         let (point, normal) = plane;
         let mut target: Vec<u32> = (0..2 * vertex_count as u32).collect();
-        let mut merged = false;
+        let mut seam = vec![false; vertex_count];
         if self.merge {
             for (vertex, &position) in mesh.positions.iter().enumerate() {
                 let distance = 2.0 * (position - point).dot(normal).abs();
                 if distance <= self.merge_distance {
-                    // Onto the plane, so neither half is stretched across it.
-                    output.positions[vertex] = position - normal * (position - point).dot(normal);
                     target[vertex_count + vertex] = vertex as u32;
-                    merged = true;
+                    seam[vertex] = true;
                 }
             }
         }
-        if merged {
+        if seam.contains(&true) {
+            straighten_seam(&mut output, &seam, point, normal);
             output.weld_vertices(&target)?;
         } else {
             output.validate()?;
@@ -188,6 +189,82 @@ impl MirrorModifier {
                 }
             }
         }
+    }
+}
+
+/// Times [`straighten_seam`] looks again at the faces next to a corner it put
+/// back. Neighbours rarely affect each other, so one is usually enough.
+const SEAM_ROUNDS: usize = 8;
+
+/// Moves the `seam` vertices onto the mirror plane, so neither half is
+/// stretched across it. `mesh` holds the half followed by its mirror image,
+/// not yet welded.
+///
+/// A slot or step shallower than the merge distance would fold or flatten the
+/// faces it cuts into. The corners that cause it, furthest from the plane
+/// first, stay where they are, and both halves meet there.
+fn straighten_seam(mesh: &mut Mesh, seam: &[bool], point: Vec3, normal: Vec3) {
+    let count = seam.len();
+    let half = mesh.faces.len() / 2;
+    let before = mesh.positions.clone();
+    let offset = |vertex: usize| (before[vertex] - point).dot(normal);
+    // Both images of a welded vertex end up in one place.
+    let place = |mesh: &mut Mesh, vertex: usize, position: Vec3| {
+        mesh.positions[vertex] = position;
+        mesh.positions[count + vertex] = position;
+    };
+    for vertex in (0..count).filter(|&v| seam[v]) {
+        place(mesh, vertex, before[vertex] - normal * offset(vertex));
+    }
+    let moved = |mesh: &Mesh, vertex: u32| {
+        let vertex = vertex as usize;
+        seam[vertex] && mesh.positions[vertex] != before[vertex]
+    };
+    // A face wholly in the seam cancels out with its image, whatever its shape.
+    let faces: Vec<usize> = (0..half)
+        .filter(|&index| {
+            let face = &mesh.faces[index];
+            face.iter().any(|&v| moved(mesh, v)) && !face.iter().all(|&v| seam[v as usize])
+        })
+        .collect();
+    let mut scratch = Triangulation::default();
+    let mut sound = |mesh: &Mesh, index: usize| {
+        [index, half + index].iter().all(|&index| {
+            let face = &mesh.faces[index];
+            mesh.face_shape_is_valid(face, &mut scratch)
+                && polygon_normal(&mesh.positions, face).dot(polygon_normal(&before, face)) > 0.0
+        })
+    };
+    for _ in 0..SEAM_ROUNDS {
+        let mut changed = false;
+        for &index in &faces {
+            if sound(mesh, index) {
+                continue;
+            }
+            let mut corners: Vec<usize> = mesh.faces[index]
+                .iter()
+                .filter(|&&v| moved(mesh, v))
+                .map(|&v| v as usize)
+                .collect();
+            corners.sort_by(|&a, &b| offset(b).abs().total_cmp(&offset(a).abs()));
+            // Twice as many each time, so a face of thousands takes few tries.
+            let mut back = 0;
+            while back < corners.len() && !sound(mesh, index) {
+                let next = (2 * back).clamp(1, corners.len());
+                for &vertex in &corners[back..next] {
+                    place(mesh, vertex, before[vertex]);
+                }
+                back = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+    // Still not settled: a seam off the plane beats no mirror at all.
+    for vertex in (0..count).filter(|&v| seam[v]) {
+        place(mesh, vertex, before[vertex]);
     }
 }
 

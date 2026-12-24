@@ -32,10 +32,13 @@ const MAX_SOLVER_ITERATIONS: usize = 500;
 /// Conjugate gradients stop when the residual is this small next to the mesh,
 /// which leaves errors near `f32` precision.
 const SOLVER_TOLERANCE: f64 = 1.0e-7;
-/// Most neighbour visits one Laplacian smooth may spend in the solver, on the
-/// order of ten seconds. Iterations, strength and mesh size multiply, so none
-/// of their own limits keeps a saved file from hanging the app.
-const MAX_SOLVER_WORK: u64 = 5_000_000_000;
+/// Most neighbour visits one Laplacian smooth may spend, about two seconds:
+/// modifiers run while the window waits. Iterations, strength and mesh size
+/// multiply, so none of their own limits keeps a saved file from hanging the
+/// app.
+const MAX_SOLVER_WORK: u64 = 1_000_000_000;
+/// Solver passes that take as long as setting up one step does.
+const STEP_SETUP: u64 = 3;
 /// Cotangent weights are clamped to this range so obtuse and degenerate
 /// triangles cannot make the system indefinite.
 const COTANGENT_RANGE: (f64, f64) = (1.0e-4, 1.0e4);
@@ -420,7 +423,8 @@ fn laplacian(
     if rows.is_empty() || lambda == 0.0 || enabled_axes == 0 {
         return Ok(mesh.positions.clone());
     }
-    for _ in 0..options.iterations {
+    let visits = adjacency.len().max(1) as u64;
+    for step in 0..options.iterations {
         let weights = if options.cotangent_weights {
             cotangent_weights(&current, &triangles, &triangle_edges, edges.len())
         } else {
@@ -458,13 +462,20 @@ fn laplacian(
             }
         };
         let start: Vec<DVec3> = rows.iter().map(|&v| current[v]).collect();
-        let passes = (budget / adjacency.len().max(1) as u64).min(MAX_SOLVER_ITERATIONS as u64);
+        let passes = (budget / visits)
+            .saturating_sub(STEP_SETUP)
+            .min(MAX_SOLVER_ITERATIONS as u64);
         let (solved, used) = conjugate_gradient(apply, &diagonal, &rhs, start, passes as usize);
+        let work = (used as u64 + STEP_SETUP) * visits;
+        budget = budget.saturating_sub(work);
+        // The mesh gets smoother, so later steps need fewer passes, down to
+        // about half. If even that does not fit, say so now instead of after
+        // the whole wait.
+        let rest = work / 2 * u64::from(options.iterations - step - 1);
         ensure!(
-            used < passes as usize || passes == MAX_SOLVER_ITERATIONS as u64,
+            (used < passes as usize || passes == MAX_SOLVER_ITERATIONS as u64) && rest <= budget,
             "This much smoothing would take too long on this mesh; lower the repeats or the lambda"
         );
-        budget = budget.saturating_sub(used as u64 * adjacency.len() as u64);
         for (row, &v) in rows.iter().enumerate() {
             let step = (solved[row] - current[v]) * f64::from(influence[v]);
             let step = DVec3::select(mask, step, DVec3::ZERO);

@@ -199,7 +199,7 @@ and removing an object clears references to it.
 
 | Modifier | Settings | Notes |
 | --- | --- | --- |
-| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image move onto the plane and weld. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
+| Mirror | axes, bisect (with flip), mirror object, merge and distance, clipping, UV flip and offset | Mirrored faces are reversed; vertices within the merge distance of their mirror image move onto the plane and weld; corners of a slot or step too shallow for that weld where they are. Bisect cuts with `Mesh::bisect` and keeps the side the axis points to (the other side with flip). `MirrorModifier::clip_positions` implements clipping for edit tools. |
 | Array | count, relative, constant and object offsets, merge (and first/last) with distance, per-copy UV offset | Merge pairs are found once between the first two copies, as in Blender. |
 | Subdivision Surface | viewport and render levels (0 to 6), Catmull-Clark or Simple, keep corners | Shares its step with the destructive Subdivide tool. UVs interpolate linearly. |
 | Solidify | thickness, offset, even thickness, rim fill, rim only, flip, vertex group and factor | Simple mode. Zero-thickness vertices weld so rims collapse cleanly. |
@@ -209,7 +209,7 @@ and removing an object clears references to it.
 | Wireframe | thickness, offset, even thickness, boundary, replace original | Closed square beams; a closed input gives a closed output. |
 | Bevel | edges or vertices, width and width mode, segments, profile, limit (none, angle, vertex group), clamp overlap, loop slide | Default limit is 30 degrees, as in Blender. |
 | Smooth | factor, repeat, axes, vertex group | Uniform Laplacian. Polygons that fold over themselves are split into triangles, here and in Laplacian Smooth. |
-| Laplacian Smooth | lambda, repeat, preserve volume, cotangent weights, boundary, axes, vertex group | Lambda is normalized, so it is not on Blender's scale. |
+| Laplacian Smooth | lambda, repeat, preserve volume, cotangent weights, boundary, axes, vertex group | Lambda is normalized, so it is not on Blender's scale. Settings that would take more than about two seconds on the mesh are refused with an issue. |
 | Screw | axis (or axis object), angle, screw offset, iterations, viewport and render steps, merge | Sweeps the open boundary of the input; closed inputs fail. |
 | Decimate | Collapse: ratio, symmetry, triangulate, preserve seams, vertex group and factor. Planar: angle limit and delimits | Quadric error collapse that keeps UVs and weights; planar mode is limited dissolve. Un-subdivide is not available. |
 | Remesh | voxel size, adaptivity, voxel budget, transfer weights | Voxel mode only. Output is a closed quad surface; UVs are dropped. Fails with a suggested voxel size when the grid exceeds the budget. |

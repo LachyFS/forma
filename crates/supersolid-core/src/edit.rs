@@ -265,17 +265,22 @@ impl Mesh {
         // Vertices the region shares with its walls or with other faces need
         // a copy. The rest belong to the region alone and move with it; a copy
         // would leave the old one behind, used by no face.
-        let mut shared: std::collections::BTreeSet<u32> =
-            boundary.iter().flat_map(|&(edge, _)| edge).collect();
+        // A flag per vertex, not a set: this runs on every step of a drag.
+        let mut shared = vec![false; self.positions.len()];
+        for vertex in boundary.iter().flat_map(|&(edge, _)| edge) {
+            shared[vertex as usize] = true;
+        }
         for (index, face) in self.faces.iter().enumerate() {
             if !faces.contains(&index) {
-                shared.extend(face);
+                for &vertex in face {
+                    shared[vertex as usize] = true;
+                }
             }
         }
         let mut builder = MeshBuilder::from_source(self);
         let mut remap = std::collections::BTreeMap::new();
         for (index, position) in positions {
-            let moved = if shared.contains(&index) {
+            let moved = if shared[index as usize] {
                 builder.add_vertex(position, &[(index, 1.0)])
             } else {
                 builder.set_position(index, position);

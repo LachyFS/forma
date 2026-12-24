@@ -848,3 +848,30 @@ fn non_manifold_selections_are_rejected() {
     );
     assert_eq!(mesh, before);
 }
+
+#[test]
+fn extruding_a_few_faces_of_a_large_mesh_stays_quick() {
+    // The tool runs this on every step of a drag. Measured against checking
+    // the mesh, which each extrusion does twice, so the machine's speed
+    // cancels out.
+    let mut base = grid(400, 400);
+    base.clear_attributes();
+    let faces = BTreeSet::from([80_000, 80_001]);
+    let (mut check, mut extrude) = (f64::MAX, f64::MAX);
+    for _ in 0..9 {
+        let start = std::time::Instant::now();
+        base.validate().unwrap();
+        check = check.min(start.elapsed().as_secs_f64());
+        let mut mesh = base.clone();
+        let start = std::time::Instant::now();
+        mesh.extrude_region(&faces, Vec3::Y).unwrap();
+        extrude = extrude.min(start.elapsed().as_secs_f64());
+    }
+    println!(
+        "check {:.1} ms, extrude {:.1} ms",
+        check * 1e3,
+        extrude * 1e3
+    );
+    // Collecting the other faces' vertices in a set brought it to 5.5 times.
+    assert!(extrude < 4.0 * check, "{extrude} s against {check} s");
+}

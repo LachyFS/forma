@@ -56,8 +56,7 @@ const MAX_TRIANGLES: usize = 200_000;
 const MAX_PAIRS: usize = 4_000_000;
 /// Largest number of points, input vertices included.
 const MAX_POINTS: usize = 4_000_000;
-/// Largest number of triangle or boundary edge visits for classification by
-/// the generalized winding number.
+/// Largest number of triangle visits for hole tolerant classification.
 const MAX_WINDING_WORK: usize = 400_000_000;
 
 /// Which boolean to compute, as in Blender's Boolean modifier.
@@ -181,13 +180,7 @@ impl Mesh {
                 total
             );
         }
-        let mut patches = [0; 2];
-        for list in &members {
-            patches[usize::from(
-                arrangement.tris[split.pieces[list[0] as usize].tri as usize].mesh,
-            )] += 1;
-        }
-        let classifier = Classifier::new(&arrangement, &boxes, options.hole_tolerant, patches);
+        let classifier = Classifier::new(&arrangement, &boxes, options.hole_tolerant);
         let mut keep = Vec::with_capacity(patch_count);
         for list in &members {
             let first = &split.pieces[list[0] as usize];
