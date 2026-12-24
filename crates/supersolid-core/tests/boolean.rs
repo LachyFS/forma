@@ -3,7 +3,9 @@
 //! consistent winding, analytic volumes, attribute transfer, invalid input
 //! and option serialization.
 use std::collections::BTreeMap;
-use supersolid_core::{BooleanOperation, BooleanOptions, Mat4, Mesh, Primitive, Vec2, Vec3};
+use supersolid_core::{
+    BooleanOperation, BooleanOptions, EmptyResult, Mat4, Mesh, Primitive, Vec2, Vec3,
+};
 
 const OPERATIONS: [BooleanOperation; 3] = [
     BooleanOperation::Union,
@@ -86,6 +88,19 @@ fn components(mesh: &Mesh) -> usize {
     (0..parent.len())
         .filter(|&v| find(&mut parent, v) == v)
         .count()
+}
+
+/// Area of a flat face.
+fn face_area(mesh: &Mesh, face: usize) -> f32 {
+    let points: Vec<Vec3> = mesh.faces[face]
+        .iter()
+        .map(|&v| mesh.positions[v as usize])
+        .collect();
+    let mut area = Vec3::ZERO;
+    for pair in points[1..].windows(2) {
+        area += (pair[0] - points[0]).cross(pair[1] - points[0]);
+    }
+    area.length() * 0.5
 }
 
 fn placed(mesh: &Mesh, transform: Mat4) -> Mesh {
@@ -268,6 +283,7 @@ fn nested_cubes() {
         .boolean(&a, BooleanOperation::Difference, &BooleanOptions::default())
         .unwrap_err();
     assert!(format!("{error:#}").contains("empty"), "{error:#}");
+    assert!(error.is::<EmptyResult>());
 }
 
 #[test]
@@ -539,6 +555,167 @@ fn hole_tolerant_handles_an_open_operand() {
     result.validate().unwrap();
     assert_closed_manifold(&result);
     assert_close(signed_volume(&result), 1.0, "hole tolerant intersect");
+}
+
+#[test]
+fn open_operands_do_not_depend_on_where_the_test_ray_goes() {
+    // A cutter through a plane leaves a clean hole whatever its depth.
+    let plane = Mesh::primitive(Primitive::Plane);
+    let cylinder = Mesh::primitive(Primitive::Cylinder);
+    for depth in [0.05, 0.3, 1.0, 4.0, 40.0] {
+        let cutter = placed(&cylinder, Mat4::from_scale(Vec3::new(0.3, depth, 0.3)));
+        for flipped in [false, true] {
+            let mut plane = plane.clone();
+            if flipped {
+                plane.faces[0].reverse();
+            }
+            let result = plane
+                .boolean(
+                    &cutter,
+                    BooleanOperation::Difference,
+                    &BooleanOptions::default(),
+                )
+                .unwrap();
+            assert!(
+                result.positions.iter().all(|p| p.y == 0.0),
+                "depth {depth}: something hangs off the plane"
+            );
+            let area: f32 = (0..result.faces.len()).map(|f| face_area(&result, f)).sum();
+            assert!((3.7..3.75).contains(&area), "depth {depth}: {area}");
+        }
+    }
+    // A box with one triangle missing still tells inside from outside.
+    let mut open = cube_at(Vec3::splat(-1.0), Vec3::splat(1.0));
+    open.triangulate_faces(&(0..6).collect()).unwrap();
+    open.faces.pop();
+    open.attributes.uv_maps[0].uvs.pop();
+    let inner = cube_at(Vec3::splat(-0.5), Vec3::splat(0.5));
+    let result = run(&inner, &open, BooleanOperation::Intersect);
+    assert_closed_manifold(&result);
+    assert_close(signed_volume(&result), 1.0, "inside a damaged box");
+    let outer = cube_at(Vec3::splat(2.0), Vec3::splat(3.0));
+    let result = run(&outer, &open, BooleanOperation::Difference);
+    assert_close(signed_volume(&result), 1.0, "outside a damaged box");
+    // Two holes facing each other: neither ray count could be trusted.
+    let bar = cube_at(Vec3::new(-3.0, -0.2, -0.2), Vec3::new(3.0, 0.2, 0.2));
+    let result = open
+        .boolean(
+            &bar,
+            BooleanOperation::Difference,
+            &BooleanOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        result.positions.iter().all(|p| p.x.abs() <= 1.0),
+        "the bar is only kept inside the box"
+    );
+}
+
+#[test]
+fn small_details_far_from_the_origin_can_be_cut() {
+    // Print-bed coordinates in millimetres: a strip of 0.03 mm triangles near
+    // (110, 110), cut lengthwise.
+    let size = 0.03;
+    let columns = 60u32;
+    let corner = Vec3::new(110.0, 110.0, 0.0);
+    let mut positions = Vec::new();
+    for z in [0.0, 1.0] {
+        for y in 0..3 {
+            for x in 0..=columns {
+                positions.push(corner + Vec3::new(x as f32 * size, y as f32 * size, z));
+            }
+        }
+    }
+    let row = columns + 1;
+    let layer = 3 * row;
+    let mut faces = Vec::new();
+    for y in 0..2 {
+        for x in 0..columns {
+            let a = y * row + x;
+            for [p, q, r] in [[a, a + 1, a + row + 1], [a, a + row + 1, a + row]] {
+                faces.push(vec![p + layer, q + layer, r + layer]);
+                faces.push(vec![r, q, p]);
+            }
+        }
+    }
+    let mut wall = |a: u32, b: u32| {
+        faces.push(vec![a, b, b + layer]);
+        faces.push(vec![a, b + layer, a + layer]);
+    };
+    for x in 0..columns {
+        wall(x, x + 1);
+        wall(2 * row + x + 1, 2 * row + x);
+    }
+    for y in 0..2 {
+        wall(y * row + columns, (y + 1) * row + columns);
+        wall((y + 1) * row, y * row);
+    }
+    let part = Mesh::new(positions, faces);
+    part.validate().unwrap();
+    let cutter = placed(
+        &cube_at(Vec3::new(-1.0, 0.0111, 0.5), Vec3::new(3.0, 1.0, 2.0)),
+        Mat4::from_translation(corner) * Mat4::from_rotation_z(0.01),
+    );
+    let result = run(&part, &cutter, BooleanOperation::Difference);
+    assert_closed_manifold(&result);
+}
+
+#[test]
+fn a_dense_face_resting_on_a_large_one_is_quick() {
+    let cube = cube_at(Vec3::new(-1.0, -2.0, -1.0), Vec3::new(1.0, 0.0, 1.0));
+    // A block whose underside is a fine grid, flush with the cube's top.
+    let n = 96u32;
+    let mut block = Mesh::default();
+    let index = |x: u32, z: u32| z * (n + 1) + x;
+    for y in [0.0, 1.0] {
+        for z in 0..=n {
+            for x in 0..=n {
+                let at = |i: u32| -0.9 + 1.8 * i as f32 / n as f32;
+                block.positions.push(Vec3::new(at(x), y, at(z)));
+            }
+        }
+    }
+    let layer = (n + 1) * (n + 1);
+    for z in 0..n {
+        for x in 0..n {
+            let quad = [
+                index(x, z),
+                index(x + 1, z),
+                index(x + 1, z + 1),
+                index(x, z + 1),
+            ];
+            block.faces.push(quad.to_vec());
+            block
+                .faces
+                .push(quad.iter().rev().map(|v| v + layer).collect());
+        }
+    }
+    let mut wall = |a: u32, b: u32| block.faces.push(vec![b, a, a + layer, b + layer]);
+    for i in 0..n {
+        wall(index(i, 0), index(i + 1, 0));
+        wall(index(i + 1, n), index(i, n));
+        wall(index(n, i), index(n, i + 1));
+        wall(index(0, i + 1), index(0, i));
+    }
+    block.validate().unwrap();
+    let start = std::time::Instant::now();
+    let union = run(&cube, &block, BooleanOperation::Union);
+    let seconds = start.elapsed().as_secs_f64();
+    println!("union in {seconds:.3} s");
+    // Testing every piece against every triangle took over 2.5 s here.
+    assert!(seconds < 2.0, "{seconds} s");
+    assert_closed_manifold(&union);
+    assert_close(signed_volume(&union), 8.0 + 1.8 * 1.8, "resting union");
+    // The shared area is gone from both.
+    assert!(!(0..union.faces.len()).any(|f| {
+        let face = &union.faces[f];
+        let centre = face
+            .iter()
+            .map(|&v| union.positions[v as usize])
+            .sum::<Vec3>()
+            / face.len() as f32;
+        centre.y == 0.0 && centre.abs().max_element() < 0.89
+    }));
 }
 
 #[test]

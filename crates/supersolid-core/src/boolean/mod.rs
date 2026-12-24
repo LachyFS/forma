@@ -20,7 +20,8 @@
 //! 4. Pieces joined by edges that are not cuts form patches. Each patch is
 //!    classified once: on a coplanar face of the other operand (same or
 //!    opposite orientation), or inside or outside it by an exact ray-cast
-//!    winding number (or the generalized winding number when hole tolerant).
+//!    winding number (or the generalized winding number when the other
+//!    operand is open or the hole tolerant option is on).
 //! 5. Patches are selected per operation, the second operand's patches are
 //!    flipped for a difference, and the result is assembled with shared
 //!    vertices along the cut curves, so closed manifold inputs give a closed
@@ -55,7 +56,8 @@ const MAX_TRIANGLES: usize = 200_000;
 const MAX_PAIRS: usize = 4_000_000;
 /// Largest number of points, input vertices included.
 const MAX_POINTS: usize = 4_000_000;
-/// Largest number of triangle visits for hole tolerant classification.
+/// Largest number of triangle or boundary edge visits for classification by
+/// the generalized winding number.
 const MAX_WINDING_WORK: usize = 400_000_000;
 
 /// Which boolean to compute, as in Blender's Boolean modifier.
@@ -83,6 +85,19 @@ pub struct BooleanOptions {
     pub hole_tolerant: bool,
 }
 
+/// The error of a boolean that leaves nothing: a valid answer no mesh can
+/// hold. Tell it from real failures with `error.is::<EmptyResult>()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmptyResult;
+
+impl std::fmt::Display for EmptyResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The boolean result is empty")
+    }
+}
+
+impl std::error::Error for EmptyResult {}
+
 impl Mesh {
     /// The boolean `operation` of this mesh with `other`, both in the same
     /// space. This is Blender's Boolean modifier with the Exact solver.
@@ -100,8 +115,9 @@ impl Mesh {
     /// Limits: at most 200,000 triangles per operand (after triangulating
     /// polygons), four million candidate triangle pairs and four million
     /// points. Operands must not intersect themselves (Blender's "Self
-    /// Intersection" option is not supported) and should be closed unless
-    /// `hole_tolerant` is set. Where the operands touch along a line or at a
+    /// Intersection" option is not supported). An open operand encloses what
+    /// its surface covers more than half of all around, so a cutter leaves a
+    /// clean hole in a plane; set `hole_tolerant` for damaged ones. Where the operands touch along a line or at a
     /// single point, the exact result itself is non-manifold there (as in
     /// Blender). The second operand may move by up to about 16 `f32` units in
     /// the last place where it nearly coincides with the first (see the
@@ -110,7 +126,8 @@ impl Mesh {
     /// # Errors
     ///
     /// Fails, leaving both meshes untouched, when an operand is invalid or too
-    /// large, when the result would be empty, or when the input is so nearly
+    /// large, when the result would be empty ([`EmptyResult`]), or when the
+    /// input is so nearly
     /// degenerate that a valid result cannot be guaranteed (for example
     /// intersection points closer together than `f32` can tell apart that
     /// local repair cannot merge).
@@ -164,7 +181,13 @@ impl Mesh {
                 total
             );
         }
-        let classifier = Classifier::new(&arrangement, &boxes, options.hole_tolerant);
+        let mut patches = [0; 2];
+        for list in &members {
+            patches[usize::from(
+                arrangement.tris[split.pieces[list[0] as usize].tri as usize].mesh,
+            )] += 1;
+        }
+        let classifier = Classifier::new(&arrangement, &boxes, options.hole_tolerant, patches);
         let mut keep = Vec::with_capacity(patch_count);
         for list in &members {
             let first = &split.pieces[list[0] as usize];

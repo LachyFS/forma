@@ -369,8 +369,6 @@ impl Arrangement {
 
     /// Two coplanar triangles: share their overlap's outline.
     fn coplanar(&mut self, t: usize, u: usize) -> Result<()> {
-        self.cuts_mut(t).coplanar.push(u as u32);
-        self.cuts_mut(u).coplanar.push(t as u32);
         let axis = dominant_axis(self.tris[t].normal);
         let tv = self.tris[t].v;
         let uv = self.tris[u].v;
@@ -421,6 +419,18 @@ impl Arrangement {
                 }
             }
         }
+        // Boxes that overlap do not mean triangles do, and a large face meets
+        // the boxes of every small one resting on it.
+        if crossings.is_empty()
+            && loc_t
+                .iter()
+                .chain(&loc_u)
+                .all(|&location| location == Location::Outside)
+        {
+            return Ok(());
+        }
+        self.cuts_mut(t).coplanar.push(u as u32);
+        self.cuts_mut(u).coplanar.push(t as u32);
         // Each outline's edges clipped to the other triangle become cuts.
         for (own, own_loc, other, other_loc, other_tri, flip) in [
             (uv, loc_u, tv, loc_t, t, false),

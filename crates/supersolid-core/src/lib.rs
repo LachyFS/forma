@@ -59,7 +59,7 @@ mod weld;
 pub use animation::{Action, Animation, Easing, FCurve, HandleType, Interpolation, Keyframe};
 pub use attributes::{MAX_MATERIAL_SLOTS, MeshAttributes, UvMap, WeightLayer, edge_key};
 pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
-pub use boolean::{BooleanOperation, BooleanOptions};
+pub use boolean::{BooleanOperation, BooleanOptions, EmptyResult};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use decimate::{DecimateAxis, DecimateOptions};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
