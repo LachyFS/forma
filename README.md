@@ -958,6 +958,10 @@ cargo run --locked --release -p supersolid-core --bin surface-query-bench
 cargo test --locked --release -p supersolid-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
+`supersolid --latency-bench FILE [FILTER...]` measures whole interactions in the app:
+how many display refreshes pass between an input and the frame that shows its result.
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the budgets and how to read it.
+
 CAD regeneration timings (primitives, a 12-hole plate, push/pull, mesh
 conversion and STEP) are reported by
 `cargo test --locked --release -p supersolid-cad --test bench -- --ignored --nocapture`;
