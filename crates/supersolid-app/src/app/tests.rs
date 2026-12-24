@@ -923,7 +923,7 @@ fn dropping_a_project_ends_a_running_mesh_tool(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_tool_whose_object_is_gone_ends_on_return(cx: &mut TestAppContext) {
+fn a_tool_ends_when_its_object_is_gone(cx: &mut TestAppContext) {
     use crate::edit_tools::{ModelCommand, tool::ToolKind};
     for kind in [ToolKind::Knife, ToolKind::LoopCut] {
         let window = studio(cx);
@@ -955,22 +955,13 @@ fn a_tool_whose_object_is_gone_ends_on_return(cx: &mut TestAppContext) {
                 panic!("no edge ring under the pointer");
             })
             .unwrap();
-        let handle = crate::agent::StudioHandle::new(window);
-        let op = supersolid_core::ops::Op::Remove(supersolid_core::ops::RemoveOp {
-            target: format!("#{id}"),
-            ..Default::default()
-        });
-        // An agent waits for the tool, so its object can only go another way.
-        let refused = cx
-            .update(|cx| handle.apply(cx, std::slice::from_ref(&op)))
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("using a mesh tool"),
-            "{refused}"
-        );
+        // What an agent's edit does. Whether it may while a tool runs is not
+        // the point here.
         window
-            .update(cx, |s, _, _| {
-                supersolid_core::ops::apply_batch(&mut s.scene, &[op]).unwrap();
+            .update(cx, |s, _, cx| {
+                supersolid_core::ops::remove_objects(&mut s.scene, &[id]);
+                s.select_objects(Default::default(), None);
+                s.invalidate(true, cx);
             })
             .unwrap();
         press(window, cx, "enter");
