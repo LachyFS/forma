@@ -23,11 +23,11 @@ use crate::props::Prop;
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use supersolid_core::Scene;
 use supersolid_core::animation::{
-    self, Animation, EasePreset, FCurve, HandleType, Interpolation, KeyOptions, Keyframe,
+    self, Action, Animation, EasePreset, FCurve, HandleType, Interpolation, KeyOptions, Keyframe,
 };
 
 /// Height of the strip.
@@ -164,8 +164,26 @@ impl TimelineDockState {
     /// keys of the curves that changed. A key is known by its frame alone,
     /// so once keys have moved another one can stand where a picked key was.
     pub(crate) fn forget_changed_keys(&mut self, before: &Animation, now: &Animation) {
+        // Most steps change no key, and thousands of keys can be picked.
+        if self.selection.is_empty() || before.actions == now.actions {
+            return;
+        }
+        let now: HashMap<u64, &Action> = now
+            .actions
+            .iter()
+            .map(|action| (action.object, action))
+            .collect();
+        let mut changed: HashSet<(u64, &str)> = HashSet::new();
+        for action in &before.actions {
+            let now = now.get(&action.object);
+            for curve in &action.curves {
+                if now.and_then(|now| now.curve(&curve.path)) != Some(curve) {
+                    changed.insert((action.object, curve.path.as_str()));
+                }
+            }
+        }
         self.selection
-            .retain(|key| before.curve(key.object, &key.path) == now.curve(key.object, &key.path));
+            .retain(|key| !changed.contains(&(key.object, key.path.as_str())));
     }
 
     fn timing(&self, animation: &Animation) -> Timing {
@@ -3159,8 +3177,8 @@ mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
         KeyRef, Map, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
-        live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
-        value_range, value_step,
+        live_handles, move_keys, row_curves, row_keys_at, row_marks, shift_in_bounds, shown_paths,
+        tick_step, value_range, value_step,
     };
     use gpui::{Bounds, point, px, size};
     use std::collections::BTreeSet;
@@ -3421,9 +3439,26 @@ mod tests {
             23.,
             0.,
         );
-        dock.selection = [x(24.), z(48.)].into_iter().collect();
+        let picked: BTreeSet<KeyRef> = [x(24.), z(48.)].into_iter().collect();
+        dock.selection = picked.clone();
+        dock.forget_changed_keys(&scene.animation, &scene.animation);
+        assert_eq!(dock.selection, picked);
         dock.forget_changed_keys(&scene.animation, &before);
         assert_eq!(dock.selection, [z(48.)].into_iter().collect());
+        // Undoing the first keys takes the curves away as a whole.
+        dock.forget_changed_keys(&before, &animation::Animation::default());
+        assert!(dock.selection.is_empty());
+    }
+
+    #[test]
+    fn a_move_of_keys_stops_at_the_frame_limits() {
+        let keys = [(1, 24.), (2, 100.)]
+            .map(|(object, frame)| KeyRef::new(object, "visible", frame))
+            .into_iter()
+            .collect();
+        assert_eq!(shift_in_bounds(&keys, -30), -30);
+        assert_eq!(shift_in_bounds(&keys, i32::MAX), 999_900);
+        assert_eq!(shift_in_bounds(&keys, i32::MIN), -1_000_024);
     }
 
     #[test]

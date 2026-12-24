@@ -618,18 +618,26 @@ fn the_range_can_be_typed() {
 
 #[test]
 fn undoing_a_key_move_picks_no_other_key() {
-    let (mut test, id) = animated_cube();
-    test.update(|s, _, cx| {
-        key(&mut s.scene, id, LOCATION, 12., [0.5; 3]);
-        s.invalidate(true, cx);
-    });
-    let (from, to) = test.update(|s, _, _| (at(s.dock_point(12., 0)), at(s.dock_point(24., 0))));
-    drag(&mut test, from, steps(from, to, 6));
-    test.update(|s, w, cx| {
-        assert_eq!(frames(s, id, LOCATION), [1., 24.]);
-        assert_eq!(s.anim.dock.selection.len(), 3);
-        s.execute(Command::Undo, w, cx);
-        assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
-        assert!(s.anim.dock.selection.is_empty());
-    });
+    // Sculpt mode has an Undo of its own.
+    for sculpting in [false, true] {
+        let (mut test, id) = animated_cube();
+        test.update(|s, _, cx| {
+            key(&mut s.scene, id, LOCATION, 12., [0.5; 3]);
+            s.invalidate(true, cx);
+            if sculpting {
+                s.enter_sculpt(cx);
+            }
+        });
+        let (from, to) =
+            test.update(|s, _, _| (at(s.dock_point(12., 0)), at(s.dock_point(24., 0))));
+        drag(&mut test, from, steps(from, to, 6));
+        test.update(|s, w, cx| {
+            assert_eq!(s.is_sculpting(), sculpting);
+            assert_eq!(frames(s, id, LOCATION), [1., 24.]);
+            assert_eq!(s.anim.dock.selection.len(), 3);
+            s.execute(Command::Undo, w, cx);
+            assert_eq!(frames(s, id, LOCATION), [1., 12., 24.]);
+            assert!(s.anim.dock.selection.is_empty());
+        });
+    }
 }

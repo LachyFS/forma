@@ -881,6 +881,7 @@ impl Studio {
             self.status = "Wait for the remesh to finish".into();
             return;
         }
+        let keys = self.scene.animation.clone();
         let restored = if redo {
             self.history.redo_step(&mut self.scene)
         } else {
@@ -895,6 +896,9 @@ impl Studio {
             .into();
             return;
         };
+        self.anim
+            .dock
+            .forget_changed_keys(&keys, &self.scene.animation);
         self.dirty = true;
         self.status = if redo { "Redone" } else { "Undone" }.into();
         let object = self.sculpt_object();
