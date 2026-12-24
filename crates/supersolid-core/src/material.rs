@@ -400,6 +400,16 @@ impl Material {
         }
     }
 
+    /// Turn a Glass material into a PBR one that looks the same, by storing
+    /// what the Glass shader evaluates in the material's own values.
+    pub fn resolve_glass(&mut self) {
+        if self.shader == ShaderKind::Glass {
+            (self.transmission_weight, self.transmission_color) = self.resolved_transmission();
+            self.base_metalness = self.resolved_metalness();
+            self.shader = ShaderKind::Pbr;
+        }
+    }
+
     /// Replace the surface response with a preset's, keeping image textures,
     /// mapping, normal strength and custom code. Custom materials stay custom.
     pub fn apply_preset(&mut self, preset: MaterialPreset) {
@@ -737,5 +747,36 @@ impl MaterialPreset {
                 ..base
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Material, ShaderKind};
+    use glam::Vec3;
+
+    #[test]
+    fn resolving_glass_keeps_what_the_renderer_evaluates() {
+        let mut material = Material {
+            base_color: Vec3::new(0.5, 1.0, 0.25),
+            transmission_color: Vec3::new(1.0, 0.5, 1.0),
+            base_metalness: 1.0,
+            ..Material::glass()
+        };
+        let before = (
+            material.resolved_transmission(),
+            material.resolved_metalness(),
+        );
+        material.resolve_glass();
+        assert_eq!(material.shader, ShaderKind::Pbr);
+        let after = (
+            material.resolved_transmission(),
+            material.resolved_metalness(),
+        );
+        assert_eq!(after, before);
+        // Other materials are left alone.
+        let mut plain = Material::default();
+        plain.resolve_glass();
+        assert_eq!(plain, Material::default());
     }
 }

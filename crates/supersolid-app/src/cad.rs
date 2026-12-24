@@ -122,6 +122,10 @@ impl CadState {
     }
 
     fn host(&mut self) -> Result<&dyn CadBackend, String> {
+        if cfg!(test) {
+            // The worker is this executable, which is the test runner here.
+            return Err("Unit tests run without the CAD worker".into());
+        }
         if self.host.is_none() {
             // Natively the worker process (this executable); in a browser the
             // kernel runs in the page, without crash isolation.

@@ -1016,6 +1016,8 @@ impl Studio {
         if self.updates.open {
             return;
         }
+        // Undo steps, saved files and renders hold code that matches its graph.
+        self.sync_graph_now(cx);
         if let Command::Dock(command) = command {
             self.execute_dock(command, window, cx);
             return;
@@ -1287,6 +1289,7 @@ impl Studio {
                     self.history.redo(&mut self.scene)
                 };
                 if changed {
+                    self.refresh_graph_code();
                     self.restore_render_preferences();
                     if self
                         .selected
@@ -1566,6 +1569,7 @@ impl Studio {
                     }
                 }
             }
+            Command::SetDenoiseQuality(quality) if quality == self.settings.denoise.quality => {}
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
             | Command::ToggleFastDenoise
@@ -1708,6 +1712,7 @@ impl Studio {
         self.preview_loading = false;
         self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_material_editor();
         self.scene = crate::startup::studio_scene();
         self.history = History::default();
         self.restore_render_preferences();
@@ -2009,6 +2014,7 @@ impl Studio {
                     Ok((scene, None)) => {
                         s.project_epoch += 1;
                         s.reset_cad_tools();
+                        s.reset_material_editor();
                         s.scene = scene;
                         s.restore_render_preferences();
                         s.history = History::default();
@@ -3055,6 +3061,10 @@ impl Studio {
             return;
         }
         if self.code_editor_focused(window, cx) {
+            return;
+        }
+        if key == "escape" && self.close_material_popovers(cx) {
+            cx.stop_propagation();
             return;
         }
         if self.help_open {

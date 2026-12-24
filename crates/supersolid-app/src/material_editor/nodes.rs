@@ -16,6 +16,7 @@ use super::arrange::{self, GRID};
 use super::wires::{self, Route};
 use super::{ColorTarget, color_popover, preview_image, swatch};
 use crate::app::Studio;
+use crate::text_entry::{self, EntryKind, Erase};
 use crate::theme::Colors;
 use crate::ui::assets::{Icon, icon};
 use crate::ui::components::*;
@@ -121,13 +122,25 @@ pub(crate) trait EditorKind: GraphKind + 'static {
     const NAMED: bool = false;
     /// The graph of this kind the canvas edits, if any.
     fn graph(s: &Studio) -> Option<&NodeGraph<Self>>;
-    /// Change that graph; `record` starts an undo step.
+    /// Change graph `key`; `record` starts an undo step. Returns whether the
+    /// graph changed.
+    fn edit_at(
+        s: &mut Studio,
+        key: GraphKey,
+        record: bool,
+        cx: &mut Context<Studio>,
+        edit: impl FnOnce(&mut NodeGraph<Self>),
+    ) -> bool;
+    /// Change the graph on the canvas, like `edit_at`.
     fn edit(
         s: &mut Studio,
         record: bool,
         cx: &mut Context<Studio>,
         edit: impl FnOnce(&mut NodeGraph<Self>),
-    );
+    ) -> bool {
+        s.node_target()
+            .is_some_and(|key| Self::edit_at(s, key, record, cx, edit))
+    }
     /// Problems to mark on the nodes they belong to.
     fn issues(s: &Studio, graph: &NodeGraph<Self>) -> Vec<GraphIssue>;
     /// The graph's output: never deleted or offered by search, and the
@@ -168,13 +181,17 @@ impl EditorKind for NodeKind {
     fn graph(s: &Studio) -> Option<&ShaderGraph> {
         s.authoring_graph()
     }
-    fn edit(
+    fn edit_at(
         s: &mut Studio,
+        key: GraphKey,
         record: bool,
         cx: &mut Context<Studio>,
         edit: impl FnOnce(&mut ShaderGraph),
-    ) {
-        s.edit_graph(record, cx, |graph, _| edit(graph));
+    ) -> bool {
+        match key {
+            GraphKey::Material(id) => s.edit_graph(id, record, cx, |graph, _| edit(graph)),
+            GraphKey::Modifier(..) => false,
+        }
     }
     fn issues(_: &Studio, graph: &ShaderGraph) -> Vec<GraphIssue> {
         graph.issues()
@@ -231,13 +248,19 @@ impl EditorKind for GeoNodeKind {
     fn graph(s: &Studio) -> Option<&GeometryGraph> {
         s.geometry_graph()
     }
-    fn edit(
+    fn edit_at(
         s: &mut Studio,
+        key: GraphKey,
         record: bool,
         cx: &mut Context<Studio>,
         edit: impl FnOnce(&mut GeometryGraph),
-    ) {
-        s.edit_geometry_graph(record, cx, edit);
+    ) -> bool {
+        match key {
+            GraphKey::Modifier(object, index) => {
+                s.edit_geometry_graph((object, index), record, cx, edit)
+            }
+            GraphKey::Material(_) => false,
+        }
     }
     fn issues(s: &Studio, graph: &GeometryGraph) -> Vec<GraphIssue> {
         let mut issues = graph.structure_issues();
@@ -337,6 +360,7 @@ pub(crate) enum Drag {
     Move {
         start: [f32; 2],
         origins: Vec<(u32, [f32; 2])>,
+        /// The drag's undo step is recorded: its first change made one.
         recorded: bool,
     },
     Box {
@@ -372,6 +396,18 @@ pub(crate) enum Drag {
     },
 }
 
+impl Drag {
+    fn recorded(&mut self) -> Option<&mut bool> {
+        match self {
+            Self::Move { recorded, .. }
+            | Self::Scrub { recorded, .. }
+            | Self::RampStop { recorded, .. }
+            | Self::Reroute { recorded, .. } => Some(recorded),
+            Self::Pan { .. } | Self::Box { .. } | Self::Link { .. } => None,
+        }
+    }
+}
+
 /// A wire's route on the canvas, in canvas units.
 pub(crate) struct RoutedWire {
     pub(crate) link: Link,
@@ -405,9 +441,88 @@ pub(crate) struct OptionMenu {
     pub(crate) screen: [f32; 2],
 }
 
+/// A value being typed on the canvas.
 pub(crate) struct Typing {
+    /// The graph the value is in. The canvas may show another by the time
+    /// the text is entered.
+    pub(crate) graph: GraphKey,
     pub(crate) target: ValueTarget,
     pub(crate) text: String,
+    /// The text the field opened with; entering it changes nothing.
+    initial: String,
+    /// The whole text is selected, so typing replaces it.
+    pub(crate) selected: bool,
+}
+
+impl Typing {
+    fn new(graph: GraphKey, target: ValueTarget, value: Option<f32>) -> Self {
+        // The shortest text that reads back as the same value: a rounded
+        // one would change it.
+        let text = value.map(|v| v.to_string()).unwrap_or_default();
+        Self {
+            graph,
+            target,
+            initial: text.clone(),
+            text,
+            selected: true,
+        }
+    }
+
+    /// Edit the text by one key, as the inspector's fields do.
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut App) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        match key {
+            "a" if crate::command_modifier(mods) => self.selected = true,
+            "c" if crate::command_modifier(mods) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
+            }
+            "v" if crate::command_modifier(mods) => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.insert(&text);
+                }
+            }
+            "backspace" | "delete" => {
+                let erase = if key == "delete" {
+                    Erase::Delete
+                } else if cfg!(target_os = "macos") && mods.platform {
+                    Erase::ToStart
+                } else if mods.alt || (cfg!(not(target_os = "macos")) && mods.control) {
+                    Erase::PreviousWord
+                } else {
+                    Erase::Backspace
+                };
+                text_entry::erase(&mut self.text, &mut self.selected, erase);
+            }
+            _ => {
+                if !mods.platform
+                    && !mods.control
+                    && let Some(text) = &event.keystroke.key_char
+                {
+                    self.insert(text);
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, text: &str) {
+        // Refused input leaves the text as it was.
+        let _ = text_entry::insert(
+            &mut self.text,
+            &mut self.selected,
+            text,
+            EntryKind::Expression,
+        );
+    }
+
+    /// The typed number: plain, with an exponent, or arithmetic.
+    fn value(&self) -> Option<f32> {
+        let text = self.text.trim().replace('\u{2212}', "-");
+        text.parse::<f32>()
+            .ok()
+            .or_else(|| crate::transform::numeric_value(&text))
+            .filter(|value| value.is_finite())
+    }
 }
 
 /// What the current previews were rendered from.
@@ -515,6 +630,28 @@ impl NodeView {
     fn window(&self, local: [f32; 2]) -> Point<Pixels> {
         let bounds = self.bounds.get();
         point(bounds.left() + px(local[0]), bounds.top() + px(local[1]))
+    }
+
+    /// Forget the graphs of a project that closed. How the canvas is set up
+    /// stays.
+    pub(crate) fn forget_project(&mut self) {
+        self.selected.clear();
+        self.drag = None;
+        self.search = None;
+        self.menu = None;
+        self.typing = None;
+        self.materials = None;
+        self.toggled_groups.clear();
+        self.ramp_stop.clear();
+        self.framed_for = None;
+        self.needs_frame = true;
+        self.previews.clear();
+        self.previewed = None;
+        self.preview_request += 1;
+        self.hover = Hit::Empty;
+        self.hover_wire = None;
+        self.selected_wire = None;
+        self.geometry = None;
     }
 
     pub(crate) fn group_open(&self, node: u32, group: &'static str) -> bool {
@@ -1010,9 +1147,18 @@ impl Studio {
     /// Replace the material's graph with one built from its values and
     /// image textures.
     pub(crate) fn convert_material_to_nodes(&mut self, cx: &mut Context<Self>) {
-        self.edit_graph(true, cx, |graph, material| {
+        let Some(id) = self.authoring_material() else {
+            return;
+        };
+        let converted = self.edit_graph(id, true, cx, |graph, material| {
             *graph = ShaderGraph::from_material(material);
+            // The graph replaces the shader, and Glass keeps part of its
+            // look in the shader alone.
+            material.resolve_glass();
         });
+        if !converted {
+            return;
+        }
         let view = &mut self.material_editor.nodes;
         view.needs_frame = true;
         view.selected.clear();
@@ -1104,7 +1250,7 @@ impl Studio {
             return None;
         }
         let mut added = None;
-        K::edit(self, true, cx, |graph| {
+        let changed = K::edit(self, true, cx, |graph| {
             let id = graph.add_node(kind.clone(), at);
             if K::NAMED {
                 let name = graph.unique_node_name(kind.label());
@@ -1155,10 +1301,9 @@ impl Studio {
                 }
             }
         });
-        if let Some(id) = added {
-            self.material_editor.nodes.selected = vec![id];
-        }
-        added
+        let added = added.filter(|_| changed)?;
+        self.material_editor.nodes.selected = vec![added];
+        Some(added)
     }
 
     fn delete_selected_nodes<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
@@ -1200,16 +1345,25 @@ impl Studio {
             self.status = "Select nodes to duplicate".into();
             return;
         }
-        let mut copies = Vec::new();
-        K::edit(self, true, cx, |graph| {
-            copies = graph.duplicate(&ids, [2. * GRID, 2. * GRID]);
-        });
-        if copies.is_empty() {
-            self.status = "The output node cannot be duplicated".into();
-        } else {
-            self.status = format!("Duplicated {} · drag to place", count_nodes(copies.len()));
+        let Some(mut graph) = K::graph(self).cloned() else {
+            return;
+        };
+        let copies = graph.duplicate(&ids, [2. * GRID, 2. * GRID]);
+        // A graph past its limits could not be saved.
+        self.status = if copies.is_empty() {
+            "The output node cannot be duplicated".into()
+        } else if graph.nodes.len() > sg::MAX_NODES {
+            format!("Graphs hold at most {} nodes", sg::MAX_NODES)
+        } else if graph.links.len() > sg::MAX_LINKS {
+            format!("Graphs hold at most {} links", sg::MAX_LINKS)
+        } else if K::edit(self, true, cx, |current| *current = graph) {
+            let status = format!("Duplicated {} · drag to place", count_nodes(copies.len()));
             self.material_editor.nodes.selected = copies;
-        }
+            status
+        } else {
+            // The edit was refused and has said why.
+            return;
+        };
     }
 
     fn toggle_collapse<K: EditorKind>(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
@@ -1382,6 +1536,13 @@ impl Studio {
             let _ = material.sync_graph();
             ("Material".to_owned(), material)
         });
+        if material.shader == supersolid_core::ShaderKind::Custom
+            && !super::room_for_shader(&self.scene, None, Some(&material.custom_code))
+        {
+            self.status = super::no_room_for_shader();
+            cx.notify();
+            return;
+        }
         let slot = self.active_slot();
         self.history.checkpoint(&self.scene);
         let created = self
@@ -1471,22 +1632,25 @@ impl Studio {
         });
     }
 
+    /// Store `value` in graph `key`; `record` starts an undo step. Returns
+    /// whether the stored value changed.
     fn set_value_of<K: EditorKind>(
         &mut self,
+        key: GraphKey,
         target: ValueTarget,
         value: f32,
         record: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !value.is_finite() {
-            return;
+            return false;
         }
         match target {
             ValueTarget::Input {
                 node,
                 input,
                 component,
-            } => K::edit(self, record, cx, |graph| {
+            } => K::edit_at(self, key, record, cx, |graph| {
                 let integer = graph
                     .node(node)
                     .and_then(|n| n.input_def(input))
@@ -1505,38 +1669,67 @@ impl Studio {
                 };
                 graph.set_value(node, input, value);
             }),
-            ValueTarget::Material(name) => self.edit_graph(record, cx, |_, material| {
-                sg::set_material_value(material, name, Value::Float(value))
-            }),
-            ValueTarget::RampPosition { node, stop } => K::edit(self, record, cx, |graph| {
-                if let Some((stops, _)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut())
-                    && let Some(s) = stops.get_mut(stop)
-                {
-                    s.position = value.clamp(0., 1.);
-                }
-            }),
+            ValueTarget::Material(name) => match key {
+                GraphKey::Material(id) => self.edit_graph(id, record, cx, |_, material| {
+                    sg::set_material_value(material, name, Value::Float(value))
+                }),
+                GraphKey::Modifier(..) => false,
+            },
+            ValueTarget::RampPosition { node, stop } => {
+                K::edit_at(self, key, record, cx, |graph| {
+                    if let Some((stops, _)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut())
+                        && let Some(s) = stops.get_mut(stop)
+                    {
+                        s.position = value.clamp(0., 1.);
+                    }
+                })
+            }
         }
     }
 
-    fn commit_node_typing<K: EditorKind>(&mut self, cx: &mut Context<Self>) {
-        let Some(typing) = self.material_editor.nodes.typing.take() else {
-            return;
-        };
-        let text = typing.text.trim().replace('\u{2212}', "-");
-        if let Ok(value) = text.parse::<f32>() {
-            self.set_value_of::<K>(typing.target, value, true, cx);
-            if let ValueTarget::RampPosition { node, .. } = typing.target {
-                self.finish_ramp_drag::<K>(node, cx);
-            }
+    /// Store the typed value in the graph it was typed for and close the
+    /// field. Text that is not a number keeps the field open with a hint;
+    /// returns false then.
+    pub(crate) fn commit_node_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.material_editor.nodes.typing.as_ref().map(|t| t.graph) {
+            None => true,
+            Some(GraphKey::Material(_)) => self.commit_typing_in::<NodeKind>(cx),
+            Some(GraphKey::Modifier(..)) => self.commit_typing_in::<GeoNodeKind>(cx),
         }
+    }
+
+    fn commit_typing_in<K: EditorKind>(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(typing) = self.material_editor.nodes.typing.take() else {
+            return true;
+        };
         cx.notify();
+        if typing.text == typing.initial {
+            return true;
+        }
+        let Some(value) = typing.value() else {
+            self.status = "Enter a number, e.g. 0.5, 1e-3 or (2+1)/4 · Esc cancel".into();
+            self.material_editor.nodes.typing = Some(typing);
+            return false;
+        };
+        let (key, target) = (typing.graph, typing.target);
+        if self.set_value_of::<K>(key, target, value, true, cx)
+            && let ValueTarget::RampPosition { node, .. } = target
+        {
+            self.finish_ramp_drag::<K>(key, node, cx);
+        }
+        true
     }
 
     /// Re-sort a ramp after its stop moved and keep the moved stop selected.
-    fn finish_ramp_drag<K: EditorKind>(&mut self, node: u32, cx: &mut Context<Self>) {
+    fn finish_ramp_drag<K: EditorKind>(
+        &mut self,
+        key: GraphKey,
+        node: u32,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.material_editor.nodes.ramp_stop.get(&node).copied();
         let mut new_index = None;
-        K::edit(self, false, cx, |graph| {
+        K::edit_at(self, key, false, cx, |graph| {
             if let Some((stops, _)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut()) {
                 let moved = selected.and_then(|i| stops.get(i).copied());
                 sort_stops(stops);
@@ -1612,8 +1805,8 @@ impl Studio {
     ) {
         cx.stop_propagation();
         window.focus(&self.material_editor.nodes.focus, cx);
-        if self.material_editor.nodes.typing.is_some() {
-            self.commit_node_typing::<K>(cx);
+        if !self.commit_node_typing(cx) {
+            return;
         }
         let had_popover = self.material_editor.nodes.search.is_some()
             || self.material_editor.nodes.menu.is_some()
@@ -1853,14 +2046,10 @@ impl Studio {
     }
 
     fn start_typing<K: EditorKind>(&mut self, target: ValueTarget) {
-        let text = K::graph(self)
-            .and_then(|graph| value_of(self, graph, target))
-            .map_or(String::new(), |v| {
-                let text = format!("{v:.4}");
-                let text = text.trim_end_matches('0');
-                text.strip_suffix('.').unwrap_or(text).to_string()
-            });
-        self.material_editor.nodes.typing = Some(Typing { target, text });
+        let value = K::graph(self).and_then(|graph| value_of(self, graph, target));
+        self.material_editor.nodes.typing = self
+            .node_target()
+            .map(|graph| Typing::new(graph, target, value));
     }
 
     pub(crate) fn node_pan_down(
@@ -2002,19 +2191,11 @@ impl Studio {
         // An open value field takes typing first.
         if let Some(typing) = self.material_editor.nodes.typing.as_mut() {
             match key {
-                "enter" | "tab" => self.commit_node_typing::<K>(cx),
+                "enter" | "tab" => {
+                    self.commit_node_typing(cx);
+                }
                 "escape" => self.material_editor.nodes.typing = None,
-                "backspace" => {
-                    typing.text.pop();
-                }
-                _ => {
-                    if let Some(text) = typed.filter(|t| {
-                        t.chars()
-                            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | 'E' | '+'))
-                    }) {
-                        typing.text.push_str(&text);
-                    }
-                }
+                _ => typing.key(event, cx),
             }
             cx.stop_propagation();
             cx.notify();
@@ -2125,6 +2306,9 @@ fn drag_moved_in<K: EditorKind>(
     mods: Modifiers,
     cx: &mut Context<Studio>,
 ) {
+    let Some(key) = s.node_target() else {
+        return;
+    };
     let view = &mut s.material_editor.nodes;
     let local = view.local(position);
     view.pointer = local;
@@ -2133,16 +2317,18 @@ fn drag_moved_in<K: EditorKind>(
     let Some(drag) = view.drag.as_mut() else {
         return;
     };
-    match drag {
+    let changed = match drag {
         Drag::Pan { last } => {
             view.pan[0] += local[0] - last[0];
             view.pan[1] += local[1] - last[1];
             *last = local;
             cx.notify();
+            false
         }
         Drag::Box { current, .. } | Drag::Link { current, .. } => {
             *current = local;
             cx.notify();
+            false
         }
         Drag::Move {
             start,
@@ -2154,7 +2340,6 @@ fn drag_moved_in<K: EditorKind>(
                 return;
             }
             let record = !*recorded;
-            *recorded = true;
             // Nodes snap to the canvas grid; Ctrl moves them freely.
             let snap = !mods.control;
             let moves: Vec<(u32, [f32; 2])> = origins
@@ -2173,7 +2358,7 @@ fn drag_moved_in<K: EditorKind>(
                         node.position = *p;
                     }
                 }
-            });
+            })
         }
         Drag::Scrub {
             target,
@@ -2190,7 +2375,6 @@ fn drag_moved_in<K: EditorKind>(
             let target = *target;
             let start = *start;
             let record = !*recorded;
-            *recorded = true;
             let Some(graph) = K::graph(s) else {
                 return;
             };
@@ -2211,7 +2395,7 @@ fn drag_moved_in<K: EditorKind>(
             if mods.control {
                 value = (value * 10.).round() / 10.;
             }
-            s.set_value_of::<K>(target, value, record, cx);
+            s.set_value_of::<K>(key, target, value, record, cx)
         }
         Drag::RampStop {
             node,
@@ -2220,7 +2404,6 @@ fn drag_moved_in<K: EditorKind>(
         } => {
             let (node, stop) = (*node, *stop);
             let record = !*recorded;
-            *recorded = true;
             let Some(graph) = K::graph(s) else {
                 return;
             };
@@ -2230,7 +2413,7 @@ fn drag_moved_in<K: EditorKind>(
             let width = n.kind.width();
             let x = graph_point[0] - n.position[0];
             let t = ((x - INSET) / (width - 2. * INSET)).clamp(0., 1.);
-            s.set_value_of::<K>(ValueTarget::RampPosition { node, stop }, t, record, cx);
+            s.set_value_of::<K>(key, ValueTarget::RampPosition { node, stop }, t, record, cx)
         }
         Drag::Reroute {
             link,
@@ -2238,7 +2421,6 @@ fn drag_moved_in<K: EditorKind>(
             recorded,
         } => {
             let record = !*recorded;
-            *recorded = true;
             let (link, index) = (link.clone(), *index);
             let at = if mods.control {
                 graph_point
@@ -2251,8 +2433,20 @@ fn drag_moved_in<K: EditorKind>(
                     *point = at;
                 }
                 graph.set_reroute_points(&link, points);
-            });
+            })
         }
+    };
+    // Until something changes there is no undo step to continue: a value at
+    // the end of its range, or a node snapped to where it was, stays put.
+    if changed
+        && let Some(recorded) = s
+            .material_editor
+            .nodes
+            .drag
+            .as_mut()
+            .and_then(Drag::recorded)
+    {
+        *recorded = true;
     }
 }
 
@@ -2340,12 +2534,14 @@ fn drag_released_in<K: EditorKind>(
                     let moved =
                         detached.and_then(|(node, input)| graph.link_into(node, input).cloned());
                     match check {
-                        Ok(()) => K::edit(s, true, cx, |graph| {
-                            if let Some(link) = &moved {
-                                graph.disconnect_link(link);
-                            }
-                            let _ = graph.connect(from, output, to, input);
-                        }),
+                        Ok(()) => {
+                            K::edit(s, true, cx, |graph| {
+                                if let Some(link) = &moved {
+                                    graph.disconnect_link(link);
+                                }
+                                let _ = graph.connect(from, output, to, input);
+                            });
+                        }
                         Err(error) => s.status = format!("{error:#}"),
                     }
                 }
@@ -2366,14 +2562,17 @@ fn drag_released_in<K: EditorKind>(
                 s.start_typing::<K>(target);
             }
             if let ValueTarget::RampPosition { node, .. } = target
+                && let Some(key) = s.node_target()
                 && moved
             {
-                s.finish_ramp_drag::<K>(node, cx);
+                s.finish_ramp_drag::<K>(key, node, cx);
             }
         }
         Drag::RampStop { node, recorded, .. } => {
-            if recorded {
-                s.finish_ramp_drag::<K>(node, cx);
+            if let Some(key) = s.node_target()
+                && recorded
+            {
+                s.finish_ramp_drag::<K>(key, node, cx);
             }
         }
         Drag::Pan { .. } | Drag::Move { .. } | Drag::Reroute { .. } => {}
@@ -2621,9 +2820,15 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
             .and_then(|frame| frame.shader_error.as_ref())
             .is_some();
         let detached = material.shader != supersolid_core::ShaderKind::Custom;
-        let (ink, text): (u32, SharedString) = if editor.sync_error.is_some() {
+        // Only this material's: the canvas may have moved on from another.
+        let sync_error = editor
+            .sync_error
+            .as_ref()
+            .filter(|(id, _)| Some(*id) == current)
+            .map(|(_, error)| error);
+        let (ink, text): (u32, SharedString) = if sync_error.is_some() {
             (t.danger, "Graph error".into())
-        } else if editor.sync_pending {
+        } else if editor.sync_pending.is_some() && editor.sync_pending == current {
             (t.warning, "Updating…".into())
         } else if detached {
             (t.text_faint, "Detached".into())
@@ -2644,9 +2849,8 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
         } else {
             (t.success, "Up to date".into())
         };
-        let detail: SharedString = editor
-            .sync_error
-            .clone()
+        let detail: SharedString = sync_error
+            .cloned()
             .or_else(|| issues.first().map(|i| i.message.clone()))
             .or_else(|| {
                 detached.then(|| {
@@ -3485,7 +3689,7 @@ fn canvas_view<K: EditorKind>(
     surface = surface
         .children(search_popover::<K>(t, s, cx))
         .children(option_menu(t, s, graph, cx))
-        .children(color_popover(t, s, cx));
+        .children(color_popover(t, s, window, cx));
     if let Some(at) = view.materials {
         surface = surface.child(material_menu(t, s, at, window, cx));
     }
@@ -3752,6 +3956,19 @@ fn renamed(name: &str, label: &str) -> bool {
     !name.is_empty() && first(name) != first(label)
 }
 
+/// The text of an open value field: highlighted while typing would replace
+/// it, with a caret at its end otherwise.
+fn typed_text(t: Colors, typing: &Typing) -> Div {
+    let selected = typing.selected && !typing.text.is_empty();
+    div()
+        .when(selected, |d| d.bg(rgb(t.accent_soft)).rounded(px(2.)))
+        .child(if selected {
+            typing.text.clone()
+        } else {
+            format!("{}|", typing.text)
+        })
+}
+
 /// A slider-style number field: fill for its share of the range, label at
 /// the left and value at the right.
 #[allow(clippy::too_many_arguments)]
@@ -3761,7 +3978,7 @@ fn number_field(
     label: &'static str,
     value: f32,
     range: (f32, f32),
-    typing: Option<&str>,
+    typing: Option<&Typing>,
     hot: bool,
     whole: bool,
 ) -> Div {
@@ -3771,7 +3988,6 @@ fn number_field(
     } else {
         0.
     };
-    let typed = typing.map(|text| format!("{text}|"));
     div()
         .relative()
         .size_full()
@@ -3812,18 +4028,13 @@ fn number_field(
                         .text_color(rgb(t.text_muted))
                         .when(typing.is_none(), |d| d.child(label)),
                 )
-                .child(
-                    div()
-                        .tabular()
-                        .text_color(rgb(t.text))
-                        .child(typed.unwrap_or_else(|| {
-                            if whole {
-                                typeset_minus(&format!("{}", value.round() as i64))
-                            } else {
-                                format_value(value)
-                            }
-                        })),
-                ),
+                .child(div().tabular().text_color(rgb(t.text)).child(match typing {
+                    Some(typing) => typed_text(t, typing),
+                    None if whole => {
+                        div().child(typeset_minus(&format!("{}", value.round() as i64)))
+                    }
+                    None => div().child(format_value(value)),
+                })),
         )
 }
 
@@ -3923,11 +4134,7 @@ fn row_body<K: EditorKind>(
             .child(label)
     };
     let typing = view.typing.as_ref();
-    let typed_for = |target: ValueTarget| {
-        typing
-            .filter(|typing| typing.target == target)
-            .map(|typing| typing.text.as_str())
-    };
+    let typed_for = |target: ValueTarget| typing.filter(|typing| typing.target == target);
     match slot.kind {
         RowKind::Output(def) => container
             .child(label_row(graph.socket_label(&def).to_owned().into(), true))
@@ -4412,9 +4619,11 @@ fn row_body<K: EditorKind>(
                                 .tabular()
                                 .text_color(rgb(t.text))
                                 .child(match typing {
-                                    Some(text) => format!("{text}|"),
-                                    None if degrees => format!("{}°", compact_value(value)),
-                                    None => compact_value(value),
+                                    Some(typing) => typed_text(t, typing),
+                                    None if degrees => {
+                                        div().child(format!("{}°", compact_value(value)))
+                                    }
+                                    None => div().child(compact_value(value)),
                                 }),
                         ),
                 );
@@ -4690,6 +4899,9 @@ fn object_menu<K: EditorKind>(
         .into_any_element(),
     )
 }
+
+#[cfg(test)]
+mod studio_tests;
 
 #[cfg(test)]
 mod tests {

@@ -712,6 +712,7 @@ impl Studio {
     ) {
         self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_material_editor();
         self.scene = scene;
         self.restore_render_preferences();
         self.history = History::default();
