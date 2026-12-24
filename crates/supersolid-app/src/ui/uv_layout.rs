@@ -479,14 +479,17 @@ struct Selection {
     elements: BTreeSet<MeshElement>,
 }
 
+/// The last value built and what it was built from.
+type Kept<K, V> = RefCell<Option<(K, Rc<V>)>>;
+
 /// The canvas's caches, in [`super::uv_editor::UvState`].
 #[derive(Default)]
 pub(crate) struct UvCache {
     serial: Cell<u64>,
     selection: RefCell<Selection>,
-    layout: RefCell<Option<(LayoutKey, Rc<UvLayout>)>>,
+    layout: Kept<LayoutKey, UvLayout>,
     /// By layout base and selection.
-    marks: RefCell<Option<((u64, u64), Rc<UvMarks>)>>,
+    marks: Kept<(u64, u64), UvMarks>,
     pub paths: Rc<RefCell<UvPaths>>,
 }
 

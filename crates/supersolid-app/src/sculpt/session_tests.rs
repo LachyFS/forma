@@ -135,7 +135,10 @@ fn strokes_on_unevenly_scaled_objects_undo_exactly() {
 #[test]
 fn the_command_key_carves_and_box_selection_subtracts() {
     let (mut studio, id) = sculpting(Vec3::ONE);
+    // Platforms report the key itself before the press that carries it.
+    studio.hold(command_key());
     dab(&mut studio, Vec3::ZERO, command_key());
+    studio.hold(NONE);
     let heights = positions(&mut studio, id).into_iter().map(|p| p.y);
     let lowest = heights.fold(0.0, f32::min);
     assert!(lowest < -1.0e-3, "the stroke did not carve: {lowest}");
@@ -194,8 +197,8 @@ fn opening_a_project_ends_the_session_and_leaves_the_new_mesh_alone() {
     press(&mut studio, Vec3::ZERO, NONE);
     studio.update(|s, _, cx| s.open_from(path.clone(), false, cx));
     std::fs::remove_file(&path).unwrap();
+    assert_eq!(studio.status(), "Project opened");
     studio.update(|s, _, _| {
-        assert_eq!(s.status, "Project opened");
         assert!(!s.is_sculpting());
         assert!(!s.dirty && !s.history.can_undo());
         assert!(s.scene.object_mesh(id) == other.object_mesh(id));
@@ -264,7 +267,8 @@ fn a_click_that_closes_a_list_does_not_sculpt() {
     for menu in [SculptCommand::FalloffMenu, SculptCommand::MatcapMenu] {
         studio.update(|s, w, cx| s.execute(Command::Sculpt(menu), w, cx));
         assert!(open(&mut studio), "{menu:?}");
-        dab(&mut studio, Vec3::ZERO, NONE);
+        let middle = studio.at(Vec3::ZERO);
+        studio.click(middle);
         assert!(!open(&mut studio), "{menu:?} stayed open");
         assert!(positions(&mut studio, id) == before, "{menu:?} sculpted");
     }
