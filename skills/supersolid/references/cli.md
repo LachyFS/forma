@@ -25,8 +25,8 @@ command. Run `solid <command> --help` for the same information.
   files written elsewhere) you must use the id.
 - `@scene` targets scene settings: `world.*`, `render.*`, `view.*`.
 - `key=value`: the value is parsed as JSON when it can be (`0.5`, `true`,
-  `[1,0.5,0]`), otherwise taken as text. Text fields take numbers as text
-  (`name=2024`). Text forms: `#rrggbb` (sRGB,
+  `[1,0.5,0]`), otherwise taken as text. Text fields take numbers as typed
+  (`name=2024.10`). Text forms: `#rrggbb` (sRGB,
   converted to linear), `x,y,z` for vectors, one number fills a vector.
 - Keys are dotted paths. Vector components: `.x .y .z`, `.r .g .b` or
   `.0 .1 .2`. Example: `transform.translation.y=2`.
@@ -152,7 +152,7 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 it set colour, specular, roughness and opacity, and a note names one that
 could not be read), `.stl` (binary or
 ASCII; `--unit` gives the file's unit, default mm; faces of either without
-area are left out and counted in a note), `.step`/`.stp`
+a usable shape are left out and counted in a note), `.step`/`.stp`
 (becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
 node hierarchy, meshes with one material slot per primitive material, PBR
 materials and textures, cameras, lights and
@@ -170,7 +170,7 @@ Exports effectively visible objects, or only `--selected`. Every format
 writes meshes with their modifiers applied (hidden Boolean cutters still
 cut), and a note names a modifier that failed. STEP contains
 parts and closed-manifold meshes, one solid for each separate piece; open
-meshes are skipped with a note.
+meshes, and closed ones the CAD kernel cannot build, are skipped with a note.
 glTF keeps the hierarchy, materials (one primitive per used slot), cameras,
 lights and keyframes; area lights become hemisphere spot
 lights with the original light kept in `extras`.

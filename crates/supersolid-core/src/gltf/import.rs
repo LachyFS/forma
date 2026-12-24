@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Extensions the importer understands (or safely ignores).
@@ -44,12 +45,17 @@ const MAX_CORNERS: usize = 6_000_000;
 /// size of the file does not bound the work.
 const MAX_CORNERS_READ: usize = 30_000_000;
 
-/// The same for vertices. Files may split one large vertex buffer among
-/// many primitives, and each of them reads all of it.
+/// The same for positions and texture coordinates.
 const MAX_VERTICES_READ: usize = 500_000_000;
 
-/// Most keys read from the whole file, over every channel and axis: small
-/// files can point thousands of channels at one long track.
+/// Most vertices of one attribute kept decoded for the primitives after it:
+/// files split one large vertex buffer among many primitives, and among
+/// meshes too.
+const MAX_VERTICES_KEPT: usize = 2 * MAX_CORNERS;
+
+/// Most keys read from the whole file, over every channel and axis, refused
+/// tracks included: small files can point thousands of channels at one long
+/// track.
 const MAX_KEYS_READ: usize = 20_000_000;
 
 /// Deepest node hierarchy imported. Every object's world transform walks
@@ -64,7 +70,44 @@ type SlotMaterials = Vec<Option<usize>>;
 type NodeObject = (u64, bool);
 
 /// One primitive's local positions, UV sets and triangles.
-type PrimitiveData = (Vec<Vec3>, Vec<Vec<Vec2>>, Vec<[u32; 3]>);
+type PrimitiveData = (Rc<Vec<Vec3>>, Vec<Rc<Vec<Vec2>>>, Vec<[u32; 3]>);
+
+/// One kind of vertex attribute by accessor, decoded. The oldest go first
+/// when it holds more than [`MAX_VERTICES_KEPT`].
+struct Decoded<T> {
+    kept: HashMap<usize, Rc<Vec<T>>>,
+    order: VecDeque<usize>,
+    vertices: usize,
+}
+
+impl<T> Default for Decoded<T> {
+    fn default() -> Self {
+        Self {
+            kept: HashMap::new(),
+            order: VecDeque::new(),
+            vertices: 0,
+        }
+    }
+}
+
+impl<T> Decoded<T> {
+    fn get(&self, accessor: usize) -> Option<Rc<Vec<T>>> {
+        self.kept.get(&accessor).cloned()
+    }
+
+    fn keep(&mut self, accessor: usize, values: Vec<T>) -> Rc<Vec<T>> {
+        let values = Rc::new(values);
+        self.vertices += values.len();
+        self.kept.insert(accessor, values.clone());
+        self.order.push_back(accessor);
+        while self.vertices > MAX_VERTICES_KEPT
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.vertices -= self.kept.remove(&oldest).map_or(0, |old| old.len());
+        }
+        values
+    }
+}
 
 pub(super) fn import(
     scene: &mut Scene,
@@ -169,6 +212,8 @@ pub(super) fn import(
         meshes: HashMap::new(),
         node_objects: HashMap::new(),
         visited: HashSet::new(),
+        positions: Decoded::default(),
+        uvs: Decoded::default(),
         vertices_read: 0,
         corners_read: 0,
         report: GltfImport::default(),
@@ -346,7 +391,9 @@ struct Importer<'a> {
     /// The object of each glTF node.
     node_objects: HashMap<usize, NodeObject>,
     visited: HashSet<usize>,
-    /// Totals over every primitive (see [`MAX_VERTICES_READ`]).
+    positions: Decoded<Vec3>,
+    uvs: Decoded<Vec2>,
+    /// What decoding cost so far (see [`MAX_VERTICES_READ`]).
     vertices_read: usize,
     corners_read: usize,
     report: GltfImport,
@@ -1029,27 +1076,45 @@ impl Importer<'_> {
             .attributes
             .get("POSITION")
             .context("a primitive has no POSITION attribute")?;
-        let (count, values) = self.accessors.read(*position, &["VEC3"], MAX_CORNERS)?;
-        self.vertices_read += count;
-        let local: Vec<Vec3> = values
-            .chunks(3)
-            .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
-            .collect();
+        let local = match self.positions.get(*position) {
+            Some(known) => known,
+            None => {
+                self.vertices_read += self.accessors.cost(*position, MAX_CORNERS);
+                let (_, values) = self.accessors.read(*position, &["VEC3"], MAX_CORNERS)?;
+                let points = values
+                    .chunks(3)
+                    .map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+                self.positions.keep(*position, points.collect())
+            }
+        };
+        let count = local.len();
         let mut sets = Vec::new();
         for set in 0..MAX_UV_MAPS {
             let Some(&accessor) = primitive.attributes.get(&format!("TEXCOORD_{set}")) else {
                 break;
             };
-            let (uv_count, uvs) = self.accessors.read(accessor, &["VEC2"], MAX_CORNERS)?;
-            self.vertices_read += uv_count;
-            ensure!(uv_count == count, "TEXCOORD_{set} does not match POSITION");
-            // glTF's V runs down the image; Supersolid's (Blender's) runs up.
-            sets.push(
-                uvs.chunks(2)
-                    .map(|uv| Vec2::new(uv[0] as f32, 1.0 - uv[1] as f32))
-                    .collect::<Vec<_>>(),
-            );
+            let uvs = match self.uvs.get(accessor) {
+                Some(known) => known,
+                None => {
+                    self.vertices_read += self.accessors.cost(accessor, MAX_CORNERS);
+                    let (_, values) = self.accessors.read(accessor, &["VEC2"], MAX_CORNERS)?;
+                    // glTF's V runs down the image; Supersolid's (Blender's)
+                    // runs up.
+                    let uvs = values
+                        .chunks(2)
+                        .map(|uv| Vec2::new(uv[0] as f32, 1.0 - uv[1] as f32));
+                    self.uvs.keep(accessor, uvs.collect())
+                }
+            };
+            ensure!(uvs.len() == count, "TEXCOORD_{set} does not match POSITION");
+            sets.push(uvs);
         }
+        // Counted before they are read: indices that turn out to be wrong
+        // cost as much. In strips and fans almost every one adds a triangle.
+        self.corners_read += primitive
+            .indices
+            .map_or(count, |indices| self.accessors.cost(indices, MAX_CORNERS))
+            * if mode == 4 { 1 } else { 3 };
         let indices = match primitive.indices {
             Some(accessor) => self.accessors.indices(accessor, MAX_CORNERS)?,
             None => (0..count as u32).collect(),
@@ -1074,7 +1139,6 @@ impl Importer<'_> {
                 .collect(),
             _ => bail!("primitive mode {mode} is not a glTF mode"),
         };
-        self.corners_read += triangles.len() * 3;
         Ok((local, sets, triangles))
     }
 
@@ -1133,6 +1197,7 @@ impl Importer<'_> {
                         origin,
                         light,
                         &mut baked,
+                        &mut keys_read,
                     )
                 } else {
                     Err(anyhow::anyhow!(
@@ -1141,7 +1206,6 @@ impl Importer<'_> {
                 };
                 match result {
                     Ok(curves) => {
-                        keys_read += curves.iter().map(Vec::len).sum::<usize>();
                         let action = self.scene.animation.action_entry(object);
                         for (axis, keys) in curves.into_iter().enumerate() {
                             let property = format!(
@@ -1208,6 +1272,7 @@ impl Importer<'_> {
         origin: f32,
         light: bool,
         baked: &mut bool,
+        keys_read: &mut usize,
     ) -> Result<[Vec<crate::Keyframe>; 3]> {
         let sampler = animation
             .samplers
@@ -1215,6 +1280,7 @@ impl Importer<'_> {
             .context("its sampler does not exist")?;
         let interpolation =
             Interp::parse(sampler.interpolation.as_deref()).context("unknown interpolation")?;
+        *keys_read += 3 * self.accessors.cost(sampler.input, MAX_KEYS_PER_CURVE);
         let (count, times) = self
             .accessors
             .read(sampler.input, &["SCALAR"], MAX_KEYS_PER_CURVE)?;
@@ -1261,7 +1327,14 @@ impl Importer<'_> {
                 } else {
                     Quat::IDENTITY
                 };
-                rotation_keys(&track, fps, origin, correction, baked)?
+                let keys = rotation_keys(&track, fps, origin, correction, baked);
+                // One key can become hundreds, and a track is refused only
+                // once it has more than a curve holds.
+                let made = keys
+                    .as_ref()
+                    .map_or(MAX_KEYS_PER_CURVE, |keys| keys[0].len());
+                *keys_read += 3 * made.saturating_sub(count);
+                keys?
             }
             // A light's local Y and Z swap places (see `visit`).
             "scale" if light => vec3_keys(&track, fps, origin, [0, 2, 1]),

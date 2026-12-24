@@ -3,7 +3,7 @@
 //! [`crate::animation`]: `location`, `rotation`, `scale`, `transform`,
 //! `visible`, and numbers, vectors or colors under `material`, `light`,
 //! `camera` and `empty`.
-use super::{Outcome, Values, resolve, set};
+use super::{Outcome, Typed, Values, resolve, set};
 use crate::Scene;
 use crate::animation::{
     self, ActionSummary, Animation, EasePreset, Easing, HandleType, Interpolation, KeyOptions,
@@ -204,7 +204,8 @@ pub(super) fn insert_keyframe(scene: &mut Scene, op: &InsertKeyframeOp) -> Resul
     let options = key_options(op.ease, op.interpolation, op.easing, op.handles)?;
     let mut notes = Vec::new();
     if !op.values.is_empty() {
-        notes.extend(set(scene, &op.target, &op.values)?.notes);
+        // Text cannot be keyed, so nothing here depends on how it was typed.
+        notes.extend(set(scene, &op.target, &op.values, &Typed::new())?.notes);
     }
     let mut keys = op.paths.clone();
     keys.extend(op.values.keys().cloned());
