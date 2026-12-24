@@ -155,3 +155,24 @@ fn a_session_is_not_restored_over_what_the_user_has_begun() {
     press_and_drag(&mut studio, middle);
     assert!(!studio.update(|s, _, _| s.is_untouched()));
 }
+
+#[test]
+fn an_open_question_keeps_the_keyboard_when_an_agent_acts() {
+    let new = crate::startup::studio_scene().objects.len();
+    for (keys, objects) in [("escape", 2), ("tab enter", new)] {
+        let (mut studio, _, _) = studio();
+        studio.update(|s, w, cx| {
+            crate::ui::ask_in_window(cx);
+            s.execute(Command::Add(Primitive::Cube), w, cx);
+            s.execute(Command::New, w, cx);
+            assert!(w.has_active_prompt());
+        });
+        agent(&mut studio, |s, cx| s.frame_all(cx)).unwrap();
+        studio.keys(keys);
+        studio.update(|s, w, _| {
+            assert!(!w.has_active_prompt(), "{keys} did not answer the question");
+            assert_eq!(s.edit_mode, EditMode::Object, "{keys} reached the Studio");
+            assert_eq!(s.scene.objects.len(), objects, "{keys}");
+        });
+    }
+}

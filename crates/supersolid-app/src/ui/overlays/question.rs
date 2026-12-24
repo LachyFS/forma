@@ -66,6 +66,11 @@ impl Focusable for Question {
 
 impl Render for Question {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An agent can act meanwhile, and the Studio takes the keyboard for
+        // every command. Every frame draws the question, so taking it back
+        // here also works while the page is in the background, which focus
+        // events do not. No key may reach what the question covers.
+        window.focus(&self.focus, cx);
         let studio = window.root::<Studio>().flatten();
         let Some(t) = studio.map(|studio| studio.read(cx).theme_colors()) else {
             return div().into_any_element();

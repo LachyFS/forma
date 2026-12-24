@@ -43,7 +43,7 @@ use std::{cell::Cell, rc::Rc};
 use tokens::*;
 
 pub(crate) use assets::register_fonts;
-#[cfg(target_family = "wasm")]
+#[cfg(any(test, target_family = "wasm"))]
 pub(crate) use overlays::question::ask_in_window;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

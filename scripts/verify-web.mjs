@@ -1082,6 +1082,8 @@ try {
       const files = await written();
       await sleep(1000);
       await screenshot("other-tab");
+      // What an agent does meanwhile leaves the keyboard to the question.
+      await direct("set_view", { view: "front" });
       await key("Tab", "Tab", 9);
       await key("Enter", "Enter", 13);
       const copied = await waitFor(async () => (await written()) > files && download("(other tab).supersolid"));
