@@ -40,6 +40,29 @@ pub(crate) struct Chart {
     pub genus: i64,
 }
 
+/// Shortest paths over a chart's glued edges.
+struct Paths {
+    /// The glued edges, as `Chart::glued_edges` gives them.
+    edges: Vec<(u32, u32, u32)>,
+    /// Per local vertex, the distance to the nearest source.
+    distance: Vec<f64>,
+    /// Per local vertex, the edge towards it (`NONE` at a source).
+    via: Vec<u32>,
+}
+
+impl Paths {
+    /// The reachable vertex farthest from the sources.
+    fn farthest(&self) -> usize {
+        let mut best = 0;
+        for (vertex, &d) in self.distance.iter().enumerate() {
+            if d.is_finite() && (d > self.distance[best] || !self.distance[best].is_finite()) {
+                best = vertex;
+            }
+        }
+        best
+    }
+}
+
 impl Chart {
     /// Build the chart of `faces` (one seam chart). `slot[f]` is the index of
     /// mesh face `f` in `faces`; `partners` are the glue partners of every
@@ -209,11 +232,47 @@ impl Chart {
     }
 
     fn farthest_path_cut(&self) -> Vec<u32> {
+        let first = self.shortest_paths(&[0]).farthest();
+        self.path_cut(&[first as u32])
+    }
+
+    /// Whether every boundary loop is a single cut edge seen from both sides.
+    /// Such a chart has no outline: whatever flattens it folds one side onto
+    /// the other, along the line that edge becomes.
+    pub fn is_slit(&self) -> bool {
+        self.loops.iter().all(|boundary| boundary.len() < 3)
+    }
+
+    /// Topology edges that continue the cut of a [`Chart::is_slit`] chart to
+    /// the vertex farthest from it, so it opens up. The path leaves the
+    /// boundary at once, so it cannot cut a piece off.
+    pub fn slit_extension(&self) -> Vec<u32> {
+        let boundary: Vec<u32> = self.loops.iter().flatten().copied().collect();
+        self.path_cut(&boundary)
+    }
+
+    /// Topology edges along the shortest path from any of `sources` to the
+    /// vertex farthest from them all.
+    fn path_cut(&self, sources: &[u32]) -> Vec<u32> {
+        let paths = self.shortest_paths(sources);
+        let mut vertex = paths.farthest();
+        let mut cut = Vec::new();
+        while cut.len() <= self.positions.len() {
+            let edge = paths.via[vertex];
+            if edge == NONE {
+                break;
+            }
+            let (corner, a, b) = paths.edges[edge as usize];
+            cut.push(self.corner_edge[corner as usize]);
+            vertex = if a as usize == vertex { b } else { a } as usize;
+        }
+        cut
+    }
+
+    /// Shortest paths along glued edges from the nearest of `sources`.
+    fn shortest_paths(&self, sources: &[u32]) -> Paths {
         let edges = self.glued_edges();
         let vertex_count = self.positions.len();
-        if vertex_count == 0 || edges.is_empty() {
-            return Vec::new();
-        }
         let mut offsets = vec![0usize; vertex_count + 1];
         for &(_, a, b) in &edges {
             offsets[a as usize + 1] += 1;
@@ -234,53 +293,33 @@ impl Chart {
             let (_, a, b) = edges[index];
             self.positions[a as usize].distance(self.positions[b as usize])
         };
-        let dijkstra = |source: usize| -> (Vec<f64>, Vec<u32>) {
-            let mut distance = vec![f64::INFINITY; vertex_count];
-            let mut via = vec![NONE; vertex_count];
-            let mut heap = BinaryHeap::new();
-            distance[source] = 0.0;
-            heap.push(Reverse((0u64, source as u32)));
-            while let Some(Reverse((key, vertex))) = heap.pop() {
-                let vertex = vertex as usize;
-                if f64::from_bits(key) > distance[vertex] {
-                    continue;
-                }
-                for &(other, edge) in &adjacency[offsets[vertex]..offsets[vertex + 1]] {
-                    let candidate = distance[vertex] + length(edge as usize);
-                    if candidate < distance[other as usize] {
-                        distance[other as usize] = candidate;
-                        via[other as usize] = edge;
-                        // Non-negative floats order like their bit patterns.
-                        heap.push(Reverse((candidate.to_bits(), other)));
-                    }
-                }
-            }
-            (distance, via)
-        };
-        let farthest = |distance: &[f64]| {
-            let mut best = 0;
-            for (vertex, &d) in distance.iter().enumerate() {
-                if d.is_finite() && d > distance[best] {
-                    best = vertex;
-                }
-            }
-            best
-        };
-        let (distance, _) = dijkstra(0);
-        let start = farthest(&distance);
-        let (distance, via) = dijkstra(start);
-        let mut vertex = farthest(&distance);
-        let mut cut = Vec::new();
-        while vertex != start && cut.len() <= vertex_count {
-            let edge = via[vertex];
-            if edge == NONE {
-                break;
-            }
-            let (corner, a, b) = edges[edge as usize];
-            cut.push(self.corner_edge[corner as usize]);
-            vertex = if a as usize == vertex { b } else { a } as usize;
+        let mut distance = vec![f64::INFINITY; vertex_count];
+        let mut via = vec![NONE; vertex_count];
+        let mut heap = BinaryHeap::new();
+        for &source in sources {
+            distance[source as usize] = 0.0;
+            heap.push(Reverse((0u64, source)));
         }
-        cut
+        while let Some(Reverse((key, vertex))) = heap.pop() {
+            let vertex = vertex as usize;
+            if f64::from_bits(key) > distance[vertex] {
+                continue;
+            }
+            for &(other, edge) in &adjacency[offsets[vertex]..offsets[vertex + 1]] {
+                let candidate = distance[vertex] + length(edge as usize);
+                if candidate < distance[other as usize] {
+                    distance[other as usize] = candidate;
+                    via[other as usize] = edge;
+                    // Non-negative floats order like their bit patterns.
+                    heap.push(Reverse((candidate.to_bits(), other)));
+                }
+            }
+        }
+        Paths {
+            edges,
+            distance,
+            via,
+        }
     }
 
     fn cut_graph(&self) -> Vec<u32> {

@@ -300,17 +300,21 @@ impl Studio {
             },
             ..Default::default()
         };
-        let result = mesh.unwrap(&faces, &options).map(|_| mesh);
-        self.finish_uv(
-            id,
-            result,
-            if conformal {
-                "Unwrapped (conformal)"
-            } else {
-                "Unwrapped (angle based)"
-            },
-            cx,
-        );
+        let result = mesh.unwrap(&faces, &options);
+        let mut what = if conformal {
+            "Unwrapped (conformal)".to_owned()
+        } else {
+            "Unwrapped (angle based)".to_owned()
+        };
+        if let Ok(flipped) = result.as_ref().map(|report| report.flipped())
+            && flipped > 0
+        {
+            what += &format!(
+                " · {} folded over, mark more seams",
+                plural(flipped, "triangle", "triangles")
+            );
+        }
+        self.finish_uv(id, result.map(|_| mesh), &what, cx);
     }
 
     pub(crate) fn uv_project(&mut self, projection: Projection, cx: &mut Context<Self>) {

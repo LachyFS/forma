@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{Mesh, MeshTopology};
 use anyhow::{Result, ensure};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use std::collections::BTreeSet;
 
 impl UnwrapOptions {
@@ -46,7 +46,8 @@ impl Mesh {
     ///
     /// - Charts that are not discs are cut first. A closed chart without
     ///   seams (a sphere) is cut along the shortest path between its two
-    ///   farthest vertices; a chart with handles (a torus) along a tree-cotree
+    ///   farthest vertices, and one with a single seam edge from there to the
+    ///   vertex farthest from it; a chart with handles (a torus) along a tree-cotree
     ///   cut graph. The number of cut edges is reported.
     /// - N-gons are triangulated internally; the stored UVs stay per original
     ///   face corner, so every face keeps one UV per corner.
@@ -176,13 +177,18 @@ fn unwrap_chart(
 ) -> Result<(Chart, Vec<DVec2>, ChartReport)> {
     let mut chart = Chart::build(mesh, topology, faces.clone(), slot, partners, cut)?;
     let mut cut_edges = 0;
-    if !chart.is_disc() {
-        let edges = chart.cut_edges();
-        cut_edges = edges.len();
+    // A closed chart needs a cut, and a cut of one edge needs to go on.
+    for step in 0..2 {
+        let edges = match step {
+            0 if !chart.is_disc() => chart.cut_edges(),
+            1 if chart.is_slit() => chart.slit_extension(),
+            _ => continue,
+        };
+        cut_edges += edges.len();
         for &edge in &edges {
             cut[edge as usize] = true;
         }
-        chart = Chart::build(mesh, topology, faces, slot, partners, cut)?;
+        chart = Chart::build(mesh, topology, faces.clone(), slot, partners, cut)?;
         ensure!(
             chart.is_disc(),
             "Could not cut a closed UV chart into a disc; mark seams on it"
@@ -191,11 +197,17 @@ fn unwrap_chart(
     let (triangles, _) = chart.triangulate(mesh);
     let real = triangles.len();
     let positions = &chart.positions;
-    // The longest loop is the outer boundary; the others are holes.
+    // The longest loop is the outer boundary; the others are holes, and so is
+    // a single cut edge however long: it encloses nothing.
     let outer = (0..chart.loops.len())
         .max_by(|&a, &b| {
-            loop_length(&chart.loops[a], positions)
-                .total_cmp(&loop_length(&chart.loops[b], positions))
+            let encloses = |index: usize| chart.loops[index].len() > 2;
+            encloses(a)
+                .cmp(&encloses(b))
+                .then(
+                    loop_length(&chart.loops[a], positions)
+                        .total_cmp(&loop_length(&chart.loops[b], positions)),
+                )
                 .then(b.cmp(&a))
         })
         .unwrap_or(0);
@@ -311,12 +323,19 @@ fn unwrap_chart(
         .map(|(_, [a, b, c])| 0.5 * (*b - *a).perp_dot(*c - *a))
         .sum::<f64>()
         .abs();
-    let scale = if area_uv > 1.0e-300 && area_3d > 0.0 {
-        (area_3d / area_uv).sqrt()
-    } else {
-        1.0
-    };
-    let (low, _) = bounds(&uv);
+    let (low, high) = bounds(&uv);
+    // Folded onto a line, its scale would be meaningless and shrink every
+    // other chart it is packed with to nothing.
+    let spread = positions.iter().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |(low, high), &p| (low.min(p), high.max(p)),
+    );
+    ensure!(
+        area_uv * (spread.1 - spread.0).length_squared()
+            > 1.0e-9 * area_3d * (high - low).length_squared(),
+        "Could not flatten a part of the mesh; mark more seams on it"
+    );
+    let scale = (area_3d / area_uv).sqrt();
     for p in &mut uv {
         *p = (*p - low) * scale;
     }
