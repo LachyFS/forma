@@ -1202,7 +1202,10 @@ impl Studio {
                     }
                     self.select_objects(Default::default(), None);
                     self.dirty = true;
-                    self.status = format!("{} objects deleted", ids.len());
+                    self.status = format!(
+                        "{} deleted",
+                        crate::ui::format::plural(ids.len(), "object", "objects")
+                    );
                     self.invalidate(true, cx);
                 }
             }
@@ -1518,7 +1521,7 @@ impl Studio {
                         _ => selected,
                     };
                     self.select_objects(ids, self.selected);
-                    self.status = format!("{} objects selected", self.selected_ids().len());
+                    self.status = self.objects_summary();
                     self.invalidate(false, cx);
                 }
             }

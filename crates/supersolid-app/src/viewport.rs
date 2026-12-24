@@ -1113,7 +1113,7 @@ impl Studio {
                 }
             }
             self.select_objects(ids, self.selected);
-            self.status = format!("{} objects selected", self.selected_ids().len());
+            self.status = self.objects_summary();
             self.invalidate(false, cx);
             return;
         }
@@ -1838,7 +1838,7 @@ impl Studio {
                     ids.remove(&id);
                 }
                 self.select_objects(ids, Some(id));
-                self.status = format!("{} objects selected", self.selected_ids().len());
+                self.status = self.objects_summary();
             }
         } else if !event.modifiers.shift {
             self.clear_components();

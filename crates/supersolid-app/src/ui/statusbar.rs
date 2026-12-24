@@ -116,6 +116,15 @@ fn editor_hints(
 }
 
 impl Studio {
+    /// How many objects are selected, e.g. "1 object selected".
+    pub(crate) fn objects_summary(&self) -> String {
+        let count = self.selected_ids().len();
+        format!(
+            "{} selected",
+            super::format::plural(count, "object", "objects")
+        )
+    }
+
     /// The mesh component selection in the edit mode's own words, e.g.
     /// "768 faces selected". The status message and the selection readout
     /// use the same text, so the status bar shows it once.
@@ -151,9 +160,13 @@ fn selection_summary(s: &Studio) -> Option<String> {
         0 => None,
         1 => {
             let sketch = s.scene.object_sketch(s.selected?)?;
-            Some(format!("{} curves", sketch.entities.len()))
+            Some(super::format::plural(
+                sketch.entities.len(),
+                "curve",
+                "curves",
+            ))
         }
-        count => Some(format!("{} objects selected", super::format::count(count))),
+        _ => Some(s.objects_summary()),
     }
 }
 
