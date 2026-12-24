@@ -164,6 +164,33 @@ fn closing_after_a_failed_save_keeps_the_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cancelling_the_question_about_a_save_keeps_the_window(cx: &mut TestAppContext) {
+    let folder = Folder::new("close-cancel");
+    let path = folder.file("kept.supersolid");
+    let window = studio(cx);
+    window
+        .update(cx, |s, w, cx| {
+            // A save that takes long enough to ask twice.
+            s.saving = true;
+            assert!(!s.should_close(w, cx));
+            assert!(!s.should_close(w, cx));
+        })
+        .unwrap();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    window
+        .update(cx, |s, _, cx| {
+            assert_eq!(s.status, "Saving project…");
+            s.saving = false;
+            s.save_to(path.clone(), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(path.exists());
+    assert!(is_open(cx), "the window closed though the user cancelled");
+}
+
+#[gpui::test]
 fn closing_asks_while_an_export_runs(cx: &mut TestAppContext) {
     let window = studio(cx);
     window
