@@ -710,7 +710,19 @@ device traces the binary BVH, whose nodes the patch pass refits in place
 under each stroke (`live.rs`, `patch.wgsl`); wgpu 31 can only rebuild a
 hardware acceleration structure, which costs far more than a frame at a
 million triangles. The binary kernels compile on the first attach, and
-leaving Sculpt returns to the device's own traversal. Geometry validation, triangulation, BVH construction,
+leaving Sculpt returns to the device's own traversal.
+
+On Metal the renderer expands every WGSL function call before wgpu sees the
+kernels (`inline.rs`). Apple's compiler generates wrong code for a kernel this
+large once it keeps some functions as calls: lobes, outlines and traversals
+came out wrong, and some builds hung the GPU, which can take the desktop down.
+Which functions stay calls changes with unrelated edits. Create shader modules
+with `portable_source`, never from the text directly. A shader that cannot be
+expanded is an error on Metal. Vulkan, DirectX and browsers compile the WGSL as
+written; `SUPERSOLID_INLINE_SHADERS=1` expands it natively everywhere, to test
+the expansion on another driver.
+
+Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
 run on background executors. Snapshot cloning, picking, subdivision and transform
 validation still run on the UI thread and can pause on large meshes. B-rep
