@@ -1,11 +1,11 @@
-//! OBJ, STL, STEP and glTF import and export.
+//! OBJ, STL, STEP and glTF import and export, and 3MF export.
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 use supersolid_cad::protocol::StepPart;
-use supersolid_core::{GltfExportOptions, ObjectData, Scene, ops};
+use supersolid_core::{GltfExportOptions, ObjectData, Scene, ThreeMfOptions, ops, threemf};
 
 /// A length unit for STL, which stores none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -48,6 +48,7 @@ enum Format {
     Obj,
     Stl,
     Step,
+    ThreeMf,
     Gltf,
     Glb,
 }
@@ -58,6 +59,7 @@ impl Format {
             Self::Obj => "obj",
             Self::Stl => "stl",
             Self::Step => "step",
+            Self::ThreeMf => "3mf",
             Self::Gltf => "gltf",
             Self::Glb => "glb",
         }
@@ -74,10 +76,11 @@ fn format_of(path: &Path) -> Result<Format> {
         "obj" => Format::Obj,
         "stl" => Format::Stl,
         "step" | "stp" => Format::Step,
+        "3mf" => Format::ThreeMf,
         "gltf" => Format::Gltf,
         "glb" => Format::Glb,
         _ => bail!(
-            "{} needs an .obj, .stl, .step, .stp, .gltf or .glb extension",
+            "{} needs an .obj, .stl, .step, .stp, .3mf, .gltf or .glb extension",
             path.display()
         ),
     })
@@ -133,6 +136,10 @@ pub fn import(
             }
             id
         }
+        Format::ThreeMf => bail!(
+            "3MF files can only be written. Import {} as STL, STEP or glTF instead",
+            path.display()
+        ),
         Format::Gltf | Format::Glb => {
             let report = scene.import_gltf(path)?;
             notes.extend(report.notes);
@@ -186,7 +193,8 @@ pub struct ExportReport {
 
 /// Export effectively visible geometry, optionally only `selected` objects.
 /// glTF also carries the hierarchy, cameras, lights, materials and
-/// animation. Parts must already be regenerated.
+/// animation. 3MF is millimetres with Z up. Parts must already be
+/// regenerated.
 pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Result<ExportReport> {
     let format = format_of(path)?;
     let selection: Option<BTreeSet<u64>> = if selected.is_empty() {
@@ -285,6 +293,22 @@ pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Re
             );
             let text = crate::cad::export_step(parts)?;
             write_atomic(path, text.as_bytes())?;
+        }
+        Format::ThreeMf => {
+            let export = threemf::encode(
+                scene,
+                &ThreeMfOptions {
+                    title: path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    selection: selection.clone(),
+                    thumbnail: None,
+                },
+            )?;
+            write_atomic(path, &export.bytes)?;
+            objects = export.objects;
+            notes.extend(export.notes);
         }
         Format::Gltf | Format::Glb => {
             let export = scene.export_gltf(

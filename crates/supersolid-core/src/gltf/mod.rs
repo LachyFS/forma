@@ -42,6 +42,8 @@ mod materials;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use materials::linear_to_srgb;
+
 use crate::Scene;
 use anyhow::Result;
 use glam::Quat;

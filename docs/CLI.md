@@ -31,7 +31,7 @@ op vocabulary and the Blender bridge.
 | `presets` | List material presets |
 | `view <file> [--from --to --yaw --pitch --fov --ortho --frame]` | Move the view camera |
 | `import <file> <obj\|stl\|step\|gltf\|glb>` | Add geometry, or a whole glTF scene, from a file |
-| `export <file> <out.obj\|.stl\|.step\|.glb\|.gltf> [--selected a,b]` | Write visible geometry, or the visible scene as glTF |
+| `export <file> <out.3mf\|.stl\|.step\|.obj\|.glb\|.gltf> [--selected a,b]` | Write visible geometry, or the visible scene as glTF. 3MF is for slicers: millimetres, Z up, with names and colours |
 | `render <file> -o out.png [--width --height --samples --time-limit --mode --camera --world --indirect-clamp --view-transform --noise-threshold --backend --denoise]` | Render a PNG and report timing |
 | `render <file> -o out/frame_####.png --frames 1-120 [--mp4 out.mp4]` | Render an animation as a PNG sequence (and an MP4); `--frame N` renders one frame |
 | `key insert\|delete\|interpolation\|frame\|range\|list <file> ...` | Keyframes, the playhead and the playback range |

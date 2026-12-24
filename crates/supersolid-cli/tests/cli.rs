@@ -229,6 +229,44 @@ fn gltf_export_and_import_round_trip() {
 }
 
 #[test]
+fn parts_and_meshes_export_as_3mf_for_printing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.supersolid");
+    json(&["new", &scene]);
+    json(&[
+        "add",
+        &scene,
+        "part-cylinder",
+        "--name",
+        "Boss",
+        "--scale",
+        "0.01",
+    ]);
+    json(&["add", &scene, "cube", "--name", "Block", "--scale", "0.01"]);
+    json(&["add", &scene, "plane", "--name", "Ground"]);
+    let file = path(dir.path(), "Desk kit.3mf");
+    let exported = json(&["export", &scene, &file]);
+    let report = &exported["exported"];
+    assert_eq!(report["format"], "3mf");
+    assert_eq!(report["objects"], serde_json::json!(["Boss", "Block"]));
+    // A note about open edges would mean the part's faces did not join.
+    assert_eq!(
+        report["notes"],
+        serde_json::json!(["Ground is flat, so there is nothing to print. It was left out."])
+    );
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    let again = path(dir.path(), "again/Desk kit.3mf");
+    std::fs::create_dir(dir.path().join("again")).unwrap();
+    json(&["export", &scene, &again, "--selected", "Boss,Block"]);
+    assert_eq!(bytes, std::fs::read(&again).unwrap(), "repeatable");
+
+    let import = solid(&["import", &scene, &file]);
+    assert!(!import.status.success());
+    assert!(String::from_utf8_lossy(&import.stderr).contains("3MF files can only be written"));
+}
+
+#[test]
 fn nodes_build_a_scatter_graph_step_by_step() {
     let dir = tempfile::tempdir().unwrap();
     let scene = path(dir.path(), "scene.supersolid");
