@@ -3,6 +3,7 @@
 //! `Command::Prop`, so each domain module owns its values, units, ranges and
 //! commands while the shared field machinery in `app.rs` (typing, scrubbing,
 //! Tab order, one undo step per edit) stays as it is.
+use crate::anim::RangeProp;
 use crate::app::{Field, Studio};
 use crate::ui::InspectorTab;
 use crate::ui::assets::Icon;
@@ -24,6 +25,8 @@ pub enum Prop {
     Render(RenderProp),
     /// The hex field of a colour picker.
     Color(ColorProp),
+    /// The playback range in the timeline's header.
+    Range(RangeProp),
 }
 
 macro_rules! each {
@@ -33,6 +36,7 @@ macro_rules! each {
             Prop::Light($p) => $body,
             Prop::Render($p) => $body,
             Prop::Color($p) => $body,
+            Prop::Range($p) => $body,
         }
     };
 }
@@ -73,14 +77,15 @@ impl Prop {
         each!(self, p => p.group())
     }
 
-    /// The inspector page that shows this field.
-    pub(crate) fn tab(self) -> InspectorTab {
-        match self {
+    /// The inspector page that shows this field, if it is in the inspector.
+    pub(crate) fn tab(self) -> Option<InspectorTab> {
+        Some(match self {
             Prop::Material(_) => InspectorTab::Material,
             Prop::Light(_) => InspectorTab::Object,
             Prop::Render(_) => InspectorTab::Render,
             Prop::Color(p) => p.tab(),
-        }
+            Prop::Range(_) => return None,
+        })
     }
 
     /// Edited as free text (a hex color, an output folder or file name)
@@ -114,7 +119,7 @@ impl Prop {
         match self {
             Prop::Material(p) => p.fill_range(),
             Prop::Light(p) => p.fill_range(),
-            Prop::Render(_) | Prop::Color(_) => None,
+            Prop::Render(_) | Prop::Color(_) | Prop::Range(_) => None,
         }
     }
 }

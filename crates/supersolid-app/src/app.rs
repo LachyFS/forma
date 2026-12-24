@@ -1282,6 +1282,7 @@ impl Studio {
                 }
             }
             Command::Undo | Command::Redo => {
+                let keys = self.scene.animation.clone();
                 let changed = if command == Command::Undo {
                     self.history.undo(&mut self.scene)
                 } else {
@@ -1297,6 +1298,8 @@ impl Studio {
                     }
                     self.clear_components();
                     self.objects_selected.clear();
+                    let restored = &self.scene.animation;
+                    self.anim.dock.forget_changed_keys(&keys, restored);
                     self.dirty = true;
                     self.status = if command == Command::Undo {
                         "Undone"

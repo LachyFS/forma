@@ -279,7 +279,7 @@ impl Default for PanelState {
 
 impl PanelState {
     pub(crate) fn is_inspector_field(field: Field) -> bool {
-        matches!(field, Field::Prop(_))
+        matches!(field, Field::Prop(prop) if prop.tab().is_some())
             || PanelSection::FIELD_SECTIONS
                 .into_iter()
                 .any(|section| section.contains_field(field))
@@ -381,8 +381,10 @@ impl PanelState {
             self.tab = InspectorTab::Object;
             self.open[PanelSection::Part as usize] = true;
         }
-        if let Field::Prop(prop) = field {
-            self.tab = prop.tab();
+        if let Field::Prop(prop) = field
+            && let Some(tab) = prop.tab()
+        {
+            self.tab = tab;
         }
     }
 

@@ -10,8 +10,11 @@
 use crate::app::{Command, EditMode, Field, Studio, Tool, TransformDrag};
 use crate::cad::CadCommand;
 use crate::platform::Instant;
+use crate::props::Prop;
 use crate::ui::timeline_dock::TimelineDockState;
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Window};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 #[cfg(not(target_family = "wasm"))]
 use supersolid_core::Scene;
@@ -120,6 +123,8 @@ struct Playback {
     from: f32,
 }
 
+type FieldBounds = Rc<RefCell<Vec<(Field, Bounds<Pixels>)>>>;
+
 /// Animation state of the editor window.
 #[derive(Default)]
 pub(crate) struct AnimState {
@@ -129,17 +134,97 @@ pub(crate) struct AnimState {
     pub autokey: bool,
     playback: Option<Playback>,
     playback_id: u64,
-    /// The inspector field under the pointer, for `I`.
-    hovered_field: Option<Field>,
+    /// Where the last paint put each value field, to find the one under the
+    /// pointer when `I` is pressed. Hover callbacks cannot tell: GPUI ends a
+    /// hover at the first key press, and a field that goes away never
+    /// reports its end.
+    pub fields: FieldBounds,
     pub dock: TimelineDockState,
 }
 
 impl AnimState {
-    pub(crate) fn hover_field(&mut self, field: Field, hovered: bool) {
-        if hovered {
-            self.hovered_field = Some(field);
-        } else if self.hovered_field == Some(field) {
-            self.hovered_field = None;
+    fn field_at(&self, position: Point<Pixels>) -> Option<Field> {
+        self.fields
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, bounds)| bounds.contains(&position))
+            .map(|(field, _)| *field)
+    }
+}
+
+/// The playback range as typed in the timeline's header. Its handles on the
+/// ruler reach only the frames in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeProp {
+    Start,
+    End,
+}
+
+impl RangeProp {
+    pub(crate) fn value(self, s: &Studio) -> Option<f32> {
+        let animation = &s.scene.animation;
+        Some(match self {
+            Self::Start => animation.frame_start,
+            Self::End => animation.frame_end,
+        } as f32)
+    }
+
+    pub(crate) fn format(self, value: f32) -> String {
+        crate::props::with_unit(value.round(), 0, "")
+    }
+
+    pub(crate) fn parse(self, text: &str) -> Option<f32> {
+        crate::transform::numeric_value(text)
+    }
+
+    pub(crate) fn apply(self, s: &mut Studio, value: f32) -> Result<(), String> {
+        self.set(&mut s.scene.animation, value)
+    }
+
+    fn set(self, animation: &mut Animation, value: f32) -> Result<(), String> {
+        let frame = value
+            .round()
+            .clamp(-animation::MAX_FRAME, animation::MAX_FRAME) as i32;
+        match self {
+            Self::Start if frame > animation.frame_end => Err(format!(
+                "The start must not come after the end, frame {}",
+                animation.frame_end
+            )),
+            Self::End if frame < animation.frame_start => Err(format!(
+                "The end must not come before the start, frame {}",
+                animation.frame_start
+            )),
+            Self::Start => {
+                animation.frame_start = frame;
+                Ok(())
+            }
+            Self::End => {
+                animation.frame_end = frame;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn scrub_step(self) -> (f32, usize) {
+        (0.25, 0)
+    }
+
+    pub(crate) fn available(self, s: &Studio) -> bool {
+        s.timeline_visible()
+    }
+
+    pub(crate) fn group(self) -> &'static [Field] {
+        &[
+            Field::Prop(Prop::Range(RangeProp::Start)),
+            Field::Prop(Prop::Range(RangeProp::End)),
+        ]
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Start => "First frame of playback · Enter apply · Esc cancel",
+            Self::End => "Last frame of playback · Enter apply · Esc cancel",
         }
     }
 }
@@ -493,8 +578,8 @@ impl Studio {
                 cx.notify();
             }
             AnimCommand::InsertKey => self.key_selection(cx),
-            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), cx),
-            AnimCommand::ClearKeys => self.delete_selection_keys(None, cx),
+            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), None, cx),
+            AnimCommand::ClearKeys => self.delete_selection_keys(None, None, cx),
             AnimCommand::Ease(preset) => {
                 let (interpolation, easing) = preset.interpolation();
                 self.retime_keys(
@@ -624,15 +709,17 @@ impl Studio {
         self.reevaluate(&before.animation, cx);
     }
 
-    /// Delete the selection's keys at `frame` (all keys with `None`), or the
-    /// hovered field's.
-    fn delete_selection_keys(&mut self, frame: Option<f32>, cx: &mut Context<Self>) {
-        let hovered = frame.and(self.anim.hovered_field).and_then(field_group);
+    /// Delete the selection's keys at `frame` (all keys with `None`), of the
+    /// channels in `group` or of every channel.
+    fn delete_selection_keys(
+        &mut self,
+        frame: Option<f32>,
+        group: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         let ids = self.selected_ids();
         let before = self.scene.clone();
-        let keys: Vec<String> = hovered
-            .map(|group| vec![group.to_owned()])
-            .unwrap_or_default();
+        let keys: Vec<String> = group.into_iter().map(str::to_owned).collect();
         let removed: usize = ids
             .iter()
             .map(|id| animation::delete_keys(&mut self.scene, *id, &keys, frame))
@@ -700,6 +787,30 @@ impl Studio {
                 channel_label(group),
                 self.scene.animation.frame
             );
+        }
+    }
+
+    /// A click on a field's key toggle: key the field at the playhead, or
+    /// remove the key it has there. A value still being typed in the row is
+    /// what the click means to key, so it goes in first and is never unkeyed.
+    pub(crate) fn toggle_field_key(&mut self, field: Field, cx: &mut Context<Self>) {
+        let typed = self
+            .active_field
+            .as_ref()
+            .filter(|(active, text)| *text != self.field_edit_text(*active))
+            .is_some_and(|(active, _)| field_group(*active) == field_group(field));
+        if self.active_field.is_some() {
+            self.commit_field(cx);
+            if self.active_field.is_some() {
+                return;
+            }
+        }
+        // While recording, the commit has keyed the value already.
+        let keyed = self.field_key_state(field) == Some(KeyState::Keyed);
+        if !keyed {
+            self.key_field(field, cx);
+        } else if !typed {
+            self.unkey_field(field, cx);
         }
     }
 
@@ -787,22 +898,36 @@ impl Studio {
         if self.panels.timeline.menu.is_some() {
             return false;
         }
+        let visible = self.timeline_visible();
+        let pointer = window.mouse_position();
+        let over_strip = visible && self.anim.dock.strip.get().contains(&pointer);
         if mods.platform || mods.control || self.is_drawing() {
-            if self.anim.dock.hovered && self.timeline_visible() && crate::command_modifier(mods) {
+            if over_strip && crate::command_modifier(mods) {
                 return self.dock_clipboard_key(key, cx);
             }
             return false;
         }
-        let visible = self.timeline_visible();
+        // Over the viewport, I keys the selection's transform.
+        let field = self
+            .anim
+            .field_at(pointer)
+            .filter(|_| !self.bounds.get().contains(&pointer));
         // While a feature of the part timeline is selected, its arrows win.
         let feature_keys = self.selected_feature().is_some();
         let command = match key {
             "t" if mods.alt => Some(AnimCommand::ToggleTimeline),
-            "i" if mods.alt && self.edit_mode == EditMode::Object => Some(AnimCommand::DeleteKey),
+            "i" if mods.alt && self.edit_mode == EditMode::Object => {
+                if let Some(group) = field.and_then(field_group) {
+                    if !event.is_held {
+                        let frame = self.scene.animation.frame;
+                        self.delete_selection_keys(Some(frame), Some(group), cx);
+                    }
+                    return true;
+                }
+                Some(AnimCommand::DeleteKey)
+            }
             "i" if !mods.shift && self.edit_mode == EditMode::Object => {
-                // Over the viewport, I keys the selection's transform.
-                let in_viewport = self.bounds.get().contains(&window.mouse_position());
-                if let Some(field) = self.anim.hovered_field.filter(|_| !in_viewport) {
+                if let Some(field) = field {
                     if !self.key_field(field, cx) {
                         self.status = "That value cannot be keyed".into();
                         cx.notify();
@@ -814,7 +939,7 @@ impl Studio {
             // ⇧Space plays from anywhere. Space stays the command palette,
             // except over the timeline or while playing.
             "space" if mods.shift && !mods.alt => Some(AnimCommand::TogglePlay),
-            "space" if !mods.alt && (self.is_playing() || (visible && self.anim.dock.hovered)) => {
+            "space" if !mods.alt && (self.is_playing() || over_strip) => {
                 Some(AnimCommand::TogglePlay)
             }
             "escape" if self.is_playing() => Some(AnimCommand::TogglePlay),
@@ -829,7 +954,7 @@ impl Studio {
             }
             "up" if visible && !mods.alt && !mods.shift => Some(AnimCommand::NextKey),
             "down" if visible && !mods.alt && !mods.shift => Some(AnimCommand::PreviousKey),
-            _ if visible && self.anim.dock.hovered => return self.dock_key(key, mods, cx),
+            _ if over_strip => return self.dock_key(key, mods, cx),
             _ => None,
         };
         let Some(command) = command else {
@@ -1006,6 +1131,19 @@ mod tests {
         assert_eq!(channel_label("material.base_color.g"), "Base color G");
         assert_eq!(channel_label("light.energy"), "Energy");
         assert_eq!(channel_label("visible"), "Visible");
+    }
+
+    #[test]
+    fn the_typed_range_stays_in_order_and_in_bounds() {
+        let mut animation = Animation::default();
+        assert_eq!(RangeProp::End.set(&mut animation, 240.), Ok(()));
+        assert_eq!(RangeProp::Start.set(&mut animation, 23.6), Ok(()));
+        assert!(RangeProp::Start.set(&mut animation, 241.).is_err());
+        assert!(RangeProp::End.set(&mut animation, 23.).is_err());
+        assert_eq!((animation.frame_start, animation.frame_end), (24, 240));
+        assert_eq!(RangeProp::End.set(&mut animation, 1.0e9), Ok(()));
+        assert_eq!(RangeProp::Start.set(&mut animation, -1.0e9), Ok(()));
+        assert!(animation.validate().is_ok());
     }
 
     #[test]

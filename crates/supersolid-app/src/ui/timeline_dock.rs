@@ -13,11 +13,13 @@
 //! curves of the active channel's group on the same ruler, with Bezier
 //! handles to drag.
 use super::components::{
-    Tone, button_base, col, row, segment, segmented, spacer, tip, tip_detail, vrule,
+    FieldMark, Tone, button_base, col, numeric_field, row, segment, segmented, spacer, tip,
+    tip_detail, vrule,
 };
 use super::tokens::*;
-use crate::anim::{AnimCommand, KeyState, channel_label};
+use crate::anim::{AnimCommand, KeyState, RangeProp, channel_label};
 use crate::app::{Command, Field, Studio};
+use crate::props::Prop;
 use crate::theme::Colors;
 use gpui::{prelude::*, *};
 use std::cell::Cell;
@@ -126,10 +128,15 @@ pub(crate) struct TimelineDockState {
     /// The curve view's value range, held while a key or handle is dragged
     /// so the curve does not slide under the pointer.
     range_lock: Option<(f32, f32)>,
+    /// The frames across the track, held while a range handle is dragged.
+    /// The range sets the ruler's scale, so a ruler that followed it would
+    /// change what each further pointer move means and run away.
+    span_lock: Option<(f32, f32)>,
     /// The interpolation popover.
     pub menu: bool,
-    /// The pointer is over the strip: T, Delete and ⌘C / ⌘V act on keys.
-    pub hovered: bool,
+    /// The strip's bounds from the last paint, empty while it is hidden:
+    /// with the pointer inside, T, Delete and ⌘C / ⌘V act on keys.
+    pub strip: Rc<Cell<Bounds<Pixels>>>,
     clipboard: Vec<(u64, String, f32, Keyframe)>,
     drag: Option<DockDrag>,
     scroll: usize,
@@ -146,9 +153,26 @@ impl TimelineDockState {
         self.selection.clear();
         self.channel = None;
         self.range_lock = None;
+        self.span_lock = None;
         self.menu = false;
         self.drag = None;
         self.scroll = 0;
+    }
+
+    /// After undo or redo replaced the keys of `before`: drop the selected
+    /// keys of the curves that changed. A key is known by its frame alone,
+    /// so once keys have moved another one can stand where a picked key was.
+    pub(crate) fn forget_changed_keys(&mut self, before: &Animation, now: &Animation) {
+        self.selection
+            .retain(|key| before.curve(key.object, &key.path) == now.curve(key.object, &key.path));
+    }
+
+    fn timing(&self, animation: &Animation) -> Timing {
+        let mut timing = Timing::of(animation);
+        if let Some((lo, hi)) = self.span_lock {
+            (timing.lo, timing.hi) = (lo, hi);
+        }
+        timing
     }
 
     /// Drop selected keys that no longer exist.
@@ -958,8 +982,12 @@ fn live_handles(curve: &FCurve) -> Vec<(usize, bool)> {
 }
 
 /// The strip where `ui::render` mounts it: shown while the scene is
-/// animated, or as toggled with ⌥T.
+/// animated, or as toggled with ⌥T. Runs for every frame, so it also clears
+/// what the last frame laid out: a strip or a value field that is gone no
+/// longer takes keys.
 pub(crate) fn mounted(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> Option<AnyElement> {
+    s.anim.fields.borrow_mut().clear();
+    s.anim.dock.strip.set(Bounds::default());
     s.timeline_visible()
         .then(|| timeline_dock(s, t, cx).into_any_element())
 }
@@ -969,6 +997,7 @@ pub(crate) fn timeline_dock(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> 
     let recording = s.anim.autokey;
     let rows = dock_rows(&s.scene, &s.anim.dock);
     let body = DOCK_HEIGHT - HEADER_H;
+    let strip = s.anim.dock.strip.clone();
     col()
         .id("timeline-dock")
         .relative()
@@ -978,7 +1007,12 @@ pub(crate) fn timeline_dock(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> 
         .bg(rgb(t.surface))
         .border_t(px(if recording { 2. } else { 1. }))
         .border_color(rgb(if recording { t.danger } else { t.hairline }))
-        .on_hover(cx.listener(|s, hovered: &bool, _, _| s.anim.dock.hovered = *hovered))
+        .child(
+            canvas(move |bounds, _, _| strip.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
         .child(header(s, t, cx))
         .child(
             row()
@@ -1077,6 +1111,10 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                     .child(value),
             )
     };
+    let range_field = |id: &'static str, prop: RangeProp, tooltip, cx: &mut Context<Studio>| {
+        let field = Field::Prop(Prop::Range(prop));
+        numeric_field(t, s, id, field, FieldMark::None, tooltip, cx).w(px(64.))
+    };
     let frame_text = if frame.fract().abs() < 1.0e-3 {
         format!("{frame:.0}")
     } else {
@@ -1161,10 +1199,19 @@ fn header(s: &Studio, t: Colors, cx: &mut Context<Studio>) -> impl IntoElement {
                 .text_color(rgb(t.text_faint))
                 .child(format!("{seconds:.2} s")),
         )
-        .child(readout(
-            "Range",
-            format!("{} - {}", animation.frame_start, animation.frame_end),
-        ))
+        .child(
+            row()
+                .gap(px(SP_1_5))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(rgb(t.text_muted))
+                        .child("Range"),
+                )
+                .child(range_field("timeline-range-start", RangeProp::Start, "First frame", cx))
+                .child(range_field("timeline-range-end", RangeProp::End, "Last frame", cx)),
+        )
         .child(
             div()
                 .text_size(px(TEXT_SM))
@@ -1463,7 +1510,7 @@ fn names(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> i
 
 fn track(s: &Studio, t: Colors, rows: &[RowKind], cx: &mut Context<Studio>) -> impl IntoElement {
     let dock = &s.anim.dock;
-    let timing = Timing::of(&s.scene.animation);
+    let timing = dock.timing(&s.scene.animation);
     let selected = s.selected_ids();
     let lanes = if dock.curves && !rows.is_empty() {
         Lanes::Curves(curve_paint(s, t, timing))
@@ -2170,18 +2217,29 @@ enum Fill {
 /// Key state of an animatable inspector field, as a wash on the well: soft
 /// accent when animated, a stronger accent with an accent edge on a key at
 /// this frame, amber when edited and not keyed. The key toggle sits outside
-/// the fields ([`key_toggle`]). Also tracks the hovered field for `I`.
+/// the fields ([`key_toggle`]). Also records where the field is, for `I`.
 pub(crate) fn decorate_field(
     field: Stateful<Div>,
     t: Colors,
     s: &Studio,
     f: Field,
     active: bool,
-    cx: &mut Context<Studio>,
 ) -> Stateful<Div> {
-    let field = field.on_hover(cx.listener(move |s, hovered: &bool, _, _| {
-        s.anim.hover_field(f, *hovered);
-    }));
+    let fields = s.anim.fields.clone();
+    let field = field.child(
+        canvas(
+            move |bounds, window, _| {
+                // Only what shows: a field scrolled out of the inspector may
+                // lie under the strip.
+                let shown = bounds.intersect(&window.content_mask().bounds);
+                fields.borrow_mut().push((f, shown));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full(),
+    );
     if active {
         return field;
     }
@@ -2262,11 +2320,7 @@ pub(crate) fn key_toggle(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
-                if s.field_key_state(f) == Some(KeyState::Keyed) {
-                    s.unkey_field(f, cx);
-                } else {
-                    s.key_field(f, cx);
-                }
+                s.toggle_field_key(f, cx);
             }))
             .child(
                 canvas(
@@ -2315,7 +2369,8 @@ fn mix(a: u32, b: u32, amount: f32) -> u32 {
 impl Studio {
     fn track_map(&self) -> (Map, Bounds<Pixels>) {
         let bounds = self.anim.dock.track.get();
-        (Map::new(bounds, Timing::of(&self.scene.animation)), bounds)
+        let timing = self.anim.dock.timing(&self.scene.animation);
+        (Map::new(bounds, timing), bounds)
     }
 
     /// Show the keys of `edited` while a drag shapes them. The playhead and
@@ -2407,6 +2462,7 @@ impl Studio {
             let start = map.x(animation.frame_start as f32);
             let end = map.x(animation.frame_end as f32);
             if near_foot && ((x - start).abs() < 6. || (x - end).abs() < 6.) {
+                self.anim.dock.span_lock = Some((map.lo, map.hi));
                 self.anim.dock.drag = Some(DockDrag::Range {
                     end: (x - end).abs() < (x - start).abs(),
                     before: Box::new(self.scene.clone()),
@@ -2661,7 +2717,8 @@ impl Studio {
             }
             DockDrag::Range { end, .. } => {
                 let end = *end;
-                let frame = map.frame(x).round() as i32;
+                let frame = map.frame(x).round();
+                let frame = frame.clamp(-animation::MAX_FRAME, animation::MAX_FRAME) as i32;
                 let animation = &mut self.scene.animation;
                 if end {
                     animation.frame_end = frame.max(animation.frame_start);
@@ -2693,6 +2750,7 @@ impl Studio {
             return;
         };
         self.anim.dock.range_lock = None;
+        self.anim.dock.span_lock = None;
         // Compared below without the playhead, which playback moves on.
         let range = |animation: &Animation| (animation.frame_start, animation.frame_end);
         match drag {
@@ -3061,10 +3119,11 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
 mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
-        KeyRef, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
+        KeyRef, Map, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
         live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
         value_range, value_step,
     };
+    use gpui::{Bounds, point, px, size};
     use std::collections::BTreeSet;
     use supersolid_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use supersolid_core::{Primitive, Scene};
@@ -3287,6 +3346,45 @@ mod tests {
             .keys[1];
         assert_eq!(key.frame, 26.);
         assert!((key.value - (before.value + 0.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_ruler_holds_still_while_the_range_is_dragged() {
+        let (mut scene, _) = keyed();
+        let mut dock = TimelineDockState::default();
+        let bounds = Bounds::new(point(px(220.), px(0.)), size(px(900.), px(200.)));
+        let map = Map::new(bounds, dock.timing(&scene.animation));
+        dock.span_lock = Some((map.lo, map.hi));
+        // Halfway back to frame 60 the pointer still reads the frame it is on.
+        let (from, to) = (map.x(120.), map.x(60.));
+        for step in 1..=20 {
+            let x = from + (to - from) * step as f32 / 20.;
+            let held = Map::new(bounds, dock.timing(&scene.animation));
+            scene.animation.frame_end = held.frame(x).round() as i32;
+        }
+        assert_eq!(scene.animation.frame_end, 60);
+        // The new range shows once the handle is let go.
+        dock.span_lock = None;
+        assert!(dock.timing(&scene.animation).hi < map.hi);
+    }
+
+    #[test]
+    fn undone_key_moves_leave_no_other_key_picked() {
+        let (mut scene, id) = keyed();
+        let mut dock = TimelineDockState::default();
+        let x = |frame| KeyRef::new(id, "transform.translation.x", frame);
+        let z = |frame| KeyRef::new(id, "transform.rotation.z", frame);
+        let before = scene.animation.clone();
+        // Key 1 lands on key 24 and replaces it; undo brings both back.
+        move_keys(
+            &mut scene.animation,
+            &[x(1.)].into_iter().collect(),
+            23.,
+            0.,
+        );
+        dock.selection = [x(24.), z(48.)].into_iter().collect();
+        dock.forget_changed_keys(&scene.animation, &before);
+        assert_eq!(dock.selection, [z(48.)].into_iter().collect());
     }
 
     #[test]
