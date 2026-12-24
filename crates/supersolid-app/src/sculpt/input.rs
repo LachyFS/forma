@@ -55,8 +55,9 @@ struct Grab {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Adjust {
     pub strength: bool,
-    /// Screen centre of the preview ring.
-    pub center: Vec2,
+    /// Screen centre of the preview ring, once the pointer is over the
+    /// viewport: its way back from a panel does not count.
+    pub center: Option<Vec2>,
     /// Value before the adjustment, restored by Esc or a right click.
     pub start: f32,
 }
@@ -255,7 +256,18 @@ impl Studio {
         }
         let position = mouse_point(event.position);
         if let Some(adjust) = self.sculpt.session.as_ref().and_then(|s| s.adjust) {
-            let distance = position.distance(adjust.center);
+            let Some(center) = adjust.center else {
+                let center = position - Vec2::new(self.adjust_span(adjust.strength), 0.0);
+                if let Some(session) = self.sculpt.session.as_mut() {
+                    session.adjust = Some(Adjust {
+                        center: Some(center),
+                        ..adjust
+                    });
+                }
+                cx.notify();
+                return true;
+            };
+            let distance = position.distance(center);
             if adjust.strength {
                 self.sculpt.brush_mut().strength = (distance / STRENGTH_SPAN).clamp(0.0, 1.0);
             } else {
@@ -344,6 +356,15 @@ impl Studio {
         }
     }
 
+    /// How far from the ring's centre the pointer stands for the value now.
+    fn adjust_span(&self, strength: bool) -> f32 {
+        if strength {
+            self.sculpt.current().strength * STRENGTH_SPAN
+        } else {
+            self.sculpt.radius_px
+        }
+    }
+
     /// F (radius) or ⇧ F (strength): drag to size, click to keep.
     pub(crate) fn begin_sculpt_adjust(&mut self, strength: bool, cx: &mut Context<Self>) {
         let pointer = self.last_mouse;
@@ -352,11 +373,11 @@ impl Studio {
         } else {
             self.sculpt.radius_px
         };
-        let span = if strength {
-            start * STRENGTH_SPAN
-        } else {
-            start
-        };
+        let center = self
+            .bounds
+            .get()
+            .contains(&crate::sketch::overlay::to_point(pointer))
+            .then(|| pointer - Vec2::new(self.adjust_span(strength), 0.0));
         let Some(session) = self.sculpt.session.as_mut() else {
             return;
         };
@@ -365,7 +386,7 @@ impl Studio {
         }
         session.adjust = Some(Adjust {
             strength,
-            center: pointer - Vec2::new(span, 0.0),
+            center,
             start,
         });
         self.status = if strength {

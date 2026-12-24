@@ -245,8 +245,7 @@ impl Studio {
             self.cancel_cad_tool(cx);
         }
         let face = &faces[0];
-        let mut drag = AxisDrag::new(self, face.anchor(), face.normal, 0.0, self.last_mouse);
-        drag.started = true;
+        let drag = AxisDrag::from_pointer(self, face.anchor(), face.normal);
         let heights = self.parallel_heights_for(face);
         let count = faces.len();
         let tool = PushPullTool {
@@ -551,7 +550,9 @@ impl Studio {
             .and_then(|a| a.drag)
             .filter(|_| held || modal);
         if let Some(mut drag) = dragging {
-            if !drag.started {
+            if modal {
+                drag.start_at(self, position);
+            } else if !drag.started {
                 if drag.press.distance(position) <= DRAG_PIXELS {
                     return true;
                 }

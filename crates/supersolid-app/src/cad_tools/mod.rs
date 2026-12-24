@@ -383,9 +383,9 @@ impl Studio {
     ) -> bool {
         if matches!(
             command,
-            Command::Extrude | Command::CadTool(ToolCommand::PushPull)
+            Command::Extrude | Command::CadTool(ToolCommand::PushPull | ToolCommand::Chamfer)
         ) {
-            // Selected faces follow the pointer at once.
+            // Selected faces and edges follow the pointer at once.
             self.find_pointer(window);
         }
         let view_only = matches!(
@@ -512,6 +512,7 @@ impl Studio {
             if key == "b" && self.part_editing().is_some() {
                 if !event.is_held {
                     self.cad_tool.last = None;
+                    self.find_pointer(window);
                     self.start_chamfer(cx);
                 }
                 return true;
@@ -540,6 +541,7 @@ impl Studio {
             }
             "p" if !mods.shift => {
                 self.cad_tool.last = None;
+                self.find_pointer(window);
                 self.start_push_pull(cx);
                 true
             }
@@ -991,6 +993,37 @@ impl AxisDrag {
             start_value: value,
             fallback,
             reach,
+        }
+    }
+
+    /// A drag of a value from zero that follows the pointer with no button
+    /// held. With the pointer away from the viewport it has yet to start.
+    pub(crate) fn from_pointer(studio: &Studio, origin: Vec3, direction: Vec3) -> Self {
+        let pointer = studio.last_mouse;
+        let over_viewport = studio
+            .bounds
+            .get()
+            .contains(&crate::sketch::overlay::to_point(pointer));
+        Self {
+            started: over_viewport,
+            ..Self::new(studio, origin, direction, 0.0, pointer)
+        }
+    }
+
+    /// Start [`Self::from_pointer`] at `screen` if it has yet to: the way
+    /// back to the viewport does not count.
+    pub(crate) fn start_at(&mut self, studio: &Studio, screen: Vec2) {
+        if !self.started {
+            *self = Self {
+                started: true,
+                ..Self::new(
+                    studio,
+                    self.origin,
+                    self.direction,
+                    self.start_value,
+                    screen,
+                )
+            };
         }
     }
 

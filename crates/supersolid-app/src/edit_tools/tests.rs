@@ -1168,6 +1168,132 @@ fn a_loop_cut_preview_is_clipped_once_per_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sizing_the_brush_from_a_panel_starts_inside(cx: &mut TestAppContext) {
+    use crate::sculpt::SculptCommand;
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        edit(s, cube(), EditMode::Object, w, cx);
+        s.execute(Command::Sculpt(SculptCommand::Toggle), w, cx);
+        s.execute(Command::FrameSelected, w, cx);
+        assert_eq!(s.status, "Selection framed");
+        s.sculpt.radius_px = 60.;
+        s.sculpt.brush_mut().strength = 0.5;
+        s.mouse_move(&moved(Vec2::new(998., 400.)), w, cx);
+    });
+    rest_pointer(window, Vec2::new(1250., 400.), cx);
+    with(window, cx, |s, w, cx| {
+        assert!(s.sculpt_key(&key("f"), w, cx));
+        s.mouse_move(&moved(Vec2::new(996., 400.)), w, cx);
+        assert_eq!(s.sculpt.radius_px, 60.);
+        s.mouse_move(&moved(Vec2::new(976., 400.)), w, cx);
+        assert!((s.sculpt.radius_px - 40.).abs() < 1e-3);
+        s.sculpt_key(&key("enter"), w, cx);
+    });
+    rest_pointer(window, Vec2::new(1250., 400.), cx);
+    with(window, cx, |s, w, cx| {
+        assert!(s.sculpt_key(&key("shift-f"), w, cx));
+        s.mouse_move(&moved(Vec2::new(996., 400.)), w, cx);
+        assert_eq!(s.sculpt.current().strength, 0.5);
+        s.mouse_move(&moved(Vec2::new(976., 400.)), w, cx);
+        assert!((s.sculpt.current().strength - 0.4).abs() < 1e-3);
+        s.sculpt_key(&key("escape"), w, cx);
+        assert_eq!(s.sculpt.current().strength, 0.5);
+    });
+}
+
+#[gpui::test]
+fn push_pull_and_chamfer_keys_start_inside(cx: &mut TestAppContext) {
+    use crate::cad_tools::{Tool as CadTool, ToolCommand};
+    use supersolid_core::{
+        FaceRef, FeatureKind, FeatureOperation, PartData, Placement, PrimitiveFeature,
+        PrimitiveShape,
+    };
+    let window = studio(cx);
+    let id = with(window, cx, |s, _, cx| {
+        front_view(s);
+        s.scene.camera.pitch = 0.4;
+        let mut part = PartData::new(0, "Box");
+        part.push_feature(
+            "Box",
+            FeatureKind::Primitive(PrimitiveFeature {
+                shape: PrimitiveShape::Box {
+                    size: Vec3::splat(2.),
+                },
+                placement: Placement::default(),
+                operation: FeatureOperation::Join,
+            }),
+        );
+        let id = s.scene.add_part("Box", part).unwrap();
+        // What the kernel makes of it: one group of triangles per side.
+        let mut sides = cube();
+        sides.groups = (0..sides.faces.len() as u32).collect();
+        let (part, stamp) = s.scene.object_part(id).map(|p| (p.id, p.stamp)).unwrap();
+        assert!(
+            s.scene
+                .set_part_tessellation(part, stamp, Some(sides), Vec::new())
+                .unwrap()
+        );
+        s.select_objects([id].into(), Some(id));
+        s.invalidate(true, cx);
+        id
+    });
+    let distance = |s: &Studio| match s.cad_tool.tool.as_ref().expect("the tool is running") {
+        CadTool::PushPull(tool) => tool.active.as_ref().expect("the face follows").distance,
+        CadTool::Chamfer(tool) => tool.distance,
+        CadTool::Sketch(_) => panic!("not a sketch tool"),
+    };
+    type Start = fn(&mut Studio, &mut Window, &mut Context<Studio>);
+    let starts: [(&str, EditMode, Start); 5] = [
+        ("E", EditMode::Face, |s, w, cx| {
+            assert!(s.cad_tool_key(&key("e"), w, cx));
+        }),
+        ("P", EditMode::Face, |s, w, cx| {
+            assert!(s.cad_tool_key(&key("p"), w, cx));
+        }),
+        ("Push/Pull", EditMode::Face, |s, w, cx| {
+            s.execute(Command::CadTool(ToolCommand::PushPull), w, cx)
+        }),
+        ("the chamfer key", EditMode::Edge, |s, w, cx| {
+            assert!(s.cad_tool_key(&key(crate::platform_shortcut("cmd-b", "ctrl-b")), w, cx));
+        }),
+        ("Chamfer", EditMode::Edge, |s, w, cx| {
+            s.execute(Command::CadTool(ToolCommand::Chamfer), w, cx)
+        }),
+    ];
+    for (name, mode, start) in starts {
+        // It left the viewport at one height and comes back at another.
+        with(window, cx, |s, w, cx| {
+            s.mouse_move(&moved(Vec2::new(990., 700.)), w, cx);
+        });
+        rest_pointer(window, Vec2::new(1250., 120.), cx);
+        with(window, cx, |s, w, cx| {
+            s.edit_mode = mode;
+            s.cad_tool.edit.object = Some(id);
+            s.cad_tool.edit.faces = vec![FaceRef {
+                point: Vec3::Y,
+                normal: Vec3::Y,
+            }];
+            if mode == EditMode::Edge {
+                s.execute(Command::SelectAll, w, cx);
+            }
+            start(s, w, cx);
+            let from = Vec2::new(850., 420.);
+            s.mouse_move(&moved(from), w, cx);
+            assert_eq!(distance(s), 0., "{name} counted the way in");
+            let far = [Vec2::NEG_Y, Vec2::Y, Vec2::NEG_X, Vec2::X].map(|way| {
+                s.mouse_move(&moved(from + way * 120.), w, cx);
+                distance(s).abs()
+            });
+            assert!(
+                far.iter().any(|d| *d > 0.1),
+                "{name} does not follow: {far:?}"
+            );
+            s.cancel_cad_tool(cx);
+        });
+    }
+}
+
+#[gpui::test]
 fn unwrapping_runs_in_the_background(cx: &mut TestAppContext) {
     let window = studio(cx);
     let id = with(window, cx, |s, w, cx| {

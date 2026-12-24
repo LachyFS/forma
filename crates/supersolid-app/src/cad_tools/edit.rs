@@ -542,6 +542,7 @@ impl Studio {
         match key {
             "e" | "p" if !shift => {
                 self.cad_tool.last = None;
+                self.find_pointer(window);
                 if self.selected_edit_faces(id).is_empty() {
                     self.start_push_pull(cx);
                 } else {
@@ -921,14 +922,8 @@ impl Studio {
         // best from here, like the arrow it shows.
         let first = &edges[0];
         let side = clearest_side(self, first);
-        let mut drag = AxisDrag::new(
-            self,
-            (first.start + first.end) * 0.5,
-            first.across(side),
-            0.0,
-            self.last_mouse,
-        );
-        drag.started = true;
+        let drag =
+            AxisDrag::from_pointer(self, (first.start + first.end) * 0.5, first.across(side));
         let count = edges.len();
         if self.cad_tool.active() {
             self.cancel_cad_tool(cx);
@@ -1012,10 +1007,13 @@ impl Studio {
         if !tool.numeric.is_empty() {
             return;
         }
-        let Some(distance) = self.chamfer_drag_distance(&tool.drag, position, free) else {
+        let mut drag = tool.drag;
+        drag.start_at(self, position);
+        let Some(distance) = self.chamfer_drag_distance(&drag, position, free) else {
             return;
         };
         if let Some(Tool::Chamfer(tool)) = self.cad_tool.tool.as_mut() {
+            tool.drag = drag;
             tool.distance = distance;
             self.status = format!(
                 "Chamfer {} · Click or {} when done · Type an exact value",
