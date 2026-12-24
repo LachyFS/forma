@@ -74,6 +74,33 @@ struct Hit {
     front: f32,
 }
 
+/// What the mirrored passes of one dab do to a vertex. Every pass works from
+/// the surface as it was before the dab, and passes that overlap near a mirror
+/// plane blend instead of adding up: the summed movement is scaled by the
+/// largest weight over the total. A vertex on the plane then moves as far as
+/// one pass would move it, and both sides move alike.
+#[derive(Clone, Copy, Default)]
+struct Blend {
+    vertex: u32,
+    offset: Vec3,
+    /// Largest and total weight of the passes.
+    most: f32,
+    total: f32,
+    /// Largest weight for smoothing after the dab.
+    smooth: f32,
+    moved: bool,
+}
+
+impl Blend {
+    fn scale(&self) -> f32 {
+        if self.total > 0.0 {
+            self.most / self.total
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Undo record and grab state of the stroke in progress.
 #[derive(Default)]
 struct Stroke {
@@ -129,6 +156,9 @@ pub struct SculptMesh {
     changed_mark: Vec<bool>,
     // Scratch space reused by every dab.
     hits: Vec<Hit>,
+    blends: Vec<Blend>,
+    /// Per vertex: its index in `blends`, or `NONE`.
+    blend_slot: Vec<u32>,
     targets: Vec<Vec3>,
     moved: Vec<u32>,
     vertex_pass: Vec<u32>,
@@ -212,6 +242,8 @@ impl SculptMesh {
             changed: Vec::new(),
             changed_mark: vec![false; count],
             hits: Vec::new(),
+            blends: Vec::new(),
+            blend_slot: vec![NONE; count],
             targets: Vec::new(),
             moved: Vec::new(),
             vertex_pass: vec![0; count],
@@ -348,9 +380,19 @@ impl SculptMesh {
             return 0;
         }
         self.begin_stroke();
-        symmetry_signs(settings.symmetry)
-            .map(|sign| self.apply_pass(settings, &dab.mirrored(sign)))
-            .sum()
+        for sign in symmetry_signs(settings.symmetry) {
+            self.add_pass(settings, &dab.mirrored(sign));
+        }
+        let changed = if settings.brush == Brush::Mask {
+            self.commit_mask(settings.subtract)
+        } else {
+            self.commit_blends(settings)
+        };
+        for blend in &self.blends {
+            self.blend_slot[blend.vertex as usize] = NONE;
+        }
+        self.blends.clear();
+        changed
     }
 
     /// Start a grab: the vertices under `dab` (and its mirror images) will
@@ -361,6 +403,10 @@ impl SculptMesh {
         }
         self.begin_stroke();
         let strength = settings.strength.clamp(0.0, 1.0) * dab.pressure.clamp(0.0, 1.0);
+        // Per slot, the largest and the total weight: mirrored passes that
+        // overlap share a vertex instead of pulling it further than the
+        // pointer went (see [`Blend`]).
+        let mut weights: Vec<(f32, f32)> = Vec::new();
         for sign in symmetry_signs(settings.symmetry) {
             let mirrored = dab.mirrored(sign);
             self.gather(mirrored.center, dab.radius, dab.radius, None);
@@ -377,7 +423,17 @@ impl SculptMesh {
                 if self.stroke.grab.len() <= slot {
                     self.stroke.grab.resize(slot + 1, Vec3::ZERO);
                 }
+                if weights.len() <= slot {
+                    weights.resize(slot + 1, (0.0, 0.0));
+                }
                 self.stroke.grab[slot] += sign * weight;
+                weights[slot].0 = weights[slot].0.max(weight);
+                weights[slot].1 += weight;
+            }
+        }
+        for (grab, (most, total)) in self.stroke.grab.iter_mut().zip(weights) {
+            if total > 0.0 {
+                *grab *= most / total;
             }
         }
         self.stroke
@@ -674,7 +730,8 @@ impl SculptMesh {
         }
     }
 
-    fn apply_pass(&mut self, settings: &BrushSettings, dab: &Dab) -> usize {
+    /// Add one mirrored pass of a dab to `blends`.
+    fn add_pass(&mut self, settings: &BrushSettings, dab: &Dab) {
         let brush = settings.brush;
         let radius = dab.radius;
         // Clay strips stamp a square, so it reaches into the corners.
@@ -687,7 +744,7 @@ impl SculptMesh {
             .then(|| dab.view.normalize());
         self.gather(dab.center, reach, radius, view);
         if self.hits.is_empty() {
-            return 0;
+            return;
         }
         let (normal, center) = self.area_plane(dab, settings.falloff);
         let strength = settings.strength.clamp(0.0, 1.0) * dab.pressure.clamp(0.0, 1.0);
@@ -700,10 +757,6 @@ impl SculptMesh {
         // Per-dab fraction for brushes that move towards a goal.
         let rate = spacing * 2.0;
 
-        if brush == Brush::Mask {
-            return self.apply_mask(settings, strength, sign);
-        }
-
         // Clay strips: the plane the clay is laid up to, and the square's axes.
         let plane = center + normal * (sign * radius * 0.18);
         let side = {
@@ -714,10 +767,14 @@ impl SculptMesh {
         };
         let across = normal.cross(side);
 
-        self.targets.clear();
         for index in 0..self.hits.len() {
             let hit = self.hits[index];
             let v = hit.vertex as usize;
+            if brush == Brush::Mask {
+                let amount = strength * settings.falloff.weight(hit.distance) * hit.front;
+                self.blend(hit.vertex, amount.min(1.0), Vec3::ZERO, 0.0);
+                continue;
+            }
             let p = self.positions[v];
             let free = 1.0 - self.mask[v];
             let falloff = if brush == Brush::ClayStrips {
@@ -772,24 +829,48 @@ impl SculptMesh {
                     Brush::Grab | Brush::Mask => p,
                 }
             };
-            self.targets.push(target);
+            let smooth = settings.falloff.weight(hit.distance.min(1.0)) * hit.front * free;
+            self.blend(hit.vertex, weight, target - p, smooth);
         }
-        self.moved.clear();
-        self.commit_targets();
+    }
 
-        if settings.auto_smooth > 0.0 && brush != Brush::Smooth {
+    /// Add what one pass does to `vertex`.
+    #[inline]
+    fn blend(&mut self, vertex: u32, weight: f32, offset: Vec3, smooth: f32) {
+        let slot = &mut self.blend_slot[vertex as usize];
+        if *slot == NONE {
+            *slot = self.blends.len() as u32;
+            self.blends.push(Blend {
+                vertex,
+                ..Blend::default()
+            });
+        }
+        let blend = &mut self.blends[*slot as usize];
+        blend.offset += offset;
+        blend.most = blend.most.max(weight);
+        blend.total += weight.max(0.0);
+        blend.smooth = blend.smooth.max(smooth);
+    }
+
+    /// Move the blended vertices, then smooth them if the brush asks for it.
+    /// Returns how many moved.
+    fn commit_blends(&mut self, settings: &BrushSettings) -> usize {
+        self.moved.clear();
+        self.targets.clear();
+        for blend in &self.blends {
+            let p = self.positions[blend.vertex as usize];
+            self.targets.push(p + blend.offset * blend.scale());
+        }
+        self.commit_targets();
+        if settings.auto_smooth > 0.0 && settings.brush != Brush::Smooth {
             let amount = settings.auto_smooth.clamp(0.0, 1.0);
             self.targets.clear();
-            for index in 0..self.hits.len() {
-                let hit = self.hits[index];
-                let v = hit.vertex as usize;
-                let p = self.positions[v];
-                let weight = settings.falloff.weight(hit.distance.min(1.0))
-                    * hit.front
-                    * (1.0 - self.mask[v]);
-                let average = self.neighbour_average(v);
+            for index in 0..self.blends.len() {
+                let Blend { vertex, smooth, .. } = self.blends[index];
+                let p = self.positions[vertex as usize];
+                let average = self.neighbour_average(vertex as usize);
                 self.targets
-                    .push(p + (average - p) * (amount * weight).min(1.0));
+                    .push(p + (average - p) * (amount * smooth).min(1.0));
             }
             self.commit_targets();
         }
@@ -798,38 +879,45 @@ impl SculptMesh {
         moved
     }
 
-    /// Write `targets` (parallel to `hits`) to the positions, recording the
+    /// Write `targets` (parallel to `blends`) to the positions, recording the
     /// old values, and append the vertices that moved to `moved`.
     fn commit_targets(&mut self) {
-        for (hit, &target) in self.hits.iter().zip(&self.targets) {
-            let v = hit.vertex as usize;
+        for (blend, &target) in self.blends.iter_mut().zip(&self.targets) {
+            let v = blend.vertex as usize;
             let old = self.positions[v];
             if target == old || !within_limits(target) {
                 continue;
             }
-            self.stroke.record(hit.vertex, old, self.mask[v]);
+            self.stroke.record(blend.vertex, old, self.mask[v]);
             self.positions[v] = target;
-            self.moved.push(hit.vertex);
+            if !std::mem::replace(&mut blend.moved, true) {
+                self.moved.push(blend.vertex);
+            }
         }
     }
 
-    fn apply_mask(&mut self, settings: &BrushSettings, strength: f32, sign: f32) -> usize {
+    /// Paint or erase the mask by the blended amounts. Returns how many
+    /// vertices changed.
+    fn commit_mask(&mut self, erase: bool) -> usize {
         let mut changed = 0;
-        for index in 0..self.hits.len() {
-            let hit = self.hits[index];
-            let v = hit.vertex as usize;
-            let amount = (strength * settings.falloff.weight(hit.distance) * hit.front).min(1.0);
+        for index in 0..self.blends.len() {
+            let Blend {
+                vertex,
+                most: amount,
+                ..
+            } = self.blends[index];
+            let v = vertex as usize;
             let old = self.mask[v];
-            let new = if sign > 0.0 {
-                old + (1.0 - old) * amount
-            } else {
+            let new = if erase {
                 old - old * amount
+            } else {
+                old + (1.0 - old) * amount
             }
             .clamp(0.0, 1.0);
             if new != old {
-                self.stroke.record(hit.vertex, self.positions[v], old);
+                self.stroke.record(vertex, self.positions[v], old);
                 self.mask[v] = new;
-                self.mark_changed(hit.vertex);
+                self.mark_changed(vertex);
                 changed += 1;
             }
         }

@@ -372,6 +372,110 @@ fn x_symmetry_mirrors_every_brush() {
 }
 
 #[test]
+fn overlapping_mirrored_passes_stay_even_and_do_not_add_up() {
+    let source = {
+        // Bumps that are the same on both sides of X, so every brush has
+        // something to work on and only the brush can break the symmetry.
+        let mut mesh = grid(40);
+        for p in &mut mesh.positions {
+            p.y = 0.05 * (9.0 * p.x * p.x).cos() + 0.03 * p.z;
+        }
+        // The same diagonals on both sides too: triangles instead of quads.
+        let half = mesh.faces.len();
+        for index in 0..half {
+            let [a, b, c, d] = mesh.faces[index][..] else {
+                unreachable!()
+            };
+            let left = mesh.positions[a as usize].x + mesh.positions[c as usize].x < 0.0;
+            let (first, second) = if left {
+                (vec![a, b, c], vec![a, c, d])
+            } else {
+                (vec![a, b, d], vec![b, c, d])
+            };
+            mesh.faces[index] = first;
+            mesh.faces.push(second);
+        }
+        mesh.validate().unwrap();
+        mesh
+    };
+    let mirror: Vec<usize> = {
+        let mesh = SculptMesh::new(&source);
+        (0..source.positions.len())
+            .map(|v| nearest(&mesh, source.positions[v] * Vec3::new(-1.0, 1.0, 1.0)))
+            .collect()
+    };
+    let grab = |mesh: &mut SculptMesh, brush: &BrushSettings, dab: &Dab| {
+        mesh.begin_grab(brush, dab);
+        mesh.grab_to(Vec3::new(0.05, 0.2, 0.1));
+    };
+    for brush in [
+        Brush::Draw,
+        Brush::ClayStrips,
+        Brush::Inflate,
+        Brush::Crease,
+        Brush::Pinch,
+        Brush::Flatten,
+        Brush::Smooth,
+        Brush::Grab,
+        Brush::Mask,
+    ] {
+        for auto_smooth in [0.0, 0.5] {
+            let both = BrushSettings {
+                symmetry: [true, false, false],
+                strength: 0.5,
+                auto_smooth,
+                ..BrushSettings::for_brush(brush)
+            };
+            // Close enough to the plane for the passes to overlap.
+            let mut mesh = SculptMesh::new(&source);
+            for step in 0..6 {
+                let z = 0.05 * step as f32;
+                let mut dab = down_dab(Vec3::new(0.05, 0.0, z), 0.35);
+                dab.tangent = Vec3::Z;
+                if brush == Brush::Grab {
+                    grab(&mut mesh, &both, &dab);
+                    break;
+                }
+                mesh.apply_dab(&both, &dab);
+            }
+            let mut changed = 0;
+            for (v, p) in mesh.positions().iter().enumerate() {
+                let q = mesh.positions()[mirror[v]] * Vec3::new(-1.0, 1.0, 1.0);
+                assert!(p.distance(q) < 2e-5, "{brush:?}: {p} and {q}");
+                let (m, n) = (mesh.mask()[v], mesh.mask()[mirror[v]]);
+                assert!((m - n).abs() < 1e-5, "{brush:?}: mask {m} and {n}");
+                changed += usize::from(*p != source.positions[v] || m != 0.0);
+            }
+            assert!(changed > 50, "{brush:?} changed {changed}");
+
+            // On the plane both passes are the same one, so nothing doubles.
+            let one = BrushSettings {
+                symmetry: [false; 3],
+                ..both.clone()
+            };
+            let mut dab = down_dab(Vec3::ZERO, 0.35);
+            dab.tangent = Vec3::Z;
+            let [mirrored, single] = [&both, &one].map(|brush_settings| {
+                let mut mesh = SculptMesh::new(&source);
+                if brush == Brush::Grab {
+                    mesh.begin_grab(brush_settings, &dab);
+                    mesh.grab_to(Vec3::new(0.0, 0.2, 0.1));
+                } else {
+                    mesh.apply_dab(brush_settings, &dab);
+                }
+                mesh
+            });
+            for (p, q) in mirrored.positions().iter().zip(single.positions()) {
+                assert!(p.distance(*q) < 2e-5, "{brush:?}: {p} instead of {q}");
+            }
+            for (m, n) in mirrored.mask().iter().zip(single.mask()) {
+                assert!((m - n).abs() < 1e-6, "{brush:?}: mask {m} instead of {n}");
+            }
+        }
+    }
+}
+
+#[test]
 fn front_faces_only_spares_the_far_side() {
     let mut mesh = SculptMesh::new(&sphere());
     let before = mesh.positions().to_vec();
