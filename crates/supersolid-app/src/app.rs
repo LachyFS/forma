@@ -281,6 +281,9 @@ pub struct Studio {
     pub(crate) frame: Option<Frame>,
     pub(crate) frame_image: Option<Arc<RenderImage>>,
     pub(crate) last_mouse: Vec2,
+    /// Modifier keys held, from the last key change or pointer motion. On
+    /// macOS a press with Ctrl does not carry it.
+    pub(crate) held_modifiers: Modifiers,
     pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
     pub(crate) transform_drag: Option<TransformDrag>,
@@ -420,6 +423,8 @@ impl Studio {
         }
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                // Keys let go of in another application are not reported.
+                s.held_modifiers = Modifiers::default();
                 s.close_shading_pie(cx);
                 s.finish_panel_drag(cx);
             }
@@ -515,6 +520,7 @@ impl Studio {
             frame: None,
             frame_image: None,
             last_mouse: Vec2::ZERO,
+            held_modifiers: Modifiers::default(),
             navigation: None,
             trackpad_gesture: Default::default(),
             transform_drag: None,
@@ -3406,22 +3412,11 @@ impl Render for Studio {
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| s.open_dropped(paths, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, event: &MouseUpEvent, _, cx| {
-                    s.draw_mouse_up(event, cx);
-                    s.cad_tool_mouse_up(event, cx);
-                    s.model_mouse_up(event, cx);
-                    s.sculpt_mouse_up(event, cx);
-                    if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
-                        s.finish_transform(false, cx);
-                    }
-                    if s.box_select.as_ref().is_some_and(|b| b.start.is_some()) {
-                        s.finish_box_select(cx);
-                    }
-                    s.navigation = None;
-                }),
-            )
+            .on_modifiers_changed(cx.listener(|s, event: &ModifiersChangedEvent, _, cx| {
+                s.modifiers_changed(event.modifiers, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_released))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_released))
             .child(chrome)
     }
 }

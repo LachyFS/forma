@@ -1,0 +1,265 @@
+//! Pointer and keyboard input through the whole window, as platforms send it.
+use super::EditMode;
+use crate::app::{Command, Field, Studio, Tool};
+use crate::edit_tools::tool::ToolKind;
+use crate::testing::{CTRL, NONE, TestStudio};
+use crate::ui::{Anchor, InspectorTab, MenuKind, PanelSection};
+use glam::{Vec2, Vec3};
+use gpui::MouseButton;
+use std::collections::BTreeSet;
+use supersolid_core::modifiers::SubdivisionModifier;
+use supersolid_core::{MeshElement, Modifier, ModifierKind, Primitive, Scene};
+
+const LEFT: Option<MouseButton> = Some(MouseButton::Left);
+
+/// One cube at the origin, selected.
+fn cube() -> (TestStudio, u64) {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    let mut test = TestStudio::open(scene);
+    test.update(|s, _, cx| {
+        s.select_objects([id].into(), Some(id));
+        s.invalidate(false, cx);
+    });
+    (test, id)
+}
+
+/// Two cubes side by side, clear of each other on screen.
+fn pair() -> (TestStudio, u64, u64) {
+    let mut scene = Scene::empty();
+    let a = scene.add(Primitive::Cube);
+    let b = scene.add(Primitive::Cube);
+    scene.object_mut(a).unwrap().transform.translation = Vec3::new(-2., 0., 0.);
+    scene.object_mut(b).unwrap().transform.translation = Vec3::new(2., 0., 0.);
+    (TestStudio::open(scene), a, b)
+}
+
+fn location(test: &mut TestStudio, id: u64) -> Vec3 {
+    test.update(|s, _, _| s.scene.object(id).unwrap().transform.translation)
+}
+
+fn dragging(test: &mut TestStudio) -> bool {
+    test.update(|s, _, _| s.transform_drag.is_some())
+}
+
+/// Turn on the move gizmo and return a point on its X arrow.
+fn move_handle(test: &mut TestStudio) -> Vec2 {
+    test.update(|s, _, cx| {
+        s.tool = Tool::Move;
+        cx.notify();
+    });
+    let along = test.update(|s, _, _| {
+        let center = s.selection_center().unwrap();
+        let depth = -s.scene.camera.view_matrix().transform_point3(center).z;
+        center + Vec3::X * depth * 0.105 * 0.7
+    });
+    test.at(along)
+}
+
+/// The face of a cube whose outward normal is `normal`.
+fn cube_face(s: &Studio, id: u64, normal: Vec3) -> usize {
+    let mesh = s.scene.cage_instance(id).unwrap().mesh;
+    (0..mesh.faces.len())
+        .find(|face| mesh.face_normal(*face).dot(normal) > 0.99)
+        .unwrap()
+}
+
+fn faces(indices: impl IntoIterator<Item = usize>) -> BTreeSet<MeshElement> {
+    indices.into_iter().map(MeshElement::Face).collect()
+}
+
+/// GPUI on macOS sends Ctrl and the left button as a right button without
+/// Ctrl; a real right button arrives with it.
+#[test]
+fn a_ctrl_click_confirms_a_move_and_a_right_click_still_cancels() {
+    let (mut test, id) = cube();
+    let center = test.at(Vec3::ZERO);
+    test.drag(center, None, NONE);
+    test.keys("g");
+    test.hold(CTRL);
+    test.drag(center + Vec2::new(90., 10.), None, CTRL);
+    test.press(center + Vec2::new(90., 10.), MouseButton::Right, NONE);
+    assert!(!dragging(&mut test));
+    assert_eq!(test.status(), "Move applied");
+    let moved = location(&mut test, id);
+    assert_ne!(moved, Vec3::ZERO);
+    assert_eq!(moved, moved.round(), "Ctrl snaps to whole metres");
+
+    test.keys("g");
+    test.drag(center, None, CTRL);
+    test.press(center, MouseButton::Right, CTRL);
+    assert_eq!(test.status(), "Operation cancelled");
+    assert_eq!(location(&mut test, id), moved);
+}
+
+#[test]
+fn ctrl_snaps_a_move_whose_pointer_is_already_still() {
+    let (mut test, id) = cube();
+    let center = test.at(Vec3::ZERO);
+    test.drag(center, None, NONE);
+    test.keys("g");
+    let end = center + Vec2::new(83., 0.);
+    test.drag(end, None, NONE);
+    let free = location(&mut test, id);
+    assert_ne!(free, free.round());
+    test.hold(CTRL);
+    let snapped = location(&mut test, id);
+    assert_eq!(snapped, snapped.round());
+    test.hold(NONE);
+    assert_eq!(location(&mut test, id), free);
+}
+
+#[test]
+fn ctrl_drag_subtracts_from_a_box_selection() {
+    let (mut test, a, b) = pair();
+    test.keys("a");
+    assert_eq!(test.update(|s, _, _| s.selected_ids()), [a, b].into());
+    let corner = test.at(Vec3::new(-2., 0., 0.)) - Vec2::splat(20.);
+    test.keys("b");
+    test.hold(CTRL);
+    test.drag(corner, None, CTRL);
+    test.press(corner, MouseButton::Right, NONE);
+    test.drag(corner + Vec2::splat(40.), LEFT, CTRL);
+    test.release(corner + Vec2::splat(40.), MouseButton::Right, NONE);
+    assert_eq!(test.update(|s, _, _| s.selected_ids()), [b].into());
+    assert_eq!(test.status(), "1 object selected");
+}
+
+#[test]
+fn a_ctrl_stroke_sculpts() {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Sphere);
+    let mut test = TestStudio::open(scene);
+    test.update(|s, w, cx| {
+        s.select_objects([id].into(), Some(id));
+        s.execute(Command::Sculpt(crate::sculpt::SculptCommand::Toggle), w, cx);
+    });
+    let center = test.at(Vec3::ZERO);
+    test.hold(CTRL);
+    test.drag(center, None, CTRL);
+    test.press(center, MouseButton::Right, NONE);
+    let stroking = |s: &mut Studio| s.sculpt.session.as_ref().unwrap().stroke.is_some();
+    assert!(test.update(|s, _, _| stroking(s)));
+    test.release(center, MouseButton::Right, NONE);
+    assert!(!test.update(|s, _, _| stroking(s)));
+}
+
+#[test]
+fn a_gizmo_drag_ends_with_its_button_whatever_is_held() {
+    let (mut test, id) = cube();
+    let start = move_handle(&mut test);
+    let end = start + Vec2::new(70., 0.);
+    // Ctrl went down during the drag, so macOS renames only the release.
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(end, LEFT, NONE);
+    test.hold(CTRL);
+    test.drag(end, LEFT, CTRL);
+    test.release(end, MouseButton::Right, NONE);
+    assert!(!dragging(&mut test));
+    let placed = location(&mut test, id);
+    assert_ne!(placed, Vec3::ZERO);
+    test.hold(NONE);
+    test.drag(start, None, NONE);
+    assert_eq!(location(&mut test, id), placed);
+
+    // A key pressed during the drag turns hovering off until the next motion.
+    let start = move_handle(&mut test);
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(start + Vec2::new(40., 0.), LEFT, NONE);
+    test.keys("x");
+    test.release(start + Vec2::new(40., 0.), MouseButton::Left, NONE);
+    assert!(!dragging(&mut test));
+
+    // Outside the window.
+    let start = move_handle(&mut test);
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(start + Vec2::new(40., 0.), LEFT, NONE);
+    test.release(Vec2::splat(-30.), MouseButton::Left, NONE);
+    assert!(!dragging(&mut test));
+}
+
+#[test]
+fn a_drag_whose_release_never_arrived_ends_on_the_next_motion() {
+    let (mut test, id) = cube();
+    let start = move_handle(&mut test);
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(start + Vec2::new(60., 0.), LEFT, NONE);
+    let placed = location(&mut test, id);
+    test.drag(start + Vec2::new(200., 80.), None, NONE);
+    assert!(!dragging(&mut test));
+    assert_eq!(location(&mut test, id), placed);
+
+    let corner = test.at(placed) - Vec2::splat(60.);
+    test.keys("alt-a b");
+    test.press(corner, MouseButton::Left, NONE);
+    test.drag(corner + Vec2::splat(120.), LEFT, NONE);
+    test.drag(corner, None, NONE);
+    test.update(|s, _, _| {
+        assert!(s.box_select.is_none());
+        assert_eq!(s.selected_ids(), [id].into());
+    });
+}
+
+/// A value the transform refuses has nothing holding it once the button is
+/// up, so it must not follow the pointer until the next click.
+#[test]
+fn a_refused_gizmo_drag_is_cancelled_when_its_button_comes_up() {
+    let (mut test, id) = cube();
+    let start = move_handle(&mut test);
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(start + Vec2::new(60., 0.), LEFT, NONE);
+    test.keys("2 (");
+    test.release(start + Vec2::new(60., 0.), MouseButton::Left, NONE);
+    assert!(!dragging(&mut test));
+    assert_eq!(location(&mut test, id), Vec3::ZERO);
+    let status = test.status();
+    assert!(
+        status.starts_with("Cancelled · Enter a distance"),
+        "{status}"
+    );
+}
+
+#[test]
+fn drags_follow_the_pointer_out_of_the_viewport() {
+    let (mut test, id) = cube();
+    let (yaw, right) =
+        test.update(|s, _, _| (s.scene.camera.yaw, f32::from(s.bounds.get().right())));
+    let start = test.at(Vec3::ZERO);
+    let middle = Some(MouseButton::Middle);
+    test.press(start, MouseButton::Middle, NONE);
+    let mut at = start;
+    // Over the inspector, back, and out again: every pixel counts once.
+    for x in [
+        right - 10.,
+        right + 60.,
+        right + 200.,
+        right + 80.,
+        right + 120.,
+    ] {
+        at = Vec2::new(x, start.y);
+        test.drag(at, middle, NONE);
+        let mut expected = supersolid_core::Camera {
+            yaw,
+            ..Default::default()
+        };
+        expected.orbit(at - start);
+        let turned = test.update(|s, _, _| s.scene.camera.yaw);
+        let expected = expected.yaw;
+        assert!(
+            (turned - expected).abs() < 1e-3,
+            "{turned} not {expected} at {x}"
+        );
+    }
+    test.release(at, MouseButton::Middle, NONE);
+    assert!(test.update(|s, _, _| s.navigation.is_none()));
+
+    let start = move_handle(&mut test);
+    test.press(start, MouseButton::Left, NONE);
+    test.drag(Vec2::new(right + 40., start.y), LEFT, NONE);
+    let near = location(&mut test, id);
+    test.drag(Vec2::new(right + 140., start.y), LEFT, NONE);
+    let far = location(&mut test, id);
+    assert!((far - near).length() > 0.1, "{near} {far}");
+    test.release(Vec2::new(right + 140., start.y), MouseButton::Left, NONE);
+    assert!(!dragging(&mut test));
+}

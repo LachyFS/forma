@@ -1,8 +1,9 @@
 use crate::app::{Command, EditMode, Studio, Tool};
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{
-    AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, ScrollEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, Bounds, Context, DispatchPhase, HitboxBehavior, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, Size,
+    TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use std::{collections::BTreeSet, rc::Rc};
 use supersolid_render::RenderMode;
@@ -226,6 +227,17 @@ impl TrackpadGesture {
 
 pub(crate) fn mouse_point(point: Point<Pixels>) -> Vec2 {
     Vec2::new(point.x.into(), point.y.into())
+}
+
+/// GPUI on macOS turns Ctrl with the left button into a right button without
+/// Ctrl. Ctrl snaps, subtracts and inverts here, so the button the user
+/// pressed is put back. A real right button keeps its Ctrl flag, which is
+/// how the two are told apart while Ctrl is held.
+fn undo_ctrl_remap(button: &mut MouseButton, modifiers: &mut Modifiers, held: Modifiers) {
+    if *button == MouseButton::Right && held.control && !modifiers.control {
+        *button = MouseButton::Left;
+        modifiers.control = true;
+    }
 }
 
 /// Modelling modes match the display's backing pixels. Keep the path tracer's
@@ -1274,6 +1286,8 @@ impl Studio {
         let bounds_cell = self.bounds.clone();
         let studio = cx.weak_entity();
         let presentation_studio = cx.weak_entity();
+        let moved_outside = cx.listener(Self::mouse_moved_outside);
+        let released = cx.listener(Self::drag_released);
         let edit_mode = self.edit_mode;
         let tool = self.tool;
         let constraint = self
@@ -1296,7 +1310,7 @@ impl Studio {
         let model_overlay = self.model_overlay();
         let sculpt_overlay = self.sculpt_overlay();
         let canvas = canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
                     // Layout runs while the view is borrowed. Defer its resize
                     // request until that borrow ends, without an idle poll loop.
@@ -1304,8 +1318,20 @@ impl Studio {
                         let _ = studio.update(cx, |s, cx| s.resize_viewport(cx));
                     });
                 }
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
-            move |bounds, _, window, cx| {
+            move |bounds, hitbox, window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    // Over the viewport its own handler takes the motion.
+                    if phase == DispatchPhase::Capture && !hitbox.is_hovered(window) {
+                        moved_outside(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        released(event, window, cx);
+                    }
+                });
                 #[cfg(target_os = "macos")]
                 if let Some(surface) = surface {
                     window.paint_surface(bounds, surface);
@@ -1546,14 +1572,6 @@ impl Studio {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|s, _, _, _| s.navigation = None),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|s, _, _, _| s.navigation = None),
-            )
             .on_scroll(cx.listener(|s, event: &ScrollEvent, _, cx| {
                 s.scroll_wheel(event, cx);
             }))
@@ -1652,6 +1670,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        let event = &event;
         if self.updates.open || self.updates.restart_pending {
             cx.stop_propagation();
             return;
@@ -1870,6 +1891,7 @@ impl Studio {
             return;
         }
         let position = mouse_point(event.position);
+        self.held_modifiers = event.modifiers;
         if self.preview_open {
             cx.stop_propagation();
             return;
@@ -1880,6 +1902,10 @@ impl Studio {
             }
             cx.stop_propagation();
             return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The release never arrived, so this motion is not a drag.
+            self.finish_pointer_drag(cx);
         }
         self.model_mouse_move(position, cx);
         if self.sculpt_mouse_move(event, cx) {
@@ -1916,6 +1942,82 @@ impl Studio {
             }
         }
         self.last_mouse = position;
+    }
+
+    /// Pointer motion anywhere outside the viewport. The viewport's own
+    /// handler hears nothing there, and a drag that stopped at the edge
+    /// would jump by the whole detour when the pointer came back.
+    fn mouse_moved_outside(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.navigation.is_some()
+            || self.transform_drag.is_some()
+            || self.box_select.is_some_and(|b| b.start.is_some())
+        {
+            self.mouse_move(event, window, cx);
+        }
+    }
+
+    /// A button release anywhere, in the window or out of it: the viewport's
+    /// drags end with the button that began them.
+    fn drag_released(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        if event.button == MouseButton::Left {
+            self.finish_pointer_drag(cx);
+        }
+        if self.navigation.is_some_and(|(b, _)| b == event.button) {
+            self.navigation = None;
+        }
+    }
+
+    /// End a gizmo drag or a box selection whose button has come up. A value
+    /// the transform refuses cannot wait for a correction with nothing held,
+    /// so the drag is cancelled and says why.
+    fn finish_pointer_drag(&mut self, cx: &mut Context<Self>) {
+        if self.transform_drag.as_ref().is_some_and(|d| !d.modal) {
+            self.finish_transform(false, cx);
+            if self.transform_drag.is_some() {
+                let reason = std::mem::take(&mut self.status);
+                self.finish_transform(true, cx);
+                self.status = format!("Cancelled · {reason}");
+            }
+        }
+        if self.box_select.is_some_and(|b| b.start.is_some()) {
+            self.finish_box_select(cx);
+        }
+    }
+
+    /// A left button release for every tool that acts on one.
+    pub(crate) fn mouse_released(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.draw_mouse_up(&event, cx);
+        self.cad_tool_mouse_up(&event, cx);
+        self.model_mouse_up(&event, cx);
+        self.sculpt_mouse_up(&event, cx);
+        self.finish_pointer_drag(cx);
+        self.navigation = None;
+    }
+
+    /// A modifier key went down or up. Snapping follows at once: a click with
+    /// a still pointer commits what is on screen.
+    pub(crate) fn modifiers_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.held_modifiers, modifiers);
+        if self.transform_drag.is_some() && before.control != modifiers.control {
+            self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx);
+        }
     }
 }
 
@@ -1959,6 +2061,9 @@ fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let t = ((p - a).dot(segment) / segment.length_squared().max(0.001)).clamp(0., 1.);
     p.distance(a + segment * t)
 }
+
+#[cfg(test)]
+mod input_tests;
 
 #[cfg(test)]
 mod tests {
