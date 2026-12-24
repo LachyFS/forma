@@ -185,7 +185,7 @@ pub fn run(args: KeyArgs, out: &mut Output) -> Result<()> {
 }
 
 fn list(file: &PathBuf, target: Option<&str>, out: &mut Output) -> Result<()> {
-    let scene = document::load(file)?;
+    let scene = document::load(file, out)?;
     let only = target
         .map(|target| ops::resolve(&scene, target))
         .transpose()?;

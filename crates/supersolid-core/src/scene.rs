@@ -1735,11 +1735,19 @@ impl Scene {
 
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     pub fn load(path: &Path) -> Result<Self> {
-        Self::from_bytes(&read_limited(path)?)
+        Self::load_with_notes(path).map(|(scene, _)| scene)
+    }
+
+    /// [`Scene::load`], with the notes of [`Scene::from_bytes_with_notes`].
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pub fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
+        Self::from_bytes_with_notes(&read_limited(path)?)
     }
 
     /// Decode a `.supersolid` document from memory, with the same size limit,
-    /// version migrations and validation as [`Scene::load`].
+    /// version migrations and validation as [`Scene::load`]. For a document
+    /// someone will go on editing, use [`Scene::from_bytes_with_notes`]:
+    /// saving makes whatever was repaired permanent.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_with_notes(bytes).map(|(scene, _)| scene)
     }

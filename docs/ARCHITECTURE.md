@@ -203,7 +203,9 @@ moves references alone.
 `FieldKey` is its name in a file, such as `radius` or `spacing.0`, and must
 never change. `Feature::expressions` maps those keys to formulas. The number in
 the feature stays authoritative and formulas are left out of the stamp, so a
-part opens and regenerates without evaluating anything.
+part opens and regenerates without evaluating anything. `set` drops the formula
+of the value it changes, so a typed or dragged number is not undone the next
+time formulas are worked out.
 
 Kernel face and edge ids do not survive edits, so references are geometric:
 a `FaceRef` is a point on the face and its outward normal, resolved at
@@ -693,6 +695,11 @@ tool, viewport shading mode and preview environment controls are session state.
 
 Load checks finite values, camera/material ranges, unique IDs, polygon indices,
 triangulability and aggregate geometry limits before replacing the current scene.
+Sketch constraints, dimensions and projections that name missing curves do not
+make a file unreadable: they are removed, and `Scene::load_with_notes` and
+`Scene::from_bytes_with_notes` say how many. The app shows that in its status
+line, `solid` in its notes and the browser tools in their reply, because the
+next save makes the repair permanent.
 Save validates first, writes and syncs a temporary file beside the destination,
 then renames it atomically. A failed write leaves the previous document intact.
 The app asks before discarding a dirty document on new/open/close.
@@ -771,7 +778,8 @@ goes out:
   names, checked for dimensions. A bare number in a length means the document
   unit. A stored `Expression` keeps the unit it was typed in, so changing the
   document unit never changes a model. `evaluate_all` orders a set by what it
-  uses and names the members of a loop.
+  uses and names the members of a loop. Past 32 items that depend on each
+  other the messages share one loop, so a broken file cannot stall evaluation.
 - `params` holds the named parameters of a document. A formula that stops
   working keeps its last good value and reports why.
 - `Scene::evaluate_parameters` applies them: parameters first, then the formulas

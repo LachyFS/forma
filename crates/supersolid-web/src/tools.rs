@@ -910,7 +910,8 @@ pub const TOOLS: &[Tool] = &[
         title: "Load a scene document",
         description: "Replace the open scene with a .supersolid document: the JSON object that \
             save_scene_json returns or a .supersolid file contains (or that JSON as a string). It \
-            is validated first; an invalid document changes nothing. One undo step.",
+            is validated first; an invalid document changes nothing. Notes list what had to be \
+            removed to make it valid. One undo step.",
         effect: Effect::Replace,
         untrusted_output: false,
         input_schema: || {
@@ -925,7 +926,12 @@ pub const TOOLS: &[Tool] = &[
                 &["scene"],
             )
         },
-        output_schema: ok_output,
+        output_schema: || {
+            let mut schema = ok_output();
+            schema["properties"]["notes"] =
+                json!({ "type": "array", "items": { "type": "string" } });
+            schema
+        },
     },
     Tool {
         name: "save_scene_json",
@@ -1175,7 +1181,8 @@ pub trait ToolHost {
         shading: Option<Shading>,
     ) -> Result<(), String>;
     fn new_scene(&mut self, empty: bool) -> Result<(), String>;
-    fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String>;
+    /// Returns what had to be repaired in the document.
+    fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<Vec<String>, String>;
     /// Replace the scene with an edited copy of it (one a file was imported
     /// into) as one undo step, select `selected` and show `status`. The
     /// project keeps its name.
@@ -1691,8 +1698,12 @@ fn load_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
             MAX_SCENE_BYTES / (1024 * 1024)
         )));
     }
-    host.load_scene(&bytes, name.as_deref())?;
-    Ok(json!({ "ok": true, "status": host.status()? }))
+    let notes = host.load_scene(&bytes, name.as_deref())?;
+    let mut answer = json!({ "ok": true, "status": host.status()? });
+    if !notes.is_empty() {
+        answer["notes"] = json!(notes);
+    }
+    Ok(answer)
 }
 
 fn save_scene_json(host: &mut dyn ToolHost, input: &Value) -> Answer {
@@ -2113,12 +2124,13 @@ mod tests {
             };
             Ok(())
         }
-        fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
-            let scene = Scene::from_bytes(bytes).map_err(|e| format!("{e:#}"))?;
+        fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<Vec<String>, String> {
+            let (scene, notes) =
+                Scene::from_bytes_with_notes(bytes).map_err(|e| format!("{e:#}"))?;
             self.history.checkpoint(&self.scene);
             self.scene = scene;
             self.name = name.unwrap_or("Untitled").into();
-            Ok(())
+            Ok(notes)
         }
         fn commit(&mut self, scene: Scene, selected: &[u64], _: &str) -> Result<(), String> {
             scene.validate().map_err(|e| format!("{e:#}"))?;
@@ -2424,6 +2436,35 @@ mod tests {
         );
         assert!(host.undo().unwrap());
         assert!(host.scene.objects.is_empty(), "load was one undo step");
+    }
+
+    #[test]
+    fn loading_a_damaged_document_says_what_was_removed() {
+        use supersolid_core::{Sketch, SketchCurve, SketchPlane, Vec2};
+        let mut sketch = Sketch::new(SketchPlane::ground());
+        for (start, end) in [(Vec2::ZERO, Vec2::X), (Vec2::X, Vec2::ONE)] {
+            sketch
+                .entities
+                .push(SketchCurve::Line { start, end }.into());
+        }
+        sketch.adopt();
+        let mut host = studio_host();
+        host.scene.add_sketch("Plate", sketch).unwrap();
+        let saved = call(&mut host, "save_scene_json", &json!({})).unwrap();
+        let load = |host: &mut SceneHost, text: String| {
+            call(host, "load_scene_json", &json!({ "scene": text })).unwrap()
+        };
+        let text = saved["scene"].to_string();
+        assert!(load(&mut host, text.clone()).get("notes").is_none());
+        // Point the corner at the centre of a line, which has none.
+        let damaged = text.replace(r#""type":"start""#, r#""type":"center""#);
+        assert_ne!(damaged, text);
+        assert_eq!(
+            load(&mut host, damaged)["notes"],
+            json!([
+                "Plate: removed 1 sketch constraint or dimension that referred to missing curves"
+            ])
+        );
     }
 
     #[test]

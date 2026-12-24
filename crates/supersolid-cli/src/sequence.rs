@@ -124,7 +124,7 @@ impl Pattern {
 
 /// `solid render`: one image, or a sequence with `--frames`.
 pub fn run(args: RenderArgs, out: &mut Output) -> Result<()> {
-    let mut scene = document::load(&args.file)?;
+    let mut scene = document::load(&args.file, out)?;
     let parts = cad::regenerate_pending(&mut scene)?;
     out.parts(&parts);
     let output = match &args.out {

@@ -156,7 +156,7 @@ pub fn run(args: SlotArgs, out: &mut Output) -> Result<()> {
             out,
         ),
         SlotCommand::Select { file, target, slot } => {
-            let scene = document::load(&file)?;
+            let scene = document::load(&file, out)?;
             let outcome = ops::apply(
                 &mut scene.clone(),
                 &Op::SelectMaterialSlot(SelectMaterialSlotOp { target, slot }),
@@ -180,7 +180,7 @@ pub fn run(args: SlotArgs, out: &mut Output) -> Result<()> {
 }
 
 fn list(file: &PathBuf, target: &str, out: &mut Output) -> Result<()> {
-    let scene = document::load(file)?;
+    let scene = document::load(file, out)?;
     let id = ops::resolve(&scene, target)?;
     let counts = scene.slot_face_counts(id);
     let mut slots = Vec::new();

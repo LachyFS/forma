@@ -7,7 +7,7 @@
 //! CAD parts and redraws. Scene edits use the shared op vocabulary of
 //! `supersolid_core::ops`, so an agent's `add` or `material` behaves exactly
 //! as in `solid exec`.
-use super::{Command, EditMode, Studio};
+use super::{Command, EditMode, Studio, with_notes};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Context, Global, Window, WindowHandle};
 use std::collections::{BTreeSet, VecDeque};
@@ -416,12 +416,20 @@ impl StudioHandle {
     }
 
     /// Replace the scene with a `.supersolid` document (its JSON bytes), as one
-    /// undo step.
-    pub fn load_scene(&self, cx: &mut App, bytes: &[u8], name: Option<&str>) -> Result<()> {
-        let scene = Scene::from_bytes(bytes)?;
+    /// undo step. Returns what had to be repaired in it, which the status line
+    /// says too.
+    pub fn load_scene(
+        &self,
+        cx: &mut App,
+        bytes: &[u8],
+        name: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let (scene, notes) = Scene::from_bytes_with_notes(bytes)?;
+        let status = with_notes("Scene loaded".into(), &notes);
         self.update(cx, |studio, _, cx| {
-            studio.agent_replace_scene(scene, name.unwrap_or("Untitled"), "Scene loaded", cx)
-        })?
+            studio.agent_replace_scene(scene, name.unwrap_or("Untitled"), &status, cx)
+        })??;
+        Ok(notes)
     }
 
     /// Replace the scene with an edited copy of it, such as one a file was
@@ -708,6 +716,7 @@ impl Studio {
         &mut self,
         scene: Scene,
         name: &str,
+        notes: &[String],
         cx: &mut Context<Self>,
     ) {
         self.project_epoch += 1;
@@ -723,7 +732,7 @@ impl Studio {
         self.path = None;
         self.project_name = name.into();
         self.dirty = false;
-        self.status = "Restored your last session from this browser".into();
+        self.status = with_notes("Restored your last session from this browser".into(), notes);
         self.invalidate(true, cx);
     }
 }

@@ -370,7 +370,7 @@ fn main() -> ExitCode {
 
 /// Load, apply one op, regenerate parts if needed, and save.
 fn edit(file: &PathBuf, op: Op, out: &mut Output) -> Result<()> {
-    let mut scene = document::load(file)?;
+    let mut scene = document::load(file, out)?;
     let outcome = ops::apply(&mut scene, &op)?;
     let parts = cad::regenerate_pending(&mut scene)?;
     document::save(&scene, file)?;
@@ -410,7 +410,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             Ok(())
         }
         Command::Info { file } => {
-            let mut scene = document::load(&file)?;
+            let mut scene = document::load(&file, out)?;
             // Bounds need tessellated parts; nothing is saved.
             let parts = cad::regenerate_pending(&mut scene)?;
             let info = ops::info(&scene);
@@ -548,7 +548,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             name,
             unit,
         } => {
-            let mut scene = document::load(&file)?;
+            let mut scene = document::load(&file, out)?;
             let report = exchange::import(&mut scene, &path, name.as_deref(), unit)?;
             document::save(&scene, &file)?;
             if report.objects.len() > 1 {
@@ -573,7 +573,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             selected,
             unit,
         } => {
-            let mut scene = document::load(&file)?;
+            let mut scene = document::load(&file, out)?;
             let parts = cad::regenerate_pending(&mut scene)?;
             out.parts(&parts);
             let report = exchange::export(&scene, &path, &selected, unit)?;
@@ -598,7 +598,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             dry_run,
         } => exec::run(&file, &script, dry_run, out),
         Command::Blender(args) => {
-            let mut scene = document::load(&args.file)?;
+            let mut scene = document::load(&args.file, out)?;
             let parts = cad::regenerate_pending(&mut scene)?;
             out.parts(&parts);
             let report = blender::write(&scene, &args.out, &args.options)?;

@@ -303,7 +303,7 @@ pub fn run(args: NodesArgs, out: &mut Output) -> Result<()> {
 }
 
 fn show(file: &PathBuf, target: &str, modifier: Option<&str>, out: &mut Output) -> Result<()> {
-    let scene = document::load(file)?;
+    let scene = document::load(file, out)?;
     let graph = ops::node_graph(&scene, target, modifier)?;
     out.line(format!(
         "{} · {}{}",

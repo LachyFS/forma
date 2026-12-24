@@ -1,9 +1,12 @@
 //! Scene files and templates.
+use crate::output::Output;
 use anyhow::{Context, Result};
 use std::path::Path;
 use supersolid_core::{Material, Primitive, Scene, Vec3};
 
-pub fn load(path: &Path) -> Result<Scene> {
+/// Open a scene file. What had to be repaired in it goes to the notes, as the
+/// command may be about to save the repair.
+pub fn load(path: &Path, out: &mut Output) -> Result<Scene> {
     if !path.exists() {
         anyhow::bail!(
             "{} does not exist · create it with `solid new {}`",
@@ -11,7 +14,12 @@ pub fn load(path: &Path) -> Result<Scene> {
             path.display()
         );
     }
-    Scene::load(path).with_context(|| format!("Could not open {}", path.display()))
+    let (scene, notes) = Scene::load_with_notes(path)
+        .with_context(|| format!("Could not open {}", path.display()))?;
+    for note in &notes {
+        out.note(note);
+    }
+    Ok(scene)
 }
 
 /// Validate and write atomically; a failed save leaves the old file intact.

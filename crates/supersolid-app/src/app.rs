@@ -1967,9 +1967,9 @@ impl Studio {
                 if let Some((center, radius)) = scene.bounds_of(&framed) {
                     scene.camera.frame(center, radius);
                 }
-                Ok::<_, anyhow::Error>((scene, Some((selected, notes))))
+                Ok::<_, anyhow::Error>((scene, Some(selected), notes))
             } else {
-                Scene::load(&source).map(|scene| (scene, None))
+                Scene::load_with_notes(&source).map(|(scene, notes)| (scene, None, notes))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1989,7 +1989,7 @@ impl Studio {
                     return;
                 }
                 match result {
-                    Ok((scene, Some((ids, notes)))) => {
+                    Ok((scene, Some(ids), notes)) => {
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
@@ -2006,7 +2006,7 @@ impl Studio {
                         s.status = with_notes(format!("Imported {}", path.display()), &notes);
                         s.invalidate(true, cx);
                     }
-                    Ok((scene, None)) => {
+                    Ok((scene, None, notes)) => {
                         s.project_epoch += 1;
                         s.reset_cad_tools();
                         s.scene = scene;
@@ -2019,7 +2019,7 @@ impl Studio {
                         s.path = Some(path.clone());
                         s.project_name = file_stem(&path);
                         s.dirty = false;
-                        s.status = "Project opened".into();
+                        s.status = with_notes("Project opened".into(), &notes);
                         s.invalidate(true, cx);
                     }
                     Err(error) => {
@@ -3433,8 +3433,8 @@ pub(crate) fn default_preview() -> PreviewSettings {
     }
 }
 
-/// A status line with the first of an exchange's notes and how many more
-/// there are.
+/// A status line with the first of the notes a file came with and how many
+/// more there are.
 fn with_notes(status: String, notes: &[String]) -> String {
     match notes {
         [] => status,

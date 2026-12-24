@@ -367,7 +367,7 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Scene file I/O by path, for the browser: the same calls the Studio makes
 /// natively, answered with `supersolid-core`'s byte APIs and the files above.
 pub(crate) trait SceneFiles: Sized {
-    fn load(path: &Path) -> Result<Self>;
+    fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)>;
     fn save(&self, path: &Path) -> Result<()>;
     fn import_obj(&mut self, path: &Path) -> Result<u64>;
     fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64>;
@@ -389,8 +389,8 @@ fn file_name(path: &Path) -> &str {
 }
 
 impl SceneFiles for Scene {
-    fn load(path: &Path) -> Result<Self> {
-        Scene::from_bytes(&read_file(path)?)
+    fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)> {
+        Scene::from_bytes_with_notes(&read_file(path)?)
     }
 
     fn save(&self, path: &Path) -> Result<()> {

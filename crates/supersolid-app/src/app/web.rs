@@ -38,9 +38,11 @@ impl Studio {
         let (restored, restore_tried) = oneshot::channel();
         cx.spawn(async move |this, cx| {
             match crate::platform::autosave_load().await {
-                Ok(Some((name, bytes))) => match Scene::from_bytes(&bytes) {
-                    Ok(scene) => {
-                        let _ = this.update(cx, |s, cx| s.adopt_restored_scene(scene, &name, cx));
+                Ok(Some((name, bytes))) => match Scene::from_bytes_with_notes(&bytes) {
+                    Ok((scene, notes)) => {
+                        let _ = this.update(cx, |s, cx| {
+                            s.adopt_restored_scene(scene, &name, &notes, cx);
+                        });
                     }
                     Err(error) => {
                         let _ = this.update(cx, |s, cx| {

@@ -226,8 +226,8 @@ through `chrono` with `js-sys`. In our crates:
 
 - `supersolid-core`: file and atomic-write I/O is compiled out in the
   browser, with byte-based equivalents for every format
-  (`Scene::to_bytes`/`from_bytes`, `import_obj_bytes`, `import_stl_bytes`,
-  `export_obj_bytes`, `export_stl_bytes`).
+  (`Scene::to_bytes`/`from_bytes_with_notes`, `import_obj_bytes`,
+  `import_stl_bytes`, `export_obj_bytes`, `export_stl_bytes`).
 - `supersolid-cad`: the process host (`CadHost`, its thread and sink),
   `worker::serve_stdio` and the worker binary are compiled out, and
   `std::time::Instant` (which panics in the browser) becomes `web_time`.

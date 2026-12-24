@@ -337,7 +337,7 @@ The tools:
 | `set_view` | | Fixed view, projection and shading mode (not an undo step). |
 | `run_batch` | | Several ops as one transaction and one undo step, with `dry_run`. |
 | `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
-| `load_scene_json` | consequential | Replace the scene with a `.supersolid` document (validated, undoable). |
+| `load_scene_json` | consequential | Replace the scene with a `.supersolid` document (validated, undoable). `notes` lists what had to be removed from a damaged one. |
 | `save_scene_json` | read-only, untrusted | The scene as a `.supersolid` document. |
 | `import_gltf` | untrusted | Add a glTF 2.0 file, given as base64 `data` (`.glb`, or `.gltf` with data URIs) or as a `.gltf` document in `gltf`; selects and frames the new objects, lists skipped features in `notes` (one undo step). |
 | `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |

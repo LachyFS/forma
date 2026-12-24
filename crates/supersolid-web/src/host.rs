@@ -308,7 +308,7 @@ impl ToolHost for StudioHost<'_> {
         self.studio.new_scene(self.cx, empty).map_err(message)
     }
 
-    fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<(), String> {
+    fn load_scene(&mut self, bytes: &[u8], name: Option<&str>) -> Result<Vec<String>, String> {
         self.studio
             .load_scene(self.cx, bytes, name)
             .map_err(message)

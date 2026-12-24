@@ -131,6 +131,64 @@ fn failures_exit_non_zero_and_leave_the_file_alone() {
 }
 
 #[test]
+fn repairs_to_a_damaged_file_are_reported() {
+    use supersolid_core::{Scene, Sketch, SketchCurve, SketchPlane, Vec2};
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), "scene.supersolid");
+    let mut sketch = Sketch::new(SketchPlane::ground());
+    for (start, end) in [(Vec2::ZERO, Vec2::X), (Vec2::X, Vec2::ONE)] {
+        sketch
+            .entities
+            .push(SketchCurve::Line { start, end }.into());
+    }
+    sketch.adopt();
+    let mut scene = Scene::empty();
+    scene.add_sketch("Plate", sketch).unwrap();
+    let text = String::from_utf8(scene.to_bytes().unwrap()).unwrap();
+    // Point the corner at the centre of a line, which has none.
+    let damaged = text.replace(r#""type": "start""#, r#""type": "center""#);
+    assert_ne!(damaged, text);
+    std::fs::write(&file, damaged).unwrap();
+    let note = "Plate: removed 1 sketch constraint or dimension that referred to missing curves";
+    // Looking changes nothing, and saving says what is now gone for good.
+    for args in [
+        &["info", &file][..],
+        &["set", &file, "Plate", "visible=false"],
+    ] {
+        assert_eq!(json(args)["notes"], serde_json::json!([note]), "{args:?}");
+    }
+    assert!(json(&["info", &file]).get("notes").is_none());
+}
+
+#[test]
+fn failed_step_exports_name_lengths_in_the_document_unit() {
+    use supersolid_core::{FaceRef, FeatureKind, PartData, PushPullFeature, Scene, Vec3};
+    let mut part = PartData::new(0, "Pin");
+    // There is nothing to push, so the part has no body to export.
+    // The kernel repeats the name of a feature that fails, so a length written
+    // the kernel's way in the name comes back as one in the message.
+    part.push_feature(
+        "Pull {len:0.0123}",
+        FeatureKind::PushPull(PushPullFeature {
+            face: FaceRef {
+                point: Vec3::ONE,
+                normal: Vec3::X,
+            },
+            distance: 0.01,
+        }),
+    );
+    let mut scene = Scene::new_document();
+    scene.add_part("Pin", part).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path(), "scene.supersolid");
+    scene.save(Path::new(&file)).unwrap();
+    let output = solid(&["export", &file, &path(dir.path(), "pin.step")]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(error.starts_with("error: Pull 12.3 mm: "), "{error}");
+}
+
+#[test]
 fn dry_run_reports_without_saving() {
     let dir = tempfile::tempdir().unwrap();
     let scene = path(dir.path(), "scene.supersolid");

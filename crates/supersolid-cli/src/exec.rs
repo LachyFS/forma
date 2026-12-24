@@ -244,7 +244,7 @@ pub fn run(file: &Path, script: &str, dry_run: bool, out: &mut Output) -> Result
         std::fs::read_to_string(script).with_context(|| format!("Could not read {script}"))?
     };
     let script_ops = parse(&text)?;
-    let mut scene = document::load(file)?;
+    let mut scene = document::load(file, out)?;
     let mut steps = Vec::new();
     let mut effects = Vec::new();
     let fail = |index: usize, op: &str, error: anyhow::Error| -> anyhow::Error {
