@@ -1,14 +1,14 @@
 //! What a document knows beyond its objects: units, parameters and the
 //! section view, how formulas drive the model, and older files.
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use supersolid_core::params::Parameters;
 use supersolid_core::{
     ConstraintKind, DimensionKind, Expression, ExtrudeExtent, ExtrudeFeature, Feature,
-    FeatureField, FeatureKind, FeatureOperation, FieldKey, FormulaSource, History, HoleExtent,
-    HoleFeature, HolePositions, HoleStyle, LengthUnit, Mesh, ObjectData, PartData, PatternAxis,
-    PatternFeature, PatternLayout, Placement, PointRef, Primitive, PrimitiveFeature,
-    PrimitiveShape, RepeatTarget, Scene, SectionView, Sketch, SketchCurve, SketchDimension,
-    SketchPlane, Units, decode_normal, encode_normal, fields,
+    FeatureField, FeatureKind, FeatureOperation, FieldKey, FixedTarget, FormulaSource, History,
+    HoleExtent, HoleFeature, HolePositions, HoleStyle, LengthUnit, Mesh, ObjectData, PartData,
+    PatternAxis, PatternFeature, PatternLayout, Placement, PointRef, Primitive, PrimitiveFeature,
+    PrimitiveShape, RepeatTarget, Scene, SectionView, Sketch, SketchConstraint, SketchCurve,
+    SketchDimension, SketchPlane, Units, decode_normal, encode_normal, fields,
 };
 
 /// Saved by the last build that wrote version 4 (commit 137cc06): three
@@ -122,6 +122,46 @@ fn units_parameters_and_the_section_round_trip() {
     twice["scene"]["parameters"][1]["name"] = "Wall".into();
     let error = Scene::from_bytes(&serde_json::to_vec(&twice).unwrap()).unwrap_err();
     assert!(format!("{error:#}").contains("Two parameters"), "{error:#}");
+}
+
+#[test]
+fn typed_fractions_come_back_from_a_file_exactly() {
+    let mut scene = Scene::new_document();
+    for i in 1..=400 {
+        scene
+            .parameters
+            .add(&format!("p{i}"), &format!("{i}/58"), MM)
+            .unwrap();
+    }
+    // One that a reader taking the nearest fast answer gets wrong.
+    let value = scene.parameters.by_name("p95").unwrap().value;
+    assert_eq!(value, 0.001_637_931_034_482_758_7);
+    let mut sketch = corner();
+    for (index, dimension) in sketch.dimensions.iter_mut().enumerate() {
+        dimension.value = value * (index + 1) as f64;
+    }
+    for i in 1..40 {
+        let id = sketch.allocate_id();
+        let point = PointRef::End {
+            id: sketch.entities[1].id,
+        };
+        sketch.constraints.push(SketchConstraint {
+            id,
+            kind: ConstraintKind::Fixed {
+                target: FixedTarget::Point {
+                    point,
+                    at: DVec2::new(value * f64::from(i), value / f64::from(i)),
+                },
+            },
+            auto: false,
+        });
+    }
+    scene.add_sketch("Corner", sketch).unwrap();
+    let saved = scene.to_bytes().unwrap();
+    let back = Scene::from_bytes(&saved).unwrap();
+    assert_eq!(back.parameters, scene.parameters);
+    assert_eq!(back, scene);
+    assert_eq!(back.to_bytes().unwrap(), saved);
 }
 
 #[test]
