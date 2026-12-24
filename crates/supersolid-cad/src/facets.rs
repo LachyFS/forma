@@ -20,7 +20,7 @@ use crate::geom::{TriMesh, dvec, dvec_v, point};
 use glam::{DVec2, DVec3};
 use spade::{ConstrainedDelaunayTriangulation, Triangulation as _};
 use std::collections::HashMap;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use truck_meshalgo::tessellation::{MeshableShape, RobustMeshableShape};
 use truck_modeling::{
     BoundedCurve, Curve, Invertible, ParametricCurve, ParametricSurface, ParametricSurface3D,
@@ -287,6 +287,7 @@ fn divide(
             })
             .collect();
         samples.iter().all(|(_, p)| p.is_finite()).then_some(())?;
+        let samples = onward(samples);
         return Some(thin(&samples).into_iter().map(|(_, p)| p).collect());
     }
     let (t0, t1) = curve.range_tuple();
@@ -304,16 +305,39 @@ fn divide(
                 end if end > angle(at(0.5)) => end,
                 _ => TAU,
             };
-            let count = (sweep / detail.step(circle.radius) - 1.0e-6).ceil() as usize;
-            let count = count.max(least);
-            Some(
-                (1..count)
-                    .map(|k| {
-                        let (sin, cos) = (sweep * k as f64 / count as f64).sin_cos();
-                        circle.center + (x * cos + y * sin) * circle.radius
-                    })
-                    .collect(),
-            )
+            let step = detail.step(circle.radius);
+            // Sizes are read off meshes, so circles have corners where they
+            // reach farthest along each axis.
+            let mut stops = vec![0.0, sweep];
+            for axis in DVec3::AXES {
+                let far = DVec2::new(x.dot(axis), y.dot(axis));
+                if far.length() < 1.0e-6 {
+                    continue;
+                }
+                for turn in [far.to_angle(), far.to_angle() + PI] {
+                    let turn = turn.rem_euclid(TAU);
+                    if turn < sweep && stops.iter().all(|s| (s - turn).abs() > step * 0.1) {
+                        stops.push(turn);
+                    }
+                }
+            }
+            stops.sort_by(f64::total_cmp);
+            if stops.len() <= least {
+                stops.insert(1, sweep * 0.5);
+            }
+            let at = |turn: f64| {
+                let (sin, cos) = turn.sin_cos();
+                circle.center + (x * cos + y * sin) * circle.radius
+            };
+            let mut points = Vec::new();
+            for pair in stops.windows(2) {
+                let sweep = pair[1] - pair[0];
+                let count = (sweep / step - 1.0e-6).ceil().max(1.0);
+                points.extend((1..=count as usize).map(|k| at(pair[0] + sweep * k as f64 / count)));
+            }
+            // The end is a vertex already.
+            points.pop();
+            Some(points)
         }
         CurveShape::Free => {
             let samples: Vec<(f64, DVec3)> = parameters(curve, (t0, t1))
@@ -353,6 +377,26 @@ fn guide_parameters(guide: &truck_modeling::Leader) -> Vec<f64> {
         _ => 1,
     };
     even(guide.range_tuple(), parts * 128_usize.div_ceil(parts))
+}
+
+/// Samples of a crossing without the ones that run back. Where two surfaces
+/// touch in a point, the guide is too coarse to tell which way to go, and the
+/// points solved for from it jump to and fro. Crossings turn a corner there,
+/// a right angle where two round holes of one size meet, so anything sharper
+/// is such a jump.
+fn onward(samples: Vec<(f64, DVec3)>) -> Vec<(f64, DVec3)> {
+    let mut kept: Vec<(f64, DVec3)> = Vec::with_capacity(samples.len());
+    for sample in samples {
+        while let [.., (_, a), (_, b)] = kept[..] {
+            let (before, after) = (b - a, sample.1 - b);
+            if before.dot(after) >= -0.1 * before.length() * after.length() {
+                break;
+            }
+            kept.pop();
+        }
+        kept.push(sample);
+    }
+    kept
 }
 
 /// The fewest samples, without the two ends, that stay within `detail`: the
@@ -1062,12 +1106,13 @@ impl Facets {
             .fold(f64::INFINITY, f64::min);
         let sagitta = tightest * (1.0 - (detail.angle * 0.5).cos());
         let tolerance = detail.chord.min(sagitta).max(size * 2.0e-5);
+        let traced = crate::trace::traceable(solid);
         let attempt = |robust: bool| {
             guard(|| {
                 let meshed = if robust {
-                    solid.robust_triangulation(tolerance)
+                    traced.robust_triangulation(tolerance)
                 } else {
-                    solid.triangulation(tolerance)
+                    traced.triangulation(tolerance)
                 };
                 Ok(meshed
                     .face_iter()
@@ -1220,7 +1265,6 @@ mod tests {
     use crate::body::{box_body, cone_body, cylinder_body, sphere_body, torus_body};
     use crate::boolean::{BoolOp, boolean, transform_body};
     use glam::DMat4;
-    use std::f64::consts::PI;
 
     /// What the display uses at medium quality for a part of this size.
     fn medium(body: &Body) -> Detail {
@@ -1364,6 +1408,18 @@ mod tests {
             * 0.5
             / steps as f64;
         check("cross bore", &tube, 1400, PI * 2000.0 - removed);
+        // Bores of one size touch each other in two points. Together they
+        // share 16/3 r³.
+        for spin in [0.0, 0.1, 0.25] {
+            let mut block = box_body(DVec3::splat(13.0)).unwrap();
+            let across = DMat4::from_rotation_z(PI * 0.5) * DMat4::from_rotation_y(PI * spin);
+            for turn in [across, DMat4::from_rotation_x(PI * 0.5)] {
+                let tool = transform_body(&cylinder_body(3.0, 20.0).unwrap(), turn).unwrap();
+                block = boolean(&block, &tool, BoolOp::Subtract).unwrap();
+            }
+            let volume = 13.0_f64.powi(3) - 2.0 * PI * 9.0 * 13.0 + 16.0 * 9.0;
+            check("touching bores", &block, 1400, volume);
+        }
     }
 
     #[test]

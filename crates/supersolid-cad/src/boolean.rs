@@ -4,6 +4,8 @@
 //! * coplanar or flush faces make truck return `None` → retry with finer
 //!   tracing tolerances, then with the tool inflated by a tiny overshoot so
 //!   no faces coincide;
+//! * surfaces that touch in a point fail unless a seam is there → retry with
+//!   round bodies turned about their own axis;
 //! * disjoint operands give an empty subtraction → bounding-box pre-check;
 //! * a tool strictly inside a solid panics ("shell is not oriented and
 //!   closed") → mesh-level containment test, building the void directly;
@@ -12,11 +14,13 @@
 //! * transforms of boolean results can loop forever → intersection curves
 //!   are baked into B-splines on a deep copy before any transform.
 use crate::KernelError;
+use crate::analytic::{Shape, recognize};
 use crate::body::{Body, Geometry, guard};
 use crate::geom::{Bounds, TriMesh, matrix_d};
 use crate::trace::{crossing, exact_curve, traceable, traced};
 use crate::units::length_token;
 use glam::{DMat4, DVec3};
+use std::f64::consts::PI;
 use truck_modeling::{
     BSplineCurve, BoundedCurve, Curve, Face, KnotVec, ParameterDivision1D, Solid, Wire, builder,
 };
@@ -143,22 +147,42 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         return Ok(body);
     }
     let mut last_error = None;
-    for (attempt, scale) in [1.0, 0.3, 0.1].into_iter().enumerate() {
-        let tolerance = base * scale;
-        match run(solid_a, solid_b, op, tolerance) {
-            Ok(Some(result)) => match checked(result) {
-                Ok(body) => return Ok(body),
-                Err(error) => last_error = Some(error),
-            },
-            Ok(None) => {}
-            Err(error) => last_error = Some(error),
+    let mut attempt = |a: &Solid, b: &Solid, tolerance: f64| match run(a, b, op, tolerance) {
+        Ok(Some(result)) => checked(result)
+            .map_err(|error| last_error = Some(error))
+            .ok(),
+        Ok(None) => None,
+        Err(error) => {
+            last_error = Some(error);
+            None
         }
-        if attempt == 0 && !nested {
+    };
+    for (index, scale) in [1.0, 0.3, 0.1].into_iter().enumerate() {
+        if let Some(body) = attempt(solid_a, solid_b, base * scale) {
+            return Ok(body);
+        }
+        if index == 0 && !nested {
             // A tool that never touches the other surface makes truck panic or
             // return nothing; classify it from the meshes instead.
             if let Some(body) =
                 containment(a, b, solid_a, solid_b, &mesh_a, &mesh_b, op, min_radius)?
             {
+                return Ok(body);
+            }
+        }
+    }
+    // Bores of one size that cross touch each other in two points, and truck
+    // only finds its way through those along seams of one of the two. Turning
+    // a round body moves its seams and changes nothing else.
+    for angle in [PI * 0.25, PI * 0.1] {
+        let (turned_a, turned_b) = (turned_about_itself(a, angle), turned_about_itself(b, angle));
+        let (round_a, round_b) = match (&turned_a, &turned_b) {
+            (_, Some(b)) => (solid_a, b.as_solid()),
+            (Some(a), None) => (a.as_solid().unwrap_or(solid_a), Some(solid_b)),
+            (None, None) => break,
+        };
+        for scale in [1.0, 0.3] {
+            if let Some(body) = attempt(round_a, round_b.unwrap_or(solid_b), base * scale) {
                 return Ok(body);
             }
         }
@@ -174,23 +198,16 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         let Ok(tool) = safe_transform(solid_b, inflate, check_tolerance) else {
             continue;
         };
-        match run(solid_a, &tool, op, base * scale) {
-            Ok(Some(result)) => match checked(result) {
-                Ok(body) => {
-                    // Surfaces moved by up to half the growth of the diagonal.
-                    let moved = (factor - 1.0) * bounds_b.diagonal() * 0.5;
-                    note(format!(
-                        "result approximated: the {} tool was enlarged by {} so touching \
-                         faces would separate",
-                        op.verb().to_lowercase(),
-                        length_token(moved)
-                    ));
-                    return Ok(body);
-                }
-                Err(error) => last_error = Some(error),
-            },
-            Ok(None) => {}
-            Err(error) => last_error = Some(error),
+        if let Some(body) = attempt(solid_a, &tool, base * scale) {
+            // Surfaces moved by up to half the growth of the diagonal.
+            let moved = (factor - 1.0) * bounds_b.diagonal() * 0.5;
+            note(format!(
+                "result approximated: the {} tool was enlarged by {} so touching faces \
+                 would separate",
+                op.verb().to_lowercase(),
+                length_token(moved)
+            ));
+            return Ok(body);
         }
     }
     let detail = last_error
@@ -204,6 +221,34 @@ fn boolean_single(a: &Body, b: &Body, op: BoolOp) -> Result<Body, KernelError> {
         "Faces that touch exactly or meet tangentially are hard for the kernel · \
          Move one body slightly so faces clearly overlap or clearly separate",
     ))
+}
+
+/// A body that is round about one axis, turned about that axis. `None` for
+/// any other body.
+fn turned_about_itself(body: &Body, angle: f64) -> Option<Body> {
+    let size = body.size();
+    let shapes: Vec<Shape> = body
+        .as_solid()?
+        .face_iter()
+        .map(|face| recognize(&face.surface(), size))
+        .collect();
+    let (o, a) = shapes.iter().find_map(|shape| match *shape {
+        Shape::Cylinder { o, a, .. } | Shape::Torus { o, a, .. } => Some((o, a)),
+        Shape::Cone { apex, a, .. } => Some((apex, a)),
+        _ => None,
+    })?;
+    let on_axis = |p: DVec3| (p - o).reject_from(a).length() <= size * 1.0e-7;
+    let along = |n: DVec3| n.cross(a).length() <= 1.0e-7;
+    let round = shapes.iter().all(|shape| match *shape {
+        Shape::Plane { n, .. } => along(n),
+        Shape::Cylinder { o, a, .. } | Shape::Torus { o, a, .. } => along(a) && on_axis(o),
+        Shape::Cone { apex, a, .. } => along(a) && on_axis(apex),
+        Shape::Sphere { c, .. } => on_axis(c),
+        Shape::Free => false,
+    });
+    let turn =
+        DMat4::from_translation(o) * DMat4::from_axis_angle(a, angle) * DMat4::from_translation(-o);
+    round.then(|| transform_body(body, turn).ok()).flatten()
 }
 
 thread_local! {
@@ -605,7 +650,6 @@ pub(crate) fn transform_body(body: &Body, matrix: DMat4) -> Result<Body, KernelE
 mod tests {
     use super::*;
     use crate::body::{box_body, cylinder_body};
-    use std::f64::consts::PI;
 
     fn cube(size: f64) -> Body {
         box_body(DVec3::splat(size)).unwrap()
@@ -688,6 +732,43 @@ mod tests {
             Ok(body) => assert!((volume(&body) - 9.0).abs() < 0.05, "{}", volume(&body)),
             Err(error) => assert!(error.message.contains("Join failed"), "{error}"),
         }
+    }
+
+    #[test]
+    fn crossing_bores_of_one_size_cut_exactly() {
+        for k in [1.0, 1000.0] {
+            let bore = |turn: DMat4| transform_body(&cylinder(0.3 * k, 2.0 * k), turn).unwrap();
+            let quarter = PI * 0.5;
+            let (across, along) = (
+                DMat4::from_rotation_z(quarter),
+                DMat4::from_rotation_x(quarter),
+            );
+            take_notes();
+            for first in [0.0, 0.1, 0.25] {
+                let mut block = cube(1.3 * k);
+                let spin = DMat4::from_rotation_y(PI * first);
+                for tool in [bore(across * spin), bore(along)] {
+                    block = boolean(&block, &tool, BoolOp::Subtract).unwrap();
+                }
+                // Two cylinders share 16/3 r³.
+                let expected = 1.3_f64.powi(3) - 2.0 * PI * 0.09 * 1.3 + 16.0 / 3.0 * 0.027;
+                let found = volume(&block) / k.powi(3);
+                assert!((found - expected).abs() < 1.0e-3, "{found} {expected}");
+                assert_eq!(take_notes(), Vec::<String>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn only_round_bodies_turn_about_themselves() {
+        let turned = |body: &Body| turned_about_itself(body, 0.3).is_some();
+        let tube = boolean(&cylinder(2.0, 3.0), &cylinder(1.0, 9.0), BoolOp::Subtract).unwrap();
+        assert!(turned(&tube));
+        assert!(!turned(&cube(1.0)));
+        let drilled = boolean(&cube(3.0), &cylinder(1.0, 9.0), BoolOp::Subtract).unwrap();
+        assert!(!turned(&drilled));
+        let beside = moved(&cylinder(0.3, 9.0), DVec3::X);
+        assert!(!turned(&boolean(&tube, &beside, BoolOp::Subtract).unwrap()));
     }
 
     #[test]
