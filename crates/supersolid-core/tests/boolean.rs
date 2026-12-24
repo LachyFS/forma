@@ -612,6 +612,47 @@ fn open_operands_do_not_depend_on_where_the_test_ray_goes() {
 }
 
 #[test]
+fn many_loose_open_pieces_are_quick_and_all_cut_alike() {
+    // A field of blocks, each with a loose quad through it.
+    let field = |n: u32| {
+        let (mut blocks, mut quads) = (Mesh::default(), Mesh::default());
+        let cube = Mesh::primitive(Primitive::Cube);
+        for i in 0..n * n {
+            let centre = Vec3::new((i % n) as f32, 0.0, (i / n) as f32);
+            let base = blocks.positions.len() as u32;
+            let corners = cube.positions.iter().map(|&p| centre + p * 0.25);
+            blocks.positions.extend(corners);
+            for face in &cube.faces {
+                blocks.faces.push(face.iter().map(|v| v + base).collect());
+            }
+            let base = quads.positions.len() as u32;
+            for (x, z) in [(-0.41, -0.36), (-0.41, 0.43), (0.37, 0.43), (0.37, -0.36)] {
+                quads.positions.push(centre + Vec3::new(x, 0.05, z));
+            }
+            quads.faces.push((base..base + 4).collect());
+        }
+        (blocks, quads)
+    };
+    let cut = |n: u32| {
+        let (blocks, quads) = field(n);
+        let start = std::time::Instant::now();
+        let options = BooleanOptions::default();
+        let result = blocks
+            .boolean(&quads, BooleanOperation::Difference, &options)
+            .unwrap();
+        println!("{n} x {n} loose pieces: {:?}", start.elapsed());
+        (result, start.elapsed().as_secs_f64())
+    };
+    let (single, _) = cut(1);
+    for n in [60, 90] {
+        let (result, seconds) = cut(n);
+        assert_eq!(result.faces.len(), (n * n) as usize * single.faces.len());
+        // Testing every open edge for every piece took over 3 s here.
+        assert!(n > 60 || seconds < 1.5, "{seconds} s");
+    }
+}
+
+#[test]
 fn small_details_far_from_the_origin_can_be_cut() {
     // Print-bed coordinates in millimetres: a strip of 0.03 mm triangles near
     // (110, 110), cut lengthwise.

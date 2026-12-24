@@ -79,6 +79,54 @@ impl Bvh {
         index
     }
 
+    /// One value per node: `leaf` of its ids, or `join` of its two children's.
+    pub(crate) fn summarize<T>(
+        &self,
+        leaf: impl Fn(&[u32]) -> T,
+        join: impl Fn(&T, &T) -> T,
+    ) -> Vec<T> {
+        // Children come after their parent, so fill in from the back.
+        let mut reversed: Vec<T> = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes.iter().rev() {
+            let at = |index: u32| &reversed[self.nodes.len() - 1 - index as usize];
+            let value = if node.count > 0 {
+                leaf(self.leaf_items(node))
+            } else {
+                join(at(node.left), at(node.right))
+            };
+            reversed.push(value);
+        }
+        reversed.reverse();
+        reversed
+    }
+
+    /// Walk down from the root. `enter` gets a node's index, to look up its
+    /// summary, and says whether to go on below it; `leaf` gets the ids of
+    /// each leaf entered.
+    pub(crate) fn descend(
+        &self,
+        mut enter: impl FnMut(usize) -> bool,
+        mut leaf: impl FnMut(&[u32]),
+    ) {
+        let mut stack: Vec<u32> = (!self.nodes.is_empty()).then_some(0).into_iter().collect();
+        while let Some(index) = stack.pop() {
+            if !enter(index as usize) {
+                continue;
+            }
+            let node = &self.nodes[index as usize];
+            if node.count > 0 {
+                leaf(self.leaf_items(node));
+            } else {
+                stack.push(node.left);
+                stack.push(node.right);
+            }
+        }
+    }
+
+    fn leaf_items(&self, node: &Node) -> &[u32] {
+        &self.items[node.start as usize..(node.start + node.count) as usize]
+    }
+
     /// Ids whose boxes overlap the closed box `min..max`.
     pub(crate) fn query_box(&self, min: DVec3, max: DVec3, out: &mut Vec<u32>) {
         out.clear();
@@ -92,8 +140,7 @@ impl Bvh {
                 continue;
             }
             if node.count > 0 {
-                let range = node.start as usize..(node.start + node.count) as usize;
-                out.extend_from_slice(&self.items[range]);
+                out.extend_from_slice(self.leaf_items(node));
             } else {
                 stack.push(node.left);
                 stack.push(node.right);
@@ -115,8 +162,7 @@ impl Bvh {
                 continue;
             }
             if node.count > 0 {
-                let range = node.start as usize..(node.start + node.count) as usize;
-                out.extend_from_slice(&self.items[range]);
+                out.extend_from_slice(self.leaf_items(node));
             } else {
                 stack.push(node.left);
                 stack.push(node.right);

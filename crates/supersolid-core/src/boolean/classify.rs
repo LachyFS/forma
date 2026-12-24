@@ -14,9 +14,9 @@
 //! - against an open surface such a ray says nothing: whether it leaves
 //!   through the opening depends on its direction. The generalized winding
 //!   number (the summed solid angle of the other operand's triangles, over
-//!   4 pi) decides instead. It is found from one ray and the open boundary
-//!   alone: closing the surface with triangles from the boundary to a point
-//!   makes the ray count exact again, and their solid angle is taken off.
+//!   4 pi) decides instead. Triangles that fill the open boundary make the
+//!   ray count exact again, and their solid angle is taken off (see
+//!   [`Closure`]).
 //! - with the hole tolerant option, every triangle's solid angle is summed,
 //!   which also degrades gracefully where a surface is not manifold.
 use super::bvh::Bvh;
@@ -34,6 +34,9 @@ pub(crate) type FxHashSet<T> = HashSet<T, BuildHasherDefault<crate::topology::Fx
 const RAY_ATTEMPTS: usize = 24;
 /// Representative pieces tried per patch.
 const CANDIDATES: usize = 4;
+/// Closing triangles whose distance is this many times their extent count as
+/// one flat patch.
+const FAR: f64 = 4.0;
 
 /// One triangle of the split arrangement.
 pub(crate) struct Piece {
@@ -115,9 +118,174 @@ pub(crate) struct Classifier<'a> {
     centre: DVec3,
     radius: f64,
     hole_tolerant: bool,
-    /// Per operand, the directed edges no opposite edge cancels: its open
-    /// boundary. None for a closed surface.
-    boundary: [Vec<[u32; 2]>; 2],
+    /// Per operand, what closes its open boundary. None for a closed surface.
+    closures: [Option<Closure>; 2],
+}
+
+/// Triangles that fill the boundary loops of an open surface.
+///
+/// A loop is filled by cutting off every second corner, over and over. That
+/// leaves small triangles near the boundary and few large ones, so seen from
+/// any point most of them are far away for their size and can be taken
+/// together: the work per point hardly grows with the length of the boundary
+/// or the number of loose pieces.
+struct Closure {
+    triangles: Vec<[DVec3; 3]>,
+    tree: Bvh,
+    /// What the triangles of each node of `tree` look like from afar.
+    summaries: Vec<Summary>,
+}
+
+/// Some triangles as one flat patch.
+struct Summary {
+    /// The sum of their area vectors.
+    area: DVec3,
+    /// Their centre, weighted by unsigned area.
+    centre: DVec3,
+    weight: f64,
+    /// No corner is further than this from the centre.
+    radius: f64,
+}
+
+impl Summary {
+    fn of(corners: &[DVec3; 3]) -> Self {
+        let [a, b, c] = *corners;
+        let area = (b - a).cross(c - a) * 0.5;
+        let centre = (a + b + c) / 3.0;
+        Self {
+            area,
+            centre,
+            weight: area.length(),
+            radius: corners
+                .iter()
+                .map(|p| p.distance(centre))
+                .fold(0.0, f64::max),
+        }
+    }
+
+    fn join(&self, other: &Self) -> Self {
+        let weight = self.weight + other.weight;
+        let share = if weight > 0.0 {
+            other.weight / weight
+        } else {
+            0.5
+        };
+        let centre = self.centre.lerp(other.centre, share);
+        Self {
+            area: self.area + other.area,
+            centre,
+            weight,
+            radius: (self.radius + self.centre.distance(centre))
+                .max(other.radius + other.centre.distance(centre)),
+        }
+    }
+}
+
+impl Closure {
+    /// Fills the boundary of the triangles `range`, or `None` if they are
+    /// closed.
+    fn new(arrangement: &Arrangement, range: std::ops::Range<usize>) -> Option<Self> {
+        let edges = open_boundary(arrangement, range);
+        if edges.is_empty() {
+            return None;
+        }
+        let mut triangles = Vec::with_capacity(edges.len());
+        // As many boundary edges leave a vertex as arrive, so following unused
+        // ones always leads back to the start.
+        let mut unused: FxHashMap<u32, usize> = FxHashMap::default();
+        for &[start, _] in &edges {
+            let mut corners = Vec::new();
+            let mut at = start;
+            loop {
+                let next = unused
+                    .entry(at)
+                    .or_insert_with(|| edges.partition_point(|edge| edge[0] < at));
+                match edges.get(*next) {
+                    Some(&[from, to]) if from == at => {
+                        *next += 1;
+                        corners.push(arrangement.points[from as usize]);
+                        at = to;
+                    }
+                    _ => break,
+                }
+                if at == start {
+                    break;
+                }
+            }
+            while corners.len() > 2 {
+                let count = corners.len();
+                for k in (0..count - 1).step_by(2) {
+                    // Against the surface's own edges, to continue it.
+                    triangles.push([corners[(k + 2) % count], corners[k + 1], corners[k]]);
+                }
+                corners = corners.into_iter().step_by(2).collect();
+            }
+        }
+        let boxes: Vec<(DVec3, DVec3)> = triangles
+            .iter()
+            .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
+            .collect();
+        let tree = Bvh::new(&boxes, (0..triangles.len() as u32).collect());
+        let summaries = tree.summarize(
+            |ids| {
+                ids.iter()
+                    .map(|&id| Summary::of(&triangles[id as usize]))
+                    .reduce(|a, b| a.join(&b))
+                    .expect("a leaf holds a triangle")
+            },
+            Summary::join,
+        );
+        Some(Self {
+            triangles,
+            tree,
+            summaries,
+        })
+    }
+
+    /// Signed crossings of the segment with the triangles, or `None` when it
+    /// touches one degenerately. An origin in a triangle's plane counts as
+    /// behind it, as it does for [`Closure::solid_angle`].
+    fn crossings(&self, origin: DVec3, far: DVec3, pad: f64) -> Option<i64> {
+        let mut hits = Vec::new();
+        self.tree.query_segment(origin, far, pad, &mut hits);
+        let mut count = 0;
+        for &id in &hits {
+            count += crossing(origin, far, self.triangles[id as usize], true)?;
+        }
+        Some(count)
+    }
+
+    /// The solid angle of the triangles seen from `point`, positive from
+    /// behind.
+    fn solid_angle(&self, point: DVec3) -> f64 {
+        let (mut near, mut far) = (0.0, 0.0);
+        self.tree.descend(
+            |node| {
+                let summary = &self.summaries[node];
+                let away = summary.centre - point;
+                let distance = away.length();
+                if distance <= FAR * summary.radius || distance == 0.0 {
+                    return true;
+                }
+                far += summary.area.dot(away) / distance.powi(3);
+                false
+            },
+            |ids| {
+                for &id in ids {
+                    let [a, b, c] = self.triangles[id as usize];
+                    // Rounding could put a point close to the triangle on the
+                    // wrong side, a full turn off.
+                    let turn = solid_angle(point, [a, b, c]).abs();
+                    near += if orient3d(a, b, c, point) >= 0.0 {
+                        turn
+                    } else {
+                        -turn
+                    };
+                }
+            },
+        );
+        near + far
+    }
 }
 
 /// The directed edges of the triangles `range` that are left when opposite
@@ -147,7 +315,6 @@ impl<'a> Classifier<'a> {
         arrangement: &'a Arrangement,
         boxes: &[(DVec3, DVec3)],
         hole_tolerant: bool,
-        patches: [usize; 2],
     ) -> Self {
         let split = arrangement.split as u32;
         let count = arrangement.tris.len() as u32;
@@ -159,25 +326,17 @@ impl<'a> Classifier<'a> {
             (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
             |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
         );
-        let mut this = Self {
+        Self {
             arrangement,
             trees,
             centre: (min + max) * 0.5,
             radius: (max - min).length().max(f64::MIN_POSITIVE),
             hole_tolerant,
-            boundary: [
-                open_boundary(arrangement, 0..arrangement.split),
-                open_boundary(arrangement, arrangement.split..arrangement.tris.len()),
+            closures: [
+                Closure::new(arrangement, 0..arrangement.split),
+                Closure::new(arrangement, arrangement.split..arrangement.tris.len()),
             ],
-        };
-        for (operand, others) in [(0, patches[1]), (1, patches[0])] {
-            // Loose triangles by the thousand on both sides: a plain ray per
-            // patch may be wrong, but it finishes.
-            if this.boundary[operand].len().saturating_mul(others) > super::MAX_WINDING_WORK {
-                this.boundary[operand].clear();
-            }
         }
-        this
     }
 
     /// The status of the patch made of `members` (piece indices).
@@ -205,9 +364,11 @@ impl<'a> Classifier<'a> {
                     Status::Outside
                 });
             }
-            if !self.boundary[other].is_empty() {
+            if let Some(closure) = &self.closures[other] {
                 for attempt in 0..RAY_ATTEMPTS {
-                    if let Some(winding) = self.open_winding(point, attempt, other) {
+                    let point = self.beside_incentre(piece, point, attempt);
+                    let ray = direction(attempt);
+                    if let Some(winding) = self.open_winding(point, ray, other, closure) {
                         return Ok(if winding > 0.5 {
                             Status::Inside
                         } else {
@@ -258,6 +419,15 @@ impl<'a> Classifier<'a> {
         }
     }
 
+    /// Another point inside the piece. An incentre tends to lie on lines of
+    /// symmetry, and so do edges of closing triangles, where neither says on
+    /// which side it is.
+    fn beside_incentre(&self, piece: &Piece, incentre: DVec3, attempt: usize) -> DVec3 {
+        let corners = self.corners(piece);
+        let [a, b] = [attempt % 3, (attempt + 1) % 3].map(|k| corners[k] - incentre);
+        incentre + (a * 0.0617 + b * 0.0283) / (1 + attempt / 3) as f64
+    }
+
     /// Same or Opposite when `point` lies on a coplanar triangle of the other
     /// operand (boundary included).
     fn coplanar(&self, tri: usize, point: DVec3) -> Option<Status> {
@@ -304,7 +474,7 @@ impl<'a> Classifier<'a> {
             let triangle = self.arrangement.tris[id as usize]
                 .v
                 .map(|v| self.arrangement.points[v as usize]);
-            winding += crossing(origin, far, triangle)?;
+            winding += crossing(origin, far, triangle, false)?;
         }
         Some(winding)
     }
@@ -314,23 +484,19 @@ impl<'a> Classifier<'a> {
         origin + direction * (4.0 * (self.radius + (origin - self.centre).length()) + 1.0)
     }
 
-    /// The generalized winding number of the open operand `mesh` at `origin`,
-    /// or `None` when the ray of this `attempt` is degenerate.
-    fn open_winding(&self, origin: DVec3, attempt: usize, mesh: usize) -> Option<f64> {
-        let direction_out = direction(attempt);
-        let mut winding = self.ray_winding(origin, direction_out, mesh)?;
-        let far = self.beyond(origin, direction_out);
-        // Any apex closes the surface; a different one per attempt keeps the
-        // closing triangles off the origin.
-        let apex = self.centre + direction(attempt + RAY_ATTEMPTS) * self.radius;
-        let mut closing = 0.0;
-        for edge in &self.boundary[mesh] {
-            let [a, b] = edge.map(|v| self.arrangement.points[v as usize]);
-            let triangle = [b, a, apex];
-            winding += crossing(origin, far, triangle)?;
-            closing += solid_angle(origin, triangle);
-        }
-        Some(winding as f64 - closing / (4.0 * std::f64::consts::PI))
+    /// The generalized winding number of the operand `mesh`, open but for its
+    /// `closure`, at `origin`, or `None` when the ray is degenerate.
+    fn open_winding(
+        &self,
+        origin: DVec3,
+        direction: DVec3,
+        mesh: usize,
+        closure: &Closure,
+    ) -> Option<f64> {
+        let far = self.beyond(origin, direction);
+        let winding = self.ray_winding(origin, direction, mesh)?
+            + closure.crossings(origin, far, self.radius * 1.0e-9)?;
+        Some(winding as f64 - closure.solid_angle(origin) / (4.0 * std::f64::consts::PI))
     }
 
     /// Summed solid angle of operand `mesh` seen from `point`, over 4 pi.
@@ -350,8 +516,9 @@ impl<'a> Classifier<'a> {
 
 /// How the segment from `origin` to `far` crosses a triangle: +1 out through
 /// its front, -1 in, 0 not at all, or `None` when it touches the triangle's
-/// outline or an end lies in its plane.
-fn crossing(origin: DVec3, far: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<i64> {
+/// outline or an end lies in its plane. With `behind`, an origin in the plane
+/// but off the outline counts as behind the triangle instead.
+fn crossing(origin: DVec3, far: DVec3, [p0, p1, p2]: [DVec3; 3], behind: bool) -> Option<i64> {
     let s0 = orient3d(p0, p1, p2, origin);
     let s1 = orient3d(p0, p1, p2, far);
     if (s0 > 0.0 && s1 > 0.0) || (s0 < 0.0 && s1 < 0.0) {
@@ -367,12 +534,16 @@ fn crossing(origin: DVec3, far: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<i64> 
     if positive && negative {
         return Some(0);
     }
-    if s0 == 0.0 || s1 == 0.0 || e.contains(&0.0) {
+    if (s0 == 0.0 && !behind) || s1 == 0.0 || e.contains(&0.0) {
         return None;
     }
     // Leaving through the front of a face counts +1: an origin behind the
     // face (positive orient3d) is on its inner side.
-    Some(if s0 > 0.0 { 1 } else { -1 })
+    Some(match (s0 >= 0.0, s1 > 0.0) {
+        (true, true) => 0,
+        (true, false) => 1,
+        (false, _) => -1,
+    })
 }
 
 /// Signed solid angle of a triangle seen from `point`, positive from behind.
@@ -402,4 +573,133 @@ fn direction(attempt: usize) -> DVec3 {
         }
     }
     DVec3::new(0.539_1, 0.701_3, 0.466_9).normalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mesh;
+    use glam::Vec3;
+
+    /// Points with deterministic, uneven coordinates in 0..1.
+    fn scattered(count: usize) -> Vec<DVec3> {
+        (0..count)
+            .map(|i| {
+                let i = i as f64 + 1.0;
+                DVec3::new(i * 0.754_877, i * 0.569_840, i * 0.430_159).fract()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn closures_give_the_generalized_winding_number() {
+        // A bumpy sheet with holes, and loose triangles all over the place.
+        let n = 40u32;
+        let height = |x: u32, z: u32| 0.1 * ((x * 7 + z * 13) % 11) as f32 / 11.0;
+        let mut sheet = Mesh::new(
+            (0..=n)
+                .flat_map(|z| (0..=n).map(move |x| (x, z)))
+                .map(|(x, z)| {
+                    Vec3::new(x as f32 / n as f32, 0.5 + height(x, z), z as f32 / n as f32)
+                })
+                .collect(),
+            (0..n * n)
+                .filter(|i| i % 7 != 3)
+                .map(|i| {
+                    let corner = i % n + i / n * (n + 1);
+                    vec![corner, corner + n + 1, corner + n + 2, corner + 1]
+                })
+                .collect(),
+        );
+        sheet.remove_unused_vertices();
+        let corners = scattered(3000);
+        let loose = Mesh::new(
+            corners
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (corners[i / 3 * 3] + *p * 0.03).as_vec3())
+                .collect(),
+            (0..1000)
+                .map(|i| vec![3 * i, 3 * i + 1, 3 * i + 2])
+                .collect(),
+        );
+        for (name, open) in [("sheet", &sheet), ("loose triangles", &loose)] {
+            let other = Mesh::primitive(crate::Primitive::Cube);
+            let arrangement = Arrangement::new(open, &other, 100_000, 100_000).unwrap();
+            let boxes: Vec<(DVec3, DVec3)> = arrangement
+                .tris
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.v.map(|v| arrangement.points[v as usize]);
+                    (a.min(b).min(c), a.max(b).max(c))
+                })
+                .collect();
+            let classifier = Classifier::new(&arrangement, &boxes, false);
+            assert!(classifier.closures[1].is_none(), "the cube is closed");
+            let closure = classifier.closures[0].as_ref().unwrap();
+            let mut visits = 0;
+            for point in scattered(500) {
+                let exact = classifier.generalized_winding(point, 0);
+                let found: Vec<f64> = (0..4)
+                    .filter_map(|k| classifier.open_winding(point, direction(k), 0, closure))
+                    .collect();
+                assert!(!found.is_empty());
+                for winding in found {
+                    assert!(
+                        (winding - exact).abs() < 0.01,
+                        "{name} at {point}: {winding} against {exact}"
+                    );
+                }
+                closure.tree.descend(
+                    |node| {
+                        let summary = &closure.summaries[node];
+                        summary.centre.distance(point) <= FAR * summary.radius
+                    },
+                    |ids| visits += ids.len(),
+                );
+            }
+            // Only a fraction of the triangles is looked at one by one.
+            assert!(
+                visits < 500 * closure.triangles.len() / 3,
+                "{name}: {visits} of {}",
+                500 * closure.triangles.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_point_in_the_plane_of_an_opening_has_a_side() {
+        // A box without its lid, tested from points level with the rim.
+        let mut open = Mesh::primitive(crate::Primitive::Cube);
+        let lid = (0..6).find(|&f| open.face_normal(f).y > 0.9).unwrap();
+        open.faces.remove(lid);
+        open.clear_attributes();
+        open.groups.clear();
+        let far_off = Mesh::new(
+            vec![
+                Vec3::splat(5.0),
+                Vec3::new(6.0, 5.0, 5.0),
+                Vec3::new(5.0, 6.0, 5.0),
+            ],
+            vec![vec![0, 1, 2]],
+        );
+        let arrangement = Arrangement::new(&open, &far_off, 100, 100).unwrap();
+        let boxes = vec![(DVec3::splat(-1.0), DVec3::splat(6.0)); arrangement.tris.len()];
+        let classifier = Classifier::new(&arrangement, &boxes, false);
+        let closure = classifier.closures[0].as_ref().unwrap();
+        for (x, z, expected) in [(0.21, 0.4, 0.5), (-0.83, 0.1, 0.5), (1.5, 0.2, 0.0)] {
+            let point = DVec3::new(x, 1.0, z);
+            let exact = classifier.generalized_winding(point, 0);
+            for k in 0..RAY_ATTEMPTS {
+                let Some(winding) = classifier.open_winding(point, direction(k), 0, closure) else {
+                    continue;
+                };
+                assert!(
+                    (winding - exact).abs() < 1.0e-9,
+                    "{point}: {winding}, {exact}"
+                );
+            }
+            assert!((exact - expected).abs() < 1.0e-9, "{point}: {exact}");
+        }
+    }
 }
