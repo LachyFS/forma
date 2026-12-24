@@ -5981,6 +5981,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
+ "spade",
  "supersolid-core",
  "truck-meshalgo",
  "truck-modeling",

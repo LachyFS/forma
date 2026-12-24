@@ -15,6 +15,7 @@ use crate::body::{
     revolve_profiles, sketch_profiles,
 };
 use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
+use crate::facets::{Detail, Facets};
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
@@ -717,8 +718,8 @@ fn prism_push_pull(
         let rebuilt = orient_outward(solid, body.min_radius)?;
         // Swept approximations of intersection curves occasionally defeat
         // truck's tessellator; prefer the general path over a hole in the part.
-        let faces = rebuilt.face_meshes(rebuilt.tolerance(4.0e-3, 0.4))?;
-        if faces.iter().any(Option::is_none) {
+        let detail = Detail::within(rebuilt.tolerance(4.0e-3, 0.4));
+        if Facets::new(&rebuilt, detail)?.missing > 0 {
             return Err(KernelError::new(
                 "the re-extruded body did not tessellate",
                 "",

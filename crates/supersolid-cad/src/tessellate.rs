@@ -1,26 +1,28 @@
 //! B-rep → Supersolid mesh.
 //!
-//! Display tessellation keeps every B-rep face's triangles in its own vertex
-//! set, so shading creases at real edges and stays smooth inside curved
-//! faces (Supersolid's renderer averages normals over shared vertices). Tangent
-//! continuous neighbours, such as the three patches truck uses for a
-//! cylinder side, share a face group and their vertices, hiding the seams.
-//! `Mesh::groups` then lets picking resolve a polygon to its face and lets
-//! overlays draw only B-rep edges.
+//! `Mesh::groups` numbers the faces a person sees and picks: B-rep faces that
+//! lie on one analytic surface, such as the patches truck makes a cylinder's
+//! side from, are one group. A fillet and the flat side it runs into are two,
+//! however smooth the seam between them.
+//!
+//! The renderer averages normals over shared vertices. Groups that meet at a
+//! crease therefore have vertices of their own, and groups that run into each
+//! other smoothly share them, which keeps the seam invisible when shaded.
 use crate::KernelError;
+use crate::analytic::Shape;
 use crate::body::Body;
-use crate::geom::dvec;
+use crate::brep::root;
+use crate::facets::{Detail, Facets};
 use crate::protocol::{FaceInfo, SurfaceKind};
 use crate::units::{metres3, square_metres};
 use glam::{DVec3, Vec3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use supersolid_core::{Mesh, TessellationQuality};
-use truck_polymesh::PolygonMesh;
 
 /// Triangle budget for one part; coarser tolerances are tried beyond it.
 const MAX_TRIANGLES: usize = 1_500_000;
-/// Neighbouring faces whose normals agree within this angle along their
-/// shared edge are drawn as one smooth face.
+/// Faces whose normals agree within this angle all along a seam run into each
+/// other smoothly.
 const SMOOTH_COS: f64 = 0.999_4; // ≈ 2°
 
 pub(crate) struct Tessellation {
@@ -30,79 +32,200 @@ pub(crate) struct Tessellation {
     pub missing_faces: usize,
 }
 
-/// Per B-rep face triangles in kernel space.
-struct FaceTriangles {
-    positions: Vec<DVec3>,
-    /// Exact surface normals per position, when truck provided finite ones.
-    normals: Option<Vec<DVec3>>,
-    triangles: Vec<[usize; 3]>,
+/// Tessellate for display, with face groups.
+pub(crate) fn tessellate(
+    body: &Body,
+    quality: TessellationQuality,
+) -> Result<Tessellation, KernelError> {
+    let mut detail = Detail {
+        chord: body.size() * quality.chord_fraction(),
+        angle: quality.max_angle(),
+    };
+    for _ in 0..4 {
+        let facets = display_facets(body, detail)?;
+        if facets.triangles.len() <= MAX_TRIANGLES {
+            return group_faces(&facets);
+        }
+        detail.chord *= 2.5;
+        detail.angle *= 1.6;
+    }
+    Err(KernelError::new(
+        "The part is too detailed to display",
+        "Choose a coarser tessellation quality",
+    ))
 }
 
-fn face_triangles(poly: &PolygonMesh) -> FaceTriangles {
-    let positions: Vec<DVec3> = poly.positions().iter().map(|p| dvec(*p)).collect();
-    let mut normals = vec![DVec3::ZERO; positions.len()];
-    let mut have_normals = !poly.normals().is_empty();
-    let mut triangles = Vec::new();
-    for triangle in poly.faces().triangle_iter() {
-        for v in triangle {
-            match v.nor.and_then(|n| poly.normals().get(n)) {
-                Some(n) if n.x.is_finite() && n.y.is_finite() && n.z.is_finite() => {
-                    normals[v.pos] = DVec3::new(n.x, n.y, n.z);
+/// Triangles of a body that stay apart and keep an area once their corners
+/// are stored in single precision.
+fn display_facets(body: &Body, detail: Detail) -> Result<Facets, KernelError> {
+    let mut facets = Facets::new(body, detail)?;
+    // Adding zero turns -0 into 0, which has other bits.
+    facets.merge_points(|p| (metres3(p) + Vec3::ZERO).to_array().map(f32::to_bits));
+    collapse_slivers(&facets.points, &mut facets.triangles);
+    Ok(facets)
+}
+
+/// The lines along which two B-rep faces meet.
+fn seams(facets: &Facets) -> BTreeMap<(u32, u32), Vec<[u32; 2]>> {
+    let mut open: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut seams: BTreeMap<(u32, u32), Vec<[u32; 2]>> = BTreeMap::new();
+    for &(face, corners) in &facets.triangles {
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            match open.remove(&(b, a)) {
+                Some(other) if other != face => seams
+                    .entry((face.min(other), face.max(other)))
+                    .or_default()
+                    .push([a, b]),
+                Some(_) => {}
+                None => {
+                    open.insert((a, b), face);
                 }
-                _ => have_normals = false,
             }
         }
-        triangles.push(triangle.map(|v| v.pos));
     }
-    FaceTriangles {
-        positions,
-        normals: have_normals.then_some(normals),
-        triangles,
-    }
+    seams
 }
 
-/// The triangles of every face over one set of points, so that faces meeting
-/// at an edge use the same points along it.
-struct Joined {
-    points: Vec<DVec3>,
-    /// The B-rep face and corners of each triangle.
-    triangles: Vec<(usize, [u32; 3])>,
+/// Whether two faces run into each other without a crease along a seam.
+fn is_smooth(facets: &Facets, (f, g): (u32, u32), seam: &[[u32; 2]]) -> bool {
+    seam.iter().flatten().all(|&vertex| {
+        match (facets.normal(f, vertex), facets.normal(g, vertex)) {
+            (Some(n), Some(m)) => n.dot(m) > SMOOTH_COS,
+            _ => false,
+        }
+    })
 }
 
-/// Join faces that share edges: points within `step` become one, and slivers
-/// are taken out without opening gaps.
-fn join_faces(faces: &[Option<FaceTriangles>], step: f64) -> Joined {
-    // Points that round to the same single precision position are one point.
-    let farthest = faces
-        .iter()
-        .flatten()
-        .flat_map(|face| &face.positions)
-        .map(|p| p.abs().max_element())
-        .fold(0.0, f64::max);
-    let mut weld = Welder::new(step.max(farthest * 2.5e-7));
-    let mut points = Vec::new();
-    let mut triangles = Vec::new();
-    for (index, face) in faces.iter().enumerate() {
-        let Some(face) = face else { continue };
-        let mut local = vec![u32::MAX; face.positions.len()];
-        for triangle in &face.triangles {
-            let corners = triangle.map(|v| {
-                if local[v] == u32::MAX {
-                    let p = face.positions[v];
-                    local[v] = weld.index(p, || {
-                        points.push(p);
-                        points.len() as u32 - 1
-                    });
-                }
-                local[v]
+fn group_faces(facets: &Facets) -> Result<Tessellation, KernelError> {
+    let size = {
+        let mut bounds = crate::geom::Bounds::empty();
+        facets.points.iter().for_each(|p| bounds.add(*p));
+        bounds.diagonal()
+    };
+    let seams = seams(facets);
+    let mut parent: Vec<usize> = (0..facets.shapes.len()).collect();
+    for (&(f, g), seam) in &seams {
+        let (a, b) = (facets.shapes[f as usize], facets.shapes[g as usize]);
+        // Freeform faces have no shape to compare.
+        let one = match (a, b) {
+            (Shape::Free, Shape::Free) => is_smooth(facets, (f, g), seam),
+            _ => a.same(&b, size),
+        };
+        if one {
+            let (f, g) = (root(&mut parent, f as usize), root(&mut parent, g as usize));
+            parent[f.max(g)] = f.min(g);
+        }
+    }
+    // Groups in face order, each with its faces and triangles.
+    let mut group_of_root: HashMap<usize, u32> = HashMap::new();
+    let mut groups: Vec<(Vec<u32>, Vec<[u32; 3]>)> = Vec::new();
+    let mut group_of_face = vec![0; facets.shapes.len()];
+    for &(face, corners) in &facets.triangles {
+        let root = root(&mut parent, face as usize);
+        let group = *group_of_root.entry(root).or_insert_with(|| {
+            groups.push(Default::default());
+            groups.len() as u32 - 1
+        });
+        group_of_face[face as usize] = group;
+        let (members, triangles) = &mut groups[group as usize];
+        if members.last() != Some(&face) {
+            members.push(face);
+        }
+        triangles.push(corners);
+    }
+    // Every group has its own copy of a point, except along smooth seams.
+    let mut corner_of: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut corners: Vec<usize> = Vec::new();
+    let mut corner = |vertex: u32, group: u32, corners: &mut Vec<usize>| {
+        *corner_of.entry((vertex, group)).or_insert_with(|| {
+            corners.push(corners.len());
+            corners.len() - 1
+        })
+    };
+    for (&(f, g), seam) in &seams {
+        let (a, b) = (group_of_face[f as usize], group_of_face[g as usize]);
+        if a != b && is_smooth(facets, (f, g), seam) {
+            for &vertex in seam.iter().flatten() {
+                let (a, b) = (
+                    corner(vertex, a, &mut corners),
+                    corner(vertex, b, &mut corners),
+                );
+                let (a, b) = (root(&mut corners, a), root(&mut corners, b));
+                corners[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut mesh = Mesh::default();
+    let mut infos = Vec::with_capacity(groups.len());
+    let mut vertex_of: HashMap<usize, u32> = HashMap::new();
+    for (group, (members, triangles)) in (0..).zip(groups) {
+        let shape = facets.shapes[members[0] as usize];
+        let mut area = 0.0;
+        let mut normal_sum = DVec3::ZERO;
+        let mut largest = (0.0, DVec3::ZERO, DVec3::ZERO);
+        let mut normals = Vec::with_capacity(triangles.len());
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|i| facets.points[i as usize]);
+            let cross = (b - a).cross(c - a);
+            let triangle_area = cross.length() * 0.5;
+            area += triangle_area;
+            normal_sum += cross;
+            normals.push(cross.normalize_or_zero());
+            if triangle_area > largest.0 {
+                largest = (triangle_area, (a + b + c) / 3.0, cross.normalize_or_zero());
+            }
+            let indices = triangle.map(|i| {
+                let corner = corner(i, group, &mut corners);
+                let corner = root(&mut corners, corner);
+                *vertex_of.entry(corner).or_insert_with(|| {
+                    mesh.positions.push(metres3(facets.points[i as usize]));
+                    mesh.positions.len() as u32 - 1
+                })
             });
-            if corners[0] != corners[1] && corners[1] != corners[2] && corners[0] != corners[2] {
-                triangles.push((index, corners));
-            }
+            mesh.faces.push(indices.to_vec());
+            mesh.groups.push(group);
         }
+        let average = normal_sum.normalize_or_zero();
+        let planar = match shape {
+            Shape::Plane { .. } => true,
+            Shape::Free => normals.iter().all(|n| n.dot(average) > 1.0 - 1.0e-6),
+            _ => false,
+        };
+        infos.push(FaceInfo {
+            kind: if planar {
+                SurfaceKind::Planar
+            } else {
+                SurfaceKind::Curved
+            },
+            brep_faces: members,
+            point: metres3(largest.1),
+            normal: match shape.distance(largest.1) {
+                Some((_, normal)) => normal,
+                None if planar => average,
+                None => largest.2,
+            }
+            .as_vec3(),
+            area: square_metres(area),
+        });
     }
-    collapse_slivers(&points, &mut triangles);
-    Joined { points, triangles }
+    if mesh.faces.is_empty() {
+        return Err(KernelError::new(
+            "The part could not be tessellated",
+            "Simplify the last feature or choose another tessellation quality",
+        ));
+    }
+    mesh.validate().map_err(|error| {
+        KernelError::new(
+            format!("The part tessellation is invalid ({error})"),
+            "Try another tessellation quality",
+        )
+    })?;
+    Ok(Tessellation {
+        mesh,
+        faces: infos,
+        missing_faces: facets.missing,
+    })
 }
 
 /// Twice a triangle's area over its squared longest edge below which it is a
@@ -114,7 +237,7 @@ const SLIVER: f64 = 2.0e-6;
 /// would leave a crack between the neighbour across its longest edge and the
 /// two across its short ones, so that neighbour is split at the third corner
 /// instead, even when it belongs to another face.
-fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(usize, [u32; 3])>) {
+fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(u32, [u32; 3])>) {
     // Judge the positions that will be stored.
     let stored: Vec<DVec3> = points.iter().map(|p| metres3(*p).as_dvec3()).collect();
     // The corner opposite the longest edge of a sliver.
@@ -207,241 +330,6 @@ fn collapse_slivers(points: &[DVec3], triangles: &mut Vec<(usize, [u32; 3])>) {
     triangles.sort_by_key(|(face, _)| *face);
 }
 
-/// A position snapped to the welding grid.
-type Key = (i64, i64, i64);
-
-fn quantize(p: DVec3, step: f64) -> Key {
-    (
-        (p.x / step).round() as i64,
-        (p.y / step).round() as i64,
-        (p.z / step).round() as i64,
-    )
-}
-
-/// Merges points closer than a tolerance. Unlike rounding to a grid, points
-/// straddling a cell boundary still merge, because neighbouring cells are
-/// searched too.
-struct Welder {
-    tolerance: f64,
-    cells: HashMap<Key, Vec<(DVec3, u32)>>,
-}
-
-impl Welder {
-    fn new(tolerance: f64) -> Self {
-        Self {
-            tolerance,
-            cells: HashMap::new(),
-        }
-    }
-
-    fn find(&self, p: DVec3) -> Option<u32> {
-        let (x, y, z) = quantize(p, self.tolerance);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(points) = self.cells.get(&(x + dx, y + dy, z + dz))
-                        && let Some((_, index)) =
-                            points.iter().find(|(q, _)| q.distance(p) <= self.tolerance)
-                    {
-                        return Some(*index);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// The index of the point at `p`, creating it with `create` if new.
-    fn index(&mut self, p: DVec3, create: impl FnOnce() -> u32) -> u32 {
-        if let Some(index) = self.find(p) {
-            return index;
-        }
-        let index = create();
-        self.cells
-            .entry(quantize(p, self.tolerance))
-            .or_default()
-            .push((p, index));
-        index
-    }
-}
-
-fn find(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
-/// Tessellate for display, with face groups.
-pub(crate) fn tessellate(
-    body: &Body,
-    quality: TessellationQuality,
-) -> Result<Tessellation, KernelError> {
-    let mut tolerance = body.tolerance(quality.chord_fraction(), quality.max_angle());
-    for _ in 0..4 {
-        let result = tessellate_at(body, tolerance)?;
-        if result.mesh.faces.len() <= MAX_TRIANGLES {
-            return Ok(result);
-        }
-        tolerance *= 2.5;
-    }
-    Err(KernelError::new(
-        "The part is too detailed to display",
-        "Choose a coarser tessellation quality",
-    ))
-}
-
-fn tessellate_at(body: &Body, tolerance: f64) -> Result<Tessellation, KernelError> {
-    let size = body.size();
-    let meshes = body.face_meshes(tolerance)?;
-    let missing_faces = meshes.iter().filter(|m| m.is_none()).count();
-    let faces: Vec<Option<FaceTriangles>> = meshes
-        .iter()
-        .map(|m| m.as_ref().map(face_triangles))
-        .collect();
-    // Positions on shared edges coincide (truck meshes each edge once per
-    // shell), but a wire's closing vertex can repeat a few micrometres away;
-    // weld at 5% of the chord tolerance, still far below display precision,
-    // so such a repeat cannot read as a boundary edge across a flat face.
-    let step = (tolerance * 5.0e-2).max(size * 1.0e-10);
-    let mut parent: Vec<usize> = (0..faces.len()).collect();
-    {
-        // position -> (face, normal) for every vertex.
-        let mut welder = Welder::new(step);
-        let mut at: Vec<Vec<(usize, Option<DVec3>)>> = Vec::new();
-        for (index, face) in faces.iter().enumerate() {
-            let Some(face) = face else { continue };
-            let mut seen = std::collections::HashSet::new();
-            for triangle in &face.triangles {
-                for &v in triangle {
-                    if seen.insert(v) {
-                        let normal = face.normals.as_ref().map(|n| n[v]);
-                        let slot = welder.index(face.positions[v], || {
-                            at.push(Vec::new());
-                            (at.len() - 1) as u32
-                        });
-                        at[slot as usize].push((index, normal));
-                    }
-                }
-            }
-        }
-        // For each face pair sharing vertices: smooth when every shared vertex agrees.
-        let mut pairs: HashMap<(usize, usize), (usize, bool)> = HashMap::new();
-        for entries in &at {
-            for i in 0..entries.len() {
-                for j in i + 1..entries.len() {
-                    let (fa, na) = entries[i];
-                    let (fb, nb) = entries[j];
-                    if fa == fb {
-                        continue;
-                    }
-                    let key = (fa.min(fb), fa.max(fb));
-                    let smooth = match (na, nb) {
-                        (Some(a), Some(b)) => {
-                            a.normalize_or_zero().dot(b.normalize_or_zero()) > SMOOTH_COS
-                        }
-                        _ => false,
-                    };
-                    let entry = pairs.entry(key).or_insert((0, true));
-                    entry.0 += 1;
-                    entry.1 &= smooth;
-                }
-            }
-        }
-        let mut keys: Vec<_> = pairs.into_iter().collect();
-        keys.sort_unstable_by_key(|(key, _)| *key);
-        for ((a, b), (shared, smooth)) in keys {
-            // Two shared points make a shared edge; one is just a corner.
-            if shared >= 2 && smooth {
-                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                if ra != rb {
-                    parent[ra.max(rb)] = ra.min(rb);
-                }
-            }
-        }
-    }
-    let joined = join_faces(&faces, step);
-    // Groups in face order, each with its faces and triangles.
-    let mut group_of_root: HashMap<usize, usize> = HashMap::new();
-    let mut groups: Vec<(Vec<u32>, Vec<[u32; 3]>)> = Vec::new();
-    for &(face, corners) in &joined.triangles {
-        let root = find(&mut parent, face);
-        let group = *group_of_root.entry(root).or_insert_with(|| {
-            groups.push(Default::default());
-            groups.len() - 1
-        });
-        let (members, triangles) = &mut groups[group];
-        if members.last() != Some(&(face as u32)) {
-            members.push(face as u32);
-        }
-        triangles.push(corners);
-    }
-    let mut mesh = Mesh::default();
-    let mut infos = Vec::with_capacity(groups.len());
-    for (group, (members, triangles)) in groups.into_iter().enumerate() {
-        // Groups do not share vertices, which keeps the creases between them.
-        let mut vertex_of: HashMap<u32, u32> = HashMap::new();
-        let mut area = 0.0;
-        let mut normal_sum = DVec3::ZERO;
-        let mut largest = (0.0, DVec3::ZERO, DVec3::ZERO);
-        let mut normals = Vec::with_capacity(triangles.len());
-        for triangle in triangles {
-            let corners = triangle.map(|i| joined.points[i as usize]);
-            let cross = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
-            let triangle_area = cross.length() * 0.5;
-            area += triangle_area;
-            normal_sum += cross;
-            normals.push(cross.normalize_or_zero());
-            if triangle_area > largest.0 {
-                largest = (
-                    triangle_area,
-                    (corners[0] + corners[1] + corners[2]) / 3.0,
-                    cross.normalize_or_zero(),
-                );
-            }
-            let indices = triangle.map(|i| {
-                *vertex_of.entry(i).or_insert_with(|| {
-                    mesh.positions.push(metres3(joined.points[i as usize]));
-                    mesh.positions.len() as u32 - 1
-                })
-            });
-            mesh.faces.push(indices.to_vec());
-            mesh.groups.push(group as u32);
-        }
-        let average = normal_sum.normalize_or_zero();
-        let planar = normals.iter().all(|n| n.dot(average) > 1.0 - 1.0e-6);
-        infos.push(FaceInfo {
-            kind: if planar {
-                SurfaceKind::Planar
-            } else {
-                SurfaceKind::Curved
-            },
-            brep_faces: members,
-            point: metres3(largest.1),
-            normal: if planar { average } else { largest.2 }.as_vec3(),
-            area: square_metres(area),
-        });
-    }
-    if mesh.faces.is_empty() {
-        return Err(KernelError::new(
-            "The part could not be tessellated",
-            "Simplify the last feature or choose another tessellation quality",
-        ));
-    }
-    mesh.validate().map_err(|error| {
-        KernelError::new(
-            format!("The part tessellation is invalid ({error})"),
-            "Try another tessellation quality",
-        )
-    })?;
-    Ok(Tessellation {
-        mesh,
-        faces: infos,
-        missing_faces,
-    })
-}
-
 /// Bake a body into an editable polygon mesh: hole-free planar faces become
 /// single n-gons, curved faces stay triangles, and all faces share welded
 /// vertices so polygon tools see one connected surface.
@@ -449,15 +337,11 @@ pub(crate) fn editable_mesh(
     body: &Body,
     quality: TessellationQuality,
 ) -> Result<Mesh, KernelError> {
-    let tolerance = body.tolerance(quality.chord_fraction(), quality.max_angle());
-    let size = body.size();
-    let meshes = body.face_meshes(tolerance)?;
-    let step = (tolerance * 5.0e-2).max(size * 1.0e-10);
-    let faces: Vec<Option<FaceTriangles>> = meshes
-        .iter()
-        .map(|m| m.as_ref().map(face_triangles))
-        .collect();
-    let joined = join_faces(&faces, step);
+    let detail = Detail {
+        chord: body.size() * quality.chord_fraction(),
+        angle: quality.max_angle(),
+    };
+    let joined = display_facets(body, detail)?;
     let mut polygons: Vec<Vec<u32>> = Vec::new();
     for face in joined.triangles.chunk_by(|a, b| a.0 == b.0) {
         let triangles: Vec<[u32; 3]> = face.iter().map(|(_, corners)| *corners).collect();

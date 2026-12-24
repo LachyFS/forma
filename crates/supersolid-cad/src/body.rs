@@ -10,17 +10,16 @@
 //! Lengths are millimetres; functions taking `supersolid_core` types convert
 //! them from metres (see [`crate::units`]).
 use crate::KernelError;
+use crate::facets::{Detail, Facets};
 use crate::geom::{Bounds, TriMesh, dvec, point, vector};
 use crate::units::{Frame, mm, mm2, mm3};
 use glam::{DVec2, DVec3, Vec2};
 use std::f64::consts::{PI, TAU};
 use supersolid_core::{PrimitiveShape, ProfileLoop, Sketch, SketchCurve, SketchPlane};
-use truck_meshalgo::tessellation::{MeshableShape, RobustMeshableShape};
 use truck_modeling::{
-    BoundedCurve, Edge, Face, InnerSpace, Invertible, ParametricCurve, ParametricSurface3D, Point3,
-    Rad, Shell, Solid, Surface, Vector3, Vertex, Wire, builder,
+    BoundedCurve, Edge, Face, InnerSpace, ParametricCurve, ParametricSurface3D, Point3, Rad, Shell,
+    Solid, Surface, Vector3, Vertex, Wire, builder,
 };
-use truck_polymesh::PolygonMesh;
 
 /// Shells read from STEP files use truck-stepio's own curve and surface types.
 pub(crate) type StepShell = truck_topology::Shell<
@@ -111,107 +110,23 @@ impl Body {
         tolerance.clamp((size * 2.0e-5).max(2.0e-6), (size * 0.02).max(2.0e-6))
     }
 
-    /// Oriented triangles of every face, with the face index per triangle.
+    /// Oriented triangles of every face within `tolerance` of it, with the
+    /// face index per triangle.
     pub fn trimesh(&self, tolerance: f64) -> Result<TriMesh, KernelError> {
-        let faces = self.face_meshes(tolerance)?;
-        let mut mesh = TriMesh::default();
-        for (index, poly) in faces.into_iter().enumerate() {
-            let Some(poly) = poly else { continue };
-            let offset = mesh.positions.len() as u32;
-            mesh.positions
-                .extend(poly.positions().iter().map(|p| dvec(*p)));
-            for triangle in poly.faces().triangle_iter() {
-                mesh.triangles.push(triangle.map(|v| offset + v.pos as u32));
-                mesh.faces.push(index as u32);
-            }
-        }
-        if mesh.triangles.is_empty() {
+        let facets = Facets::new(self, Detail::within(tolerance))?;
+        if facets.triangles.is_empty() {
             return Err(KernelError::new(
                 "The body could not be tessellated",
                 "Try a coarser tessellation quality or simplify the last feature",
             ));
         }
-        Ok(mesh)
-    }
-
-    /// One outward-oriented polygon mesh per B-rep face, in face order.
-    /// Faces whose tessellation failed are `None`.
-    pub fn face_meshes(&self, tolerance: f64) -> Result<Vec<Option<PolygonMesh>>, KernelError> {
-        let tolerance = tolerance.max(2.0e-6);
-        let attempt = |robust: bool| -> Result<Vec<Option<PolygonMesh>>, KernelError> {
-            guard(|| match &self.geometry {
-                Geometry::Solid(solid) => {
-                    let meshed = if robust {
-                        solid.robust_triangulation(tolerance)
-                    } else {
-                        solid.triangulation(tolerance)
-                    };
-                    Ok(meshed
-                        .face_iter()
-                        .map(|face| oriented(face.surface(), face.orientation()))
-                        .collect())
-                }
-                Geometry::Step(shells) => Ok(shells
-                    .iter()
-                    .flat_map(|shell| {
-                        let meshed = shell.robust_triangulation(tolerance);
-                        meshed
-                            .face_iter()
-                            .map(|face| oriented(face.surface(), face.orientation()))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()),
-            })
-        };
-        let first = attempt(false);
-        match first {
-            Ok(faces) if faces.iter().all(Option::is_some) => Ok(faces),
-            _ => {
-                // Edges approximating intersection curves (after baking) and
-                // imported geometry need the slower nearest-point search.
-                let robust = attempt(true)?;
-                Ok(robust)
-            }
-        }
+        Ok(facets.trimesh())
     }
 
     /// Signed volume from a tessellation; positive for an outward solid.
     pub fn volume(&self, tolerance: f64) -> Result<f64, KernelError> {
         Ok(self.trimesh(tolerance)?.volume())
     }
-}
-
-fn oriented(surface: Option<PolygonMesh>, orientation: bool) -> Option<PolygonMesh> {
-    let mut poly = surface?;
-    if !orientation {
-        poly.invert();
-    }
-    // Tessellating surfaces that touch a rotation axis yields NaN normals;
-    // positions are what Supersolid consumes, so drop broken normals instead.
-    if poly
-        .normals()
-        .iter()
-        .any(|n| !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite())
-    {
-        let positions = poly.positions().clone();
-        let faces: Vec<Vec<usize>> = poly
-            .faces()
-            .face_iter()
-            .map(|face| face.iter().map(|v| v.pos).collect())
-            .collect();
-        poly = PolygonMesh::new(
-            truck_polymesh::StandardAttributes {
-                positions,
-                ..Default::default()
-            },
-            truck_polymesh::Faces::from_iter(faces),
-        );
-    }
-    (poly
-        .positions()
-        .iter()
-        .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()))
-    .then_some(poly)
 }
 
 /// Run kernel code, turning panics into errors. truck reports many failures
@@ -318,7 +233,23 @@ pub(crate) fn cone_body(bottom: f64, top: f64, height: f64) -> Result<Body, Kern
     } else {
         top.min(bottom)
     };
-    orient_outward(Solid::new(vec![shell]), tightest)
+    merge_ends(orient_outward(Solid::new(vec![shell]), tightest)?)
+}
+
+/// Turn the flat ends of a turned solid, which `builder::cone` makes from
+/// sectors meeting on the axis, into single faces that later features can
+/// cut through.
+fn merge_ends(body: Body) -> Result<Body, KernelError> {
+    let mut shells = crate::brep::open(&body, body.tolerance(2.0e-4, 0.05))?;
+    let size = body.size();
+    let merged: usize = shells
+        .iter_mut()
+        .map(|shell| crate::brep::merge_flat_faces(shell, size))
+        .sum();
+    if merged == 0 {
+        return Ok(body);
+    }
+    crate::brep::close(shells, body.min_radius)
 }
 
 /// A torus centered on the origin around Y.
@@ -696,7 +627,7 @@ pub(crate) fn revolve_profiles(
             let face = profile_face(&wires)?;
             builder::rsweep(&face, point(origin), vector(axis), Rad(angle))
         };
-        let body = orient_outward(solid, min_radius)?;
+        let body = merge_ends(orient_outward(solid, min_radius)?)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }

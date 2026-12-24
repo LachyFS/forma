@@ -522,62 +522,100 @@ fn spade_round(x: f64) -> f64 {
 /// Tessellates one surface trimmed by polyline.
 fn trimming_tessellation<S>(surface: &S, polyboundary: &PolyBoundary, tol: f64) -> PolygonMesh
 where S: PreMeshableSurface {
+    // Supersolid patch: work in coordinates in which one unit is one step of
+    // the surface, so that triangles do not span more of a bend than needed.
+    let bdb: BoundingBox<Point2> = polyboundary.0.iter().flatten().collect();
+    let (low, high) = (bdb.min(), bdb.max());
+    let count = even_division(surface, (low, high), tol);
+    let step = |low: f64, high: f64, count: usize| match (high - low) / count as f64 {
+        step if step > 0.0 => step,
+        _ => 1.0,
+    };
+    let unit = Vector2::new(
+        step(low.x, high.x, count.0),
+        step(low.y, high.y, count.1),
+    );
+    let flat = |p: &Point2| Point2::new((p.x - low.x) / unit.x, (p.y - low.y) / unit.y);
+    let flat_boundary = PolyBoundary(
+        polyboundary
+            .0
+            .iter()
+            .map(|wire| wire.iter().map(flat).collect())
+            .collect(),
+    );
     let mut triangulation = Cdt::new();
-    polyboundary.insert_to(&mut triangulation);
-    insert_surface(&mut triangulation, surface, polyboundary, tol);
+    flat_boundary.insert_to(&mut triangulation);
+    insert_surface(&mut triangulation, count, &flat_boundary);
     let mut mesh = triangulation_into_polymesh(
         triangulation.vertices(),
         triangulation.inner_faces(),
         surface,
-        polyboundary,
+        &flat_boundary,
+        |p| Vector2::new(low.x + p.x * unit.x, low.y + p.y * unit.y),
     );
     mesh.make_face_compatible_to_normal();
     mesh
 }
 
-/// Inserts parameter divisions into triangulation.
-fn insert_surface(
-    triangulation: &mut Cdt,
-    surface: impl PreMeshableSurface,
-    polyline: &PolyBoundary,
+/// Supersolid patch: how many even steps in each direction keep the surface
+/// within `tol` of the lines between them. The surfaces' own divisions split
+/// the straight direction of a cylinder as finely as its bend, and those of
+/// revolved curves take the root of the radius for the radius.
+fn even_division(
+    surface: &impl ParametricSurface3D,
+    (low, high): (Point2, Point2),
     tol: f64,
-) {
-    let bdb: BoundingBox<Point2> = polyline.0.iter().flatten().collect();
-    let range = ((bdb.min()[0], bdb.max()[0]), (bdb.min()[1], bdb.max()[1]));
-    let (udiv, vdiv) = surface.parameter_division(range, tol);
-    let insert_res: Vec<Vec<Option<_>>> = udiv
-        .into_iter()
-        .map(|u| {
-            vdiv.iter()
-                .map(|v| match polyline.include(Point2::new(u, *v)) {
-                    true => triangulation.insert(SPoint2::new(u, *v)).ok(),
-                    false => None,
+) -> (usize, usize) {
+    let count = |at: &dyn Fn(f64, f64) -> Point3| {
+        let strays = |side: f64, from: f64, to: f64| {
+            let (p, q) = (at(from, side), at(to, side));
+            let along = q - p;
+            [0.25, 0.5, 0.75].iter().any(|k| {
+                let r = at(from + (to - from) * k, side) - p;
+                let t = r.dot(along) / f64::max(along.magnitude2(), f64::MIN_POSITIVE);
+                (r - along * f64::clamp(t, 0.0, 1.0)).magnitude() > tol
+            })
+        };
+        let mut count = 1;
+        while count < 1024
+            && [0.0, 0.5, 1.0].iter().any(|side| {
+                (0..count).any(|k| {
+                    strays(*side, k as f64 / count as f64, (k + 1) as f64 / count as f64)
                 })
-                .collect()
-        })
-        .collect();
-    insert_res.windows(2).for_each(|vec| {
-        vec[0].windows(2).zip(&vec[1]).for_each(|(a, z)| {
-            if let Some(x) = a[0] {
-                if let Some(y) = a[1] {
-                    if triangulation.can_add_constraint(x, y) {
-                        triangulation.add_constraint(x, y);
-                    }
-                }
-                if let Some(z) = z {
-                    if triangulation.can_add_constraint(x, *z) {
-                        triangulation.add_constraint(x, *z);
-                    }
-                }
-            }
-        });
-        let idx = vec[0].len() - 1;
-        if let (Some(x), Some(y)) = (vec[0][idx], vec[1][idx]) {
-            if triangulation.can_add_constraint(x, y) {
-                triangulation.add_constraint(x, y);
-            }
+            })
+        {
+            count += usize::max(count / 2, 1);
         }
-    });
+        count
+    };
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    (
+        count(&|t, side| surface.subs(lerp(low.x, high.x, t), lerp(low.y, high.y, side))),
+        count(&|t, side| surface.subs(lerp(low.x, high.x, side), lerp(low.y, high.y, t))),
+    )
+}
+
+/// Inserts one point per step inside the boundary. Supersolid patch: points
+/// on or close to the boundary are left out, because one that falls on an
+/// edge splits it for this face but not for the neighbour, which opens a gap.
+fn insert_surface(triangulation: &mut Cdt, count: (usize, usize), polyline: &PolyBoundary) {
+    let away = |p: Point2| {
+        polyline
+            .0
+            .iter()
+            .flat_map(|wire| wire.iter().circular_tuple_windows())
+            .all(|(a, b)| {
+                let (r, along) = (p - a, b - a);
+                let t = r.dot(along) / f64::max(along.magnitude2(), f64::MIN_POSITIVE);
+                (r - along * f64::clamp(t, 0.0, 1.0)).magnitude2() > 0.09
+            })
+    };
+    (1..count.0)
+        .flat_map(|i| (1..count.1).map(move |j| Point2::new(i as f64, j as f64)))
+        .filter(|p| polyline.include(*p) && away(*p))
+        .for_each(|p| {
+            let _ = triangulation.insert(SPoint2::new(p.x, p.y));
+        });
 }
 
 /// Converts triangulation into `PolygonMesh`.
@@ -586,6 +624,7 @@ fn triangulation_into_polymesh<'a>(
     triangles: InnerFaceIterator<'a, SPoint2, (), CdtEdge<()>, ()>,
     surface: &impl ParametricSurface3D,
     polyline: &PolyBoundary,
+    parameters: impl Fn(SPoint2) -> Vector2,
 ) -> PolygonMesh {
     let mut positions = Vec::<Point3>::new();
     let mut uv_coords = Vec::<Vector2>::new();
@@ -593,8 +632,7 @@ fn triangulation_into_polymesh<'a>(
     let vmap: HashMap<_, _> = vertices
         .enumerate()
         .map(|(i, v)| {
-            let p = *v.as_ref();
-            let uv = Vector2::new(p.x, p.y);
+            let uv = parameters(*v.as_ref());
             positions.push(surface.subs(uv[0], uv[1]));
             uv_coords.push(uv);
             normals.push(surface.normal(uv[0], uv[1]));

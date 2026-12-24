@@ -12,13 +12,14 @@
 //! * transforms of boolean results can loop forever → intersection curves
 //!   are baked into B-splines on a deep copy before any transform.
 use crate::KernelError;
+use crate::analytic::{CurveShape, arc_curve, line_curve, recognize_samples};
 use crate::body::{Body, Geometry, guard};
 use crate::geom::{Bounds, TriMesh, matrix_d};
 use crate::units::length_token;
 use glam::{DMat4, DVec3};
 use truck_modeling::{
-    BSplineCurve, BoundedCurve, Curve, KnotVec, ParameterDivision1D, ParametricCurve, Solid,
-    builder,
+    BSplineCurve, BoundedCurve, Curve, IntersectionCurve, KnotVec, Leader, ParameterDivision1D,
+    Solid, Surface, builder,
 };
 use truck_topology::shell::ShellCondition;
 
@@ -228,7 +229,7 @@ pub(crate) fn take_notes() -> Vec<String> {
 fn run(a: &Solid, b: &Solid, op: BoolOp, tolerance: f64) -> Result<Option<Solid>, KernelError> {
     let tolerance = tolerance.max(2.0e-6);
     guard(|| {
-        Ok(match op {
+        let result = match op {
             BoolOp::Union => truck_shapeops::or(a, b, tolerance),
             BoolOp::Intersect => truck_shapeops::and(a, b, tolerance),
             BoolOp::Subtract => {
@@ -238,7 +239,11 @@ fn run(a: &Solid, b: &Solid, op: BoolOp, tolerance: f64) -> Result<Option<Solid>
                 inverse.not();
                 truck_shapeops::and(a, &inverse, tolerance)
             }
-        })
+        };
+        if let Some(solid) = &result {
+            restore_exact_edges(solid);
+        }
+        Ok(result)
     })
 }
 
@@ -510,33 +515,61 @@ pub(crate) fn safe_transform(
     guard(|| Ok(builder::transformed(&copy, matrix_d(matrix))))
 }
 
-/// Replace `Curve::IntersectionCurve` edges with degree-1 B-splines through
-/// points sampled on the exact intersection within `tolerance`. Several
-/// truck paths (sweeps, transforms, STEP export) mishandle intersection
-/// curves. Edges are shared, so faces on both sides update together; call
-/// this on a deep copy. Returns (converted, failed).
+/// How closely truck solves for points on two surfaces at once, with some
+/// room for the curves fitted through them, in millimetres.
+const TRACED: f64 = 4.0e-6;
+
+/// Replace the intersection curves a boolean traced by the lines and circles
+/// they are, as far as they are. Nearly all cuts between flat, drilled and
+/// turned faces give those, and every later step is faster and more reliable
+/// with them: a point on a circle is a formula, one on an intersection a
+/// search. Edges are shared, so the faces on both sides change together.
+/// Returns how many edges stay traced.
+fn restore_exact_edges(solid: &Solid) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut traced = 0;
+    for edge in solid.edge_iter() {
+        if !seen.insert(edge.id()) {
+            continue;
+        }
+        if let Curve::IntersectionCurve(crossing) = edge.curve() {
+            match exact_curve(&crossing) {
+                Some(exact) => edge.set_curve(exact),
+                None => traced += 1,
+            }
+        }
+    }
+    traced
+}
+
+/// Replace `Curve::IntersectionCurve` edges with lines and circles where they
+/// are that, and otherwise with degree-1 B-splines through points sampled on
+/// the exact intersection within `tolerance`. Several truck paths (sweeps,
+/// transforms, STEP export) mishandle intersection curves. Edges are shared,
+/// so faces on both sides update together; call this on a deep copy. Returns
+/// (converted, failed).
 pub(crate) fn bake_intersection_curves(
     solid: &Solid,
     tolerance: f64,
 ) -> Result<(usize, usize), KernelError> {
     guard(|| {
-        let mut seen = std::collections::HashSet::new();
-        let (mut converted, mut failed) = (0, 0);
-        for edge in solid.edge_iter() {
-            if !seen.insert(edge.id()) {
-                continue;
-            }
+        let traced = |solid: &Solid| {
+            let mut seen = std::collections::HashSet::new();
+            solid
+                .edge_iter()
+                .filter(|edge| {
+                    seen.insert(edge.id()) && matches!(edge.curve(), Curve::IntersectionCurve(_))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = traced(solid).len();
+        if before == 0 {
+            return Ok((0, 0));
+        }
+        restore_exact_edges(solid);
+        let mut failed = 0;
+        for edge in traced(solid) {
             let curve = edge.curve();
-            if !matches!(curve, Curve::IntersectionCurve(_)) {
-                continue;
-            }
-            // Plane–plane and plane–cylinder intersections are exact lines
-            // and circles: keep them exact rather than approximated.
-            if let Some(exact) = exact_curve(&curve, tolerance * 1.0e-3) {
-                edge.set_curve(exact);
-                converted += 1;
-                continue;
-            }
             let baked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let range = curve.range_tuple();
                 let (parameters, points) = curve.parameter_division(range, tolerance.max(2.0e-6));
@@ -546,64 +579,35 @@ pub(crate) fn bake_intersection_curves(
                 let mut knots = Vec::with_capacity(parameters.len() + 2);
                 knots.push(parameters[0]);
                 knots.extend_from_slice(&parameters);
-                knots.push(*parameters.last().unwrap());
+                knots.push(*parameters.last()?);
                 BSplineCurve::try_new(KnotVec::from(knots), points).ok()
             }));
             match baked {
-                Ok(Some(curve)) => {
-                    edge.set_curve(Curve::BSplineCurve(curve));
-                    converted += 1;
-                }
+                Ok(Some(curve)) => edge.set_curve(Curve::BSplineCurve(curve)),
                 _ => failed += 1,
             }
         }
-        Ok((converted, failed))
+        Ok((before - failed, failed))
     })
 }
 
-/// An exact line or circular arc matching `curve` within `tolerance`.
-fn exact_curve(curve: &Curve, tolerance: f64) -> Option<Curve> {
-    use crate::geom::{dvec, point};
-    let (t0, t1) = curve.range_tuple();
-    let samples: Vec<DVec3> = (0..=16)
-        .map(|k| dvec(curve.subs(t0 + (t1 - t0) * k as f64 / 16.0)))
-        .collect();
+/// The line or circular arc a traced intersection is, if it is one.
+fn exact_curve(crossing: &IntersectionCurve<Leader, Surface>) -> Option<Curve> {
+    let (t0, t1) = crossing.leader().range_tuple();
+    let mut samples = [DVec3::ZERO; 17];
+    for (k, sample) in samples.iter_mut().enumerate() {
+        let (p, _, _) = crossing.search_triple(t0 + (t1 - t0) * k as f64 / 16.0)?;
+        *sample = crate::geom::dvec(p);
+    }
     let (start, middle, end) = (samples[0], samples[8], samples[16]);
-    if !samples.iter().all(|p| p.is_finite()) || start.distance(end) <= tolerance {
+    if start.distance(end) <= TRACED {
         return None;
     }
-    let chord = (end - start).normalize();
-    let off_line = |p: &DVec3| {
-        let d = *p - start;
-        (d - chord * d.dot(chord)).length()
-    };
-    if samples.iter().all(|p| off_line(p) <= tolerance) {
-        return Some(Curve::Line(truck_modeling::Line(point(start), point(end))));
+    match recognize_samples(&samples, TRACED) {
+        CurveShape::Line => Some(line_curve(start, end)),
+        CurveShape::Arc(_) => Some(arc_curve(start, end, middle)),
+        CurveShape::Free => None,
     }
-    // Circle through start, middle and end.
-    let (a, b) = (start - middle, end - middle);
-    let normal = a.cross(b);
-    if normal.length_squared() <= 0.0 {
-        return None;
-    }
-    // Circumcenter relative to `middle`.
-    let center = middle
-        + (normal.cross(a) * b.length_squared() + b.cross(normal) * a.length_squared())
-            / (2.0 * normal.length_squared());
-    let radius = center.distance(start);
-    let unit = normal.normalize();
-    let on_circle = samples.iter().all(|p| {
-        (p.distance(center) - radius).abs() <= tolerance && unit.dot(*p - center).abs() <= tolerance
-    });
-    if !on_circle {
-        return None;
-    }
-    let edge = builder::circle_arc(
-        &builder::vertex(point(start)),
-        &builder::vertex(point(end)),
-        point(middle),
-    );
-    Some(edge.curve())
 }
 
 /// Whether a solid contains intersection curves (results of booleans).
@@ -786,7 +790,18 @@ mod tests {
     #[test]
     fn transformed_boolean_results_stay_valid() {
         let cut = boolean(&cube(2.0), &cylinder(0.5, 3.0), BoolOp::Subtract).unwrap();
-        assert!(has_intersection_curves(cut.as_solid().unwrap()));
+        // Around a hole in a flat face the traced edges are circles.
+        assert!(!has_intersection_curves(cut.as_solid().unwrap()));
+        let crossed = {
+            let turn = DMat4::from_rotation_z(PI * 0.5);
+            let bore = transform_body(&cylinder(0.3, 3.0), turn).unwrap();
+            boolean(&cylinder(0.5, 2.0), &bore, BoolOp::Subtract).unwrap()
+        };
+        assert!(has_intersection_curves(crossed.as_solid().unwrap()));
+        let aside =
+            transform_body(&crossed, DMat4::from_translation(DVec3::new(3.0, 0.0, 0.0))).unwrap();
+        assert!(!has_intersection_curves(aside.as_solid().unwrap()));
+        assert!((volume(&aside) - volume(&crossed)).abs() < 0.001);
         let moved =
             transform_body(&cut, DMat4::from_translation(DVec3::new(0.0, 5.0, 0.0))).unwrap();
         assert!(!has_intersection_curves(moved.as_solid().unwrap()));
