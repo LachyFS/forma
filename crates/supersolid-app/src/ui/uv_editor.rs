@@ -1661,4 +1661,37 @@ mod tests {
             assert!(s.scene_revision > before);
         });
     }
+
+    /// Moving UVs moves no vertex. On a dense mesh, working the cage out again
+    /// takes longer than a frame.
+    #[test]
+    fn a_uv_drag_keeps_what_the_viewport_worked_out_about_the_cage() {
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        let cage = |studio: &mut TestStudio| {
+            let middle = studio.at(glam::Vec3::ZERO);
+            studio.update(|s, _, _| {
+                s.cage_wire().unwrap();
+                s.pick_cage_edge(middle);
+                s.pick_cage_face(middle).unwrap();
+                s.model.cage.held().map(Option::unwrap)
+            })
+        };
+        let before = cage(&mut studio);
+        let (_, at) = pull(&mut studio, id);
+        let kept = |now: &[Rc<dyn std::any::Any>; 4]| {
+            before
+                .iter()
+                .zip(now)
+                .map(|(a, b)| Rc::ptr_eq(a, b))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&cage(&mut studio)), [true; 4]);
+        studio.release(at, MouseButton::Left, NONE);
+        // An edit that does move vertices leaves none of it.
+        studio.update(|s, _, cx| {
+            s.scene.object_mesh_mut(id).unwrap().positions[0].x -= 0.1;
+            s.invalidate(true, cx);
+        });
+        assert_eq!(kept(&cage(&mut studio)), [false; 4]);
+    }
 }

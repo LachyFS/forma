@@ -124,6 +124,24 @@ impl CageCache {
             *revision = to;
         }
     }
+
+    /// What is cached now: the wire, the adjacency, the screen index and the
+    /// picking surface.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> [Option<Rc<dyn std::any::Any>>; 4] {
+        let cage = self.cage.borrow();
+        let topology = self.topology.borrow();
+        let screen = self.screen.borrow();
+        let surface = self.surface.borrow();
+        [
+            cage.as_ref().map(|cached| cached.wire.clone() as _),
+            topology
+                .as_ref()
+                .map(|(.., topology)| topology.clone() as _),
+            screen.as_ref().map(|(_, index)| index.clone() as _),
+            surface.as_ref().map(|(_, index)| index.clone() as _),
+        ]
+    }
 }
 
 /// Whether `object` has a modifier that changes what the viewport shows, so
