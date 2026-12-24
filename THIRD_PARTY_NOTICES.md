@@ -23,7 +23,7 @@ Source: <https://github.com/ricosjp/truck>. License: Apache-2.0.
 | `truck-polymesh` | 0.6.0 | |
 | `truck-modeling` | 0.6.0 | |
 | `truck-shapeops` | 0.4.0 | |
-| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed; see `vendor/truck-meshalgo/SUPERSOLID-PATCH.md` |
+| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed and faces divided evenly by their own bend; see `vendor/truck-meshalgo/SUPERSOLID-PATCH.md` |
 | `truck-stepio` | 0.3.0 | |
 
 ## gpui_renderer_wgpu: the wgpu renderer of GPUI
