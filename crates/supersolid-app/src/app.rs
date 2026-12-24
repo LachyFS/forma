@@ -1,6 +1,7 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
 pub(crate) mod document;
+mod field_input;
 pub(crate) mod selection;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -242,10 +243,10 @@ pub struct Studio {
     pub selected_edge: Option<[u32; 2]>,
     pub selected_vertex: Option<u32>,
     pub components: std::collections::BTreeSet<supersolid_core::MeshElement>,
-    pub(crate) box_select: Option<crate::viewport::BoxSelection>,
     /// Counts changes to the component selection.
     selection_version: u64,
     shown_components: selection::Cache,
+    pub(crate) box_select: Option<crate::viewport::BoxSelection>,
     pub(crate) show_measurements: bool,
     pub(crate) measurement_cache: std::cell::RefCell<Option<crate::viewport::MeasurementCache>>,
     local_dimension_cache: std::cell::RefCell<Option<(u64, Option<Vec3>)>>,
@@ -313,6 +314,9 @@ pub struct Studio {
     pub(crate) surface_query: OnceCell<supersolid_core::SurfaceQuery>,
     pub(crate) generation: u64,
     field_replace: bool,
+    /// Where the text being composed begins, in the open field.
+    field_marked: Option<usize>,
+    field_input_ready: Rc<Cell<bool>>,
     exporting: bool,
     prompt_open: bool,
     scene_snapshot: Arc<Scene>,
@@ -469,12 +473,12 @@ impl Studio {
             selected_edge: None,
             selected_vertex: None,
             components: Default::default(),
+            selection_version: 0,
+            shown_components: Default::default(),
             box_select: None,
             show_measurements: false,
             measurement_cache: Default::default(),
             local_dimension_cache: Default::default(),
-            selection_version: 0,
-            shown_components: Default::default(),
             settings: RenderSettings {
                 edit_wireframe: false,
                 edit_vertices: false,
@@ -559,6 +563,8 @@ impl Studio {
             surface_query: OnceCell::new(),
             generation: 0,
             field_replace: false,
+            field_marked: None,
+            field_input_ready: Default::default(),
             exporting: false,
             prompt_open: false,
             scene_snapshot,
@@ -671,13 +677,13 @@ impl Studio {
     }
 
     pub(crate) fn clear_components(&mut self) {
+        self.selection_version += 1;
         self.components.clear();
         self.selected_face = None;
         self.selected_edge = None;
         self.selected_vertex = None;
     }
 
-        self.selection_version += 1;
     pub(crate) fn selected_element(&self) -> Option<supersolid_core::MeshElement> {
         use supersolid_core::MeshElement;
         match self.edit_mode {
@@ -2644,6 +2650,7 @@ impl Studio {
         };
         self.active_field = Some((field, text));
         self.field_replace = true;
+        self.field_marked = None;
         self.panels.reveal_field(field);
         self.status = match field {
             Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
@@ -3290,6 +3297,9 @@ impl Studio {
                         if !event.is_held {
                             self.execute(command, window, cx);
                         }
+                    } else if !mods.platform && !mods.control && self.system_types_into_field() {
+                        // Left to go on to the input method.
+                        return;
                     } else if !mods.platform
                         && !mods.control
                         && let Some(chars) = &event.keystroke.key_char
@@ -3557,6 +3567,7 @@ impl Render for Studio {
                 }),
             )
             .child(chrome)
+            .child(self.field_input(cx))
     }
 }
 

@@ -1031,3 +1031,110 @@ fn every_edit_is_counted() {
     visit(&source, &mut found);
     assert!(found.is_empty(), "use `mark_edited` in {found:?}");
 }
+
+#[gpui::test]
+fn names_take_composed_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let window = studio(cx);
+    window
+        .update(cx, |s, w, cx| s.begin_field(Field::Name, w, cx))
+        .unwrap();
+    // The first frame with the field open hands typing to the system.
+    cx.run_until_parked();
+    assert!(get(window, cx, |s| s.system_types_into_field()));
+    press(window, cx, "a");
+    let text = |window: Window, cx: &mut TestAppContext| {
+        get(window, cx, |s| s.active_field.clone().unwrap().1)
+    };
+    assert_eq!(text(window, cx), "a");
+    window
+        .update(cx, |s, w, cx| {
+            // A dead key, then its letter.
+            s.replace_and_mark_text_in_range(None, "´", None, w, cx);
+            assert_eq!(s.marked_text_range(w, cx), Some(1..2));
+            s.replace_text_in_range(None, "é", w, cx);
+            assert_eq!(s.marked_text_range(w, cx), None);
+            // An input method composing, and an emoji.
+            s.replace_and_mark_text_in_range(None, "はこ", None, w, cx);
+            s.replace_text_in_range(None, "箱", w, cx);
+            s.replace_text_in_range(None, "🙂", w, cx);
+            // The accent menu replaces the letter before the caret.
+            s.replace_text_in_range(None, "e", w, cx);
+            let end = s.selected_text_range(false, w, cx).unwrap().range.end;
+            s.replace_text_in_range(Some(end - 1..end), "è", w, cx);
+        })
+        .unwrap();
+    assert_eq!(text(window, cx), "aé箱🙂è");
+    press(window, cx, "enter");
+    let name = get(window, cx, |s| {
+        s.scene.object(s.selected.unwrap()).unwrap().name.clone()
+    });
+    assert_eq!(name, "aé箱🙂è");
+}
+
+#[gpui::test]
+fn values_and_names_too_long_keep_what_was_there(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let window = studio(cx);
+    window
+        .update(cx, |s, w, cx| {
+            s.begin_field(Field::Name, w, cx);
+            s.replace_text_in_range(None, &"x".repeat(120), w, cx);
+            s.replace_text_in_range(None, "too long by a bit", w, cx);
+            assert_eq!(s.active_field.as_ref().unwrap().1, "x".repeat(120));
+            assert_eq!(s.status, "That name is too long");
+            s.replace_and_mark_text_in_range(None, "abc", None, w, cx);
+            s.replace_text_in_range(None, "", w, cx);
+            assert_eq!(s.active_field.as_ref().unwrap().1, "x".repeat(120));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn repaints_share_one_component_selection(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    edit_faces(window, cx);
+    window
+        .update(cx, |s, _, cx| {
+            let shown = s.shown_components();
+            assert_eq!(shown.elements.len(), 6);
+            assert_eq!(shown.vertices.len(), 8);
+            assert_eq!(shown.center, s.selection_center());
+            assert_eq!(shown.faces(s), &s.selected_faces());
+            assert!(std::rc::Rc::ptr_eq(&shown, &s.shown_components()));
+            // Another selection, and the same one after the mesh moved.
+            s.set_components([supersolid_core::MeshElement::Face(0)].into());
+            assert_eq!(s.shown_components().vertices, s.component_vertices());
+            let id = s.selected.unwrap();
+            for position in &mut s.scene.object_mesh_mut(id).unwrap().positions {
+                position.x += 3.;
+            }
+            s.invalidate(true, cx);
+            assert_eq!(s.shown_components().center, s.selection_center());
+            assert!(s.shown_center().unwrap().x > 1.);
+        })
+        .unwrap();
+}
+
+/// Compositors that draw no title bar leave the window's buttons to us, as
+/// Windows does.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_title_bar_has_window_buttons_where_the_system_draws_none(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    let any: AnyWindowHandle = window.into();
+    let mut view = gpui::VisualTestContext::from_window(any, cx);
+    assert!(view.debug_bounds("window-close").is_none());
+    cx.simulate_window_decorations_change(
+        any,
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
+    window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    for button in ["window-minimize", "window-maximize", "window-close"] {
+        let bounds = view.debug_bounds(button).expect(button);
+        assert!(bounds.right() <= px(1512.));
+    }
+}
