@@ -1,9 +1,11 @@
 //! CAD part data blocks: scene integration, file migration and validation.
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use std::fs;
 use supersolid_core::{
+    ChamferFeature, DimensionKind, EdgeRef, EdgeShape, ExtrudeExtent, ExtrudeFeature, FaceSupport,
     FeatureIssue, FeatureKind, FeatureOperation, History, Mesh, ObjectData, PartData, Placement,
-    Primitive, PrimitiveFeature, PrimitiveShape, Scene,
+    Primitive, PrimitiveFeature, PrimitiveShape, Projection, ProjectionSource, Scene, Sketch,
+    SketchCurve, SketchDimension, SketchPlane, SketchPoint,
 };
 
 fn box_part() -> PartData {
@@ -375,6 +377,194 @@ fn golden_parts_keep_their_stamps_and_their_saved_text() {
             "{name}: saving an untouched part must write the same text"
         );
     }
+}
+
+/// What a sketch knows beyond its curves explains the drawing and never moves
+/// a stamp, so naming a curve, constraining it or dragging a label does not
+/// rebuild the part. Moving, adding or guiding with a curve does.
+#[test]
+fn only_a_sketchs_plane_and_curves_reach_the_stamp() {
+    let (_, stamp, saved) = GOLDEN_PARTS
+        .iter()
+        .find(|(name, ..)| *name == "nested combine")
+        .unwrap();
+    let golden: PartData = serde_json::from_str(saved).unwrap();
+    let edited = |edit: &dyn Fn(&mut Sketch)| {
+        let mut part = golden.clone();
+        let FeatureKind::Combine(combine) = &mut part.features[1].kind else {
+            unreachable!()
+        };
+        let FeatureKind::Extrude(extrude) = &mut combine.tools[0].features[0].kind else {
+            unreachable!()
+        };
+        edit(&mut extrude.sketch);
+        part.validate().unwrap();
+        part.content_hash()
+    };
+    let annotated = |sketch: &mut Sketch| {
+        assert!(sketch.adopt());
+        assert!(!sketch.constraints.is_empty());
+        let id = sketch.allocate_id();
+        sketch.dimensions.push(SketchDimension {
+            id,
+            name: "width".into(),
+            kind: DimensionKind::Length {
+                line: sketch.entities[0].id,
+            },
+            value: 0.04,
+            driven: false,
+            label: Vec2::new(0.0, -0.01),
+        });
+        let id = sketch.allocate_id();
+        sketch.points.push(SketchPoint {
+            id,
+            at: Vec2::new(0.01, 0.01),
+        });
+        sketch.projections.push(Projection {
+            entity: sketch.entities[0].id,
+            source: ProjectionSource {
+                object: 3,
+                edge: EdgeRef::line(Vec3::ZERO, Vec3::X),
+            },
+        });
+        sketch.support = Some(FaceSupport {
+            object: 3,
+            point: Vec3::ZERO,
+            normal: Vec3::Y,
+        });
+    };
+    assert_eq!(edited(&annotated), *stamp);
+    assert_eq!(
+        edited(&|sketch| {
+            annotated(sketch);
+            sketch.dimensions[0].label = Vec2::new(0.5, 0.5);
+        }),
+        *stamp
+    );
+    let nudge = |sketch: &mut Sketch| sketch.plane.origin.y += 0.001;
+    let guide = |sketch: &mut Sketch| sketch.entities[4].construction = true;
+    let grow = |sketch: &mut Sketch| {
+        let hole = sketch.entities[4].curve.scaled(1.01);
+        sketch.entities[4].curve = hole;
+    };
+    let stamps = [edited(&nudge), edited(&guide), edited(&grow)];
+    for (index, moved) in stamps.iter().enumerate() {
+        assert_ne!(moved, stamp);
+        assert!(!stamps[..index].contains(moved));
+    }
+}
+
+#[test]
+fn straight_edges_save_as_before_and_curved_ones_round_trip() {
+    let straight = EdgeRef::line(Vec3::ZERO, Vec3::X);
+    assert_eq!(
+        serde_json::to_string(&straight).unwrap(),
+        r#"{"start":[0.0,0.0,0.0],"end":[1.0,0.0,0.0]}"#
+    );
+    let curved = |shape| EdgeRef { shape, ..straight };
+    let mid = Vec3::new(0.5, 0.5, 0.0);
+    let rim = EdgeRef {
+        start: Vec3::X,
+        end: Vec3::X,
+        shape: EdgeShape::Circle {
+            center: Vec3::ZERO,
+            axis: Vec3::Z,
+            radius: 1.0,
+        },
+    };
+    let chamfered = |edge: EdgeRef| {
+        let mut part = box_part();
+        part.push_feature(
+            "Chamfer",
+            FeatureKind::Chamfer(ChamferFeature {
+                edges: vec![edge],
+                distance: 0.1,
+            }),
+        );
+        part
+    };
+    let mut stamps = vec![chamfered(straight).content_hash()];
+    for edge in [
+        curved(EdgeShape::Arc { mid }),
+        curved(EdgeShape::Curve { mid }),
+        rim,
+    ] {
+        let text = serde_json::to_string(&edge).unwrap();
+        assert_eq!(serde_json::from_str::<EdgeRef>(&text).unwrap(), edge);
+        let part = chamfered(edge);
+        part.validate().unwrap();
+        assert!(!stamps.contains(&part.content_hash()));
+        stamps.push(part.content_hash());
+    }
+    for bad in [
+        EdgeRef::line(Vec3::X, Vec3::X),
+        curved(EdgeShape::Arc { mid: Vec3::ZERO }),
+        curved(EdgeShape::Curve { mid: Vec3::NAN }),
+        EdgeRef {
+            shape: EdgeShape::Circle {
+                center: Vec3::ZERO,
+                axis: Vec3::Z,
+                radius: 0.0,
+            },
+            ..rim
+        },
+        EdgeRef {
+            shape: EdgeShape::Circle {
+                center: Vec3::ZERO,
+                axis: Vec3::splat(1.0),
+                radius: 1.0,
+            },
+            ..rim
+        },
+    ] {
+        assert!(chamfered(bad).validate().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn dangling_sketch_references_cost_a_constraint_and_not_the_file() {
+    let mut sketch = Sketch::new(SketchPlane::ground());
+    for (start, end) in [(Vec2::ZERO, Vec2::X), (Vec2::X, Vec2::ONE)] {
+        sketch
+            .entities
+            .push(SketchCurve::Line { start, end }.into());
+    }
+    sketch.adopt();
+    assert_eq!(sketch.constraints.len(), 1);
+    let mut scene = Scene::default();
+    scene.add_sketch("Plate", sketch.clone()).unwrap();
+    let mut part = PartData::new(0, "Lid");
+    part.push_feature(
+        "Extrude",
+        FeatureKind::Extrude(ExtrudeFeature {
+            sketch,
+            profiles: Vec::new(),
+            distance: 0.1,
+            extent: ExtrudeExtent::OneSide,
+            flip: false,
+            operation: FeatureOperation::Join,
+        }),
+    );
+    scene.add_part("Lid", part).unwrap();
+    let bytes = scene.to_bytes().unwrap();
+    let (loaded, notes) = Scene::from_bytes_with_notes(&bytes).unwrap();
+    assert_eq!(loaded, scene);
+    assert!(notes.is_empty());
+
+    // Point both corners at a curve that is not there.
+    let text = String::from_utf8(bytes).unwrap();
+    let broken = text.replace(r#""type": "start""#, r#""type": "center""#);
+    assert_ne!(broken, text);
+    let (repaired, notes) = Scene::from_bytes_with_notes(broken.as_bytes()).unwrap();
+    assert_eq!(
+        notes,
+        [
+            "Plate: removed 1 sketch constraint or dimension that referred to missing curves",
+            "Lid: removed 1 sketch constraint or dimension that referred to missing curves",
+        ]
+    );
+    repaired.validate().unwrap();
+    assert_eq!(repaired.parts[0].stamp, scene.parts[0].stamp);
 }
 
 #[test]

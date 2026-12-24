@@ -433,10 +433,7 @@ mod tests {
             4,
             "Chamfer",
             FeatureKind::Chamfer(ChamferFeature {
-                edges: vec![EdgeRef {
-                    start: Vec3::ZERO,
-                    end: Vec3::X,
-                }],
+                edges: vec![EdgeRef::line(Vec3::ZERO, Vec3::X)],
                 distance: 0.1,
             }),
         );

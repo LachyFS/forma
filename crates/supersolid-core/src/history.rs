@@ -227,9 +227,7 @@ fn scene_bytes(scene: &Scene) -> usize {
         .iter()
         .map(|object| {
             let sketch = match &object.data {
-                crate::ObjectData::Sketch { sketch } => {
-                    sketch.entities.len() * std::mem::size_of::<crate::SketchEntity>()
-                }
+                crate::ObjectData::Sketch { sketch } => sketch.approximate_bytes(),
                 _ => 0,
             };
             std::mem::size_of_val(object) + object.name.len() + sketch

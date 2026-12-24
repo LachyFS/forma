@@ -1318,7 +1318,7 @@ pub(crate) fn chamfer_edge(
     let _ = inverse_transpose;
     let (into_a, into_b) = (world(into_a), world(into_b));
     Ok(ChamferEdge {
-        reference: EdgeRef { start: a, end: b },
+        reference: EdgeRef::line(a, b),
         start: matrix.transform_point3(a),
         end: matrix.transform_point3(b),
         into_a,
@@ -1579,7 +1579,7 @@ mod tests {
         // (0, 0, -c). Each chamfer's top corner slides onto that face.
         let (c, d) = (0.14, 0.1);
         let edge = |start: Vec3, end: Vec3, into_a: Vec3, mitre: [Vec3; 4]| ChamferEdge {
-            reference: EdgeRef { start, end },
+            reference: EdgeRef::line(start, end),
             start,
             end,
             into_a,

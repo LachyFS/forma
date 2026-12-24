@@ -397,15 +397,14 @@ fn line_curve_crossing(
         start: line.origin - far,
         end: line.origin + far,
     };
-    let sketch = supersolid_core::Sketch {
-        entities: vec![carrier.into(), (*curve).into()],
-        ..Default::default()
-    };
-    sketch
-        .intersection_points(1.0e-6)
-        .into_iter()
-        .filter(|p| p.distance(near) <= radius)
-        .min_by(|a, b| a.distance(near).total_cmp(&b.distance(near)))
+    supersolid_core::Sketch::with_entities(
+        Default::default(),
+        vec![carrier.into(), (*curve).into()],
+    )
+    .intersection_points(1.0e-6)
+    .into_iter()
+    .filter(|p| p.distance(near) <= radius)
+    .min_by(|a, b| a.distance(near).total_cmp(&b.distance(near)))
 }
 
 /// Adaptive grid spacing for a plane scale in pixels per unit: a 1-2-5 minor

@@ -139,10 +139,10 @@ pub(crate) fn snap_targets(
             entity: Some(entity),
         })
         .collect();
-    let crossings = supersolid_core::Sketch {
-        entities: curves.iter().map(|(_, c)| (*c).into()).collect(),
-        ..Default::default()
-    };
+    let crossings = supersolid_core::Sketch::with_entities(
+        Default::default(),
+        curves.iter().map(|(_, c)| (*c).into()).collect(),
+    );
     snap_points.extend(
         crossings
             .intersection_points(SKETCH_TOLERANCE)
@@ -196,11 +196,8 @@ fn profile_polygons(profiles: &[Profile]) -> Vec<Vec<Vec<Vec2>>> {
 
 /// Everything derived from the sketch, after an edit.
 pub(crate) fn analyze(entities: &[SketchEntity], reference: &[SketchCurve]) -> Analysis {
-    let profiles = supersolid_core::Sketch {
-        entities: entities.to_vec(),
-        ..Default::default()
-    }
-    .profiles(SKETCH_TOLERANCE);
+    let profiles = supersolid_core::Sketch::with_entities(Default::default(), entities.to_vec())
+        .profiles(SKETCH_TOLERANCE);
     Analysis {
         entities: entities.to_vec(),
         profile_polygons: profile_polygons(&profiles),
@@ -222,11 +219,8 @@ const LIVE_PROFILES_DURING_DRAG: usize = 400;
 /// only for small sketches and are rebuilt in full when the drag ends.
 pub(crate) fn analyze_for_drag(entities: &[SketchEntity]) -> Analysis {
     let profiles = if entities.len() <= LIVE_PROFILES_DURING_DRAG {
-        supersolid_core::Sketch {
-            entities: entities.to_vec(),
-            ..Default::default()
-        }
-        .profiles(SKETCH_TOLERANCE)
+        supersolid_core::Sketch::with_entities(Default::default(), entities.to_vec())
+            .profiles(SKETCH_TOLERANCE)
     } else {
         Vec::new()
     };

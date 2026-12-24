@@ -736,6 +736,12 @@ fn chamfer_edges(body: &Body, feature: &ChamferFeature) -> Result<Body, KernelEr
             "",
         ));
     };
+    if feature.edges.iter().any(|edge| !edge.shape.is_line()) {
+        return Err(KernelError::new(
+            "chamfer works on straight edges only",
+            "Pick a straight edge between two planar faces",
+        ));
+    }
     let size = body.size();
     let tolerance = body.tolerance(1.0e-3, 0.2);
     let mesh = body.trimesh(tolerance)?;
@@ -1315,16 +1321,49 @@ mod tests {
         part.push_feature(
             "Chamfer",
             FeatureKind::Chamfer(ChamferFeature {
-                edges: vec![EdgeRef {
-                    start: Vec3::new(-1.0, 1.0, 1.0),
-                    end: Vec3::new(1.0, 1.0, 1.0),
-                }],
+                edges: vec![EdgeRef::line(
+                    Vec3::new(-1.0, 1.0, 1.0),
+                    Vec3::new(1.0, 1.0, 1.0),
+                )],
                 distance: 0.25,
             }),
         );
         let v = volume_of(&part);
         let expected = 8.0 - 0.25 * 0.25 * 0.5 * 2.0;
         assert!((v - expected).abs() < 0.01, "{v} vs {expected}");
+    }
+
+    #[test]
+    fn chamfering_a_rim_reports_an_issue_and_keeps_the_body() {
+        let mut part = PartData::new(4, "Block");
+        part.push_feature(
+            "Base",
+            box_kind(Vec3::splat(2.0), Vec3::ZERO, FeatureOperation::Join),
+        );
+        let chamfer = part.push_feature(
+            "Chamfer",
+            FeatureKind::Chamfer(ChamferFeature {
+                edges: vec![EdgeRef {
+                    start: Vec3::X,
+                    end: Vec3::X,
+                    shape: supersolid_core::EdgeShape::Circle {
+                        center: Vec3::ZERO,
+                        axis: Vec3::Y,
+                        radius: 1.0,
+                    },
+                }],
+                distance: 0.25,
+            }),
+        );
+        let result = regen(&part, &mut RegenCache::default());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].feature, chamfer);
+        assert!(
+            result.issues[0].message.contains("straight edges only"),
+            "{}",
+            result.issues[0].message
+        );
+        assert!(result.mesh.is_some());
     }
 
     #[test]

@@ -125,8 +125,20 @@ reported through `modifier_issues`; it never panics.
 A `Sketch` (`supersolid-core/src/sketch.rs`) is a `SketchPlane` — an origin and two
 orthonormal axes in its owner's space — plus `SketchEntity`s: lines, arcs and
 circles in plane coordinates, each optionally marked construction. Sketches
-hold no constraints and no kernel types; limits on coordinates and curve count
-(25,000) keep every derived structure interactive.
+hold no kernel types; limits on coordinates and curve count (25,000) keep every
+derived structure interactive.
+
+A sketch can also hold relations (`sketch/constraints.rs`): free points,
+constraints, dimensions, the part edges its curves follow and the face it was
+drawn on. They name curves, and points of curves, by `SketchId`, one id space
+per sketch that never reuses an id. The curves stay the authoritative geometry,
+so profiles, the kernel, picking and export do not read relations, and a part's
+content stamp covers only the plane and the curves: constraining a sketch or
+moving a dimension label never regenerates a part. Sketches saved before ids
+existed load without them and save unchanged; `Sketch::adopt` assigns ids and
+turns corners that merely matched into `Coincident` constraints when such a
+sketch is first edited. References to missing curves are dropped on load, with
+a note, rather than failing the file.
 
 Profiles come from a planar arrangement (`sketch/arrangement.rs`), evaluated
 in `f64`: curves are split wherever they cross, touch or overlap, coincident
@@ -173,8 +185,9 @@ a `FaceRef` is a point on the face and its outward normal, resolved at
 regeneration to the face with a matching normal that lies nearest in its own
 plane (offsets along the normal weigh less, so a face moved by an earlier
 feature is still found). `supersolid_cad::face_ref_from_pick` builds one from a
-viewport pick on the cached tessellation without the kernel. `EdgeRef`s are
-straight-edge end points.
+viewport pick on the cached tessellation without the kernel. An `EdgeRef` is an
+edge's end points and its shape: a line, an arc, a whole rim or another curve.
+Chamfers take straight edges only.
 
 `mesh` is the cached tessellation of the last regeneration: an ordinary
 `MeshData` block, so rendering, picking, measurements and OBJ/STL export use

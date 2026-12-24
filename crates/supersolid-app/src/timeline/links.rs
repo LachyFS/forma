@@ -24,8 +24,8 @@
 //! step — so undo and redo always restore a sketch together with the parts
 //! that follow it.
 use supersolid_core::{
-    Feature, FeatureKind, Mat4, PartData, Profile, SKETCH_TOLERANCE, Scene, Sketch, SketchCurve,
-    SketchEntity, SketchPlane, Vec2,
+    Feature, FeatureKind, Mat4, PartData, Profile, SKETCH_TOLERANCE, Scene, Sketch, SketchPlane,
+    Vec2,
 };
 
 /// How a linked copy followed its source.
@@ -78,76 +78,30 @@ pub fn map_plane(plane: &SketchPlane, matrix: Mat4) -> Option<(SketchPlane, f32)
     mapped.is_valid().then_some((mapped, (sx + sy) * 0.5))
 }
 
-/// A curve scaled about the plane origin.
-pub fn scale_curve(curve: SketchCurve, scale: f32) -> SketchCurve {
-    match curve {
-        SketchCurve::Line { start, end } => SketchCurve::Line {
-            start: start * scale,
-            end: end * scale,
-        },
-        SketchCurve::Arc {
-            center,
-            radius,
-            start_angle,
-            sweep,
-        } => SketchCurve::Arc {
-            center: center * scale,
-            radius: radius * scale,
-            start_angle,
-            sweep,
-        },
-        SketchCurve::Circle { center, radius } => SketchCurve::Circle {
-            center: center * scale,
-            radius: radius * scale,
-        },
-    }
-}
-
-fn scale_entities(entities: &[SketchEntity], scale: f32) -> Vec<SketchEntity> {
-    if (scale - 1.0).abs() <= 1.0e-6 {
-        return entities.to_vec();
-    }
-    entities
-        .iter()
-        .map(|entity| SketchEntity {
-            curve: scale_curve(entity.curve, scale),
-            construction: entity.construction,
-        })
-        .collect()
-}
-
 /// `source` (in its object's space) mapped into another space by `matrix`.
 pub fn map_sketch(source: &Sketch, matrix: Mat4) -> Option<(Sketch, f32)> {
     let (plane, scale) = map_plane(&source.plane, matrix)?;
-    Some((
-        Sketch {
-            plane,
-            entities: scale_entities(&source.entities, scale),
-        },
-        scale,
-    ))
+    let mut mapped = if (scale - 1.0).abs() <= 1.0e-6 {
+        source.clone()
+    } else {
+        source.scaled(scale)
+    };
+    mapped.plane = plane;
+    Some((mapped, scale))
 }
 
 /// The copy a linked feature should embed after its source changed.
 /// `mapping` takes the source object's space to the feature's space.
 pub fn relinked(embedded: &Sketch, source: &Sketch, mapping: Mat4) -> (Sketch, Link) {
-    if let Some((mapped, scale)) = map_sketch(source, mapping)
+    if let Some((mut mapped, scale)) = map_sketch(source, mapping)
         && planes_match(&mapped.plane, &embedded.plane)
     {
         // Snap to the embedded plane so float noise never changes the stamp.
-        return (
-            Sketch {
-                plane: embedded.plane,
-                entities: mapped.entities,
-            },
-            Link::Aligned(scale),
-        );
+        mapped.plane = embedded.plane;
+        return (mapped, Link::Aligned(scale));
     }
     (
-        Sketch {
-            plane: embedded.plane,
-            entities: source.entities.clone(),
-        },
+        source.with_geometry(embedded.plane, source.entities.clone()),
         Link::Preserved,
     )
 }
@@ -178,7 +132,7 @@ fn samples(profile: &Profile) -> Vec<Vec2> {
 /// Remap region picks from `old` to `new` (both in the same 2D frame).
 /// Empty picks (the default "outermost regions") stay empty.
 pub fn remap_picks(old: &Sketch, new: &Sketch, picks: &[Vec2]) -> Vec<Vec2> {
-    if picks.is_empty() || old.entities == new.entities {
+    if picks.is_empty() || old.same_curves(new) {
         return picks.to_vec();
     }
     let before = old.profiles(SKETCH_TOLERANCE);
@@ -409,7 +363,10 @@ pub fn world_normal(plane: &SketchPlane, matrix: Mat4) -> supersolid_core::Vec3 
 mod tests {
     use super::*;
     use glam::Quat;
-    use supersolid_core::{ExtrudeExtent, ExtrudeFeature, FeatureOperation, RevolveFeature, Vec3};
+    use supersolid_core::{
+        DimensionKind, ExtrudeExtent, ExtrudeFeature, FeatureOperation, RevolveFeature,
+        SketchCurve, SketchDimension, SketchEntity, Vec3,
+    };
 
     fn line(a: (f32, f32), b: (f32, f32)) -> SketchEntity {
         SketchCurve::Line {
@@ -512,6 +469,50 @@ mod tests {
         );
         // The pick still lies inside the (scaled) region.
         assert!(sketch.profiles(SKETCH_TOLERANCE)[0].contains(picks[0]));
+    }
+
+    #[test]
+    fn linked_copies_carry_what_the_sketch_knows_without_touching_the_part() {
+        let mut source = Sketch::new(SketchPlane::ground());
+        source.entities = rectangle(0.0, 0.0, 2.0, 1.0);
+        let half = Mat4::from_scale(Vec3::splat(0.5));
+        let (copy, _) = map_sketch(&source, half).unwrap();
+        let pick = Vec2::new(0.1, 0.1);
+        let mut part = PartData::new(0, "Plate");
+        part.features = vec![extrude(copy, vec![pick], 9)];
+        let stamp = part.content_hash();
+
+        source.adopt();
+        let id = source.allocate_id();
+        source.dimensions.push(SketchDimension {
+            id,
+            name: "width".into(),
+            kind: DimensionKind::Length {
+                line: source.entities[0].id,
+            },
+            value: 2.0,
+            driven: false,
+            label: Vec2::new(0.0, -0.2),
+        });
+        assert!(follow_source(&mut part.features[0], &source, half));
+        let (sketch, picks) = embedded(&part.features[0]);
+        sketch.validate().unwrap();
+        assert_eq!(sketch.constraints, source.constraints);
+        assert_eq!(sketch.entities[3].id, source.entities[3].id);
+        assert_eq!(sketch.next_id, source.next_id);
+        // The part is half the size, so its copy's lengths are too.
+        assert_eq!(sketch.dimensions[0].value, 1.0);
+        assert_eq!(sketch.dimensions[0].label, Vec2::new(0.0, -0.1));
+        assert_eq!(picks, [pick], "the same curves keep the same picks");
+        assert_eq!(part.content_hash(), stamp, "nothing to regenerate");
+
+        // A moved part keeps its own plane, and still gets everything.
+        let elsewhere = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0));
+        assert!(follow_source(&mut part.features[0], &source, elsewhere));
+        let (sketch, _) = embedded(&part.features[0]);
+        assert_eq!(sketch.plane, source.plane);
+        assert_eq!(sketch.dimensions, source.dimensions);
+        assert_eq!(sketch.constraints, source.constraints);
     }
 
     #[test]

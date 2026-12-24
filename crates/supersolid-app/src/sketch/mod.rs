@@ -798,12 +798,11 @@ impl Studio {
         let added = self.edit_active_sketch(
             label,
             |sketch| {
-                sketch
-                    .entities
-                    .extend(curves.into_iter().map(|curve| SketchEntity {
-                        curve,
-                        construction,
-                    }));
+                sketch.entities.extend(
+                    curves
+                        .into_iter()
+                        .map(|curve| SketchEntity::new(curve).construction(construction)),
+                );
                 true
             },
             cx,

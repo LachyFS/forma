@@ -9,7 +9,7 @@ use gpui::{
     Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window,
 };
 use std::{collections::BTreeSet, rc::Rc};
-use supersolid_core::{SKETCH_TOLERANCE, Sketch, SketchCurve, SketchEntity, Vec2};
+use supersolid_core::{SKETCH_TOLERANCE, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2};
 
 /// Pixels within which the pointer picks a curve.
 const PICK_PIXELS: f32 = 7.0;
@@ -75,10 +75,8 @@ impl Studio {
             if tool == DrawTool::Trim
                 && let Some(entity) = hover.entity
             {
-                let sketch = Sketch {
-                    entities: analysis.entities.clone(),
-                    ..Default::default()
-                };
+                let sketch =
+                    Sketch::with_entities(SketchPlane::default(), analysis.entities.clone());
                 hover.trim = sketch.trim_piece(entity, pointer.raw, SKETCH_TOLERANCE);
             }
             if pointer.snap.kind.is_point() {
@@ -385,6 +383,7 @@ impl Studio {
                         sketch.entities.remove(i);
                     }
                 }
+                sketch.drop_dangling();
                 true
             },
             cx,

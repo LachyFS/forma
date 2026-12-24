@@ -81,12 +81,11 @@ fn add(s: &mut Studio, curves: Vec<SketchCurve>, construction: bool, cx: &mut Co
     s.edit_active_sketch(
         "Demo",
         |sketch| {
-            sketch
-                .entities
-                .extend(curves.into_iter().map(|curve| SketchEntity {
-                    curve,
-                    construction,
-                }));
+            sketch.entities.extend(
+                curves
+                    .into_iter()
+                    .map(|curve| SketchEntity::new(curve).construction(construction)),
+            );
             true
         },
         cx,

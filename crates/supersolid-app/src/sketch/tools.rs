@@ -485,7 +485,7 @@ pub(crate) fn display_degrees(angle: f32) -> f32 {
 
 /// True when two points coincide for chaining and closing loops.
 pub(crate) fn same_point(a: Vec2, b: Vec2) -> bool {
-    a.distance(b) <= supersolid_core::SKETCH_TOLERANCE * 4.0
+    a.distance(b) <= supersolid_core::SKETCH_JOIN_TOLERANCE
 }
 
 #[cfg(test)]

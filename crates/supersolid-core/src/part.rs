@@ -387,7 +387,7 @@ pub struct FaceRef {
 }
 
 impl FaceRef {
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.point.is_finite()
             && self.point.abs().max_element() <= MAX_PART_LENGTH
             && self.normal.is_finite()
@@ -395,13 +395,84 @@ impl FaceRef {
     }
 }
 
-/// A persistent reference to a straight edge by its end points in part space.
-/// Resolution accepts the edge in either direction, or an edge collinear with
-/// and covering the same segment.
+/// A persistent reference to an edge by points on it in part space.
+/// Resolution accepts the edge in either direction. A straight edge also
+/// matches one collinear with and covering the same segment.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeRef {
     pub start: Vec3,
     pub end: Vec3,
+    /// Left out of the file for straight edges, which keeps parts saved
+    /// before curved references byte for byte (and stamp for stamp) the same.
+    #[serde(default, skip_serializing_if = "EdgeShape::is_line")]
+    pub shape: EdgeShape,
+}
+
+/// What an [`EdgeRef`] needs beyond its ends to tell its edge from others
+/// between the same points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "curve", rename_all = "snake_case")]
+pub enum EdgeShape {
+    #[default]
+    Line,
+    /// An open circular arc; `mid` lies on it between the ends.
+    Arc { mid: Vec3 },
+    /// A whole rim, whichever arcs the kernel splits it into. `start` and
+    /// `end` are both the picked point.
+    Circle {
+        center: Vec3,
+        axis: Vec3,
+        radius: f32,
+    },
+    /// Any other curve, matched by its ends and the point `mid` between them.
+    Curve { mid: Vec3 },
+}
+
+impl EdgeShape {
+    pub fn is_line(&self) -> bool {
+        matches!(self, Self::Line)
+    }
+}
+
+impl EdgeRef {
+    /// A straight edge between two points.
+    pub fn line(start: Vec3, end: Vec3) -> Self {
+        Self {
+            start,
+            end,
+            shape: EdgeShape::Line,
+        }
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        let point = |p: Vec3| p.is_finite() && p.abs().max_element() <= MAX_PART_LENGTH;
+        let apart = |a: Vec3, b: Vec3| a.distance(b) >= MIN_PART_LENGTH;
+        point(self.start)
+            && point(self.end)
+            && match self.shape {
+                EdgeShape::Line => apart(self.start, self.end),
+                EdgeShape::Arc { mid } => {
+                    point(mid)
+                        && apart(self.start, self.end)
+                        && apart(mid, self.start)
+                        && apart(mid, self.end)
+                }
+                EdgeShape::Circle {
+                    center,
+                    axis,
+                    radius,
+                } => {
+                    point(center)
+                        && axis.is_finite()
+                        && (axis.length() - 1.0).abs() < 1.0e-3
+                        && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&radius)
+                }
+                // Such a curve may be closed, so its ends may meet.
+                EdgeShape::Curve { mid } => {
+                    point(mid) && apart(mid, self.start) && apart(mid, self.end)
+                }
+            }
+    }
 }
 
 /// Offset a planar face along its normal: positive pulls material out,
@@ -654,12 +725,14 @@ impl PartData {
                         + feature.name.len()
                         + match &feature.kind {
                             FeatureKind::Extrude(extrude) => {
-                                extrude.sketch.entities.len() * 40 + extrude.profiles.len() * 8
+                                extrude.sketch.approximate_bytes() + extrude.profiles.len() * 8
                             }
                             FeatureKind::Revolve(revolve) => {
-                                revolve.sketch.entities.len() * 40 + revolve.profiles.len() * 8
+                                revolve.sketch.approximate_bytes() + revolve.profiles.len() * 8
                             }
-                            FeatureKind::Chamfer(chamfer) => chamfer.edges.len() * 24,
+                            FeatureKind::Chamfer(chamfer) => {
+                                chamfer.edges.len() * std::mem::size_of::<EdgeRef>()
+                            }
                             FeatureKind::BaseBody(base) => match &base.body {
                                 BaseBody::Mesh { mesh } => {
                                     mesh.positions.len() * 12
@@ -676,8 +749,9 @@ impl PartData {
 
 /// The parts of a feature that affect its geometry: id, suppression and
 /// parameters (recursively through combine tools), but not names or
-/// provenance. Content stamps and kernel caches hash this view, so renaming
-/// a feature or relinking its source never forces a regeneration.
+/// provenance, nor what an embedded sketch knows beyond its curves. Content
+/// stamps and kernel caches hash this view, so renaming a feature, relinking
+/// its source or moving a dimension label never forces a regeneration.
 pub struct FeatureGeometry<'a>(pub &'a Feature);
 
 /// [`FeatureGeometry`] of each feature in a history.
@@ -686,6 +760,70 @@ pub struct FeaturesGeometry<'a>(pub &'a [Feature]);
 struct KindGeometry<'a>(&'a FeatureKind);
 
 struct ToolGeometry<'a>(&'a ToolBody);
+
+/// The parts of a sketch that extrudes and revolves build from. Constraints,
+/// dimensions and the rest explain the curves but never change the body.
+///
+/// This view and the two below write exactly what the plain feature structs
+/// wrote before sketches had more than curves, so parts saved then keep their
+/// stamps. The golden parts in `tests/parts.rs` hold them to that.
+struct SketchGeometry<'a>(&'a Sketch);
+
+#[derive(Serialize)]
+struct EntityGeometry {
+    curve: crate::SketchCurve,
+    construction: bool,
+}
+
+#[derive(Serialize)]
+struct ExtrudeGeometry<'a> {
+    r#type: &'static str,
+    sketch: SketchGeometry<'a>,
+    #[serde(skip_serializing_if = "<[Vec2]>::is_empty")]
+    profiles: &'a [Vec2],
+    distance: f32,
+    extent: ExtrudeExtent,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    flip: bool,
+    operation: FeatureOperation,
+}
+
+#[derive(Serialize)]
+struct RevolveGeometry<'a> {
+    r#type: &'static str,
+    sketch: SketchGeometry<'a>,
+    #[serde(skip_serializing_if = "<[Vec2]>::is_empty")]
+    profiles: &'a [Vec2],
+    axis_origin: Vec2,
+    axis_direction: Vec2,
+    angle: f32,
+    operation: FeatureOperation,
+}
+
+impl Serialize for SketchGeometry<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        struct Entities<'a>(&'a [crate::SketchEntity]);
+        impl Serialize for Entities<'_> {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.0.iter().map(|entity| EntityGeometry {
+                    curve: entity.curve,
+                    construction: entity.construction,
+                }))
+            }
+        }
+        let mut state = serializer.serialize_struct("Sketch", 2)?;
+        state.serialize_field("plane", &self.0.plane)?;
+        state.serialize_field("entities", &Entities(&self.0.entities))?;
+        state.end()
+    }
+}
 
 impl Serialize for FeaturesGeometry<'_> {
     fn serialize<S: serde::Serializer>(
@@ -730,6 +868,42 @@ impl Serialize for KindGeometry<'_> {
                 state.serialize_field("tools", &tools)?;
                 state.end()
             }
+            // Taken apart field by field so that adding a field to either
+            // feature forces a decision here about whether it moves stamps.
+            FeatureKind::Extrude(ExtrudeFeature {
+                sketch,
+                profiles,
+                distance,
+                extent,
+                flip,
+                operation,
+            }) => ExtrudeGeometry {
+                r#type: "extrude",
+                sketch: SketchGeometry(sketch),
+                profiles,
+                distance: *distance,
+                extent: *extent,
+                flip: *flip,
+                operation: *operation,
+            }
+            .serialize(serializer),
+            FeatureKind::Revolve(RevolveFeature {
+                sketch,
+                profiles,
+                axis_origin,
+                axis_direction,
+                angle,
+                operation,
+            }) => RevolveGeometry {
+                r#type: "revolve",
+                sketch: SketchGeometry(sketch),
+                profiles,
+                axis_origin: *axis_origin,
+                axis_direction: *axis_direction,
+                angle: *angle,
+                operation: *operation,
+            }
+            .serialize(serializer),
             other => other.serialize(serializer),
         }
     }
@@ -762,6 +936,26 @@ pub fn all_features(features: &[Feature]) -> Box<dyn Iterator<Item = &Feature> +
         };
         std::iter::once(feature).chain(nested)
     }))
+}
+
+/// Runs `edit` on every sketch embedded in `features`, including those of
+/// features nested in combine tools.
+pub(crate) fn edit_sketches(features: &mut [Feature], edit: &mut dyn FnMut(&mut Sketch)) {
+    for feature in features {
+        match &mut feature.kind {
+            FeatureKind::Extrude(extrude) => edit(&mut extrude.sketch),
+            FeatureKind::Revolve(revolve) => edit(&mut revolve.sketch),
+            FeatureKind::Combine(combine) => {
+                for tool in &mut combine.tools {
+                    edit_sketches(&mut tool.features, edit);
+                }
+            }
+            FeatureKind::Primitive(_)
+            | FeatureKind::PushPull(_)
+            | FeatureKind::Chamfer(_)
+            | FeatureKind::BaseBody(_) => {}
+        }
+    }
 }
 
 fn validate_features(
@@ -870,13 +1064,7 @@ fn validate_kind(
                 "Chamfer needs one to {MAX_FEATURE_REFERENCES} edges"
             );
             ensure!(
-                feature.edges.iter().all(|edge| {
-                    edge.start.is_finite()
-                        && edge.end.is_finite()
-                        && edge.start.abs().max_element() <= MAX_PART_LENGTH
-                        && edge.end.abs().max_element() <= MAX_PART_LENGTH
-                        && edge.start.distance(edge.end) >= MIN_PART_LENGTH
-                }),
+                feature.edges.iter().all(EdgeRef::is_valid),
                 "Invalid chamfer edge reference"
             );
             ensure!(

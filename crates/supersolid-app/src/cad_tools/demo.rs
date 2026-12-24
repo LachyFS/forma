@@ -160,13 +160,11 @@ fn stage(s: &mut Studio, cx: &mut Context<Studio>) -> Stage {
             end: p(0.12, 0.0),
         }
         .into(),
-        SketchEntity {
-            curve: SketchCurve::Line {
-                start: p(0.0, -0.1),
-                end: p(0.0, 1.0),
-            },
-            construction: true,
-        },
+        SketchEntity::new(SketchCurve::Line {
+            start: p(0.0, -0.1),
+            end: p(0.0, 1.0),
+        })
+        .construction(true),
     ];
     let profile = scene.add_sketch("Vase profile", profile).unwrap();
     scene.object_mut(profile).unwrap().transform.translation = Vec3::new(-2.3, 0.0, -1.5);

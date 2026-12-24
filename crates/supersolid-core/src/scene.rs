@@ -1718,6 +1718,12 @@ impl Scene {
     /// Decode a `.supersolid` document from memory, with the same size limit,
     /// version migrations and validation as [`Scene::load`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_with_notes(bytes).map(|(scene, _)| scene)
+    }
+
+    /// [`Scene::from_bytes`], with a line to show for each repair the
+    /// document needed.
+    pub fn from_bytes_with_notes(bytes: &[u8]) -> Result<(Self, Vec<String>)> {
         ensure!(
             bytes.len() as u64 <= MAX_FILE_BYTES,
             "File exceeds the 256 MiB limit"
@@ -1764,8 +1770,9 @@ impl Scene {
         // Automatic handles are derived from the keys; hand-written files
         // may leave them out.
         scene.animation.refresh();
+        let notes = drop_dangling_references(&mut scene);
         scene.validate().context("Invalid scene data")?;
-        Ok(scene)
+        Ok((scene, notes))
     }
 
     /// Import an OBJ file as one editable object. `usemtl` groups become
@@ -2311,6 +2318,34 @@ impl Scene {
         }
         Ok(scene)
     }
+}
+
+/// Removes sketch constraints and dimensions that name missing geometry, so
+/// one bad line in a file costs a constraint and not the whole document.
+fn drop_dangling_references(scene: &mut Scene) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut note = |name: &str, dropped: usize| {
+        if dropped > 0 {
+            notes.push(format!(
+                "{name}: removed {dropped} sketch constraint{plural} or dimension{plural} \
+                 that referred to missing curves",
+                plural = if dropped == 1 { "" } else { "s" }
+            ));
+        }
+    };
+    for object in &mut scene.objects {
+        if let ObjectData::Sketch { sketch } = &mut object.data {
+            note(&object.name, sketch.drop_dangling());
+        }
+    }
+    for part in &mut scene.parts {
+        let mut dropped = 0;
+        crate::part::edit_sketches(&mut part.features, &mut |sketch| {
+            dropped += sketch.drop_dangling();
+        });
+        note(&part.name, dropped);
+    }
+    notes
 }
 
 /// Version 3 scenes predate CAD parts; give them an explicit empty part list.

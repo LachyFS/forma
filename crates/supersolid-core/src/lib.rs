@@ -66,7 +66,7 @@ pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
 pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
 pub use part::{
-    BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
+    BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, EdgeShape, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
     FeaturesGeometry, MAX_FEATURE_REFERENCES, MAX_PART_FEATURES, MAX_PART_LENGTH,
     MAX_PART_STEP_BYTES, MAX_TOOL_DEPTH, MIN_PART_LENGTH, PartData, PartEvaluation, Placement,
@@ -80,9 +80,14 @@ pub use select_ops::{
     ShortestPathOptions, SimilarCompare, SimilarKind,
 };
 pub use selection::{MeshSelection, SelectMode};
+pub use sketch::constraints::{
+    ConstraintKind, CurveRef, DimensionKind, FaceSupport, FixedTarget, MAX_DIMENSION_NAME_BYTES,
+    MAX_SKETCH_CONSTRAINTS, MAX_SKETCH_DIMENSIONS, PointRef, Projection, ProjectionSource,
+    SketchConstraint, SketchDimension, SketchId, SketchPoint,
+};
 pub use sketch::{
-    MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_TOLERANCE, Sketch,
-    SketchCurve, SketchEntity, SketchPlane, TrimPiece,
+    MAX_SKETCH_COORDINATE, MAX_SKETCH_ENTITIES, Profile, ProfileLoop, SKETCH_JOIN_TOLERANCE,
+    SKETCH_TOLERANCE, Sketch, SketchCurve, SketchEntity, SketchPlane, TrimPiece,
 };
 pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};

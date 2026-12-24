@@ -657,10 +657,7 @@ mod tests {
         // A chamfer on a part scaled 2× in the world: 0.1 m in the world is
         // 0.05 part units; zero and negative distances are refused.
         let mut chamfer = FeatureKind::Chamfer(ChamferFeature {
-            edges: vec![EdgeRef {
-                start: Vec3::ZERO,
-                end: Vec3::X,
-            }],
+            edges: vec![EdgeRef::line(Vec3::ZERO, Vec3::X)],
             distance: 0.02,
         });
         let mut op = last(LastKind::Chamfer { edges: Vec::new() }, 0.5);

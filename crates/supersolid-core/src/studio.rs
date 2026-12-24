@@ -153,14 +153,14 @@ pub fn bracket() -> PartData {
     let x = WIDTH * 0.5;
     let mut edges = Vec::new();
     for side in [-x, x] {
-        edges.push(EdgeRef {
-            start: Vec3::new(side, 0.0, back),
-            end: Vec3::new(side, THICKNESS, back),
-        });
-        edges.push(EdgeRef {
-            start: Vec3::new(side, HEIGHT, -back),
-            end: Vec3::new(side, HEIGHT, -(back - THICKNESS)),
-        });
+        edges.push(EdgeRef::line(
+            Vec3::new(side, 0.0, back),
+            Vec3::new(side, THICKNESS, back),
+        ));
+        edges.push(EdgeRef::line(
+            Vec3::new(side, HEIGHT, -back),
+            Vec3::new(side, HEIGHT, -(back - THICKNESS)),
+        ));
     }
     part.push_feature(
         "Chamfer",

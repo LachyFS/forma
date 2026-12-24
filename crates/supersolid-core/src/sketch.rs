@@ -2,12 +2,18 @@
 //!
 //! A sketch is a set of curves in the local 2D coordinates of a [`SketchPlane`].
 //! Closed chains of curves form [`Profile`]s, which CAD features extrude or
-//! revolve. Sketch data is plain, serializable geometry with no kernel types,
-//! so scenes stay independent of the modelling kernel that consumes them.
+//! revolve. Constraints and dimensions (see [`constraints`]) say how the
+//! curves relate; the curves themselves stay the geometry everything else
+//! reads. Sketch data is plain and serializable with no kernel types, so
+//! scenes stay independent of the modelling kernel that consumes them.
 use crate::Ray;
 use anyhow::{Result, ensure};
 
 mod arrangement;
+pub mod constraints;
+use constraints::{
+    FaceSupport, Projection, SketchConstraint, SketchDimension, SketchId, SketchPoint,
+};
 use glam::{Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -20,6 +26,9 @@ pub const MAX_SKETCH_COORDINATE: f32 = 1.0e8;
 pub const MAX_SKETCH_ENTITIES: usize = 25_000;
 /// Default distance under which sketch endpoints are considered coincident.
 pub const SKETCH_TOLERANCE: f32 = 1.0e-5;
+/// Distance under which the points of two curves count as one corner when
+/// drawing, dragging or adopting a sketch that has no constraints.
+pub const SKETCH_JOIN_TOLERANCE: f32 = SKETCH_TOLERANCE * 4.0;
 
 /// A plane in its owner's local space. `x_axis` and `y_axis` are orthonormal;
 /// the plane normal is `x_axis × y_axis`, so sketch loops that wind counter
@@ -413,6 +422,31 @@ impl SketchCurve {
         }
     }
 
+    /// The same curve scaled about the plane origin by a positive factor.
+    pub fn scaled(&self, scale: f32) -> Self {
+        match *self {
+            Self::Line { start, end } => Self::Line {
+                start: start * scale,
+                end: end * scale,
+            },
+            Self::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => Self::Arc {
+                center: center * scale,
+                radius: radius * scale,
+                start_angle,
+                sweep,
+            },
+            Self::Circle { center, radius } => Self::Circle {
+                center: center * scale,
+                radius: radius * scale,
+            },
+        }
+    }
+
     /// Points where a circle or arc reaches its extreme x or y.
     pub fn quadrant_points(&self) -> Vec<Vec2> {
         match *self {
@@ -503,18 +537,37 @@ fn arc_segments(radius: f32, sweep: f32, tolerance: f32) -> usize {
 /// A sketch curve with drawing attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SketchEntity {
+    /// What constraints call this curve; none until [`Sketch::adopt`].
+    #[serde(default, skip_serializing_if = "SketchId::is_none")]
+    pub id: SketchId,
     pub curve: SketchCurve,
     /// Construction geometry guides drawing but never forms profiles.
     #[serde(default)]
     pub construction: bool,
 }
 
-impl From<SketchCurve> for SketchEntity {
-    fn from(curve: SketchCurve) -> Self {
+impl SketchEntity {
+    /// A profile-forming curve without an id.
+    pub fn new(curve: SketchCurve) -> Self {
         Self {
+            id: SketchId::NONE,
             curve,
             construction: false,
         }
+    }
+
+    /// The same curve, as construction geometry or not.
+    pub fn construction(self, construction: bool) -> Self {
+        Self {
+            construction,
+            ..self
+        }
+    }
+}
+
+impl From<SketchCurve> for SketchEntity {
+    fn from(curve: SketchCurve) -> Self {
+        Self::new(curve)
     }
 }
 
@@ -597,18 +650,68 @@ impl Profile {
 }
 
 /// A planar drawing in the local space of its plane.
+///
+/// Everything after `entities` is left out of the file when empty, so a
+/// sketch without constraints is saved exactly as it was before there were
+/// any. Only `plane` and `entities` count toward a part's content stamp.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sketch {
     pub plane: SketchPlane,
     #[serde(default)]
     pub entities: Vec<SketchEntity>,
+    /// Points that belong to no curve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<SketchPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<SketchConstraint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<SketchDimension>,
+    /// Which curves follow an edge of a part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projections: Vec<Projection>,
+    /// The face the sketch was drawn on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<FaceSupport>,
+    /// Above every id in use, across curves, points, constraints and
+    /// dimensions. Zero until the first id is given out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_id: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Sketch {
+    /// An empty sketch.
     pub fn new(plane: SketchPlane) -> Self {
         Self {
             plane,
-            entities: Vec::new(),
+            ..Self::default()
+        }
+    }
+
+    /// A sketch of these curves and nothing else.
+    pub fn with_entities(plane: SketchPlane, entities: Vec<SketchEntity>) -> Self {
+        Self {
+            plane,
+            entities,
+            ..Self::default()
+        }
+    }
+
+    /// This sketch with its plane and curves replaced and everything else
+    /// kept. The new curves should keep the ids of those they stand for.
+    pub fn with_geometry(&self, plane: SketchPlane, entities: Vec<SketchEntity>) -> Self {
+        Self {
+            plane,
+            entities,
+            points: self.points.clone(),
+            constraints: self.constraints.clone(),
+            dimensions: self.dimensions.clone(),
+            projections: self.projections.clone(),
+            support: self.support,
+            next_id: self.next_id,
         }
     }
 
@@ -621,7 +724,7 @@ impl Sketch {
         for (index, entity) in self.entities.iter().enumerate() {
             ensure!(entity.curve.is_valid(), "Invalid sketch curve {index}");
         }
-        Ok(())
+        self.validate_relations()
     }
 
     /// Closed regions formed by non-construction curves: the bounded faces
@@ -708,8 +811,8 @@ impl Sketch {
     }
 
     /// Removes the piece found by [`Sketch::trim_piece`]. The remaining
-    /// parts keep the curve's construction flag; a second remaining part is
-    /// appended. Returns whether anything changed.
+    /// parts keep the curve's construction flag; the first keeps its id and a
+    /// second is appended without one. Returns whether anything changed.
     pub fn trim(&mut self, entity: usize, at: Vec2, tolerance: f32) -> bool {
         let Some(trim) = self.trim_piece(entity, at, tolerance) else {
             return false;
@@ -720,12 +823,11 @@ impl Sketch {
             Some(first) => self.entities[entity].curve = first,
             None => {
                 self.entities.remove(entity);
+                self.drop_dangling();
             }
         }
-        self.entities.extend(kept.map(|curve| SketchEntity {
-            curve,
-            construction,
-        }));
+        self.entities
+            .extend(kept.map(|curve| SketchEntity::new(curve).construction(construction)));
         true
     }
 }
@@ -915,10 +1017,10 @@ mod tests {
 
     #[test]
     fn open_chains_and_branches_do_not_form_profiles() {
-        let mut sketch = Sketch {
-            entities: vec![line((0.0, 0.0), (1.0, 0.0)), line((1.0, 0.0), (1.0, 1.0))],
-            ..Sketch::default()
-        };
+        let mut sketch = sketch_of(vec![
+            line((0.0, 0.0), (1.0, 0.0)),
+            line((1.0, 0.0), (1.0, 1.0)),
+        ]);
         assert!(sketch.profiles(SKETCH_TOLERANCE).is_empty());
         // An arc closing a line forms a D-shaped profile.
         sketch.entities = vec![
@@ -970,10 +1072,7 @@ mod tests {
     }
 
     fn sketch_of(entities: Vec<SketchEntity>) -> Sketch {
-        Sketch {
-            entities,
-            ..Sketch::default()
-        }
+        Sketch::with_entities(SketchPlane::default(), entities)
     }
 
     fn sorted_areas(profiles: &[Profile]) -> Vec<f32> {

@@ -1016,9 +1016,8 @@ pub(crate) fn demo_scene() -> Scene {
         FeatureKind::Chamfer(supersolid_core::ChamferFeature {
             edges: corners
                 .iter()
-                .map(|&(x, z)| supersolid_core::EdgeRef {
-                    start: Vec3::new(x, 0.0, z),
-                    end: Vec3::new(x, 0.3, z),
+                .map(|&(x, z)| {
+                    supersolid_core::EdgeRef::line(Vec3::new(x, 0.0, z), Vec3::new(x, 0.3, z))
                 })
                 .collect(),
             distance: 0.14,
