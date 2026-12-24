@@ -117,8 +117,14 @@ impl Studio {
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let discard = answer.await.ok() == Some(1);
-            let _ = this.update(cx, |s, _| {
+            let _ = this.update(cx, |s, cx| {
                 s.prompt_open = false;
+                if !discard && s.after_save == Some(AfterSave::Close) {
+                    // The window would still close once the save is done.
+                    s.after_save = None;
+                    s.status = "Saving project…".into();
+                    cx.notify();
+                }
             });
             if discard {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
