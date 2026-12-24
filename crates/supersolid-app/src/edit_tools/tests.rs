@@ -1340,6 +1340,37 @@ fn push_pull_and_chamfer_keys_start_inside(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_project_leaves_the_unwrap_behind(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    let mut plain = cube();
+    plain.attributes.uv_maps.clear();
+    let unwrap = |s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>| {
+        let id = edit(s, plain.clone(), EditMode::Face, w, cx);
+        select(s, (0..6).map(MeshElement::Face));
+        model(s, ModelCommand::Unwrap(false), w, cx);
+        assert!(s.status.starts_with("Unwrapping"), "{}", s.status);
+        id
+    };
+    let id = with(window, cx, |s, w, cx| {
+        unwrap(s, w, cx);
+        let running = s.model.unwrapping.clone().unwrap();
+        s.dirty = false;
+        s.execute(Command::New, w, cx);
+        assert!(running.load(std::sync::atomic::Ordering::Relaxed));
+        assert_ne!(s.model_hints(), Some(vec![("Esc", "Cancel unwrap")]));
+        unwrap(s, w, cx)
+    });
+    cx.run_until_parked();
+    with(window, cx, |s, w, cx| {
+        assert!(mesh(s, id).active_uv_map().is_some(), "{}", s.status);
+        // A scene an agent puts in its place ends it too.
+        unwrap(s, w, cx);
+        s.adopt_restored_scene(Scene::empty(), "Restored", cx);
+        assert!(s.model.unwrapping.is_none());
+    });
+}
+
+#[gpui::test]
 fn unwrapping_runs_in_the_background(cx: &mut TestAppContext) {
     let window = studio(cx);
     let id = with(window, cx, |s, w, cx| {

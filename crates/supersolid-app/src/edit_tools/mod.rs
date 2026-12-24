@@ -434,6 +434,12 @@ impl Studio {
         self.finish_width_drag(false, cx);
     }
 
+    /// Stop what is running in a document that is about to be replaced.
+    pub(crate) fn leave_document(&mut self, cx: &mut Context<Self>) {
+        self.end_live_tool(cx);
+        self.cancel_unwrap(cx);
+    }
+
     /// [`Self::end_live_tool`] before `field` changes, unless it belongs to
     /// what is running.
     pub(crate) fn end_live_tool_for(&mut self, field: Field, cx: &mut Context<Self>) {

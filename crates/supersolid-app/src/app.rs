@@ -1669,6 +1669,7 @@ impl Studio {
         self.preview_load_id += 1;
         self.preview_loading = false;
         self.project_epoch += 1;
+        self.leave_document(cx);
         self.reset_cad_tools();
         self.scene = crate::startup::studio_scene();
         self.history = History::default();
@@ -1971,6 +1972,7 @@ impl Studio {
                     }
                     Ok((scene, None)) => {
                         s.project_epoch += 1;
+                        s.leave_document(cx);
                         s.reset_cad_tools();
                         s.scene = scene;
                         s.restore_render_preferences();

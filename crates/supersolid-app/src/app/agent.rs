@@ -652,6 +652,7 @@ impl Studio {
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
         scene.validate()?;
+        self.leave_document(cx);
         self.reset_cad_tools();
         self.history.checkpoint(&self.scene);
         self.scene = scene;
@@ -718,6 +719,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.project_epoch += 1;
+        self.leave_document(cx);
         self.reset_cad_tools();
         self.scene = scene;
         self.restore_render_preferences();
