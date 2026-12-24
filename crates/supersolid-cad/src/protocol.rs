@@ -4,10 +4,10 @@
 //! Frames are `MAGIC (8 bytes) | length (u32 LE) | JSON`. The reader skips
 //! anything before the magic, so stray text a dependency prints to stdout
 //! (truck-stepio does on malformed files) cannot corrupt the stream.
-use glam::{Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-use supersolid_core::{FeatureIssue, Mesh, PartData};
+use supersolid_core::{EdgeRef, EdgeShape, FeatureIssue, Mesh, PartData, SketchPlane};
 
 /// Largest frame accepted in either direction.
 pub const MAX_FRAME_BYTES: usize = 512 * 1024 * 1024;
@@ -49,6 +49,103 @@ pub struct FaceInfo {
     pub normal: Vec3,
     /// Surface area in square metres.
     pub area: f32,
+    /// The exact surface, in part space. `None` for freeform faces and for
+    /// faceted bodies, where any shape would be a guess from the triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<FaceShape>,
+}
+
+/// An exact surface, for radius readouts, hole axes and pattern axes. Lengths
+/// are metres, angles radians, and axes and normals of length one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "surface", rename_all = "snake_case")]
+pub enum FaceShape {
+    /// Through [`FaceInfo::point`], facing along [`FaceInfo::normal`].
+    Plane,
+    Cylinder {
+        origin: Vec3,
+        axis: Vec3,
+        radius: f32,
+    },
+    /// `axis` points from the apex into the cone, and `half_angle` is between
+    /// it and the side.
+    Cone {
+        apex: Vec3,
+        axis: Vec3,
+        half_angle: f32,
+    },
+    Sphere {
+        center: Vec3,
+        radius: f32,
+    },
+    Torus {
+        center: Vec3,
+        axis: Vec3,
+        /// Around the ring.
+        major: f32,
+        /// Around the tube.
+        minor: f32,
+    },
+}
+
+/// How the two faces of an edge meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    /// An outside corner: material on less than half the way around.
+    Convex,
+    /// An inside corner.
+    Concave,
+    /// One face runs smoothly into the next, as where a fillet ends. Drawn
+    /// faintly and still pickable.
+    Tangent,
+}
+
+/// One edge of a part as it is picked and drawn. An edge inside one face group
+/// (a seam) is left out, and a rim that the kernel splits into arcs is one
+/// edge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeInfo {
+    /// What a feature stores to find this edge again.
+    pub reference: EdgeRef,
+    /// The face groups on its two sides.
+    pub faces: [u32; 2],
+    pub kind: EdgeKind,
+    /// The edge as a line through points, in part space. A closed edge repeats
+    /// its first point at the end.
+    pub points: Vec<Vec3>,
+}
+
+/// Where a feature that names its plane was built (see
+/// `ExtrudeFeature::on`), in part space.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedPlane {
+    pub feature: u64,
+    pub plane: SketchPlane,
+}
+
+/// The largest size a feature can have on the body before it, in metres: the
+/// radius of a fillet, the distance of a chamfer, the wall of a shell. A drag
+/// stops there.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeatureLimit {
+    pub feature: u64,
+    pub largest: f32,
+}
+
+/// Measurements of a whole body, in metres, square metres and cubic metres, in
+/// part space.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MassProperties {
+    pub volume: f64,
+    pub area: f64,
+    /// The centre of mass of a solid of one density.
+    pub centroid: DVec3,
+    /// The corners of the smallest box around the body along the part's axes.
+    pub min: DVec3,
+    pub max: DVec3,
+    /// The body is made of flat facets, so curved areas are approximate.
+    pub faceted: bool,
 }
 
 /// Timings and sizes of one regeneration.
@@ -82,6 +179,13 @@ pub struct RegenResult {
     pub issues: Vec<FeatureIssue>,
     #[serde(default)]
     pub stats: RegenStats,
+    #[serde(default)]
+    pub edges: Vec<EdgeInfo>,
+    /// One for each plane feature and each feature built on a named plane.
+    #[serde(default)]
+    pub planes: Vec<ResolvedPlane>,
+    #[serde(default)]
+    pub limits: Vec<FeatureLimit>,
 }
 
 /// A part placed for export.
@@ -122,6 +226,14 @@ pub enum Request {
         name: String,
         text: String,
     },
+    /// Weigh and measure the body a part's history builds.
+    Measure {
+        id: u64,
+        part: PartData,
+        /// Features to treat as failed, as in [`RegenRequest::skip`].
+        #[serde(default)]
+        skip: Vec<FeatureIssue>,
+    },
     /// Test-only failure injection; ignored unless the worker was started
     /// with `SUPERSOLID_CAD_WORKER_TEST_HOOKS=1`.
     Debug {
@@ -138,6 +250,7 @@ impl Request {
             | Self::PartToMesh { id, .. }
             | Self::ExportStep { id, .. }
             | Self::ImportStep { id, .. }
+            | Self::Measure { id, .. }
             | Self::Debug { id, .. } => *id,
             Self::Shutdown => 0,
         }
@@ -184,6 +297,14 @@ pub enum Response {
         id: u64,
         result: Result<PartData, String>,
     },
+    /// One of the two is given.
+    Measured {
+        id: u64,
+        #[serde(default)]
+        properties: Option<MassProperties>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     Echo {
         id: u64,
     },
@@ -217,7 +338,18 @@ impl Response {
                         }
                     }
                     clean(&mut face.area);
+                    // Unlike a normal, half a shape is worse than none.
+                    face.shape = face.shape.filter(FaceShape::is_finite);
                 }
+                // The same goes for anything that will be picked or built on.
+                result.edges.retain(EdgeInfo::is_finite);
+                result.planes.retain(|found| {
+                    let plane = &found.plane;
+                    [plane.origin, plane.x_axis, plane.y_axis]
+                        .iter()
+                        .all(|v| v.is_finite())
+                });
+                result.limits.retain(|limit| limit.largest.is_finite());
                 let stats = &mut result.stats;
                 for v in [
                     &mut stats.total_ms,
@@ -246,6 +378,12 @@ impl Response {
                     message: "The baked mesh contained invalid coordinates".into(),
                 };
             }
+            Self::Measured {
+                properties, error, ..
+            } if properties.is_some_and(|found| !found.is_finite()) => {
+                *properties = None;
+                *error = Some("The measurements came out without a size".into());
+            }
             _ => {}
         }
     }
@@ -257,6 +395,7 @@ impl Response {
             | Self::Mesh { id, .. }
             | Self::Step { id, .. }
             | Self::Imported { id, .. }
+            | Self::Measured { id, .. }
             | Self::Echo { id }
             | Self::Error { id, .. } => *id,
         }
@@ -264,6 +403,59 @@ impl Response {
 
     pub fn is_final(&self) -> bool {
         !matches!(self, Self::Progress { .. })
+    }
+}
+
+impl FaceShape {
+    fn is_finite(&self) -> bool {
+        match *self {
+            Self::Plane => true,
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => origin.is_finite() && axis.is_finite() && radius.is_finite(),
+            Self::Cone {
+                apex,
+                axis,
+                half_angle,
+            } => apex.is_finite() && axis.is_finite() && half_angle.is_finite(),
+            Self::Sphere { center, radius } => center.is_finite() && radius.is_finite(),
+            Self::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            } => center.is_finite() && axis.is_finite() && major.is_finite() && minor.is_finite(),
+        }
+    }
+}
+
+impl EdgeInfo {
+    fn is_finite(&self) -> bool {
+        let EdgeRef { start, end, shape } = self.reference;
+        start.is_finite()
+            && end.is_finite()
+            && match shape {
+                EdgeShape::Line => true,
+                EdgeShape::Arc { mid } | EdgeShape::Curve { mid } => mid.is_finite(),
+                EdgeShape::Circle {
+                    center,
+                    axis,
+                    radius,
+                } => center.is_finite() && axis.is_finite() && radius.is_finite(),
+            }
+            && self.points.iter().all(|point| point.is_finite())
+    }
+}
+
+impl MassProperties {
+    fn is_finite(&self) -> bool {
+        self.volume.is_finite()
+            && self.area.is_finite()
+            && self.centroid.is_finite()
+            && self.min.is_finite()
+            && self.max.is_finite()
     }
 }
 
@@ -329,9 +521,13 @@ mod tests {
                     point: Vec3::ZERO,
                     normal: Vec3::new(f32::NAN, 0.0, 0.0),
                     area: f32::INFINITY,
+                    shape: None,
                 }],
                 issues: Vec::new(),
                 stats: RegenStats::default(),
+                edges: Vec::new(),
+                planes: Vec::new(),
+                limits: Vec::new(),
             },
         };
         let mut raw = Vec::new();
@@ -357,5 +553,164 @@ mod tests {
         let second: Response = read_frame(&mut reader).unwrap().unwrap();
         assert!(matches!(second, Response::Progress { id: 8, feature: 3 }));
         assert!(read_frame::<Response>(&mut reader).unwrap().is_none());
+    }
+
+    fn through_a_frame(response: &Response) -> Response {
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, response).unwrap();
+        read_frame(&mut buffer.as_slice()).unwrap().unwrap()
+    }
+
+    fn full_result() -> RegenResult {
+        let edge = |shape| EdgeInfo {
+            reference: EdgeRef {
+                start: Vec3::ZERO,
+                end: Vec3::X,
+                shape,
+            },
+            faces: [0, 1],
+            kind: EdgeKind::Tangent,
+            points: vec![Vec3::ZERO, Vec3::X],
+        };
+        let mid = Vec3::new(0.5, 0.5, 0.0);
+        let axis = Vec3::Z;
+        let faces = [
+            FaceShape::Plane,
+            FaceShape::Cylinder {
+                origin: Vec3::ZERO,
+                axis,
+                radius: 0.002,
+            },
+            FaceShape::Cone {
+                apex: Vec3::ZERO,
+                axis,
+                half_angle: 0.7,
+            },
+            FaceShape::Sphere {
+                center: Vec3::ZERO,
+                radius: 0.01,
+            },
+            FaceShape::Torus {
+                center: Vec3::ZERO,
+                axis,
+                major: 0.01,
+                minor: 0.002,
+            },
+        ]
+        .map(|shape| FaceInfo {
+            kind: SurfaceKind::Curved,
+            brep_faces: vec![0],
+            point: Vec3::ZERO,
+            normal: axis,
+            area: 1.0,
+            shape: Some(shape),
+        });
+        RegenResult {
+            part_id: 1,
+            stamp: 1,
+            mesh: None,
+            faces: faces.into(),
+            issues: Vec::new(),
+            stats: RegenStats::default(),
+            edges: vec![
+                edge(EdgeShape::Line),
+                edge(EdgeShape::Arc { mid }),
+                edge(EdgeShape::Curve { mid }),
+                edge(EdgeShape::Circle {
+                    center: Vec3::ZERO,
+                    axis,
+                    radius: 1.0,
+                }),
+            ],
+            planes: vec![ResolvedPlane {
+                feature: 3,
+                plane: SketchPlane::front(),
+            }],
+            limits: vec![FeatureLimit {
+                feature: 4,
+                largest: 0.0049,
+            }],
+        }
+    }
+
+    #[test]
+    fn edges_shapes_planes_and_limits_cross_the_pipe() {
+        let result = full_result();
+        let mut response = Response::Regenerated {
+            id: 1,
+            result: result.clone(),
+        };
+        response.sanitize();
+        let Response::Regenerated { result: back, .. } = through_a_frame(&response) else {
+            panic!("another kind of response came back");
+        };
+        assert_eq!(back, result);
+
+        // A worker that knows none of these leaves them out.
+        let bare = r#"{"part_id":1,"stamp":1,"mesh":null,"faces":[{"kind":"planar","brep_faces":[0],"point":[0,0,0],"normal":[0,1,0],"area":1}]}"#;
+        let bare: RegenResult = serde_json::from_str(bare).unwrap();
+        assert!(bare.edges.is_empty() && bare.planes.is_empty() && bare.limits.is_empty());
+        assert_eq!(bare.faces[0].shape, None);
+    }
+
+    #[test]
+    fn broken_references_are_dropped_and_not_moved_to_the_origin() {
+        let mut result = full_result();
+        result.edges[0].points[1].x = f32::NAN;
+        result.edges[1].reference.end.x = f32::INFINITY;
+        if let EdgeShape::Circle { radius, .. } = &mut result.edges[3].reference.shape {
+            *radius = f32::NAN;
+        }
+        if let Some(FaceShape::Torus { minor, .. }) = &mut result.faces[4].shape {
+            *minor = f32::NAN;
+        }
+        result.planes[0].plane.x_axis.y = f32::NAN;
+        result.limits[0].largest = f32::NAN;
+        let kept = result.edges[2].clone();
+        let mut response = Response::Regenerated { id: 1, result };
+        response.sanitize();
+        let Response::Regenerated { result, .. } = through_a_frame(&response) else {
+            panic!("another kind of response came back");
+        };
+        assert_eq!(result.edges, [kept]);
+        assert_eq!(result.faces.len(), 5, "the face is still there to pick");
+        assert_eq!(result.faces[4].shape, None);
+        assert!(result.faces[3].shape.is_some());
+        assert!(result.planes.is_empty() && result.limits.is_empty());
+    }
+
+    #[test]
+    fn measurements_cross_the_pipe_or_explain_themselves() {
+        let properties = MassProperties {
+            volume: 1.0e-6,
+            area: 6.0e-4,
+            centroid: DVec3::splat(0.005),
+            min: DVec3::ZERO,
+            max: DVec3::splat(0.01),
+            faceted: false,
+        };
+        let measured = |properties| {
+            let mut response = Response::Measured {
+                id: 5,
+                properties: Some(properties),
+                error: None,
+            };
+            response.sanitize();
+            assert!(response.is_final());
+            match through_a_frame(&response) {
+                Response::Measured {
+                    id: 5,
+                    properties,
+                    error,
+                } => (properties, error),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(measured(properties), (Some(properties), None));
+        let (broken, error) = measured(MassProperties {
+            volume: f64::NAN,
+            ..properties
+        });
+        assert!(broken.is_none() && error.is_some());
     }
 }

@@ -10,7 +10,8 @@
 //! carry the part id and stamp so callers drop stale ones.
 use crate::features::RegenCache;
 use crate::protocol::{
-    DebugAction, RegenRequest, RegenResult, Request, Response, StepPart, read_frame, write_frame,
+    DebugAction, MassProperties, RegenRequest, RegenResult, Request, Response, StepPart,
+    read_frame, write_frame,
 };
 use std::collections::VecDeque;
 use std::io::{BufReader, BufWriter};
@@ -86,6 +87,10 @@ pub enum Job {
         name: String,
         text: String,
     },
+    Measure {
+        ticket: u64,
+        part: PartData,
+    },
     /// Test-only failure injection (needs `SUPERSOLID_CAD_WORKER_TEST_HOOKS=1`).
     Debug {
         ticket: u64,
@@ -120,6 +125,10 @@ pub enum HostEvent {
     Imported {
         ticket: u64,
         result: Result<PartData, String>,
+    },
+    Measured {
+        ticket: u64,
+        result: Result<MassProperties, String>,
     },
     Echo {
         ticket: u64,
@@ -589,12 +598,23 @@ impl Runner {
                 ticket,
                 result: Err(message),
             },
+            Request::Measure { .. } => |ticket, message| HostEvent::Measured {
+                ticket,
+                result: Err(message),
+            },
             _ => |_, reason| HostEvent::WorkerRestarted { reason },
         };
         let event = match self.call(request) {
             Ok(Response::Mesh { result, .. }) => HostEvent::Mesh { ticket, result },
             Ok(Response::Step { result, .. }) => HostEvent::Step { ticket, result },
             Ok(Response::Imported { result, .. }) => HostEvent::Imported { ticket, result },
+            Ok(Response::Measured {
+                properties, error, ..
+            }) => HostEvent::Measured {
+                ticket,
+                result: properties
+                    .ok_or_else(|| error.unwrap_or_else(|| "There is no body to measure".into())),
+            },
             Ok(Response::Echo { .. }) => HostEvent::Echo { ticket },
             Ok(Response::Error { message, .. }) => fail(ticket, message),
             Ok(_) => return,
@@ -664,6 +684,11 @@ impl Runner {
             Job::ImportStep { ticket, name, text } => {
                 let id = self.id();
                 self.simple(Request::ImportStep { id, name, text }, ticket, sink)
+            }
+            Job::Measure { ticket, part } => {
+                let id = self.id();
+                let skip = self.known_skips(&part);
+                self.simple(Request::Measure { id, part, skip }, ticket, sink)
             }
             Job::Debug { ticket, action } => {
                 let id = self.id();

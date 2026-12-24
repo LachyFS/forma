@@ -82,6 +82,7 @@ fn regeneration_timings() {
             extent: ExtrudeExtent::OneSide,
             flip: true,
             operation: FeatureOperation::Cut,
+            on: None,
         }),
     );
     regen(

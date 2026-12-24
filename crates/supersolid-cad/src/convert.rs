@@ -92,6 +92,7 @@ pub fn face_ref_from_pick(mesh: &Mesh, polygon: usize, point: Vec3) -> Option<Fa
 pub fn part_from_mesh(name: &str, mesh: &Mesh, source: Option<u64>) -> PartData {
     let mut mesh = mesh.clone();
     mesh.groups.clear();
+    mesh.attributes.corner_normals.clear();
     let mut part = PartData::new(0, name);
     let id = part.push_feature(
         "Mesh body",

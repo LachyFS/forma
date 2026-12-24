@@ -296,6 +296,7 @@ fn tessellate_at(body: &Body, tolerance: f64) -> Result<Tessellation, KernelErro
             point: largest.1.as_vec3(),
             normal: if planar { average } else { largest.2 }.as_vec3(),
             area: area as f32,
+            shape: None,
         });
     }
     if mesh.faces.is_empty() {

@@ -11,6 +11,7 @@ use crate::body::{
     revolve_profiles, sketch_profiles,
 };
 use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
+use crate::connect;
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
@@ -281,6 +282,9 @@ pub fn regenerate(
         faces,
         issues,
         stats,
+        edges: Vec::new(),
+        planes: Vec::new(),
+        limits: Vec::new(),
     }
 }
 
@@ -300,6 +304,7 @@ fn evaluate_history(features: &[Feature]) -> Result<Body, KernelError> {
 
 /// Evaluate one feature against the current body.
 fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError> {
+    connect::check(&feature.kind)?;
     match &feature.kind {
         FeatureKind::Primitive(primitive_feature) => {
             let shape = primitive(&primitive_feature.shape)?;
@@ -319,6 +324,9 @@ fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError>
                     let back = f64::from(back_distance);
                     let sign = if extrude.flip { -1.0 } else { 1.0 };
                     (-back * sign, distance)
+                }
+                ExtrudeExtent::ThroughAll | ExtrudeExtent::ToPlane { .. } => {
+                    return connect::build(feature, body);
                 }
             };
             let (mut start, mut end) = (start.min(end), start.max(end));
@@ -372,6 +380,12 @@ fn evaluate(feature: &Feature, body: Option<&Body>) -> Result<Body, KernelError>
             };
             apply(body, tool, base.operation)
         }
+        FeatureKind::Fillet(_)
+        | FeatureKind::Shell(_)
+        | FeatureKind::Hole(_)
+        | FeatureKind::Pattern(_)
+        | FeatureKind::Mirror(_)
+        | FeatureKind::Plane(_) => connect::build(feature, body),
     }
 }
 
@@ -973,6 +987,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: true,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         let expected = 6.0 - PI * 0.16 * 0.5;
@@ -1107,6 +1122,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: true,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         part.push_feature(
@@ -1126,6 +1142,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: true,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         part.push_feature(
@@ -1145,6 +1162,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         let result = regen(&part, &mut RegenCache::default());
@@ -1192,6 +1210,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         part.push_feature(
@@ -1219,6 +1238,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         let result = regen(&part, &mut RegenCache::default());
@@ -1326,6 +1346,8 @@ mod tests {
                     Vec3::new(1.0, 1.0, 1.0),
                 )],
                 distance: 0.25,
+                second_distance: None,
+                tangent_chain: false,
             }),
         );
         let v = volume_of(&part);
@@ -1353,6 +1375,8 @@ mod tests {
                     },
                 }],
                 distance: 0.25,
+                second_distance: None,
+                tangent_chain: false,
             }),
         );
         let result = regen(&part, &mut RegenCache::default());

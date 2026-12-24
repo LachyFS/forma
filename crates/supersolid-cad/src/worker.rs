@@ -134,6 +134,11 @@ pub fn handle(
             id,
             result: crate::step::import_step(&name, &text).map_err(|error| error.to_string()),
         },
+        Request::Measure { id, .. } => Response::Measured {
+            id,
+            properties: None,
+            error: Some("This version cannot measure parts yet".into()),
+        },
         Request::Debug { id, action } => {
             if !hooks {
                 return Response::Error {

@@ -18,6 +18,7 @@
 pub mod backend;
 mod body;
 mod boolean;
+mod connect;
 mod convert;
 mod features;
 mod geom;
@@ -35,7 +36,10 @@ pub use features::{RegenCache, regenerate};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 pub use host::CadHost;
 pub use host::{HostConfig, HostEvent, Job, WorkerMode};
-pub use protocol::{FaceInfo, RegenRequest, RegenResult, RegenStats, StepPart, SurfaceKind};
+pub use protocol::{
+    EdgeInfo, EdgeKind, FaceInfo, FaceShape, FeatureLimit, MassProperties, RegenRequest,
+    RegenResult, RegenStats, ResolvedPlane, StepPart, SurfaceKind,
+};
 pub use step::{export_step, import_step, part_to_mesh};
 
 /// A user-facing kernel failure: what went wrong and what to try instead.
