@@ -174,6 +174,8 @@ pub(crate) struct DrawSession {
     pub press: Option<Vec2>,
     pub memory: Memory,
     pub pointer_in_hud: bool,
+    /// The camera the pointer was last placed on the plane with.
+    pointer_camera: Option<Camera>,
     /// Scene revision the selection refers to.
     pub selection_revision: u64,
     previous_tool: Tool,
@@ -459,6 +461,7 @@ impl Studio {
             press: None,
             memory: Memory::default(),
             pointer_in_hud: false,
+            pointer_camera: None,
             selection_revision: self.scene_revision,
             previous_tool,
             previous_grid,

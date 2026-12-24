@@ -421,6 +421,43 @@ fn a_mesh_with_modifiers_is_picked_by_its_base_faces() {
     test.update(|s, _, _| assert!(s.component_elements().is_empty()));
 }
 
+/// A click places a sketch point under the cursor, so the preview has to be
+/// there too after the view moved beneath it.
+#[test]
+fn the_sketch_preview_stays_under_the_pointer_while_zooming() {
+    use crate::sketch::DrawCommand;
+    let (mut test, _) = cube();
+    test.update(|s, w, cx| {
+        s.execute(Command::Draw(DrawCommand::NewGroundSketch), w, cx);
+        s.complete_camera_animation(cx);
+    });
+    let middle = test.update(|s, _, _| super::mouse_point(s.bounds.get().center()));
+    test.click(middle + Vec2::new(-120., 40.));
+    let pointer = middle + Vec2::new(151., -83.);
+    test.drag(pointer, None, NONE);
+    let preview = |s: &mut Studio| {
+        let frame = s.sketch_frame().unwrap();
+        let raw = s
+            .sketch
+            .session
+            .as_ref()
+            .unwrap()
+            .pointer
+            .clone()
+            .unwrap()
+            .raw;
+        s.plane_to_screen(&frame, raw).unwrap()
+    };
+    assert!(test.update(|s, _, _| preview(s)).distance(pointer) < 0.1);
+    test.event(gpui::ScrollEvent {
+        position: gpui::point(gpui::px(pointer.x), gpui::px(pointer.y)),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+        ..Default::default()
+    });
+    let after = test.update(|s, _, _| preview(s));
+    assert!(after.distance(pointer) < 0.1, "{after} not {pointer}");
+}
+
 /// Dragging a value repaints every frame. Working out what the camera sees
 /// again for a colour or a roughness can take a dense mesh far longer.
 #[test]

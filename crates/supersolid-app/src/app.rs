@@ -3438,6 +3438,7 @@ impl Render for Studio {
         }
         self.sync_material_editor(window, cx);
         self.sync_inspector_context();
+        self.follow_draw_camera();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()

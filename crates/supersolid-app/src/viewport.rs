@@ -2054,8 +2054,14 @@ impl Studio {
     /// a still pointer commits what is on screen.
     pub(crate) fn modifiers_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.held_modifiers, modifiers);
-        if self.transform_drag.is_some() && before.control != modifiers.control {
+        if (before.control, before.platform) == (modifiers.control, modifiers.platform) {
+            return;
+        }
+        if self.transform_drag.is_some() {
             self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx);
+        } else if self.is_drawing() {
+            self.place_draw_pointer();
+            cx.notify();
         }
     }
 }
