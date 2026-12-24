@@ -2994,12 +2994,9 @@ async fn check_exchange_object_workflow(
     })??;
     window.update(cx, |s, _, cx| {
         s.open_stl_from(exported, StlUnit::Millimetres, cx);
-        s.scene
-            .object_mut(s.selected.unwrap())
-            .unwrap()
-            .transform
-            .translation
-            .y += 1.;
+        // Undoing the import above left nothing selected.
+        let first = s.scene.objects[0].id;
+        s.scene.object_mut(first).unwrap().transform.translation.y += 1.;
         s.invalidate(true, cx);
     })?;
     let changed = window.update(cx, |s, _, _| s.scene.clone())?;
