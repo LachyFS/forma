@@ -1,6 +1,6 @@
 //! Boolean modifier, on [`Mesh::boolean`].
 use super::ModifierContext;
-use crate::{BooleanOperation, BooleanOptions, Mesh};
+use crate::{BooleanOperation, BooleanOptions, EmptyResult, Mesh};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +14,8 @@ pub struct BooleanModifier {
     pub operation: BooleanOperation,
     /// The mesh object to combine with.
     pub object: Option<u64>,
-    /// Classify with the generalized winding number, for operands with
-    /// small holes. Slower.
+    /// Weigh every triangle when telling inside from outside, for damaged
+    /// operands. Slower.
     pub hole_tolerant: bool,
 }
 
@@ -30,6 +30,13 @@ impl BooleanModifier {
         };
         let transform = context.relative_transform(object)?;
         let source = context.evaluated_mesh(object)?;
+        if source.faces.is_empty() {
+            // Its own modifiers left nothing of it.
+            return match self.operation {
+                BooleanOperation::Intersect => Err(EmptyResult.into()),
+                BooleanOperation::Union | BooleanOperation::Difference => Ok(mesh.clone()),
+            };
+        }
         // Bring the operand into this object's space; reflections keep its
         // faces outward.
         let mut operand = Mesh::default();

@@ -1939,7 +1939,7 @@ impl Studio {
                 selection.start = Some(self.last_mouse);
                 selection.current = self.last_mouse;
                 selection.extend = event.modifiers.shift;
-                selection.subtract = event.modifiers.control;
+                selection.subtract = crate::gesture_modifier(event.modifiers);
             } else {
                 self.box_select = None;
             }
@@ -2188,7 +2188,8 @@ impl Studio {
             return;
         }
         if self.transform_drag.is_some() {
-            self.update_transform(position, event.modifiers.shift, event.modifiers.control, cx);
+            let snapping = crate::gesture_modifier(event.modifiers);
+            self.update_transform(position, event.modifiers.shift, snapping, cx);
         } else if let Some((button, mode)) = self.navigation {
             if event.pressed_button != Some(button) {
                 self.navigation = None;

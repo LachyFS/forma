@@ -621,15 +621,22 @@ impl Cdt {
                 }
             }
         }
+        // Measured from one corner: far from the origin the products of whole
+        // coordinates round by more than a small triangle's area.
+        let origin = self.p(boundary[0]);
+        let mut extent = 0.0f64;
         let polygon: f64 = (0..boundary.len())
             .map(|k| {
-                let a = self.p(boundary[k]);
-                let b = self.p(boundary[(k + 1) % boundary.len()]);
+                let a = self.p(boundary[k]) - origin;
+                let b = self.p(boundary[(k + 1) % boundary.len()]) - origin;
+                extent = extent.max(a.length_squared());
                 a.perp_dot(b) * 0.5
             })
             .sum();
+        // Slivers are flat next to their extent, whose rounding remains.
+        let tolerance = (1.0e-9 * polygon.abs()).max(1.0e-14 * extent);
         ensure!(
-            polygon > 0.0 && (area - polygon).abs() <= 1.0e-9 * polygon.abs().max(1.0e-300),
+            polygon > 0.0 && (area - polygon).abs() <= tolerance,
             "Boolean could not triangulate a split triangle"
         );
         interior_edges.sort_unstable();

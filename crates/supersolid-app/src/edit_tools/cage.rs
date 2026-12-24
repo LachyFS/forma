@@ -103,6 +103,29 @@ pub(crate) struct CageCache {
     surface: RefCell<Option<(u64, Rc<PickIndex>)>>,
 }
 
+impl CageCache {
+    /// The scene went from revision `from` to `to` without moving the cage
+    /// or the surface that hides it, so all of this still holds.
+    pub(crate) fn keep(&mut self, from: u64, to: u64) {
+        let cage = self.cage.get_mut().as_mut();
+        let topology = self.topology.get_mut().as_mut();
+        let screen = self.screen.get_mut().as_mut();
+        let surface = self.surface.get_mut().as_mut();
+        for revision in [
+            cage.map(|cached| &mut cached.key.view.revision),
+            topology.map(|(revision, ..)| revision),
+            screen.map(|(key, _)| &mut key.revision),
+            surface.map(|(revision, _)| revision),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|revision| **revision == from)
+        {
+            *revision = to;
+        }
+    }
+}
+
 /// Whether `object` has a modifier that changes what the viewport shows, so
 /// Edit mode must draw the cage separately from the surface.
 pub(crate) fn has_viewport_modifiers(scene: &Scene, object: u64) -> bool {

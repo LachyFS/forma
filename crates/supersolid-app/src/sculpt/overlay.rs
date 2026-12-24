@@ -75,13 +75,13 @@ fn circle(center: Vec3, normal: Vec3, radius: f32, segments: usize) -> Vec<Vec3>
         .collect()
 }
 
-/// Where the plane through the object's origin across `axis` cuts the mesh:
+/// Where the plane through the origin with the normal `plane` cuts the mesh:
 /// one segment per crossed triangle, with that triangle's (unnormalized)
-/// normal, all in object space.
+/// normal, all in the space of `positions`.
 pub(crate) fn mirror_slice(
     positions: &[Vec3],
     triangles: &[[u32; 3]],
-    axis: usize,
+    plane: Vec3,
 ) -> Vec<[Vec3; 3]> {
     let mut out = Vec::new();
     for triangle in triangles {
@@ -94,7 +94,7 @@ pub(crate) fn mirror_slice(
             continue;
         };
         let p = [a, b, c];
-        let d = p.map(|v| v[axis]);
+        let d = p.map(|v| v.dot(plane));
         let mut hits = [Vec3::ZERO; 2];
         let mut count = 0;
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
@@ -111,9 +111,10 @@ pub(crate) fn mirror_slice(
     out
 }
 
-/// A frame in the plane across `axis` through the origin, a little larger
-/// than the bounds `min`..`max` on the other two axes.
-fn mirror_frame(min: Vec3, max: Vec3, axis: usize) -> Vec<Vec3> {
+/// A frame in the mirror plane of `axis`, which has the normal `plane` and
+/// goes through the origin, a little larger than the bounds `min`..`max` on
+/// the other two axes.
+fn mirror_frame(min: Vec3, max: Vec3, axis: usize, plane: Vec3) -> Vec<Vec3> {
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
     let extent = max - min;
     let margin = extent.max_element() * 0.12;
@@ -121,6 +122,8 @@ fn mirror_frame(min: Vec3, max: Vec3, axis: usize) -> Vec<Vec3> {
         let mut p = Vec3::ZERO;
         p[u] = a;
         p[v] = b;
+        // Shear tilts the plane away from the other two axes.
+        p[axis] = -p.dot(plane) / plane[axis];
         p
     };
     let (u0, u1) = (min[u] - margin, max[u] + margin);
@@ -158,7 +161,7 @@ impl Studio {
         let stroking = session.stroke.is_some();
         let mut mirrors = Vec::new();
         for axis in (0..3).filter(|axis| self.sculpt.symmetry[*axis]) {
-            let frame = mirror_frame(min, max, axis)
+            let frame = mirror_frame(min, max, axis, session.mesh.unstretch().row(axis))
                 .into_iter()
                 .map(|p| session.transform.transform_point3(p))
                 .collect();
@@ -267,8 +270,11 @@ impl Studio {
         // Every combination of the mirrored axes, as the stroke applies.
         let echoes = ring
             .map(|(center, normal, ..)| {
-                let local = session.inverse.transform_point3(center);
-                let local_normal = session.transform.transpose().transform_vector3(normal);
+                // Symmetry mirrors the mesh in its own space.
+                let world = session.transform * Mat4::from_mat3(session.mesh.stretch());
+                let inverse = world.inverse();
+                let local = inverse.transform_point3(center);
+                let local_normal = world.transpose().transform_vector3(normal);
                 let axes: Vec<usize> = (0..3).filter(|a| self.sculpt.symmetry[*a]).collect();
                 (1..1usize << axes.len())
                     .map(|mask| {
@@ -278,12 +284,11 @@ impl Studio {
                                 flip[*axis] = -1.0;
                             }
                         }
-                        let normal = session
-                            .inverse
+                        let normal = inverse
                             .transpose()
                             .transform_vector3(local_normal * flip)
                             .normalize_or(normal);
-                        (session.transform.transform_point3(local * flip), normal)
+                        (world.transform_point3(local * flip), normal)
                     })
                     .collect()
             })
@@ -405,7 +410,7 @@ mod tests {
         let mesh = supersolid_core::Mesh::primitive(supersolid_core::Primitive::Sphere);
         let triangles: Vec<[u32; 3]> = mesh.triangles();
         for axis in 0..3 {
-            let slice = mirror_slice(&mesh.positions, &triangles, axis);
+            let slice = mirror_slice(&mesh.positions, &triangles, Vec3::AXES[axis]);
             assert!(slice.len() >= 8, "axis {axis}: {} segments", slice.len());
             for [a, b, n] in &slice {
                 assert!(a[axis].abs() < 1.0e-5 && b[axis].abs() < 1.0e-5);
@@ -416,12 +421,14 @@ mod tests {
 
     #[test]
     fn mirror_frames_surround_the_bounds() {
-        let frame = mirror_frame(Vec3::splat(-1.0), Vec3::splat(1.0), 0);
-        assert_eq!(frame.len(), 5);
-        assert_eq!(frame[0], frame[4]);
-        for p in &frame {
-            assert_eq!(p.x, 0.0);
-            assert!(p.y.abs() > 1.0 && p.z.abs() > 1.0);
+        for plane in [Vec3::X, Vec3::new(0.5, 0.3, -0.8)] {
+            let frame = mirror_frame(Vec3::splat(-1.0), Vec3::splat(1.0), 0, plane);
+            assert_eq!(frame.len(), 5);
+            assert_eq!(frame[0], frame[4]);
+            for p in &frame {
+                assert!(p.dot(plane).abs() < 1.0e-6);
+                assert!(p.y.abs() > 1.0 && p.z.abs() > 1.0);
+            }
         }
     }
 

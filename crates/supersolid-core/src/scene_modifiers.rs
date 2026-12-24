@@ -4,8 +4,8 @@ use crate::{
     EvalMode, FxHasher, Hit, Mesh, MeshInstance, Modifier, ModifierContext, ModifierIssue,
     ObjectData, ObjectResolver, Ray, Scene, SharedMesh, StackEvaluation,
     modifiers::{
-        MAX_MODIFIER_NAME, MAX_MODIFIERS, MAX_REFERENCE_DEPTH, evaluate_modifier_stack,
-        evaluate_modifiers_with, modifiers_fingerprint,
+        MAX_MODIFIER_NAME, MAX_MODIFIERS, MAX_REFERENCE_DEPTH, evaluate_modifiers_with,
+        evaluate_stack_from, modifiers_fingerprint,
     },
     scene::{intersect_triangle, ray_intersects_mesh_bounds},
 };
@@ -170,10 +170,18 @@ impl Scene {
     /// Modifiers that failed when evaluating `object` in `mode` (they were
     /// skipped). Empty when everything succeeded.
     pub fn modifier_issues(&self, object: u64, mode: EvalMode) -> Vec<ModifierIssue> {
-        match self.evaluate(object, mode, &RefCell::default()) {
+        let mut issues = match self.evaluate(object, mode, &RefCell::default()) {
             Some(Evaluated::Stack(evaluation)) => evaluation.issues.clone(),
             _ => Vec::new(),
+        };
+        // Renaming a modifier does not evaluate it again.
+        let modifiers = self.object_modifiers(object).unwrap_or_default();
+        for issue in issues.iter_mut().filter(|issue| !issue.name.is_empty()) {
+            if let Some(modifier) = modifiers.get(issue.index) {
+                issue.name.clone_from(&modifier.name);
+            }
         }
+        issues
     }
 
     /// Like [`Scene::mesh_instance`] with an explicit evaluation mode. Final
@@ -436,8 +444,9 @@ impl Scene {
             }
             _ => return Some(Evaluated::Base(base)),
         };
-        let key = self.evaluation_key(object, mode, &mut chain.borrow().clone())?;
-        let evaluation = entry.modifier_cache.get_or_insert_with(key, || {
+        let keys = self.evaluation_keys(object, mode, &mut chain.borrow().clone())?;
+        let cache = &entry.modifier_cache;
+        let evaluation = cache.get_or_insert_with(*keys.last()?, || {
             chain.borrow_mut().push(object);
             let resolver = SceneObjects {
                 scene: self,
@@ -446,27 +455,46 @@ impl Scene {
                 chain,
             };
             let context = ModifierContext::with_objects(mode, &resolver);
-            let result = evaluate_modifier_stack(base, modifiers, &context);
+            let plan = cache.plan(mode, &keys);
+            let start = plan
+                .start
+                .as_ref()
+                .map(|(done, evaluation)| (*done, &**evaluation));
+            let (result, kept) = evaluate_stack_from(base, modifiers, &context, start, plan.keep);
+            cache.record(mode, keys.clone(), plan, kept);
             chain.borrow_mut().pop();
             result
         });
         Some(Evaluated::Stack(evaluation))
     }
 
-    /// A hash of everything `object`'s evaluation in `mode` depends on.
-    fn evaluation_key(&self, object: u64, mode: EvalMode, chain: &mut Vec<u64>) -> Option<u64> {
+    /// Hashes of everything `object`'s evaluation in `mode` depends on: for
+    /// the base mesh alone, then with each active modifier added. The last one
+    /// stands for the whole stack.
+    fn evaluation_keys(
+        &self,
+        object: u64,
+        mode: EvalMode,
+        chain: &mut Vec<u64>,
+    ) -> Option<Vec<u64>> {
         let base = self.object_shared_mesh(object)?;
         let modifiers = self.object_modifiers(object).unwrap_or_default();
         let mut hasher = FxHasher::default();
         hasher.write_u64(base.fingerprint());
-        hasher.write_u64(modifiers_fingerprint(modifiers));
         hasher.write_u32(mode as u32);
         // Set Material nodes resolve materials to this object's slots.
         for &material in self.material_slots(object) {
             hasher.write_u64(material);
         }
+        let mut keys = vec![hasher.finish()];
         chain.push(object);
-        for modifier in modifiers.iter().filter(|m| m.is_active(mode)) {
+        for (index, modifier) in modifiers.iter().enumerate() {
+            if !modifier.is_active(mode) {
+                continue;
+            }
+            // Issues name the row they belong to.
+            hasher.write_usize(index);
+            hasher.write_u64(modifiers_fingerprint(std::slice::from_ref(modifier)));
             for referenced in modifier.referenced_objects() {
                 hasher.write_u64(referenced);
                 match self.relative_transform(object, referenced) {
@@ -483,14 +511,15 @@ impl Scene {
                     hasher.write_u64(u64::MAX - 1);
                     continue;
                 }
-                match self.evaluation_key(referenced, mode, chain) {
-                    Some(key) => hasher.write_u64(key),
-                    None => hasher.write_u64(u64::MAX - 2),
-                }
+                let key = self
+                    .evaluation_keys(referenced, mode, chain)
+                    .and_then(|keys| keys.last().copied());
+                hasher.write_u64(key.unwrap_or(u64::MAX - 2));
             }
+            keys.push(hasher.finish());
         }
         chain.pop();
-        Some(hasher.finish())
+        Some(keys)
     }
 }
 

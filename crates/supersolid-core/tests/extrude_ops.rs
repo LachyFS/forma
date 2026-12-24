@@ -599,6 +599,39 @@ fn outset_grows_the_rim_into_neighbouring_faces() {
         );
     }
     assert_linear_uvs(&mesh);
+    // Depth raises the selected face and leaves the rest of the mesh alone.
+    let mut raised = base.clone();
+    let deep = InsetOptions {
+        depth: 0.3,
+        ..options.clone()
+    };
+    raised.inset_faces(&faces(&[centre]), &deep).unwrap();
+    raised.validate().unwrap();
+    assert_consistent(&raised);
+    assert_eq!(raised.faces, mesh.faces);
+    for (v, (p, q)) in raised.positions.iter().zip(&mesh.positions).enumerate() {
+        let lift = if base.faces[centre].contains(&(v as u32)) {
+            0.3
+        } else {
+            0.0
+        };
+        assert!(p.distance(*q + Vec3::Y * lift) < 1e-6, "{v}: {p:?} {q:?}");
+    }
+    assert_eq!(raised.attributes.uv_maps, mesh.attributes.uv_maps);
+    // A non-manifold edge far from the selection does not matter.
+    let mut fin = base.clone();
+    let tip = fin.positions.len() as u32;
+    fin.positions.push(Vec3::new(0.5, 1.0, 0.0));
+    for layer in &mut fin.attributes.weights {
+        layer.weights.push(0.0);
+    }
+    for map in &mut fin.attributes.uv_maps {
+        map.uvs.extend([vec![Vec2::ZERO; 3], vec![Vec2::ZERO; 3]]);
+    }
+    fin.faces.extend([vec![0, 1, tip], vec![1, 0, tip]]);
+    fin.validate().unwrap();
+    fin.inset_faces(&faces(&[centre]), &options).unwrap();
+    assert_eq!(fin.faces[centre], base.faces[centre]);
     // Outset with nothing around the selection fails.
     let mut mesh = grid(1, 1);
     assert!(mesh.inset_faces(&faces(&[0]), &options).is_err());

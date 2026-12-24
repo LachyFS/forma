@@ -40,10 +40,10 @@ pub(crate) use hud::floating;
 pub(crate) use tool::{ToolKind, ToolParam};
 
 use crate::app::{Command, EditMode, Field, Studio};
-use crate::command_modifier;
 use crate::ui::assets::Icon;
 use crate::ui::commands::CommandInfo;
 use crate::ui::modifiers::{ModChoice, ModParam, ModToggle, ModifierType};
+use crate::{command_modifier, platform_shortcut};
 use glam::Vec2;
 use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ScrollEvent, Window};
 use std::collections::BTreeSet;
@@ -221,6 +221,7 @@ pub enum ToolToggle {
     Individual,
     Outset,
     Merge,
+    Reverse,
 }
 
 /// Commands of the modelling tools, the edit menus and the modifier stack.
@@ -432,6 +433,7 @@ impl Studio {
     pub(crate) fn end_live_tool(&mut self, cx: &mut Context<Self>) {
         self.cancel_model_tool(cx);
         self.finish_width_drag(false, cx);
+        self.end_uv_drag(false, cx);
     }
 
     /// [`Self::end_live_tool`] before `field` changes, unless it belongs to
@@ -520,7 +522,11 @@ impl Studio {
             M::SelectLoop => self.select_through_active(false, cx),
             M::SelectRing => self.select_through_active(true, cx),
             M::SelectShortestPath => {
-                self.status = "Ctrl-click a second element to select the shortest path".into();
+                self.status = platform_shortcut(
+                    "⌘-click a second element to select the shortest path",
+                    "Ctrl-click a second element to select the shortest path",
+                )
+                .into();
                 cx.notify();
             }
             M::Seam(mark) => self.mark_edges(true, mark, cx),
@@ -650,6 +656,10 @@ impl Studio {
             return self.menu_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.model.uv.drag.is_some() {
+            self.end_uv_drag(true, cx);
+            return true;
+        }
         let mods = event.keystroke.modifiers;
         let plain = !mods.platform && !mods.control && !mods.alt;
         if self.model.modifiers.width_drag.is_some() && self.active_field.is_none() {
@@ -973,7 +983,7 @@ impl Studio {
         let parsed = match unit {
             Unit::Length => crate::transform::distance_value(text),
             Unit::Angle => crate::transform::angle_value(text).map(f32::to_degrees),
-            Unit::Plain | Unit::Count => crate::transform::numeric_value(text),
+            Unit::Plain | Unit::Count => crate::props::parse_with_units(text, &["×"]),
         };
         let Some(mut value) = parsed.filter(|v| v.is_finite()) else {
             self.status = match unit {
@@ -1229,6 +1239,9 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::Toggle(ToolToggle::Merge) => model_info("Merge")
             .key("M")
             .detail("Merge the loops instead of bridging"),
+        M::Toggle(ToolToggle::Reverse) => model_info("Reverse")
+            .key("R")
+            .detail("Run the second loop the other way"),
         M::Menu(menus::EditMenu::Merge) => model_info("Merge…").key("M").palette("Merge vertices…"),
         M::Menu(menus::EditMenu::Delete) => model_info("Delete or dissolve…").key("X"),
         M::Menu(menus::EditMenu::Uv) => model_info("UV…").key("U").palette("UV mapping…"),

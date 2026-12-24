@@ -1037,6 +1037,7 @@ impl Studio {
     /// Status bar keycap hints for the tools and part editing.
     pub(crate) fn cad_tool_hints(&self) -> Option<Vec<(&'static str, &'static str)>> {
         let cmd_b = crate::platform_shortcut("⌘ B", "Ctrl B");
+        let free = crate::platform_shortcut("⌘", "Ctrl");
         match self.cad_tool.tool.as_ref() {
             Some(Tool::Sketch(tool)) => Some(match tool.kind {
                 SketchToolKind::Extrude => vec![
@@ -1048,7 +1049,7 @@ impl Studio {
                     ("F", "Flip"),
                     ("R", "Revolve"),
                     ("Return", "Done"),
-                    ("Ctrl", "Free"),
+                    (free, "Free"),
                 ],
                 SketchToolKind::Revolve => vec![
                     ("Click", "Axis line"),
@@ -1058,7 +1059,7 @@ impl Studio {
                     ("Tab", "Operation"),
                     ("E", "Extrude"),
                     ("Return", "Done"),
-                    ("Ctrl", "Free"),
+                    (free, "Free"),
                 ],
             }),
             Some(Tool::PushPull(tool)) => Some(match &tool.active {
@@ -1067,7 +1068,7 @@ impl Studio {
                     ("0–9", "Exact value"),
                     ("Click", "Done"),
                     ("Esc", "Cancel"),
-                    ("Ctrl", "Free"),
+                    (free, "Free"),
                 ],
                 Some(_) => vec![
                     ("Drag", "Arrow"),
@@ -1079,7 +1080,7 @@ impl Studio {
                 None => vec![
                     ("Drag", "Push or pull a face"),
                     ("Click", "Select face"),
-                    ("Ctrl", "Free"),
+                    (free, "Free"),
                     ("P", "Done"),
                 ],
             }),
@@ -1088,7 +1089,7 @@ impl Studio {
                 ("0–9", "Exact value"),
                 ("Click", "Done"),
                 ("Esc", "Cancel"),
-                ("Ctrl", "Free"),
+                (free, "Free"),
             ]),
             None if self.active_field.is_some() => None,
             None if self.part_editing().is_some() => Some(vec![

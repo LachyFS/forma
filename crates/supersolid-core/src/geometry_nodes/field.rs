@@ -16,7 +16,8 @@ use crate::modifiers::{NoiseKind, NoiseTexture, vertex_normals};
 use crate::shader_graph::eval::{hash_u32, math, vector_math};
 use crate::shader_graph::{MapRangeMode, MathOp, VectorOp};
 use glam::{EulerRot, Quat, Vec3};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Built-in per-element inputs.
@@ -96,7 +97,8 @@ enum Expr {
 }
 
 /// A column of evaluated values.
-pub enum Column {
+#[derive(Clone)]
+enum Column {
     Scalar(Vec<f32>),
     Vector(Vec<Vec3>),
 }
@@ -281,12 +283,19 @@ pub enum Domain<'a> {
 }
 
 /// Evaluates fields over the elements of one [`Domain`], computing each
-/// built-in input at most once.
+/// built-in input and each expression with several users at most once.
 pub struct FieldContext<'a> {
     domain: Domain<'a>,
     len: usize,
     positions: OnceCell<Vec<Vec3>>,
     normals: OnceCell<Vec<Vec3>>,
+    /// Expressions used more than once by the fields asked for so far. A
+    /// node that squares its input reads it twice, so evaluating such a
+    /// chain without remembering doubles the work at every step.
+    shared: RefCell<HashSet<*const Expr>>,
+    /// The columns of those expressions. The field is kept with its column:
+    /// once dropped, its address could belong to another expression.
+    columns: RefCell<HashMap<*const Expr, (Field, Column)>>,
 }
 
 impl<'a> FieldContext<'a> {
@@ -303,6 +312,8 @@ impl<'a> FieldContext<'a> {
             len,
             positions: OnceCell::new(),
             normals: OnceCell::new(),
+            shared: RefCell::default(),
+            columns: RefCell::default(),
         }
     }
     fn single() -> Self {
@@ -317,23 +328,67 @@ impl<'a> FieldContext<'a> {
     }
 
     pub fn scalars(&self, field: &Field) -> Vec<f32> {
+        self.find_shared(field);
+        self.scalar_column(field)
+    }
+    pub fn vectors(&self, field: &Field) -> Vec<Vec3> {
+        self.find_shared(field);
+        self.vector_column(field)
+    }
+
+    /// Note which expressions below `field` are used more than once.
+    fn find_shared(&self, field: &Field) {
+        fn walk(field: &Field, seen: &mut HashSet<*const Expr>, shared: &mut HashSet<*const Expr>) {
+            for child in field.children() {
+                if child.is_constant() {
+                    continue;
+                }
+                let key = Arc::as_ptr(&child.0);
+                if seen.insert(key) {
+                    walk(child, seen, shared);
+                } else {
+                    shared.insert(key);
+                }
+            }
+        }
+        walk(field, &mut HashSet::new(), &mut self.shared.borrow_mut());
+    }
+
+    fn scalar_column(&self, field: &Field) -> Vec<f32> {
         if let Some(value) = field.constant_scalar() {
             return vec![value; self.len];
         }
-        match self.eval(field) {
+        match self.column(field) {
             Column::Scalar(values) => values,
             Column::Vector(values) => values.iter().map(|v| (v.x + v.y + v.z) / 3.0).collect(),
         }
     }
-    pub fn vectors(&self, field: &Field) -> Vec<Vec3> {
+    fn vector_column(&self, field: &Field) -> Vec<Vec3> {
         if let Some(value) = field.constant_vector() {
             return vec![value; self.len];
         }
-        match self.eval(field) {
+        match self.column(field) {
             Column::Scalar(values) => values.into_iter().map(Vec3::splat).collect(),
             Column::Vector(values) => values,
         }
     }
+
+    /// The values of `field`, from memory when it is shared and known.
+    fn column(&self, field: &Field) -> Column {
+        let key = Arc::as_ptr(&field.0);
+        if !self.shared.borrow().contains(&key) {
+            return self.eval(field);
+        }
+        if let Some((_, column)) = self.columns.borrow().get(&key) {
+            return column.clone();
+        }
+        let column = self.eval(field);
+        self.columns
+            .borrow_mut()
+            .insert(key, (field.clone(), column.clone()));
+        column
+    }
+
     /// A boolean per element (`value > 0`, Blender's float to boolean).
     pub fn booleans(&self, field: &Field) -> Vec<bool> {
         if let Some(value) = field.constant_scalar() {
@@ -417,23 +472,27 @@ impl<'a> FieldContext<'a> {
     }
 
     /// Evaluate `field` on every element.
-    pub fn eval(&self, field: &Field) -> Column {
+    fn eval(&self, field: &Field) -> Column {
         let n = self.len;
         match &*field.0 {
             Expr::Scalar(v) => Column::Scalar(vec![*v; n]),
             Expr::Vector(v) => Column::Vector(vec![*v; n]),
             Expr::Input(input) => self.input(*input),
-            Expr::Mean(f) => Column::Scalar(self.scalars(f)),
-            Expr::Splat(f) => Column::Vector(self.vectors(f)),
+            Expr::Mean(f) => Column::Scalar(self.scalar_column(f)),
+            Expr::Splat(f) => Column::Vector(self.vector_column(f)),
             Expr::Component(f, axis) => {
-                Column::Scalar(self.vectors(f).iter().map(|v| v[*axis]).collect())
+                Column::Scalar(self.vector_column(f).iter().map(|v| v[*axis]).collect())
             }
             Expr::Combine([x, y, z]) => {
-                let (x, y, z) = (self.scalars(x), self.scalars(y), self.scalars(z));
+                let (x, y, z) = (
+                    self.scalar_column(x),
+                    self.scalar_column(y),
+                    self.scalar_column(z),
+                );
                 Column::Vector((0..n).map(|i| Vec3::new(x[i], y[i], z[i])).collect())
             }
             Expr::Math { op, clamp, args } => {
-                let [a, b, c] = args.each_ref().map(|f| self.scalars(f));
+                let [a, b, c] = args.each_ref().map(|f| self.scalar_column(f));
                 Column::Scalar(
                     (0..n)
                         .map(|i| {
@@ -444,8 +503,8 @@ impl<'a> FieldContext<'a> {
                 )
             }
             Expr::VectorMath { op, args, scalar } => {
-                let (a, b) = (self.vectors(&args[0]), self.vectors(&args[1]));
-                let s = self.scalars(&args[2]);
+                let (a, b) = (self.vector_column(&args[0]), self.vector_column(&args[1]));
+                let s = self.scalar_column(&args[2]);
                 let values = (0..n).map(|i| vector_math(*op, a[i], b[i], s[i]));
                 if *scalar {
                     Column::Scalar(values.map(|v| finite(v.x)).collect())
@@ -454,14 +513,15 @@ impl<'a> FieldContext<'a> {
                 }
             }
             Expr::Compare { op, ty, args } => {
-                let epsilon = self.scalars(&args[2]);
+                let epsilon = self.scalar_column(&args[2]);
                 let result: Vec<f32> = if *ty == CompareType::Vector {
-                    let (a, b) = (self.vectors(&args[0]), self.vectors(&args[1]));
+                    let (a, b) = (self.vector_column(&args[0]), self.vector_column(&args[1]));
                     (0..n)
                         .map(|i| f32::from(compare_vector(*op, a[i], b[i], epsilon[i])))
                         .collect()
                 } else {
-                    let (mut a, mut b) = (self.scalars(&args[0]), self.scalars(&args[1]));
+                    let (mut a, mut b) =
+                        (self.scalar_column(&args[0]), self.scalar_column(&args[1]));
                     if *ty == CompareType::Integer {
                         a.iter_mut()
                             .chain(b.iter_mut())
@@ -479,7 +539,7 @@ impl<'a> FieldContext<'a> {
                 vector,
                 color,
             } => {
-                let points = self.vectors(vector);
+                let points = self.vector_column(vector);
                 if *color {
                     let samplers: Vec<NoiseTexture> = (1..=3)
                         .map(|seed| NoiseTexture {
@@ -506,7 +566,7 @@ impl<'a> FieldContext<'a> {
                 }
             }
             Expr::MapRange { mode, clamp, args } => {
-                let [v, a, b, c, d, steps] = args.each_ref().map(|f| self.scalars(f));
+                let [v, a, b, c, d, steps] = args.each_ref().map(|f| self.scalar_column(f));
                 Column::Scalar(
                     (0..n)
                         .map(|i| map_range(*mode, *clamp, v[i], a[i], b[i], c[i], d[i], steps[i]))
@@ -517,15 +577,15 @@ impl<'a> FieldContext<'a> {
     }
 
     fn random(&self, ty: RandomType, args: &[Field; 5]) -> Column {
-        let ids = self.scalars(&args[3]);
-        let seeds = self.scalars(&args[4]);
+        let ids = self.scalar_column(&args[3]);
+        let seeds = self.scalar_column(&args[4]);
         let key = |i: usize, channel: u32| {
             unit(hash3(ids[i] as i64 as u32, seeds[i] as i64 as u32, channel))
         };
         let n = self.len;
         match ty {
             RandomType::Vector => {
-                let (min, max) = (self.vectors(&args[0]), self.vectors(&args[1]));
+                let (min, max) = (self.vector_column(&args[0]), self.vector_column(&args[1]));
                 Column::Vector(
                     (0..n)
                         .map(|i| {
@@ -536,7 +596,7 @@ impl<'a> FieldContext<'a> {
                 )
             }
             RandomType::Float => {
-                let (min, max) = (self.scalars(&args[0]), self.scalars(&args[1]));
+                let (min, max) = (self.scalar_column(&args[0]), self.scalar_column(&args[1]));
                 Column::Scalar(
                     (0..n)
                         .map(|i| min[i] + (max[i] - min[i]) * key(i, 0))
@@ -544,7 +604,7 @@ impl<'a> FieldContext<'a> {
                 )
             }
             RandomType::Integer => {
-                let (min, max) = (self.scalars(&args[0]), self.scalars(&args[1]));
+                let (min, max) = (self.scalar_column(&args[0]), self.scalar_column(&args[1]));
                 Column::Scalar(
                     (0..n)
                         .map(|i| {
@@ -558,7 +618,7 @@ impl<'a> FieldContext<'a> {
                 )
             }
             RandomType::Boolean => {
-                let probability = self.scalars(&args[2]);
+                let probability = self.scalar_column(&args[2]);
                 Column::Scalar(
                     (0..n)
                         .map(|i| f32::from(key(i, 0) < probability[i]))

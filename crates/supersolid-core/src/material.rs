@@ -284,11 +284,7 @@ impl<'de> Deserialize<'de> for Material {
             let radiance: Vec3 = serde_json::from_value(emission).map_err(D::Error::custom)?;
             material.set_emission(radiance);
         }
-        // Graph-owned code follows the current generator; an invalid graph
-        // keeps its stored code and is reported by `validate`.
-        if material.code_from_graph() {
-            let _ = material.sync_graph();
-        }
+        material.refresh_graph_code();
         Ok(material)
     }
 }
@@ -397,6 +393,16 @@ impl Material {
             0.0
         } else {
             self.base_metalness
+        }
+    }
+
+    /// Turn a Glass material into a PBR one that looks the same, by storing
+    /// what the Glass shader evaluates in the material's own values.
+    pub fn resolve_glass(&mut self) {
+        if self.shader == ShaderKind::Glass {
+            (self.transmission_weight, self.transmission_color) = self.resolved_transmission();
+            self.base_metalness = self.resolved_metalness();
+            self.shader = ShaderKind::Pbr;
         }
     }
 
@@ -737,5 +743,36 @@ impl MaterialPreset {
                 ..base
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Material, ShaderKind};
+    use glam::Vec3;
+
+    #[test]
+    fn resolving_glass_keeps_what_the_renderer_evaluates() {
+        let mut material = Material {
+            base_color: Vec3::new(0.5, 1.0, 0.25),
+            transmission_color: Vec3::new(1.0, 0.5, 1.0),
+            base_metalness: 1.0,
+            ..Material::glass()
+        };
+        let before = (
+            material.resolved_transmission(),
+            material.resolved_metalness(),
+        );
+        material.resolve_glass();
+        assert_eq!(material.shader, ShaderKind::Pbr);
+        let after = (
+            material.resolved_transmission(),
+            material.resolved_metalness(),
+        );
+        assert_eq!(after, before);
+        // Other materials are left alone.
+        let mut plain = Material::default();
+        plain.resolve_glass();
+        assert_eq!(plain, Material::default());
     }
 }

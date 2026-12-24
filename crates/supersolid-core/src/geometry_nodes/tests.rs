@@ -731,3 +731,99 @@ fn large_realize_matches_sequential_append() {
         assert_eq!(&a, b);
     }
 }
+
+#[test]
+fn points_stay_put_when_other_faces_leave_the_selection() {
+    let grid = primitives::grid(10.0, 10.0, 11, 11).unwrap();
+    let faces = grid.faces.len();
+    let all = vec![true; faces];
+    let mut some = all.clone();
+    some[0] = false;
+    some[7] = false;
+    let densities = vec![2.0; faces];
+    let scatter = |selection: &[bool]| {
+        [
+            distribute::random(&grid, selection, &densities, 3).unwrap(),
+            distribute::poisson(&grid, selection, 0.0, 2.0, &vec![0.7; faces], 3).unwrap(),
+        ]
+    };
+    for (before, after) in scatter(&all).iter().zip(&scatter(&some)) {
+        assert!(!after.is_empty() && after.len() < before.len());
+        let points = |cloud: &PointCloud| -> Vec<(Vec3, u32)> {
+            cloud
+                .positions
+                .iter()
+                .copied()
+                .zip(cloud.ids.iter().copied())
+                .collect()
+        };
+        let known = points(before);
+        for point in points(after) {
+            assert!(known.contains(&point), "{point:?} moved or changed its id");
+        }
+    }
+}
+
+#[test]
+fn shared_fields_are_evaluated_once() {
+    // Sixty squarings and forty splits: evaluating every path would take
+    // 2^60 and 3^40 steps.
+    let mesh = cube_mesh();
+    let zero = || Field::scalar(0.0);
+    let mut square = Field::input(FieldInput::Position).component(0);
+    for _ in 0..60 {
+        square = Field::math(MathOp::Multiply, false, square.clone(), square, zero());
+    }
+    let mut vector = Field::input(FieldInput::Position);
+    for _ in 0..40 {
+        let axis = |k| {
+            Field::math(
+                MathOp::Add,
+                false,
+                vector.clone().component(k),
+                Field::scalar(1.0),
+                zero(),
+            )
+        };
+        vector = Field::combine(axis(1), axis(2), axis(0));
+    }
+    let context = FieldContext::new(field::Domain::MeshVertices(&mesh));
+    // The cube's corners are at one, whose square is one.
+    assert_eq!(context.scalars(&square), vec![1.0; 8]);
+    let expected: Vec<Vec3> = mesh
+        .positions
+        .iter()
+        .map(|p| Vec3::new(p.y, p.z, p.x) + Vec3::splat(40.0))
+        .collect();
+    assert_eq!(context.vectors(&vector), expected);
+    // Asking again, for a field built on the same expressions, agrees.
+    let mean = context.scalars(&vector);
+    assert_eq!(
+        mean[0],
+        (expected[0].x + expected[0].y + expected[0].z) / 3.0
+    );
+}
+
+#[test]
+fn changing_a_random_value_type_keeps_its_wire_visible() {
+    let mut modifier = GeometryNodesModifier::from_preset(GeometryPreset::ScatterOnSurface);
+    let graph = &mut modifier.graph;
+    let (random, link) = graph
+        .links
+        .iter()
+        .find_map(|link| {
+            let node = graph.node(link.from)?;
+            matches!(node.kind, GeoNodeKind::RandomValue { .. } if link.output == "value")
+                .then(|| (node.id, link.clone()))
+        })
+        .expect("the preset drives the scale with a random number");
+    graph.set_node_kind(
+        random,
+        GeoNodeKind::RandomValue {
+            data_type: RandomType::Vector,
+        },
+    );
+    let moved = graph.link_into(link.to, &link.input).unwrap();
+    assert_eq!((moved.from, moved.output.as_str()), (random, "vector"));
+    modifier.validate().unwrap();
+}

@@ -11,11 +11,16 @@
 //! - otherwise a ray from it counts signed crossings of the other operand
 //!   (the winding number), using exact `orient3d` tests and a new direction
 //!   whenever a ray grazes an edge, a vertex or a plane;
-//! - with the hole tolerant option, the generalized winding number (the
-//!   summed solid angle of the other operand's triangles) decides instead,
-//!   which degrades gracefully on open meshes.
+//! - against an open surface such a ray says nothing: whether it leaves
+//!   through the opening depends on its direction. The generalized winding
+//!   number (the summed solid angle of the other operand's triangles, over
+//!   4 pi) decides instead. It is found from one ray and the open boundary
+//!   alone: closing the surface with triangles from the boundary to a point
+//!   makes the ray count exact again, and their solid angle is taken off.
+//! - with the hole tolerant option, every triangle's solid angle is summed,
+//!   which also degrades gracefully where a surface is not manifold.
 use super::bvh::Bvh;
-use super::intersect::{Arrangement, dominant_axis, pack, project};
+use super::intersect::{Arrangement, dominant_axis, pack, project, unpack};
 use super::predicates::{orient2d, orient3d};
 use crate::topology::FxHashMap;
 use anyhow::{Result, bail};
@@ -110,6 +115,31 @@ pub(crate) struct Classifier<'a> {
     centre: DVec3,
     radius: f64,
     hole_tolerant: bool,
+    /// Per operand, the directed edges no opposite edge cancels: its open
+    /// boundary. None for a closed surface.
+    boundary: [Vec<[u32; 2]>; 2],
+}
+
+/// The directed edges of the triangles `range` that are left when opposite
+/// uses of an edge cancel, repeated as often as they are left.
+fn open_boundary(arrangement: &Arrangement, range: std::ops::Range<usize>) -> Vec<[u32; 2]> {
+    let mut balance: FxHashMap<u64, i32> = FxHashMap::default();
+    for tri in &arrangement.tris[range] {
+        for k in 0..3 {
+            let (a, b) = (tri.v[k], tri.v[(k + 1) % 3]);
+            *balance.entry(pack(a, b)).or_default() += if a < b { 1 } else { -1 };
+        }
+    }
+    let mut edges: Vec<[u32; 2]> = balance
+        .into_iter()
+        .flat_map(|(key, count)| {
+            let (a, b) = unpack(key);
+            let edge = if count > 0 { [a, b] } else { [b, a] };
+            std::iter::repeat_n(edge, count.unsigned_abs() as usize)
+        })
+        .collect();
+    edges.sort_unstable();
+    edges
 }
 
 impl<'a> Classifier<'a> {
@@ -117,6 +147,7 @@ impl<'a> Classifier<'a> {
         arrangement: &'a Arrangement,
         boxes: &[(DVec3, DVec3)],
         hole_tolerant: bool,
+        patches: [usize; 2],
     ) -> Self {
         let split = arrangement.split as u32;
         let count = arrangement.tris.len() as u32;
@@ -128,13 +159,25 @@ impl<'a> Classifier<'a> {
             (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
             |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
         );
-        Self {
+        let mut this = Self {
             arrangement,
             trees,
             centre: (min + max) * 0.5,
             radius: (max - min).length().max(f64::MIN_POSITIVE),
             hole_tolerant,
+            boundary: [
+                open_boundary(arrangement, 0..arrangement.split),
+                open_boundary(arrangement, arrangement.split..arrangement.tris.len()),
+            ],
+        };
+        for (operand, others) in [(0, patches[1]), (1, patches[0])] {
+            // Loose triangles by the thousand on both sides: a plain ray per
+            // patch may be wrong, but it finishes.
+            if this.boundary[operand].len().saturating_mul(others) > super::MAX_WINDING_WORK {
+                this.boundary[operand].clear();
+            }
         }
+        this
     }
 
     /// The status of the patch made of `members` (piece indices).
@@ -161,6 +204,18 @@ impl<'a> Classifier<'a> {
                 } else {
                     Status::Outside
                 });
+            }
+            if !self.boundary[other].is_empty() {
+                for attempt in 0..RAY_ATTEMPTS {
+                    if let Some(winding) = self.open_winding(point, attempt, other) {
+                        return Ok(if winding > 0.5 {
+                            Status::Inside
+                        } else {
+                            Status::Outside
+                        });
+                    }
+                }
+                continue;
             }
             for attempt in 0..RAY_ATTEMPTS {
                 if let Some(winding) = self.ray_winding(point, direction(attempt), other) {
@@ -208,7 +263,17 @@ impl<'a> Classifier<'a> {
     fn coplanar(&self, tri: usize, point: DVec3) -> Option<Status> {
         let cuts = self.arrangement.cuts.get(&(tri as u32))?;
         let own = self.arrangement.tris[tri].normal;
-        for &other in &cuts.coplanar {
+        // A large face can carry thousands of coplanar triangles, and be split
+        // into as many pieces: only look at the ones around the point.
+        let mut near = Vec::new();
+        if !cuts.coplanar.is_empty() {
+            let mesh = 1 - usize::from(self.arrangement.tris[tri].mesh);
+            let pad = self.radius * 1.0e-9;
+            self.trees[mesh].query_box(point - pad, point + pad, &mut near);
+            near.retain(|other| cuts.coplanar.binary_search(other).is_ok());
+            near.sort_unstable();
+        }
+        for &other in &near {
             let target = &self.arrangement.tris[other as usize];
             let axis = dominant_axis(target.normal);
             let p = target
@@ -231,38 +296,41 @@ impl<'a> Classifier<'a> {
     /// Signed crossings of a ray from `origin` with operand `mesh`, or `None`
     /// when the ray touches an edge, a vertex or a plane degenerately.
     fn ray_winding(&self, origin: DVec3, direction: DVec3, mesh: usize) -> Option<i64> {
-        let reach = 4.0 * (self.radius + (origin - self.centre).length()) + 1.0;
-        let far = origin + direction * reach;
+        let far = self.beyond(origin, direction);
         let mut hits = Vec::new();
         self.trees[mesh].query_segment(origin, far, self.radius * 1.0e-9, &mut hits);
         let mut winding = 0;
         for &id in &hits {
-            let [p0, p1, p2] = self.arrangement.tris[id as usize]
+            let triangle = self.arrangement.tris[id as usize]
                 .v
                 .map(|v| self.arrangement.points[v as usize]);
-            let s0 = orient3d(p0, p1, p2, origin);
-            let s1 = orient3d(p0, p1, p2, far);
-            if (s0 > 0.0 && s1 > 0.0) || (s0 < 0.0 && s1 < 0.0) {
-                continue;
-            }
-            let e = [
-                orient3d(origin, far, p0, p1),
-                orient3d(origin, far, p1, p2),
-                orient3d(origin, far, p2, p0),
-            ];
-            let positive = e.iter().any(|&x| x > 0.0);
-            let negative = e.iter().any(|&x| x < 0.0);
-            if positive && negative {
-                continue;
-            }
-            if s0 == 0.0 || s1 == 0.0 || e.contains(&0.0) {
-                return None;
-            }
-            // Leaving through the front of a face counts +1: an origin
-            // behind the face (positive orient3d) is on its inner side.
-            winding += if s0 > 0.0 { 1 } else { -1 };
+            winding += crossing(origin, far, triangle)?;
         }
         Some(winding)
+    }
+
+    /// A point past both operands from `origin`.
+    fn beyond(&self, origin: DVec3, direction: DVec3) -> DVec3 {
+        origin + direction * (4.0 * (self.radius + (origin - self.centre).length()) + 1.0)
+    }
+
+    /// The generalized winding number of the open operand `mesh` at `origin`,
+    /// or `None` when the ray of this `attempt` is degenerate.
+    fn open_winding(&self, origin: DVec3, attempt: usize, mesh: usize) -> Option<f64> {
+        let direction_out = direction(attempt);
+        let mut winding = self.ray_winding(origin, direction_out, mesh)?;
+        let far = self.beyond(origin, direction_out);
+        // Any apex closes the surface; a different one per attempt keeps the
+        // closing triangles off the origin.
+        let apex = self.centre + direction(attempt + RAY_ATTEMPTS) * self.radius;
+        let mut closing = 0.0;
+        for edge in &self.boundary[mesh] {
+            let [a, b] = edge.map(|v| self.arrangement.points[v as usize]);
+            let triangle = [b, a, apex];
+            winding += crossing(origin, far, triangle)?;
+            closing += solid_angle(origin, triangle);
+        }
+        Some(winding as f64 - closing / (4.0 * std::f64::consts::PI))
     }
 
     /// Summed solid angle of operand `mesh` seen from `point`, over 4 pi.
@@ -274,14 +342,46 @@ impl<'a> Classifier<'a> {
         };
         let mut total = 0.0;
         for tri in &self.arrangement.tris[range] {
-            let [a, b, c] = tri.v.map(|v| self.arrangement.points[v as usize] - point);
-            let (la, lb, lc) = (a.length(), b.length(), c.length());
-            let det = a.dot(b.cross(c));
-            let denominator = la * lb * lc + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la;
-            total += 2.0 * det.atan2(denominator);
+            total += solid_angle(point, tri.v.map(|v| self.arrangement.points[v as usize]));
         }
         total / (4.0 * std::f64::consts::PI)
     }
+}
+
+/// How the segment from `origin` to `far` crosses a triangle: +1 out through
+/// its front, -1 in, 0 not at all, or `None` when it touches the triangle's
+/// outline or an end lies in its plane.
+fn crossing(origin: DVec3, far: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<i64> {
+    let s0 = orient3d(p0, p1, p2, origin);
+    let s1 = orient3d(p0, p1, p2, far);
+    if (s0 > 0.0 && s1 > 0.0) || (s0 < 0.0 && s1 < 0.0) {
+        return Some(0);
+    }
+    let e = [
+        orient3d(origin, far, p0, p1),
+        orient3d(origin, far, p1, p2),
+        orient3d(origin, far, p2, p0),
+    ];
+    let positive = e.iter().any(|&x| x > 0.0);
+    let negative = e.iter().any(|&x| x < 0.0);
+    if positive && negative {
+        return Some(0);
+    }
+    if s0 == 0.0 || s1 == 0.0 || e.contains(&0.0) {
+        return None;
+    }
+    // Leaving through the front of a face counts +1: an origin behind the
+    // face (positive orient3d) is on its inner side.
+    Some(if s0 > 0.0 { 1 } else { -1 })
+}
+
+/// Signed solid angle of a triangle seen from `point`, positive from behind.
+fn solid_angle(point: DVec3, triangle: [DVec3; 3]) -> f64 {
+    let [a, b, c] = triangle.map(|p| p - point);
+    let (la, lb, lc) = (a.length(), b.length(), c.length());
+    let det = a.dot(b.cross(c));
+    let denominator = la * lb * lc + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la;
+    2.0 * det.atan2(denominator)
 }
 
 /// A deterministic, well spread unit direction per attempt, never along an

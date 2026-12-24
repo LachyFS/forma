@@ -16,6 +16,10 @@
 //! - `Studio::sculpt_overlay` / `overlay::paint` from the viewport canvas;
 //! - `Studio::sculpt_live` from the render request;
 //! - `Studio::sculpt_render_scene` from `Studio::render_scene`;
+//! - `Studio::follow_sculpted_object` from `Studio::invalidate`, for every
+//!   scene change;
+//! - `Studio::exit_sculpt` before another scene replaces this one, and
+//!   `Studio::restart_sculpt_session` after an edit to the mesh from outside;
 //! - `hud::rail`, `Studio::sculpt_chips`, `Studio::sculpt_dock` and
 //!   `Studio::sculpt_section` from the shell;
 //! - `Studio::sculpt_hints` from the status bar;
@@ -27,21 +31,25 @@ pub(crate) mod capture;
 pub(crate) mod hud;
 mod input;
 pub(crate) mod overlay;
+#[cfg(test)]
+mod session_tests;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
 
 use crate::app::{Command, EditMode, Studio};
 use crate::command_modifier;
 use crate::ui::modes::ModeState;
+use glam::{DVec3, Mat3};
 use gpui::{Context, KeyDownEvent, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use supersolid_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, MaskEdit, SculptMesh, faces_for_voxel_size,
     voxel_size_for_faces,
 };
-use supersolid_core::{Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
+use supersolid_core::{EvalMode, Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
 use supersolid_render::{Backend, LiveMesh, Matcap, RenderMode};
 
 pub(crate) use input::{Adjust, Hover, Stroke};
@@ -153,6 +161,9 @@ pub(crate) struct SculptState {
     pub matcap: Matcap,
     /// The rail lists brushes with their names, not just glyphs.
     pub rail_labels: bool,
+    /// Remeshes and subdivisions started, over all sessions: the latest
+    /// one's number.
+    jobs: u64,
 }
 
 impl Default for SculptState {
@@ -172,6 +183,7 @@ impl Default for SculptState {
             matcap_menu: false,
             matcap: Matcap::Clay,
             rail_labels: false,
+            jobs: 0,
         }
     }
 }
@@ -205,16 +217,21 @@ impl SculptState {
 }
 
 /// Segments where a mirror plane cuts the mesh, with the normals of the
-/// triangles they cross (object space).
+/// triangles they cross (the working copy's space).
 type Slice = Rc<Vec<[Vec3; 3]>>;
 
 /// One object being sculpted.
 pub(crate) struct Session {
     pub object: u64,
+    /// The working copy, stretched as the object is when that is uneven
+    /// (`baked_stretch`).
     pub mesh: SculptMesh,
+    /// The stretched working copy's positions and normals in the object's
+    /// own space, as the live mesh takes them.
+    unstretched: Option<(Vec<Vec3>, Vec<Vec3>)>,
     /// What the renderer draws instead of the scene mesh, when it can.
     pub live: Option<Arc<LiveMesh>>,
-    /// Object to world, and back.
+    /// Working copy to world, and back.
     pub transform: Mat4,
     pub inverse: Mat4,
     /// Polygons of the scene mesh, for the readouts.
@@ -225,8 +242,7 @@ pub(crate) struct Session {
     pub hover: Option<Hover>,
     pub adjust: Option<Adjust>,
     /// A remesh or subdivision running in the background.
-    pub busy: Option<&'static str>,
-    pub job: u64,
+    pub busy: Option<Busy>,
     /// Scratch list of changed vertices.
     changed: Vec<u32>,
     /// Bumped whenever the working copy changes, for caches over it.
@@ -235,9 +251,51 @@ pub(crate) struct Session {
     mirror_cache: RefCell<Vec<(u64, usize, Slice)>>,
 }
 
+/// A mesh rebuild a session waits for. Dropping it, with its session,
+/// abandons the rebuild.
+pub(crate) struct Busy {
+    pub label: &'static str,
+    /// Its number in `SculptState::jobs`.
+    job: u64,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Session {
-    /// Where the mirror plane across `axis` cuts the mesh, in object space,
-    /// cached until the mesh next changes.
+    /// Put the working copy where `world` puts the object.
+    fn place(&mut self, world: Mat4) {
+        self.transform = world * Mat4::from_mat3(self.mesh.unstretch());
+        self.inverse = self.transform.inverse();
+    }
+
+    /// Give the working copy the stretch of an object whose shape changed
+    /// since it was made. Only the brush needs it, so the start of a stroke
+    /// asks for it: the timeline can change the shape on every frame.
+    fn restretch(&mut self, scene: &Scene) {
+        if keeps_circles_round(self.transform) {
+            return;
+        }
+        let (Some(mesh), Some(world)) = (
+            scene.object_mesh(self.object),
+            scene.world_transform(self.object),
+        ) else {
+            return;
+        };
+        let stretch = baked_stretch(world);
+        if stretch != self.mesh.stretch() && self.mesh.restretch(mesh, stretch).is_ok() {
+            self.unstretched = unstretched(&self.mesh);
+            self.revision += 1;
+            self.place(world);
+        }
+    }
+
+    /// Where the mirror plane across `axis` cuts the working copy, cached
+    /// until it next changes.
     pub(crate) fn mirror_slice(&self, axis: usize) -> Slice {
         let mut cache = self.mirror_cache.borrow_mut();
         if let Some((_, _, slice)) = cache
@@ -250,10 +308,15 @@ impl Session {
         let slice = Rc::new(overlay::mirror_slice(
             self.mesh.positions(),
             self.mesh.triangles(),
-            axis,
+            self.mesh.unstretch().row(axis),
         ));
         cache.push((self.revision, axis, slice.clone()));
         slice
+    }
+
+    /// What to say while a remesh or subdivision runs.
+    pub(crate) fn busy_label(&self) -> Option<&'static str> {
+        self.busy.as_ref().map(|busy| busy.label)
     }
 
     pub(crate) fn is_coarse(&self) -> bool {
@@ -266,6 +329,53 @@ impl Session {
         // Two significant digits read better in a field.
         round_significant(size, 2)
     }
+}
+
+/// Whether `matrix` only turns, mirrors, moves and evenly scales, to about
+/// 0.1%: a brush that is round on one side of it is round on the other.
+fn keeps_circles_round(matrix: Mat4) -> bool {
+    let [x, y, z] = [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate());
+    let sizes = Vec3::new(x.length_squared(), y.length_squared(), z.length_squared());
+    let slants = Vec3::new(x.dot(y), y.dot(z), z.dot(x)).abs();
+    let size = sizes.max_element();
+    size - sizes.min_element() <= size * 0.002 && slants.max_element() <= size * 0.001
+}
+
+/// The stretch the working copy of an object at `world` holds. Brushes are
+/// round in the working copy, so uneven scale, and the shear a scaled parent
+/// adds to a turned child, have to be in it for them to be round in the
+/// world. An even scale only sizes them.
+fn baked_stretch(world: Mat4) -> Mat3 {
+    if keeps_circles_round(world) {
+        return Mat3::IDENTITY;
+    }
+    // Take out the turn the matrix ends with, by making its axes square one
+    // after the other. What is left is the scale of the object's own axes on
+    // the diagonal, and their shear above it.
+    let [x, y, z] = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().as_dvec3());
+    let across = x.normalize_or_zero();
+    let up = (y - across * y.dot(across)).normalize_or_zero();
+    let out = (z - across * z.dot(across) - up * z.dot(up)).normalize_or_zero();
+    let stretch = Mat3::from_cols(
+        DVec3::new(across.dot(x), 0.0, 0.0).as_vec3(),
+        DVec3::new(across.dot(y), up.dot(y), 0.0).as_vec3(),
+        DVec3::new(across.dot(z), up.dot(z), out.dot(z)).as_vec3(),
+    );
+    // A flattened object has no way back to its mesh.
+    if stretch.is_finite() && stretch.determinant().is_normal() {
+        stretch
+    } else {
+        Mat3::IDENTITY
+    }
+}
+
+/// `Session::unstretched` for `mesh`.
+fn unstretched(mesh: &SculptMesh) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    (mesh.stretch() != Mat3::IDENTITY).then(|| {
+        (0..mesh.vertex_count())
+            .map(|v| mesh.mesh_vertex(v))
+            .unzip()
+    })
 }
 
 fn round_significant(value: f32, digits: i32) -> f32 {
@@ -394,29 +504,76 @@ impl Studio {
             return Err("This mesh is too dense to sculpt".into());
         }
         let faces = mesh.faces.len();
-        let sculpt = SculptMesh::new(mesh);
-        let live = (self.renderer_backend != Backend::NativeMetal)
-            .then(|| LiveMesh::new(id, sculpt.positions(), sculpt.normals(), sculpt.mask()));
-        let transform = self.scene.world_transform(id).unwrap_or(Mat4::IDENTITY);
-        let job = self.sculpt.session.as_ref().map_or(0, |s| s.job);
-        self.sculpt.session = Some(Session {
+        let world = self.scene.world_transform(id).unwrap_or(Mat4::IDENTITY);
+        let sculpt = SculptMesh::with_stretch(mesh, baked_stretch(world));
+        let unstretched = unstretched(&sculpt);
+        let live = (self.renderer_backend != Backend::NativeMetal).then(|| {
+            let (positions, normals) = unstretched
+                .as_ref()
+                .map_or((sculpt.positions(), sculpt.normals()), |(p, n)| (p, n));
+            LiveMesh::new(id, positions, normals, sculpt.mask())
+        });
+        let mut session = Session {
             object: id,
             mesh: sculpt,
+            unstretched,
             live,
-            transform,
-            inverse: transform.inverse(),
+            transform: world,
+            inverse: world,
             faces,
             previous_mode,
             stroke: None,
             hover: None,
             adjust: None,
             busy: None,
-            job,
             changed: Vec::new(),
             revision: 0,
             mirror_cache: RefCell::default(),
-        });
+        };
+        session.place(world);
+        self.sculpt.session = Some(session);
         Ok(())
+    }
+
+    /// Keep the session on its object. The timeline, an agent or a parent
+    /// can move the object while Sculpt mode is open, so every scene change
+    /// calls this. A new stretch waits for the next stroke
+    /// ([`Session::restretch`]).
+    pub(crate) fn follow_sculpted_object(&mut self) {
+        let Some(session) = self.sculpt.session.as_mut() else {
+            return;
+        };
+        let Some(world) = self.scene.world_transform(session.object) else {
+            return;
+        };
+        let before = session.transform;
+        session.place(world);
+        if session.transform != before {
+            // The ring lies where the surface was; the pointer's next move
+            // finds it again.
+            session.hover = None;
+        }
+    }
+
+    /// Whether the sculpted mesh shows in other objects too: they share it, or
+    /// a modifier such as Boolean or Geometry Nodes reads it. The live view
+    /// moves only the session's object, so they need a new snapshot of the
+    /// scene.
+    fn sculpt_shapes_other_objects(&self) -> bool {
+        let Some(id) = self.sculpt_object() else {
+            return false;
+        };
+        let mesh = self.scene.object(id).and_then(|object| object.mesh_id());
+        let reads = |other: u64| {
+            let modifiers = self.scene.object_modifiers(other).unwrap_or_default();
+            modifiers
+                .iter()
+                .any(|m| m.is_active(EvalMode::Viewport) && m.referenced_meshes().contains(&id))
+        };
+        // An object that reads it through another one needs that other one to
+        // read it first.
+        mesh.is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
+            || self.scene.objects.iter().any(|object| reads(object.id))
     }
 
     /// Rebuild the session after the scene mesh changed shape or topology
@@ -596,6 +753,7 @@ impl Studio {
             | Command::FrameAll
             | Command::SetMode(_)
             | Command::ToggleGrid
+            | Command::ToggleMeasurements
             | Command::TogglePalette
             | Command::ToggleHelp
             | Command::ToggleTheme
@@ -607,6 +765,7 @@ impl Studio {
             | Command::ResetPreview
             | Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_)
             | Command::Dock(_) => {
                 self.finish_sculpt_stroke(cx);
@@ -673,6 +832,15 @@ impl Studio {
         }
         if !self.is_sculpting() {
             return false;
+        }
+        // F starts and ends sizing, Return and Space end it. A held key
+        // repeats, and must neither undo its own press nor reach what the
+        // key does elsewhere.
+        if event.is_held
+            && matches!(key, "f" | "enter" | "space")
+            && !(mods.alt || mods.platform || mods.control)
+        {
+            return true;
         }
         if self.sculpt_adjust_key(key, cx) {
             return true;
@@ -778,12 +946,17 @@ impl Studio {
         }
         session.revision += 1;
         if let Some(live) = &session.live {
-            live.update(
-                &session.changed,
-                session.mesh.positions(),
-                session.mesh.normals(),
-                session.mesh.mask(),
-            );
+            let (positions, normals) = match &mut session.unstretched {
+                Some((positions, normals)) => {
+                    for &v in &session.changed {
+                        let v = v as usize;
+                        (positions[v], normals[v]) = session.mesh.mesh_vertex(v);
+                    }
+                    (&positions[..], &normals[..])
+                }
+                None => (session.mesh.positions(), session.mesh.normals()),
+            };
+            live.update(&session.changed, positions, normals, session.mesh.mask());
             self.invalidate(false, cx);
         }
     }
@@ -797,13 +970,13 @@ impl Studio {
         };
         session.stroke = None;
         let object = session.object;
-        let Some(delta) = session.mesh.end_stroke(object) else {
+        let Some(mut delta) = session.mesh.end_stroke(object) else {
             return;
         };
         let Some(mesh) = self.scene.object_mesh_mut(object) else {
             return;
         };
-        if let Err(error) = session.mesh.write_to(mesh, &delta.indices) {
+        if let Err(error) = session.mesh.write_stroke(mesh, &mut delta) {
             self.status = format!("Sculpt: {error:#}");
             self.exit_sculpt(cx);
             return;
@@ -832,7 +1005,7 @@ impl Studio {
                     // Face indices moved: rebuild the working copy. The
                     // drawn triangles are the same, so the view keeps going.
                     if let Some(mesh) = self.scene.object_mesh(object) {
-                        session.mesh = SculptMesh::new(mesh);
+                        session.mesh = SculptMesh::with_stretch(mesh, session.mesh.stretch());
                         session.revision += 1;
                     }
                 }
@@ -848,7 +1021,7 @@ impl Studio {
             }
         }
         self.mark_edited();
-        if !live {
+        if !live || self.sculpt_shapes_other_objects() {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
         }
@@ -909,9 +1082,11 @@ impl Studio {
                     self.restart_sculpt_session(cx);
                     return;
                 }
-                if self.sculpt_live().is_some() {
+                let live = self.sculpt_live().is_some();
+                if live {
                     self.sync_sculpt_view(cx);
-                } else {
+                }
+                if !live || self.sculpt_shapes_other_objects() {
                     self.invalidate(true, cx);
                 }
             }
@@ -947,13 +1122,18 @@ impl Studio {
             Rebuild::Remesh(_) => "Remeshing…",
             Rebuild::Subdivide => "Subdividing…",
         };
-        session.busy = Some(label);
-        session.job += 1;
-        let job = session.job;
+        self.sculpt.jobs += 1;
+        let job = self.sculpt.jobs;
+        let abandoned = Arc::new(AtomicBool::new(false));
+        session.busy = Some(Busy {
+            label,
+            job,
+            abandoned: abandoned.clone(),
+        });
         self.status = label.into();
         let task = cx
             .background_executor()
-            .spawn(async move { rebuild_mesh(&mesh, rebuild) });
+            .spawn(async move { rebuild_mesh(&mesh, rebuild, &abandoned) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -972,10 +1152,12 @@ impl Studio {
         result: anyhow::Result<Mesh>,
         cx: &mut Context<Self>,
     ) {
+        // Only the rebuild this session waits for may land: an earlier one
+        // worked on the mesh as it was before later strokes.
         let Some(session) = self.sculpt.session.as_mut() else {
             return;
         };
-        if session.object != object || session.job != job {
+        if session.busy.as_ref().is_none_or(|busy| busy.job != job) {
             return;
         }
         session.busy = None;
@@ -1018,6 +1200,14 @@ impl Studio {
             SculptField::AutoSmooth => settings.auto_smooth,
             SculptField::VoxelSize => self.sculpt_voxel_size(),
         })
+    }
+
+    /// Whether the brush settings show `field`: painting a mask, smoothing
+    /// and grabbing have nothing to smooth afterwards.
+    pub(crate) fn sculpt_field_shown(&self, field: SculptField) -> bool {
+        let brush = self.sculpt.brush;
+        field != SculptField::AutoSmooth
+            || !(brush.is_mask() || matches!(brush, Brush::Smooth | Brush::Grab))
     }
 
     pub(crate) fn sculpt_field_text(&self, field: SculptField) -> Option<String> {
@@ -1075,13 +1265,16 @@ impl Studio {
     }
 }
 
-fn rebuild_mesh(mesh: &Mesh, rebuild: Rebuild) -> anyhow::Result<Mesh> {
+fn rebuild_mesh(mesh: &Mesh, rebuild: Rebuild, abandoned: &AtomicBool) -> anyhow::Result<Mesh> {
     match rebuild {
-        Rebuild::Remesh(voxel_size) => mesh.remeshed_voxel(&VoxelRemeshOptions {
-            voxel_size,
-            max_voxels: 1 << 27,
-            ..VoxelRemeshOptions::default()
-        }),
+        Rebuild::Remesh(voxel_size) => {
+            let options = VoxelRemeshOptions {
+                voxel_size,
+                max_voxels: 1 << 27,
+                ..VoxelRemeshOptions::default()
+            };
+            mesh.remeshed_voxel_cancellable(&options, abandoned)
+        }
         Rebuild::Subdivide => {
             let mut mesh = mesh.clone();
             mesh.subdivide_checked()?;

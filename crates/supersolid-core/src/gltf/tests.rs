@@ -1140,3 +1140,588 @@ fn linked_meshes_with_different_slot_materials_export_separately() {
         vec![10, 2]
     );
 }
+
+#[test]
+fn percent_signs_that_encode_nothing_are_kept() {
+    for (uri, path) in [
+        // Unencoded names from exporters that skip the encoding.
+        ("Rabatt 50% Öl.png", "Rabatt 50% Öl.png"),
+        ("50%€.png", "50%€.png"),
+        ("100%", "100%"),
+        ("a%2", "a%2"),
+        ("a%+5.png", "a%+5.png"),
+        ("wood%20grain.png", "wood grain.png"),
+        ("%C3%96l.png", "Öl.png"),
+    ] {
+        assert_eq!(super::document::decode_uri(uri), path, "{uri}");
+    }
+}
+
+/// A document with one mesh node whose single primitive has positions from
+/// accessor 0, over a buffer of `length` zero bytes.
+fn one_primitive(accessor: Value, views: Value, length: usize) -> Vec<u8> {
+    let data = STANDARD.encode(vec![0_u8; length]);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Node", "mesh": 0 }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [accessor],
+        "bufferViews": views,
+        "buffers": [{
+            "uri": format!("data:application/octet-stream;base64,{data}"),
+            "byteLength": length
+        }],
+    });
+    serde_json::to_vec(&document).unwrap()
+}
+
+#[test]
+fn ranges_that_overflow_are_refused() {
+    let view = json!({ "buffer": 0, "byteLength": 12 });
+    let strided = json!({ "buffer": 0, "byteLength": 12, "byteStride": 1_u64 << 63 });
+    let sparse = |indices: u64, values: u64| {
+        json!({
+            "componentType": 5126, "count": 3, "type": "VEC3",
+            "sparse": {
+                "count": 1,
+                "indices": { "bufferView": 0, "byteOffset": indices, "componentType": 5123 },
+                "values": { "bufferView": 0, "byteOffset": values }
+            }
+        })
+    };
+    for (accessor, view) in [
+        (
+            json!({ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }),
+            strided,
+        ),
+        (sparse(u64::MAX - 1, 0), view.clone()),
+        (sparse(0, u64::MAX - 11), view),
+    ] {
+        let bytes = one_primitive(accessor, json!([view]), 12);
+        let mut scene = Scene::empty();
+        let report = scene.import_gltf_bytes("crafted.gltf", &bytes).unwrap();
+        assert_eq!(report.meshes, 0);
+        assert!(
+            report.notes.iter().any(|n| n.contains("runs past")),
+            "{:?}",
+            report.notes
+        );
+    }
+}
+
+#[test]
+fn stated_counts_are_held_against_what_a_mesh_can_use() {
+    // Without a buffer view an accessor is all zeros, so a file of a few
+    // hundred bytes can ask for gigabytes.
+    let accessor = json!({ "componentType": 5126, "count": 50_000_000, "type": "VEC3" });
+    let bytes = one_primitive(accessor, json!([]), 4);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("huge.gltf", &bytes).unwrap();
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("50000000 values, more than")),
+        "{:?}",
+        report.notes
+    );
+
+    // Repeating one large primitive stops too, instead of running for hours.
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": vec![json!({ "attributes": { "POSITION": 0 } }); 500] }],
+        "accessors": [{ "componentType": 5126, "count": 6_000_000, "type": "VEC3" }],
+    });
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("repeated.gltf", &bytes).unwrap();
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("more geometry than Supersolid imports")),
+        "{:?}",
+        report.notes.first()
+    );
+}
+
+#[test]
+fn primitives_that_share_a_vertex_buffer_read_it_once() {
+    // Some exporters write one vertex buffer for the whole model and split
+    // its triangles by material or by part.
+    let vertices = 2_500_000;
+    let parts = 110_u16;
+    let mut buffer = Buffer::default();
+    let triangles: Vec<usize> = (0..parts)
+        .map(|k| buffer.indices(&[3 * k, 3 * k + 1, 3 * k + 2]))
+        .collect();
+    let corners: Vec<f32> = (0..parts)
+        .flat_map(|k| {
+            let x = f32::from(k) * 2.0;
+            [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]
+        })
+        .collect();
+    let corners = buffer.floats(&corners, "VEC3", 3);
+    let places = buffer.indices(&(0..3 * parts).collect::<Vec<_>>());
+    // Zeros but for the corners used, so the file stays small. Each of
+    // these accessors has the view of the same number.
+    buffer.accessors.push(json!({
+        "componentType": 5126, "count": vertices, "type": "VEC3",
+        "sparse": {
+            "count": 3 * parts,
+            "indices": { "bufferView": places, "componentType": 5123 },
+            "values": { "bufferView": corners }
+        }
+    }));
+    let positions = buffer.accessors.len() - 1;
+    buffer
+        .accessors
+        .push(json!({ "componentType": 5126, "count": vertices, "type": "VEC2" }));
+    let uvs = buffer.accessors.len() - 1;
+    let primitive = |k: &usize| {
+        json!({
+            "attributes": { "POSITION": positions, "TEXCOORD_0": uvs }, "indices": k
+        })
+    };
+    // Half of the parts in a mesh of their own.
+    let (first, second) = triangles.split_at(usize::from(parts) / 2);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "First", "mesh": 0 }, { "name": "Second", "mesh": 1 }],
+        "meshes": [
+            { "primitives": first.iter().map(primitive).collect::<Vec<_>>() },
+            { "primitives": second.iter().map(primitive).collect::<Vec<_>>() }
+        ],
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("shared.gltf", &bytes).unwrap();
+    let faces = |name| {
+        let id = by_name(&scene, name).id;
+        scene.object_mesh(id).unwrap().faces.len()
+    };
+    assert_eq!(
+        faces("First") + faces("Second"),
+        usize::from(parts),
+        "{:?}",
+        report.notes
+    );
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[test]
+fn deep_hierarchies_import_without_recursion() {
+    let count = 1_500;
+    let nodes: Vec<Value> = (0..count)
+        .map(|i| {
+            if i + 1 < count {
+                json!({ "name": format!("Bone {i}"), "children": [i + 1] })
+            } else {
+                json!({ "name": format!("Bone {i}") })
+            }
+        })
+        .collect();
+    let document = json!({ "asset": { "version": "2.0" }, "nodes": nodes });
+    let bytes = serde_json::to_vec(&document).unwrap();
+    // The stack of the desktop's background threads on macOS.
+    let (scene, report) = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let mut scene = Scene::empty();
+            let report = scene.import_gltf_bytes("chain.gltf", &bytes).unwrap();
+            (scene, report)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(report.objects.len(), 1_000);
+    assert_eq!(report.roots.len(), 1);
+    assert!(
+        report.notes.iter().any(|n| n.contains("levels deep")),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(
+        by_name(&scene, "Bone 999").parent,
+        Some(by_name(&scene, "Bone 998").id)
+    );
+}
+
+#[test]
+fn nodes_import_depth_first_in_file_order() {
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "scenes": [{ "nodes": [0, 4] }],
+        "nodes": [
+            { "name": "A", "children": [2, 1] },
+            { "name": "C" },
+            { "name": "B", "children": [3] },
+            { "name": "B1" },
+            { "name": "D" }
+        ],
+    });
+    let mut scene = Scene::empty();
+    let report = scene
+        .import_gltf_bytes("tree.gltf", &serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    let names = |ids: &[u64]| -> Vec<String> {
+        ids.iter()
+            .map(|&id| scene.object(id).unwrap().name.clone())
+            .collect()
+    };
+    assert_eq!(names(&report.objects), ["A", "B", "B1", "C", "D"]);
+    assert_eq!(names(&report.roots), ["A", "D"]);
+}
+
+#[test]
+fn objects_that_pop_in_from_zero_scale_import() {
+    let mut buffer = Buffer::default();
+    let times = buffer.floats(&[0.0, 0.5, 1.0], "SCALAR", 1);
+    let scales = buffer.floats(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "VEC3", 3);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Badge" }],
+        "animations": [{
+            "channels": [{ "sampler": 0, "target": { "node": 0, "path": "scale" } }],
+            "samplers": [{ "input": times, "output": scales }]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    scene.import_gltf_bytes("pop.gltf", &bytes).unwrap();
+    let badge = by_name(&scene, "Badge");
+    // As small as playback makes it at this frame, and full size later.
+    assert_eq!(badge.transform.scale, Vec3::splat(1.0e-5));
+    let id = badge.id;
+    crate::animation::set_frame(&mut scene, 24.0);
+    close3(
+        scene.object(id).unwrap().transform.scale,
+        Vec3::ONE,
+        1.0e-6,
+        "scale at the last key",
+    );
+}
+
+/// The times and rotations of a track with few enough keys, but whose turns
+/// each become many Euler keys: more than a curve holds.
+fn spinning(buffer: &mut Buffer) -> (usize, usize) {
+    let count = 20_000;
+    let times: Vec<f32> = (0..count).map(|k| k as f32 / 60.0).collect();
+    let turns: Vec<f32> = (0..count)
+        .flat_map(|k| {
+            let axis = if k % 2 == 0 {
+                Vec3::new(1.0, 1.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 1.0)
+            };
+            glam::Quat::from_axis_angle(axis.normalize(), 2.5).to_array()
+        })
+        .collect();
+    (
+        buffer.floats(&times, "SCALAR", 1),
+        buffer.floats(&turns, "VEC4", 4),
+    )
+}
+
+#[test]
+fn a_track_with_too_many_keys_costs_only_itself() {
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let long: Vec<f32> = (0..100_001).map(|k| k as f32 / 60.0).collect();
+    let times = buffer.floats(&long, "SCALAR", 1);
+    let values = buffer.floats(&vec![0.0; long.len() * 3], "VEC3", 3);
+    let (spin_input, spin_output) = spinning(&mut buffer);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Quad", "mesh": 0 }],
+        "meshes": [{ "primitives": [
+            { "attributes": { "POSITION": p, "TEXCOORD_0": uv }, "indices": i }
+        ]}],
+        "animations": [{
+            "channels": [
+                { "sampler": 0, "target": { "node": 0, "path": "translation" } },
+                { "sampler": 1, "target": { "node": 0, "path": "rotation" } }
+            ],
+            "samplers": [
+                { "input": times, "output": values },
+                { "input": spin_input, "output": spin_output }
+            ]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("mocap.gltf", &bytes).unwrap();
+    assert_eq!((report.meshes, report.animated), (1, 0));
+    for channel in ["translation", "rotation"] {
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains(&format!("{channel} channel skipped"))),
+            "{:?}",
+            report.notes
+        );
+    }
+}
+
+#[test]
+fn tracks_that_are_refused_count_towards_the_limit() {
+    // Each refusal costs as much as the longest track that fits, and a small
+    // file can point thousands of nodes at one track.
+    let nodes = 90;
+    let mut buffer = Buffer::default();
+    let (input, output) = spinning(&mut buffer);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": vec![json!({}); nodes],
+        "animations": [{
+            "channels": (0..nodes)
+                .map(|n| json!({ "sampler": 0, "target": { "node": n, "path": "rotation" } }))
+                .collect::<Vec<_>>(),
+            "samplers": [{ "input": input, "output": output }]
+        }]
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("spin.gltf", &bytes).unwrap();
+    let noted = |text: &str| report.notes.iter().filter(|n| n.contains(text)).count();
+    let tried = noted("needs more than");
+    assert!((1..70).contains(&tried), "{tried} of {nodes} were tried");
+    assert_eq!(
+        noted("hold more keys than Supersolid imports"),
+        nodes - tried
+    );
+}
+
+/// Four pixels that all differ, so a flipped or misplaced image shows.
+fn four_colors() -> TextureImage {
+    TextureImage {
+        name: "label".into(),
+        width: 2,
+        height: 2,
+        rgba: vec![
+            200, 0, 0, 255, 0, 200, 0, 255, //
+            0, 0, 200, 255, 90, 90, 90, 255,
+        ],
+    }
+}
+
+fn png_uri(image: &TextureImage) -> String {
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(encode_png(image).unwrap())
+    )
+}
+
+/// One textured quad with `material` as its glTF material.
+fn textured_quad(material: Value, image: &str) -> Vec<u8> {
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Quad", "mesh": 0 }],
+        "meshes": [{ "primitives": [
+            { "attributes": { "POSITION": p, "TEXCOORD_0": uv }, "indices": i, "material": 0 }
+        ]}],
+        "materials": [material],
+        "textures": [{ "source": 0 }],
+        "images": [{ "uri": image }],
+    });
+    buffer.finish(document, None)
+}
+
+#[test]
+fn textures_use_the_uv_map_and_the_export_warns_when_they_do_not() {
+    let bytes = textured_quad(
+        json!({ "name": "Label", "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }),
+        &png_uri(&four_colors()),
+    );
+    let mut scene = Scene::empty();
+    scene.import_gltf_bytes("label.gltf", &bytes).unwrap();
+    let quad = by_name(&scene, "Quad").id;
+    assert_eq!(
+        scene.object_material(quad).unwrap().mapping,
+        crate::TextureMapping::Uv
+    );
+    let mapping_notes = |scene: &Scene| -> Vec<String> {
+        scene
+            .export_gltf_bytes(&GltfExportOptions::default())
+            .unwrap()
+            .notes
+            .into_iter()
+            .filter(|n| n.contains("mapping") || n.contains("scale and offset"))
+            .collect()
+    };
+    // What came from glTF goes back as it was.
+    assert!(
+        mapping_notes(&scene).is_empty(),
+        "{:?}",
+        mapping_notes(&scene)
+    );
+    // Generated coordinates do not travel, the default ones included.
+    scene.object_material_mut(quad).unwrap().mapping = crate::TextureMapping::Box;
+    let notes = mapping_notes(&scene);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("Box texture mapping"), "{notes:?}");
+    let material = scene.object_material_mut(quad).unwrap();
+    material.mapping = crate::TextureMapping::Uv;
+    material.texture_scale = crate::Vec2::splat(2.0);
+    let notes = mapping_notes(&scene);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("scale and offset"), "{notes:?}");
+}
+
+#[test]
+fn only_written_images_bring_texture_notes() {
+    let notes = |scene: &Scene| {
+        scene
+            .export_gltf_bytes(&GltfExportOptions::default())
+            .unwrap()
+            .notes
+    };
+    // Every primitive has a UV map, and Box is the default mapping.
+    let mut scene = Scene::empty();
+    scene.add(Primitive::Cube);
+    let sphere = scene.add(Primitive::Sphere);
+    assert_eq!(notes(&scene), Vec::<String>::new());
+    let material = scene.object_material_mut(sphere).unwrap();
+    material.texture_scale = crate::Vec2::splat(2.0);
+    assert_eq!(notes(&scene), Vec::<String>::new());
+    // The image is left out here, so how it was placed does not matter.
+    let material = scene.object_material_mut(sphere).unwrap();
+    material.textures[TextureSlot::Emission as usize] = Some(four_colors().into());
+    let left_out = notes(&scene);
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(left_out[0].contains("emission is off"), "{left_out:?}");
+}
+
+#[test]
+fn unlit_textures_glow() {
+    let bytes = textured_quad(
+        json!({
+            "name": "Scan",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 0.5, 1.0, 1.0],
+                "baseColorTexture": { "index": 0 },
+                "metallicRoughnessTexture": { "index": 0 }
+            },
+            "normalTexture": { "index": 0 },
+            "emissiveTexture": { "index": 0 },
+            "emissiveFactor": [1.0, 1.0, 1.0],
+            "extensions": { "KHR_materials_unlit": {} }
+        }),
+        &png_uri(&four_colors()),
+    );
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("scan.gltf", &bytes).unwrap();
+    assert_eq!(report.textures, 1, "{:?}", report.notes);
+    let quad = by_name(&scene, "Quad").id;
+    let material = scene.object_material(quad).unwrap();
+    assert_eq!(material.emission(), Vec3::ONE);
+    assert_eq!((material.base_weight, material.specular_weight), (0.0, 0.0));
+    for slot in [
+        TextureSlot::BaseColor,
+        TextureSlot::Roughness,
+        TextureSlot::Metallic,
+        TextureSlot::Normal,
+    ] {
+        assert!(material.textures[slot as usize].is_none());
+    }
+    let image = material.textures[TextureSlot::Emission as usize]
+        .as_ref()
+        .expect("the base color image glows");
+    // The factor is baked in: half of green in linear light, red untouched.
+    assert_eq!(image.rgba[0], 200);
+    let linear = super::materials::srgb_to_linear(200.0 / 255.0) * 0.5;
+    close(
+        f32::from(image.rgba[5]) / 255.0,
+        linear_to_srgb(linear),
+        1.0 / 255.0,
+        "baked factor",
+    );
+}
+
+#[test]
+fn textures_are_decoded_once_and_only_while_they_fit() {
+    // Sixteen megabytes each: four fill the budget.
+    let large = png_uri(&TextureImage {
+        name: "large".into(),
+        width: 2048,
+        height: 2048,
+        rgba: vec![255; 2048 * 2048 * 4],
+    });
+    // A fifth has a header of the same size and nothing behind it, so
+    // trying to decode it fails with another reason.
+    let bytes = STANDARD
+        .decode(large.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    let header = format!("data:image/png;base64,{}", STANDARD.encode(&bytes[..64]));
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "name": "Quad", "mesh": 0 }],
+        "meshes": [{ "primitives": (0..5).map(|m| json!({
+            "attributes": { "POSITION": p, "TEXCOORD_0": uv }, "indices": i, "material": m
+        })).collect::<Vec<_>>() }],
+        "materials": (0..5).map(|t| json!({
+            "pbrMetallicRoughness": { "baseColorTexture": { "index": t } }
+        })).collect::<Vec<_>>(),
+        "textures": (0..5).map(|s| json!({ "source": s })).collect::<Vec<_>>(),
+        "images": [
+            { "uri": large }, { "uri": large }, { "uri": large }, { "uri": large },
+            { "uri": header }
+        ],
+    });
+    let bytes = buffer.finish(document, None);
+    let mut scene = Scene::empty();
+    let report = scene.import_gltf_bytes("city.gltf", &bytes).unwrap();
+    assert_eq!((report.textures, report.textures_skipped), (4, 1));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.ends_with("1 texture skipped: the scene's 64 MiB texture budget is full")),
+        "{:?}",
+        report.notes
+    );
+
+    // Two textures over one image read it once.
+    let mut buffer = Buffer::default();
+    let (p, uv, i) = buffer.quad(0.0);
+    let data = buffer.data.clone();
+    let primitive = |m: usize| json!({ "attributes": { "POSITION": p, "TEXCOORD_0": uv }, "indices": i, "material": m });
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [primitive(0), primitive(1)] }],
+        "materials": [
+            { "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } },
+            { "pbrMetallicRoughness": { "baseColorTexture": { "index": 1 } } }
+        ],
+        "textures": [{ "source": 0 }, { "source": 0 }],
+        "images": [{ "uri": "label.png" }],
+    });
+    let bytes = buffer.finish(document, Some("mesh.bin"));
+    let png = encode_png(&four_colors()).unwrap();
+    let mut reads = 0;
+    let report = Scene::empty()
+        .import_gltf_bytes_with("shared.gltf", &bytes, &mut |uri| {
+            if uri == "mesh.bin" {
+                return Ok(data.clone());
+            }
+            reads += 1;
+            Ok(png.clone())
+        })
+        .unwrap();
+    assert_eq!((report.textures, reads), (2, 1), "{:?}", report.notes);
+}
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#[test]
+fn a_panic_while_reading_becomes_an_error() {
+    assert_eq!(super::contain_panics(|| Ok(1)).unwrap(), 1);
+    let error = super::contain_panics::<()>(|| panic!("index out of range")).unwrap_err();
+    assert!(error.to_string().contains("could not be read"), "{error}");
+}

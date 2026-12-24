@@ -153,11 +153,11 @@ impl ArrayModifier {
         if self.merge && count > 1 {
             // Pairs are found once between the first two copies and reused
             // for every neighbouring pair, as in Blender.
-            let grid = util::PointGrid::new(&mesh.positions, self.merge_distance);
+            let points = util::PointTree::new(&mesh.positions);
             let pairs: Vec<Option<u32>> = mesh
                 .positions
                 .iter()
-                .map(|&p| grid.nearest_within(step.transform_point3(p), self.merge_distance))
+                .map(|&p| points.nearest_within(step.transform_point3(p), self.merge_distance))
                 .collect();
             for copy in 1..count {
                 for (vertex, pair) in pairs.iter().enumerate() {
@@ -176,7 +176,7 @@ impl ArrayModifier {
                         continue;
                     }
                     if let Some(other) =
-                        grid.nearest_within(last.transform_point3(position), self.merge_distance)
+                        points.nearest_within(last.transform_point3(position), self.merge_distance)
                     {
                         target[index] = other;
                         merged = true;

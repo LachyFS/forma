@@ -223,6 +223,178 @@ fn knife_bend_inside_a_face_adds_an_interpolated_vertex() {
 }
 
 #[test]
+fn knife_joins_snapped_corners_through_any_transform() {
+    // Points snapped to vertices come back from world space with rounding
+    // noise. A cut from corner to corner must work wherever the object is.
+    let base = Mesh::primitive(Primitive::Cube);
+    let corner = |x: f32, z: f32| Vec3::new(x, 1.0, z);
+    let mut state = 7u32;
+    let mut random = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as f32 / (1 << 24) as f32
+    };
+    for _ in 0..200 {
+        let world = Mat4::from_translation(Vec3::new(random(), random(), random()) * 5.0)
+            * Mat4::from_rotation_y(random() * 6.0)
+            * Mat4::from_rotation_x(random() * 6.0)
+            * Mat4::from_scale(Vec3::new(random(), random(), random()) * 3.0 + 0.1);
+        let inverse = world.inverse();
+        let seen = |p: Vec3| inverse.transform_point3(world.transform_point3(p));
+        let mut mesh = base.clone();
+        let path = [seen(corner(-1.0, -1.0)), seen(corner(1.0, 1.0))];
+        let cut = mesh
+            .knife_cut(
+                &MeshSelection::default(),
+                &path,
+                down(),
+                &KnifeOptions::default(),
+            )
+            .unwrap_or_else(|error| panic!("{world:?}: {error}"));
+        assert_eq!((mesh.positions.len(), mesh.faces.len()), (8, 7));
+        assert_eq!(cut.edges.len(), 1);
+        // A vertex in the middle of the path is passed through, not doubled.
+        let mut grid = with_linear_attributes(grid(2, 2));
+        for p in &mut grid.positions {
+            p.y = 1.0;
+        }
+        let path = [
+            seen(corner(0.0, 0.0)),
+            seen(corner(1.0, -1.0)),
+            seen(corner(2.0, -2.0)),
+        ];
+        grid.knife_cut(
+            &MeshSelection::default(),
+            &path,
+            down(),
+            &KnifeOptions::default(),
+        )
+        .unwrap_or_else(|error| panic!("{world:?}: {error}"));
+        assert_eq!((grid.positions.len(), grid.faces.len()), (9, 6));
+    }
+}
+
+/// The axes of a viewer at `eye` looking at the origin: right, up, forward.
+fn viewer(eye: Vec3) -> [Vec3; 3] {
+    let forward = -eye.normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    [right, right.cross(forward), forward]
+}
+
+/// `p` as drawn by that viewer.
+fn drawn(eye: Vec3, p: Vec3) -> Vec2 {
+    let [right, up, forward] = viewer(eye);
+    let d = p - eye;
+    Vec2::new(d.dot(right), d.dot(up)) / d.dot(forward)
+}
+
+#[test]
+fn knife_follows_the_drawn_line_in_perspective() {
+    let eye = Vec3::new(3.2, 2.6, 4.5);
+    let options = KnifeOptions {
+        eye: Some(eye),
+        ..KnifeOptions::default()
+    };
+    // A line drawn from a point on the front face to one on the top face, and
+    // some way past both.
+    let (a, b) = (
+        drawn(eye, Vec3::new(-0.8, -0.6, 1.0)),
+        drawn(eye, Vec3::new(0.6, 1.0, -0.7)),
+    );
+    let [right, up, forward] = viewer(eye);
+    let clicked = |t: f32| {
+        let at = a.lerp(b, t);
+        eye + (forward + right * at.x + up * at.y) * 4.0
+    };
+    let (start, end) = (clicked(-1.0), clicked(2.0));
+    let mut mesh = with_linear_attributes(Mesh::primitive(Primitive::Cube));
+    let cut = mesh
+        .knife_cut(&MeshSelection::default(), &[start, end], -eye, &options)
+        .unwrap();
+    assert_consistent(&mesh);
+    assert_linear(&mesh, &BTreeSet::new());
+    assert!(cut.edges.len() >= 2, "{cut:?}");
+    for &v in &cut.vertices {
+        let q = drawn(eye, mesh.positions[v as usize]);
+        let off = (q - a).perp_dot((b - a).normalize());
+        assert!(off.abs() < 1.0e-5, "vertex {v} is {off} off the line");
+    }
+    assert!(
+        cut.vertices.iter().any(|&v| {
+            let p = mesh.positions[v as usize];
+            p.y == 1.0 && p.z == 1.0 && (p.x - 0.896).abs() < 1.0e-3
+        }),
+        "the cut crosses the top front edge where the line does"
+    );
+}
+
+#[test]
+fn knife_cuts_sides_that_only_perspective_shows() {
+    // Looking along -Z from the left of a cube: its -X side is visible, though
+    // edge-on to the view direction.
+    let eye = Vec3::new(-4.0, 0.0, 5.0);
+    let path = [Vec3::new(-1.5, 0.2, -1.0), Vec3::new(1.5, 0.2, 1.0)];
+    let run = |eye: Option<Vec3>| {
+        let mut mesh = Mesh::primitive(Primitive::Cube);
+        let options = KnifeOptions {
+            eye,
+            ..KnifeOptions::default()
+        };
+        mesh.knife_cut(&MeshSelection::default(), &path, -Vec3::Z, &options)
+            .unwrap();
+        assert_consistent(&mesh);
+        mesh
+    };
+    assert_eq!(run(None).faces.len(), 7);
+    let mesh = run(Some(eye));
+    assert_eq!(mesh.faces.len(), 8);
+    // The cut runs around the left side, not only across the front.
+    assert!(
+        mesh.positions[8..]
+            .iter()
+            .any(|p| (p.x + 1.0).abs() < 1.0e-6 && (p.z + 1.0).abs() < 1.0e-6)
+    );
+    // Behind the viewer there is nothing to draw on.
+    let mut mesh = Mesh::primitive(Primitive::Cube);
+    let options = KnifeOptions {
+        eye: Some(eye),
+        ..KnifeOptions::default()
+    };
+    let behind = [path[0], Vec3::new(0.0, 0.0, 6.0)];
+    assert!(
+        mesh.knife_cut(&MeshSelection::default(), &behind, -Vec3::Z, &options)
+            .is_err()
+    );
+    assert_eq!(mesh, Mesh::primitive(Primitive::Cube));
+}
+
+#[test]
+fn knife_cuts_a_floor_that_passes_under_the_viewer() {
+    let mut floor = grid(1, 1);
+    for p in &mut floor.positions {
+        *p = Vec3::new((p.x - 0.5) * 20.0, 0.0, (p.z + 0.5) * 20.0);
+    }
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let options = KnifeOptions {
+        eye: Some(eye),
+        ..KnifeOptions::default()
+    };
+    // Straight across, 6 units ahead of the viewer.
+    let path = [Vec3::new(-12.0, 0.0, -6.0), Vec3::new(12.0, 0.0, -6.0)];
+    let looking = Vec3::new(0.0, -0.3, -1.0);
+    floor
+        .knife_cut(&MeshSelection::default(), &path, looking, &options)
+        .unwrap();
+    assert_consistent(&floor);
+    assert_eq!(floor.faces.len(), 2);
+    for p in &floor.positions[4..] {
+        assert!(
+            p.distance(Vec3::new(p.x.signum() * 10.0, 0.0, -6.0)) < 1.0e-4,
+            "{p}"
+        );
+    }
+}
+
+#[test]
 fn knife_closed_loop_rings_a_vertex() {
     let mut mesh = grid(2, 2);
     let square = [
@@ -741,6 +913,7 @@ fn options_round_trip_through_serde() {
     let knife = KnifeOptions {
         cut_through: true,
         only_selected: true,
+        eye: Some(Vec3::new(1.0, 2.0, 3.0)),
     };
     let text = serde_json::to_string(&knife).unwrap();
     assert_eq!(serde_json::from_str::<KnifeOptions>(&text).unwrap(), knife);

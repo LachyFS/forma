@@ -499,7 +499,8 @@ fn edits_in_other_panels_end_the_running_tool(cx: &mut TestAppContext) {
     type Edit = fn(&mut Studio, &mut Context<Studio>);
     let edits: [(&str, Edit); 7] = [
         ("shader graph", |s, cx| {
-            s.edit_graph(true, cx, |_, material| material.base_metalness = 0.7)
+            let id = s.active_material_id().unwrap();
+            s.edit_graph(id, true, cx, |_, material| material.base_metalness = 0.7);
         }),
         ("setting", |s, cx| {
             s.edit_scene(

@@ -1177,7 +1177,10 @@ fn overlays_give_the_keyboard_back_to_the_node_canvas(cx: &mut TestAppContext) {
     let window = studio(cx);
     // Without a graph the tab shows no canvas to focus.
     window
-        .update(cx, |s, _, cx| s.edit_graph(true, cx, |_, _| {}))
+        .update(cx, |s, _, cx| {
+            let material = s.active_material_id().unwrap();
+            s.edit_graph(material, true, cx, |_, _| {})
+        })
         .unwrap();
     let nodes = Command::Dock(crate::ui::dock::DockCommand::Show("nodes"));
     run(window, cx, nodes);
@@ -1474,9 +1477,8 @@ fn texture_fields_show_the_slot_they_edit(cx: &mut TestAppContext) {
             for field in [field, Field::Roughness] {
                 assert!(!s.field_keyable(field), "{field:?}");
                 let keys = s.scene.animation.clone();
-                s.anim.hover_field(field, true);
-                let delete = crate::anim::AnimCommand::DeleteKey;
-                s.execute(Command::Anim(delete), w, cx);
+                let frame = s.scene.animation.frame;
+                s.delete_selection_keys(Some(frame), Some(field), cx);
                 assert_eq!(s.status, "That value cannot be keyed");
                 assert!(s.scene.animation == keys, "deleted the first slot's key");
             }

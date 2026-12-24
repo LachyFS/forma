@@ -21,7 +21,11 @@ cat ops.json | solid exec scene.supersolid - --json     # read the script from s
    saved atomically.
 5. `export` and `render` ops run after the save, on a snapshot of the scene
    as it was at that point in the script. So a render placed between two
-   edits shows the first edit only.
+   edits shows the first edit only. Their format, folder, selection, size and
+   camera are checked in step 2 like any op. A failure while writing the
+   output (a full disk, no GPU) comes after the save and reports
+   `"saved": true`: fix that step and run it alone, because running the
+   batch again would apply its edits twice.
 6. `--dry-run` does steps 1 to 4 without saving and skips exports and
    renders. Use it before every real run on a scene you care about.
 
@@ -141,7 +145,8 @@ On failure (exit code 1):
   "ok": false,
   "error": "op 3 (set) failed: Invalid value for `material.roughness`: Expected a number, got `abc` · nothing was saved",
   "op_index": 3,
-  "op": "set"
+  "op": "set",
+  "saved": false
 }
 ```
 

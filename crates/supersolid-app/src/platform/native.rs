@@ -56,8 +56,28 @@ pub(crate) fn validate_custom_shaders(
     backend: Backend,
     scene: Scene,
 ) -> Task<Result<()>> {
-    cx.background_executor()
-        .spawn(async move { backend.validate_custom_shaders(&scene) })
+    cx.background_executor().spawn(async move {
+        #[cfg(not(test))]
+        let result = backend.validate_custom_shaders(&scene);
+        #[cfg(test)]
+        let result = check_code(&scene, backend);
+        result
+    })
+}
+
+/// Unit tests must not open a GPU device: there the parser alone decides.
+#[cfg(test)]
+fn check_code(scene: &Scene, _: Backend) -> Result<()> {
+    scene.validate()?;
+    for data in &scene.materials {
+        if data.material.shader == supersolid_core::ShaderKind::Custom {
+            let problems = supersolid_render::check_custom_wgsl(&data.material.custom_code);
+            if let Some(problem) = problems.into_iter().find(|problem| problem.error) {
+                anyhow::bail!("{}", problem.message);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

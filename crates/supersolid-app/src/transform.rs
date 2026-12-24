@@ -284,7 +284,7 @@ pub(crate) fn turned_euler(from: Vec3, angle: f32, at: impl Fn(f32) -> Quat) -> 
 /// Numeric input accepts unit suffixes without treating them as tool shortcuts.
 /// Axis keys remain reserved for constraints during modal operations.
 pub fn numeric_input_char(c: char) -> bool {
-    c.is_ascii_digit() || ".+-*/() ".contains(c) || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
+    c.is_ascii_digit() || ".+-*/() °".contains(c) || "eEmMcCiInNfFtTdDgGrRaA".contains(c)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,10 +563,11 @@ pub fn distance_value(input: &str) -> Option<f32> {
     parse_numeric(input, NumericContext::Distance)
 }
 
-/// Exact angle in radians. Bare expressions are degrees; `deg` and `rad` can
-/// be mixed in an explicitly dimensioned expression, e.g. `90deg + 1rad`.
+/// Exact angle in radians. Bare expressions are degrees; `deg`, or `°` as
+/// fields show it, and `rad` can be mixed in an explicitly dimensioned
+/// expression, e.g. `90deg + 1rad`.
 pub fn angle_value(input: &str) -> Option<f32> {
-    parse_numeric(input, NumericContext::Angle)
+    parse_numeric(&input.replace('°', "deg"), NumericContext::Angle)
 }
 
 /// Compact inspector text. Editing uses the original value separately, so
@@ -637,6 +638,63 @@ pub fn scale_for_dimension(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn near(a: Vec3, b: Vec3) -> bool {
+        a.abs_diff_eq(b, 2.0e-3)
+    }
+
+    fn quat(angles: Vec3) -> Quat {
+        Quat::from_euler(EulerRot::XYZ, angles.x, angles.y, angles.z)
+    }
+
+    #[test]
+    fn rotations_decompose_to_the_angles_nearest_the_old_ones() {
+        // Past a quarter turn about Y, where the decomposition flips.
+        let turned = quat(degrees(0., 120., 0.));
+        assert!(near(
+            nearest_euler(turned, degrees(0., 100., 0.)),
+            degrees(0., 120., 0.)
+        ));
+        // Whole turns stay with the angles they are near.
+        assert!(near(
+            nearest_euler(quat(degrees(0., 0., 350.)), degrees(0., 0., 0.)),
+            degrees(0., 0., -10.)
+        ));
+        assert!(near(
+            nearest_euler(quat(degrees(0., 0., 10.)), degrees(0., 0., 700.)),
+            degrees(0., 0., 730.)
+        ));
+        // Any angles come back as themselves, a quarter turn about Y included.
+        for x in [-170., -60., 0., 35., 200.] {
+            for y in [-135., -90., -20., 0., 45., 90., 160., 300.] {
+                for z in [-90., 0., 15., 180., 400.] {
+                    let angles = degrees(x, y, z);
+                    let found = nearest_euler(quat(angles), angles);
+                    assert!(near(found, angles), "{angles} came back as {found}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turns_keep_their_direction_and_whole_turns() {
+        for (from, typed) in [
+            (Vec3::ZERO, 120.),
+            (Vec3::ZERO, 180.),
+            (Vec3::ZERO, 270.),
+            (Vec3::ZERO, -270.),
+            (Vec3::ZERO, 720.),
+            (degrees(0., 40., 0.), 360.),
+            (degrees(0., 0., 25.), 90.),
+        ] {
+            let angle = f32::to_radians(typed);
+            let at = |part: f32| Quat::from_rotation_y(part) * quat(from);
+            let turned = turned_euler(from, angle, at);
+            let expected = from + Vec3::Y * angle;
+            assert!(near(turned, expected), "{from} by {typed}: {turned}");
+        }
+    }
+
     #[test]
     fn axis_cycles_global_local_free_and_plane_restarts_cycle() {
         let mut c = Constraint::default();
@@ -924,21 +982,26 @@ mod tests {
             ("1.57079632679rad", std::f32::consts::FRAC_PI_2),
             ("180deg + 1rad", std::f32::consts::PI + 1.),
             ("-2 * 45deg", -std::f32::consts::FRAC_PI_2),
+            ("90°", std::f32::consts::FRAC_PI_2),
+            ("180 / 2 °", std::f32::consts::FRAC_PI_2),
+            ("45° + 45deg", std::f32::consts::FRAC_PI_2),
         ] {
             assert!(
                 (angle_value(input).unwrap() - expected).abs() < 1e-6,
                 "{input}"
             );
         }
-        for input in ["1m", "1in", "90deg + 2", "2rad * 3rad"] {
+        for input in ["1m", "1in", "90deg + 2", "2rad * 3rad", "°", "90°m", "90°5"] {
             assert_eq!(angle_value(input), None, "{input}");
         }
+        assert_eq!(numeric_value("90°"), None);
+        assert_eq!(distance_value("90°"), None);
     }
 
     #[test]
     fn numeric_input_supports_every_documented_expression_and_reserves_axes() {
         assert!(
-            "(2.5e-3m + 4cm) / 2 90deg 1RAD 6in 1ft"
+            "(2.5e-3m + 4cm) / 2 90deg 90° 1RAD 6in 1ft"
                 .chars()
                 .all(numeric_input_char)
         );

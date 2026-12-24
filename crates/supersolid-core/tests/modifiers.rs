@@ -325,7 +325,10 @@ fn modifiers_round_trip_through_json_with_defaults_and_unknown_types() {
 
     let future: Modifier =
         serde_json::from_str(r#"{"name": "F", "kind": {"type": "ocean", "depth": 3}}"#).unwrap();
-    assert_eq!(future.kind, ModifierKind::Unsupported);
+    // Saved again, a modifier this version does not know keeps its settings.
+    let kept = serde_json::json!({"type": "ocean", "depth": 3});
+    assert_eq!(future.kind, ModifierKind::Unsupported(kept.clone()));
+    assert_eq!(serde_json::to_value(&future).unwrap()["kind"], kept);
     let lenient = evaluate_modifier_stack(&cube(), &[future], &ModifierContext::default());
     assert_eq!(lenient.mesh, cube());
     assert!(lenient.issues[0].message.contains("newer version"));
@@ -2102,4 +2105,383 @@ fn boolean_modifier_combines_with_another_objects_evaluated_mesh() {
         ..Default::default()
     }));
     assert!(evaluate_modifiers(&cube(), &[pure]).is_err());
+}
+
+// ---------------------------------------------------------------- regressions
+
+#[test]
+fn unknown_modifiers_survive_a_save() {
+    let mut scene = Scene::empty();
+    let cube = scene.add(Primitive::Cube);
+    let ocean = serde_json::json!({
+        "type": "ocean",
+        "depth": 3.5,
+        "waves": [{"height": 1, "name": "swell"}],
+    });
+    let modifier: Modifier =
+        serde_json::from_value(serde_json::json!({"name": "Ocean", "kind": ocean})).unwrap();
+    scene.add_modifier(cube, modifier).unwrap();
+    let mut opened = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+    opened.object_mut(cube).unwrap().visible = false;
+    let again = Scene::from_bytes(&opened.to_bytes().unwrap()).unwrap();
+    let kind = &again.object_modifiers(cube).unwrap()[0].kind;
+    assert_eq!(serde_json::to_value(kind).unwrap(), ocean);
+}
+
+#[test]
+fn mirror_merge_puts_the_seam_on_the_plane() {
+    // The open edge sits a little off the plane, within the merge distance.
+    let mut half = half_box();
+    for p in &mut half.positions {
+        if p.x == 0.0 {
+            p.x = 0.04;
+        }
+    }
+    for axes in [[true, false, false], [true, true, false]] {
+        let mut base = half.clone();
+        if axes[1] {
+            // Open the bottom too, off the second plane.
+            let bottom = (0..base.faces.len())
+                .find(|&f| base.face_normal(f).y < -0.9)
+                .unwrap();
+            base.delete_elements(&BTreeSet::from([MeshElement::Face(bottom)]))
+                .unwrap();
+            for p in &mut base.positions {
+                p.y += if p.y < 0.0 { 1.03 } else { 1.0 };
+            }
+        }
+        let modifier = modifier(ModifierKind::Mirror(MirrorModifier {
+            axes,
+            merge_distance: 0.1,
+            ..Default::default()
+        }));
+        let result = evaluate_modifiers(&base, &[modifier]).unwrap();
+        assert_closed(&result);
+        for axis in 0..2 {
+            if !axes[axis] {
+                continue;
+            }
+            for p in &result.positions {
+                assert!(p[axis] == 0.0 || p[axis].abs() > 0.5, "{p}");
+                let mut mirrored = *p;
+                mirrored[axis] = -mirrored[axis];
+                assert!(
+                    result.positions.iter().any(|q| q.distance(mirrored) < 1e-6),
+                    "{p} has no mirror image"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_folded_quad_does_not_switch_displace_off() {
+    let mut base = uv_grid(64);
+    for p in &mut base.positions {
+        *p = (*p - Vec3::new(0.5, 0.0, 0.5)) * 2.0;
+    }
+    base.groups = (0..base.faces.len() as u32).collect();
+    let displaced = |strength: f32| {
+        let modifier = modifier(ModifierKind::Displace(DisplaceModifier {
+            strength,
+            texture: Some(NoiseTexture {
+                size: 0.1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        evaluate_modifiers(&base, &[modifier]).unwrap()
+    };
+    assert_eq!(displaced(0.2).faces.len(), base.faces.len());
+    for strength in [0.4, 1.0] {
+        let result = displaced(strength);
+        result.validate().unwrap();
+        assert_eq!(result.positions.len(), base.positions.len());
+        let split = result.faces.len() - base.faces.len();
+        assert!(
+            (1..1000).contains(&split),
+            "{strength}: {split} faces split"
+        );
+        assert_attributes_aligned(&result);
+        // Every triangle keeps the group and the UVs of its quad.
+        let uvs = &result.active_uv_map().unwrap().uvs;
+        for (index, face) in result.faces.iter().enumerate() {
+            let source = &base.faces[result.groups[index] as usize];
+            for (&v, uv) in face.iter().zip(&uvs[index]) {
+                assert!(source.contains(&v));
+                let p = base.positions[v as usize];
+                assert!((uv.x - (p.x + 1.0) * 0.5).abs() < 1e-5);
+                assert!((uv.y - (p.z + 1.0) * 0.5).abs() < 1e-5);
+            }
+        }
+        let height = result.positions.iter().map(|p| p.y).fold(0.0, f32::max);
+        assert!(height > 0.05, "{height}");
+    }
+    // Sharpening a grid folds quads too, and keeps the rest of the result.
+    let bumpy = displaced(0.2);
+    let sharpened = evaluate_modifiers(
+        &bumpy,
+        &[modifier(ModifierKind::Smooth(SmoothModifier {
+            factor: -2.0,
+            iterations: 1,
+            ..Default::default()
+        }))],
+    )
+    .unwrap();
+    assert!(sharpened.faces.len() > bumpy.faces.len());
+}
+
+#[test]
+fn array_merge_is_quick_when_the_distance_dwarfs_the_mesh() {
+    // A 20 mm part with 40,401 vertices and the default 10 mm merge distance:
+    // comparing every pair would take well over a second.
+    let mut part = uv_grid(200);
+    for p in &mut part.positions {
+        *p *= 0.02;
+    }
+    let array = modifier(ModifierKind::Array(ArrayModifier {
+        count: 3,
+        merge: true,
+        relative_offset: Vec3::new(1.0, 0.0, 0.0),
+        ..Default::default()
+    }));
+    let start = std::time::Instant::now();
+    // Everything within reach merges, whatever that leaves.
+    let _ = evaluate_modifiers(&part, std::slice::from_ref(&array));
+    assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+
+    // A thousand copies on top of each other are one long chain per vertex.
+    let stacked = modifier(ModifierKind::Array(ArrayModifier {
+        count: 1000,
+        merge: true,
+        merge_distance: 1.0e-4,
+        use_relative_offset: false,
+        ..Default::default()
+    }));
+    let base = uv_grid(20);
+    let start = std::time::Instant::now();
+    let result = evaluate_modifiers(&base, &[stacked]).unwrap();
+    assert_eq!(result.positions.len(), base.positions.len());
+    assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+}
+
+#[test]
+fn bevel_width_zero_is_no_bevel() {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    let bevel = |width: f32| {
+        modifier(ModifierKind::Bevel(BevelModifier {
+            width,
+            ..Default::default()
+        }))
+    };
+    scene.add_modifier(id, bevel(0.1)).unwrap();
+    scene.set_modifier(id, 0, bevel(0.0)).unwrap();
+    assert!(scene.modifier_issues(id, EvalMode::Viewport).is_empty());
+    assert_eq!(scene.evaluated_mesh(id, EvalMode::Viewport), Some(&cube()));
+    assert!(scene.set_modifier(id, 0, bevel(-0.1)).is_err());
+    // Other settings are still checked.
+    let mut bad = bevel(0.0);
+    if let ModifierKind::Bevel(settings) = &mut bad.kind {
+        settings.segments = 0;
+    }
+    assert!(scene.set_modifier(id, 0, bad).is_err());
+}
+
+/// A cube at the origin with a boolean against a cube scaled to `size` at
+/// `x`: the scene and both ids.
+fn boolean_scene(operation: BooleanOperation, x: f32, size: f32) -> (Scene, u64, u64) {
+    let mut scene = Scene::empty();
+    let target = scene.add(Primitive::Cube);
+    let cutter = scene.add(Primitive::Cube);
+    let transform = &mut scene.object_mut(cutter).unwrap().transform;
+    transform.translation.x = x;
+    transform.scale = Vec3::splat(size);
+    scene
+        .add_modifier(
+            target,
+            modifier(ModifierKind::Boolean(BooleanModifier {
+                operation,
+                object: Some(cutter),
+                hole_tolerant: false,
+            })),
+        )
+        .unwrap();
+    (scene, target, cutter)
+}
+
+#[test]
+fn a_boolean_that_removes_everything_leaves_nothing() {
+    for (operation, x, size) in [
+        (BooleanOperation::Difference, 0.0, 2.0),
+        (BooleanOperation::Intersect, 5.0, 1.0),
+    ] {
+        let (mut scene, target, cutter) = boolean_scene(operation, x, size);
+        // A later modifier has nothing to work on and is not run.
+        scene
+            .add_modifier(target, modifier(ModifierKind::Array(Default::default())))
+            .unwrap();
+        let mesh = scene.evaluated_mesh(target, EvalMode::Viewport).unwrap();
+        assert!(mesh.faces.is_empty() && mesh.positions.is_empty());
+        let issues = scene.modifier_issues(target, EvalMode::Viewport);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].index, 0);
+        assert!(issues[0].message.contains("Nothing is left"), "{issues:?}");
+        // The rest of the scene copes with an object that shows nothing.
+        assert!(scene.bounds(target).is_none());
+        let down = Ray {
+            origin: Vec3::Y * 9.0,
+            direction: -Vec3::Y,
+        };
+        assert_ne!(scene.pick(down).map(|hit| hit.object_id), Some(target));
+        scene.validate().unwrap();
+        // Applying it is refused, and the base mesh is still there.
+        let error = format!("{:#}", scene.apply_modifier(target, 0).unwrap_err());
+        assert!(error.contains("empty"), "{error}");
+        assert_eq!(scene.object_mesh(target), Some(&cube()));
+        // Moved back, the object returns.
+        scene.object_mut(cutter).unwrap().transform.translation.x = 1.0;
+        scene.object_mut(cutter).unwrap().transform.scale = Vec3::ONE;
+        let mesh = scene.evaluated_mesh(target, EvalMode::Viewport).unwrap();
+        assert!(!mesh.faces.is_empty());
+    }
+}
+
+#[test]
+fn an_object_with_nothing_left_is_an_empty_boolean_operand() {
+    let (mut scene, gone, _) = boolean_scene(BooleanOperation::Difference, 0.0, 2.0);
+    let target = scene.add(Primitive::Cube);
+    for operation in [
+        BooleanOperation::Union,
+        BooleanOperation::Difference,
+        BooleanOperation::Intersect,
+    ] {
+        let boolean = modifier(ModifierKind::Boolean(BooleanModifier {
+            operation,
+            object: Some(gone),
+            hole_tolerant: false,
+        }));
+        if scene.object_modifiers(target).unwrap().is_empty() {
+            scene.add_modifier(target, boolean).unwrap();
+        } else {
+            scene.set_modifier(target, 0, boolean).unwrap();
+        }
+        let mesh = scene.evaluated_mesh(target, EvalMode::Viewport).unwrap();
+        if operation == BooleanOperation::Intersect {
+            assert!(mesh.faces.is_empty());
+        } else {
+            assert_eq!(mesh, &cube());
+            assert!(scene.modifier_issues(target, EvalMode::Viewport).is_empty());
+        }
+    }
+}
+
+#[test]
+fn changes_that_compute_nothing_keep_the_evaluation() {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    scene
+        .add_modifier(id, modifier(ModifierKind::Subdivision(Default::default())))
+        .unwrap();
+    // It fails, so there is an issue to keep on its row.
+    scene
+        .add_modifier(
+            id,
+            modifier(ModifierKind::Decimate(DecimateModifier {
+                vertex_group: Some("missing".into()),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+    scene
+        .add_modifier(id, modifier(ModifierKind::Array(Default::default())))
+        .unwrap();
+    let evaluated =
+        |scene: &Scene| scene.evaluated_mesh(id, EvalMode::Viewport).unwrap() as *const Mesh;
+    let before = evaluated(&scene);
+    let edit = |scene: &mut Scene, change: &dyn Fn(&mut Vec<Modifier>)| {
+        change(scene.object_modifiers_mut(id).unwrap());
+    };
+    edit(&mut scene, &|stack| stack[1].name = "Renamed".into());
+    assert_eq!(evaluated(&scene), before, "a new name");
+    assert_eq!(
+        scene.modifier_issues(id, EvalMode::Viewport)[0].name,
+        "Renamed"
+    );
+    edit(&mut scene, &|stack| stack[2].show_in_render = false);
+    assert_eq!(evaluated(&scene), before, "the camera switch");
+    edit(&mut scene, &|stack| {
+        let mut off = Modifier::new(ModifierKind::Screw(Default::default()));
+        off.enabled = false;
+        stack.push(off);
+    });
+    assert_eq!(evaluated(&scene), before, "a disabled modifier");
+    // An inactive row above moves the issue's row, so it cannot be reused.
+    edit(&mut scene, &|stack| {
+        let mut off = Modifier::new(ModifierKind::Screw(Default::default()));
+        off.enabled = false;
+        stack.insert(0, off);
+    });
+    assert_eq!(scene.modifier_issues(id, EvalMode::Viewport)[0].index, 2);
+    // Anything that matters is evaluated again.
+    let faces = scene
+        .evaluated_mesh(id, EvalMode::Viewport)
+        .unwrap()
+        .faces
+        .len();
+    edit(&mut scene, &|stack| {
+        if let ModifierKind::Array(array) = &mut stack[3].kind {
+            array.count = 3;
+        }
+    });
+    let more = scene
+        .evaluated_mesh(id, EvalMode::Viewport)
+        .unwrap()
+        .faces
+        .len();
+    assert_eq!(more * 2, faces * 3);
+}
+
+#[test]
+fn edits_to_the_base_mesh_are_seen_at_once() {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Cube);
+    scene
+        .add_modifier(id, modifier(ModifierKind::Triangulate(Default::default())))
+        .unwrap();
+    let height = |scene: &Scene| {
+        let mesh = scene.evaluated_mesh(id, EvalMode::Viewport).unwrap();
+        mesh.positions.iter().map(|p| p.y).fold(f32::MIN, f32::max)
+    };
+    assert_eq!(height(&scene), 1.0);
+    for step in 2..5 {
+        for p in &mut scene.object_mesh_mut(id).unwrap().positions {
+            if p.y > 0.0 {
+                p.y = step as f32;
+            }
+        }
+        assert_eq!(height(&scene), step as f32);
+        // A clone starts from the same evaluation and goes its own way.
+        let mut copy = scene.clone();
+        assert_eq!(height(&copy), step as f32);
+        for p in &mut copy.object_mesh_mut(id).unwrap().positions {
+            p.y -= 10.0;
+        }
+        assert_eq!(height(&copy), step as f32 - 10.0);
+        assert_eq!(height(&scene), step as f32);
+    }
+    // Pointing the object at another mesh counts as a change too.
+    let other = scene.add(Primitive::Sphere);
+    let mesh_id = scene.object(other).unwrap().data.mesh_id().unwrap();
+    if let ObjectData::Mesh { mesh, .. } = &mut scene.object_mut(id).unwrap().data {
+        *mesh = mesh_id;
+    }
+    assert!(
+        scene
+            .evaluated_mesh(id, EvalMode::Viewport)
+            .unwrap()
+            .faces
+            .len()
+            > 100
+    );
 }

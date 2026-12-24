@@ -1,10 +1,10 @@
 //! Assembling the selected pieces into the result mesh, with merged and
 //! interpolated attributes.
-use super::Split;
 use super::intersect::{Arrangement, Tri, dominant_axis, project};
+use super::{EmptyResult, Split};
 use crate::attributes::{MAX_UV_MAPS, MAX_WEIGHT_LAYERS, UvMap, WeightLayer, edge_key};
 use crate::{Mesh, topology::FxHashMap};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use glam::{Vec2, Vec3};
 
 const MAX_ELEMENTS: usize = 2_000_000;
@@ -143,7 +143,7 @@ pub(super) fn build(
             start = end;
         }
     }
-    ensure!(!faces.is_empty(), "The boolean result is empty");
+    ensure!(!faces.is_empty(), EmptyResult);
     ensure!(
         faces.len() <= MAX_ELEMENTS && positions.len() <= MAX_ELEMENTS,
         "The boolean result would exceed the two million vertex/face limit"
@@ -172,7 +172,7 @@ pub(super) fn build(
         *vertex = compact[redirect[*vertex as usize] as usize];
     }
     vertex_of_point.retain(|_, vertex| *vertex != u32::MAX);
-    ensure!(!faces.is_empty(), "The boolean result is empty");
+    ensure!(!faces.is_empty(), EmptyResult);
 
     let mut result = Mesh::new(
         positions,
@@ -324,9 +324,6 @@ pub(super) fn build(
             "Boolean produced invalid geometry ({error}); the operands may be nearly degenerate"
         )
     })?;
-    if result.faces.is_empty() {
-        bail!("The boolean result is empty");
-    }
     Ok(result)
 }
 

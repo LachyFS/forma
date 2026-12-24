@@ -761,20 +761,28 @@ and tint from `Ks`, roughness from `Ns` and opacity from `d` or `Tr`, as
 Blender's importer maps them; byte imports create one default material per
 name. Supplied UVs and normals are not retained. Export bakes object
 transforms, reverses winding for reflections and writes a `usemtl` line for
-each run of faces with the same slot material; it does not write a `.mtl`.
+each run of faces with the same slot material; it does not write a `.mtl`. It
+covers visible objects, like the other formats, or a selection of them.
+
+Real files hold faces that are no use as geometry: slivers without area,
+repeated corners, polygons that cross themselves and, in OBJ, faces with one or
+two corners. OBJ and STL import leave those out, as glTF import does, and report
+how many in the import's notes; such faces fail a file only when no usable one is
+left. Corners repeated in a row are merged first. A line that cannot be read, or
+a corner that names a missing vertex, still fails the whole file.
 
 STL is a unitless triangle exchange path. The app asks for millimetres,
 centimetres, metres or inches before import/export; core APIs take an explicit
 positive finite metres-per-unit factor. Import multiplies file coordinates by
 that factor, and export divides world coordinates by it. Neither direction
 remaps axes: Supersolid's right-handed +Y-up coordinates are preserved. Materials and
-vendor color attributes are omitted. Supplied facet normals are checked for
-finite values but geometry winding determines editable normals.
+vendor color attributes are omitted. Supplied facet normals are not read:
+geometry winding determines editable normals.
 
 The STL reader supports binary and ASCII, including multiple ASCII solids and
 LF, CRLF or CR line endings. Exact binary record length and count take precedence
 over a `solid` header. The reader rejects truncated records, trailing binary
-data, malformed facets and degenerate or out-of-range converted geometry. Exact
+data, malformed facets and out-of-range converted geometry. Exact
 coordinate deduplication canonicalizes signed zero without proximity welding.
 File reads are bounded at 256 MiB; a mesh allows at most two million vertices and
 triangles. OBJ and STL share import capacity checks for objects, meshes,

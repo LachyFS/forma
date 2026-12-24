@@ -1,4 +1,5 @@
 //! Sculpt brushes, symmetry, masking and per-stroke undo.
+use glam::Mat3;
 use supersolid_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, Dab, MASK_LAYER, MaskEdit, SculptMesh,
     faces_for_voxel_size, voxel_size_for_faces,
@@ -372,6 +373,110 @@ fn x_symmetry_mirrors_every_brush() {
 }
 
 #[test]
+fn overlapping_mirrored_passes_stay_even_and_do_not_add_up() {
+    let source = {
+        // Bumps that are the same on both sides of X, so every brush has
+        // something to work on and only the brush can break the symmetry.
+        let mut mesh = grid(40);
+        for p in &mut mesh.positions {
+            p.y = 0.05 * (9.0 * p.x * p.x).cos() + 0.03 * p.z;
+        }
+        // The same diagonals on both sides too: triangles instead of quads.
+        let half = mesh.faces.len();
+        for index in 0..half {
+            let [a, b, c, d] = mesh.faces[index][..] else {
+                unreachable!()
+            };
+            let left = mesh.positions[a as usize].x + mesh.positions[c as usize].x < 0.0;
+            let (first, second) = if left {
+                (vec![a, b, c], vec![a, c, d])
+            } else {
+                (vec![a, b, d], vec![b, c, d])
+            };
+            mesh.faces[index] = first;
+            mesh.faces.push(second);
+        }
+        mesh.validate().unwrap();
+        mesh
+    };
+    let mirror: Vec<usize> = {
+        let mesh = SculptMesh::new(&source);
+        (0..source.positions.len())
+            .map(|v| nearest(&mesh, source.positions[v] * Vec3::new(-1.0, 1.0, 1.0)))
+            .collect()
+    };
+    let grab = |mesh: &mut SculptMesh, brush: &BrushSettings, dab: &Dab| {
+        mesh.begin_grab(brush, dab);
+        mesh.grab_to(Vec3::new(0.05, 0.2, 0.1));
+    };
+    for brush in [
+        Brush::Draw,
+        Brush::ClayStrips,
+        Brush::Inflate,
+        Brush::Crease,
+        Brush::Pinch,
+        Brush::Flatten,
+        Brush::Smooth,
+        Brush::Grab,
+        Brush::Mask,
+    ] {
+        for auto_smooth in [0.0, 0.5] {
+            let both = BrushSettings {
+                symmetry: [true, false, false],
+                strength: 0.5,
+                auto_smooth,
+                ..BrushSettings::for_brush(brush)
+            };
+            // Close enough to the plane for the passes to overlap.
+            let mut mesh = SculptMesh::new(&source);
+            for step in 0..6 {
+                let z = 0.05 * step as f32;
+                let mut dab = down_dab(Vec3::new(0.05, 0.0, z), 0.35);
+                dab.tangent = Vec3::Z;
+                if brush == Brush::Grab {
+                    grab(&mut mesh, &both, &dab);
+                    break;
+                }
+                mesh.apply_dab(&both, &dab);
+            }
+            let mut changed = 0;
+            for (v, p) in mesh.positions().iter().enumerate() {
+                let q = mesh.positions()[mirror[v]] * Vec3::new(-1.0, 1.0, 1.0);
+                assert!(p.distance(q) < 2e-5, "{brush:?}: {p} and {q}");
+                let (m, n) = (mesh.mask()[v], mesh.mask()[mirror[v]]);
+                assert!((m - n).abs() < 1e-5, "{brush:?}: mask {m} and {n}");
+                changed += usize::from(*p != source.positions[v] || m != 0.0);
+            }
+            assert!(changed > 50, "{brush:?} changed {changed}");
+
+            // On the plane both passes are the same one, so nothing doubles.
+            let one = BrushSettings {
+                symmetry: [false; 3],
+                ..both.clone()
+            };
+            let mut dab = down_dab(Vec3::ZERO, 0.35);
+            dab.tangent = Vec3::Z;
+            let [mirrored, single] = [&both, &one].map(|brush_settings| {
+                let mut mesh = SculptMesh::new(&source);
+                if brush == Brush::Grab {
+                    mesh.begin_grab(brush_settings, &dab);
+                    mesh.grab_to(Vec3::new(0.0, 0.2, 0.1));
+                } else {
+                    mesh.apply_dab(brush_settings, &dab);
+                }
+                mesh
+            });
+            for (p, q) in mirrored.positions().iter().zip(single.positions()) {
+                assert!(p.distance(*q) < 2e-5, "{brush:?}: {p} instead of {q}");
+            }
+            for (m, n) in mirrored.mask().iter().zip(single.mask()) {
+                assert!((m - n).abs() < 1e-6, "{brush:?}: mask {m} instead of {n}");
+            }
+        }
+    }
+}
+
+#[test]
 fn front_faces_only_spares_the_far_side() {
     let mut mesh = SculptMesh::new(&sphere());
     let before = mesh.positions().to_vec();
@@ -716,4 +821,186 @@ fn bench_million_triangle_strokes() {
         start.elapsed().as_secs_f64() * 1e3 / 100.0
     );
     mesh.end_stroke(1);
+}
+
+#[test]
+fn a_ray_along_the_tree_boxes_still_hits() {
+    // Straight down onto the crossing of the grid's middle lines, where the
+    // tree's boxes meet.
+    let mesh = SculptMesh::new(&grid(40));
+    for x in [-1.0, -0.5, 0.0, 0.05, 0.5, 1.0] {
+        for z in [-1.0, -0.25, 0.0, 0.5, 1.0] {
+            let origin = Vec3::new(x, 5.0, z);
+            let hit = mesh.raycast(origin, -Vec3::Y);
+            assert!(hit.is_some_and(|hit| hit.distance == 5.0), "{x} {z}");
+        }
+    }
+    assert!(
+        mesh.raycast(Vec3::new(1.5, 5.0, 0.0), -Vec3::Y).is_none(),
+        "beside the grid"
+    );
+}
+
+#[test]
+fn a_scaled_working_copy_sculpts_the_scaled_shape() {
+    let source = sphere();
+    let scale = Vec3::new(3.7, 0.3, 1.1);
+    let mut stretched = source.clone();
+    for p in &mut stretched.positions {
+        *p *= scale;
+    }
+    for brush in [Brush::Draw, Brush::Inflate, Brush::Smooth, Brush::Pinch] {
+        let mut mesh = SculptMesh::with_stretch(&source, Mat3::from_diagonal(scale));
+        let mut expected = SculptMesh::new(&stretched);
+        let hit = expected
+            .raycast(Vec3::new(0.4, 5.0, 0.1), -Vec3::Y)
+            .unwrap();
+        let dab = Dab::new(hit.position, 0.5, hit.normal, Vec3::Y);
+        assert!(expected.apply_dab(&settings(brush), &dab) > 0);
+        mesh.apply_dab(&settings(brush), &dab);
+        assert_eq!(mesh.positions(), expected.positions(), "{brush:?}");
+
+        // The mesh gets the shape without the scale, and undo is exact.
+        let mut written = source.clone();
+        let mut delta = mesh.end_stroke(7).unwrap();
+        mesh.write_stroke(&mut written, &mut delta).unwrap();
+        for (v, p) in written.positions.iter().enumerate() {
+            let shown = *p * scale;
+            assert!(shown.distance(expected.positions()[v]) < 1.0e-5);
+            let (position, normal) = mesh.mesh_vertex(v);
+            assert!(position.distance(*p) < 1.0e-5);
+            let world = (normal / scale).normalize();
+            assert!(world.distance(expected.normals()[v]) < 1.0e-3);
+        }
+        for (&v, old) in delta.indices.iter().zip(&delta.positions) {
+            assert_eq!(*old, source.positions[v as usize]);
+        }
+        mesh.sync_from(&source, &delta.indices).unwrap();
+        assert_eq!(
+            mesh.positions(),
+            SculptMesh::with_stretch(&source, Mat3::from_diagonal(scale)).positions()
+        );
+    }
+}
+
+#[test]
+fn a_scaled_working_copy_measures_and_masks_the_mesh_itself() {
+    let source = sphere();
+    let scale = Vec3::new(3.7, 0.3, 1.1);
+    let mut mesh = SculptMesh::with_stretch(&source, Mat3::from_diagonal(scale));
+    let area = SculptMesh::new(&source).surface_area();
+    assert!((mesh.surface_area() - area).abs() < area * 1.0e-4);
+    // Masking alone leaves every position as it was, to the bit.
+    mesh.edit_mask(MaskEdit::Fill);
+    let mut masked = source.clone();
+    let mut delta = mesh.end_stroke(7).unwrap();
+    mesh.write_stroke(&mut masked, &mut delta).unwrap();
+    assert_eq!(masked.positions, source.positions);
+}
+
+/// What a turn between two uneven scales leaves of the shape besides the
+/// last turn: scale and shear.
+const SHEAR: Mat3 = Mat3::from_cols(
+    Vec3::new(2.8, 0.0, 0.0),
+    Vec3::new(0.4, 0.9, 0.0),
+    Vec3::new(-2.6, 0.2, 0.35),
+);
+
+#[test]
+fn a_sheared_working_copy_mirrors_across_the_planes_of_the_mesh() {
+    let source = grid(80);
+    let settings = BrushSettings {
+        symmetry: [true, false, false],
+        falloff: BrushFalloff::Constant,
+        front_faces_only: false,
+        ..settings(Brush::Draw)
+    };
+    let mut mesh = SculptMesh::with_stretch(&source, SHEAR);
+    let shown = mesh.positions().to_vec();
+    let place = Vec3::new(0.6, 0.0, 0.25);
+    let centers = [place, place * Vec3::new(-1.0, 1.0, 1.0)].map(|p| SHEAR * p);
+    let normal = (SHEAR.inverse().transpose() * Vec3::Y).normalize();
+    mesh.apply_dab(&settings, &Dab::new(centers[0], 0.3, normal, normal));
+    let mut moved = 0;
+    for (before, after) in shown.iter().zip(mesh.positions()) {
+        let distance = centers.map(|c| c.distance(*before));
+        let near = distance[0].min(distance[1]);
+        // The rim itself may round either way.
+        if (near - 0.3).abs() > 1.0e-4 {
+            assert_eq!(before != after, near < 0.3, "{before} is {near} away");
+        }
+        moved += u32::from(before != after);
+    }
+    assert!(moved > 20, "{moved} vertices");
+
+    // Grab: the other half follows the pointer's mirror image in the mesh.
+    let mut mesh = SculptMesh::with_stretch(&source, SHEAR);
+    mesh.begin_grab(&settings, &Dab::new(centers[0], 0.3, normal, normal));
+    let offset = Vec3::new(0.1, 0.05, -0.02);
+    mesh.grab_to(SHEAR * offset);
+    let strength = settings.strength;
+    for (side, center) in [1.0, -1.0].into_iter().zip(centers) {
+        let held = (0..shown.len())
+            .min_by(|&a, &b| {
+                let d = |v: usize| shown[v].distance_squared(center);
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap();
+        let pulled = mesh.mesh_vertex(held).0 - source.positions[held];
+        let expected = offset * Vec3::new(side, 1.0, 1.0) * strength;
+        assert!(pulled.distance(expected) < 1.0e-5, "{pulled}, {expected}");
+    }
+}
+
+#[test]
+fn a_restretched_working_copy_is_a_new_one() {
+    let source = sphere();
+    let mut mesh = SculptMesh::new(&source);
+    let hit = mesh.raycast(Vec3::new(0.2, 3.0, 0.1), -Vec3::Y).unwrap();
+    let dab = Dab::new(hit.position, 0.4, hit.normal, Vec3::Y);
+    mesh.apply_dab(&settings(Brush::Draw), &dab);
+    assert!(mesh.restretch(&source, SHEAR).is_err(), "mid stroke");
+    let mut delta = mesh.end_stroke(7).unwrap();
+    let mut sculpted = source.clone();
+    mesh.write_stroke(&mut sculpted, &mut delta).unwrap();
+    let mut waiting = Vec::new();
+    mesh.take_changed(&mut waiting);
+
+    for stretch in [
+        SHEAR,
+        Mat3::from_diagonal(Vec3::new(4.0, 0.2, 1.0)),
+        Mat3::IDENTITY,
+    ] {
+        mesh.restretch(&sculpted, stretch).unwrap();
+        let fresh = SculptMesh::with_stretch(&sculpted, stretch);
+        assert_eq!(mesh.positions(), fresh.positions());
+        for (a, b) in mesh.normals().iter().zip(fresh.normals()) {
+            assert!(a.distance(*b) < 1.0e-5, "{a}, {b}");
+        }
+        assert_eq!(mesh.bounds(), fresh.bounds());
+        for (x, z) in [(0.0, 0.0), (0.3, 0.1), (-0.5, 0.2)] {
+            let origin = stretch * Vec3::new(x, 0.0, z) + Vec3::Y * 9.0;
+            let hit = |mesh: &SculptMesh| mesh.raycast(origin, -Vec3::Y).unwrap().distance;
+            assert!((hit(&mesh) - hit(&fresh)).abs() < 1.0e-5, "{x} {z}");
+        }
+        // The mesh is as it was, so there is nothing to send to a view.
+        waiting.clear();
+        mesh.take_changed(&mut waiting);
+        assert!(waiting.is_empty(), "{} vertices changed", waiting.len());
+    }
+}
+
+#[test]
+fn restretching_keeps_the_changes_a_view_waits_for() {
+    let source = sphere();
+    let mut mesh = SculptMesh::new(&source);
+    assert!(mesh.edit_mask(MaskEdit::Fill) > 0);
+    let mut masked = source.clone();
+    let mut delta = mesh.end_stroke(7).unwrap();
+    mesh.write_stroke(&mut masked, &mut delta).unwrap();
+    mesh.restretch(&masked, SHEAR).unwrap();
+    let mut changed = Vec::new();
+    mesh.take_changed(&mut changed);
+    assert_eq!(changed.len(), mesh.vertex_count());
+    assert!(mesh.mask().iter().all(|&m| m == 1.0));
 }

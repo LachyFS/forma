@@ -1,5 +1,5 @@
 //! Brush kinds, falloff curves and the settings a stroke is made with.
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// A sculpt brush.
@@ -223,7 +223,7 @@ impl BrushSettings {
     }
 }
 
-/// One stamp of a brush, in the mesh's local space.
+/// One stamp of a brush, in the space of the working copy it is applied to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
     /// The point on the surface under the pointer.
@@ -252,13 +252,14 @@ impl Dab {
         }
     }
 
-    /// This dab reflected by `sign` (each component 1 or -1).
-    pub(crate) fn mirrored(&self, sign: Vec3) -> Self {
+    /// This dab on the other side of a mirror. `flip` is its own inverse, so
+    /// its transpose takes normals across.
+    pub(crate) fn mirrored(&self, flip: Mat3) -> Self {
         Self {
-            center: self.center * sign,
-            normal: self.normal * sign,
-            view: self.view * sign,
-            tangent: self.tangent * sign,
+            center: flip * self.center,
+            normal: flip.transpose() * self.normal,
+            view: flip * self.view,
+            tangent: flip * self.tangent,
             ..*self
         }
     }

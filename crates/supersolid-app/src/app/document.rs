@@ -2,6 +2,7 @@
 //! goes, ending the tools before another document takes this one's place,
 //! and landing an import in the scene as it is by then.
 use super::*;
+use supersolid_core::Restored;
 
 /// What waits for the running save.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,7 +276,7 @@ impl Studio {
         self.model.menu = None;
         self.model.last = None;
         self.model.pending = None;
-        self.model.uv.drag = None;
+        self.end_uv_drag(false, cx);
         self.edit_mode = EditMode::Object;
         self.clear_components();
     }
@@ -291,8 +292,8 @@ impl Studio {
         self.panels.timeline.forget_document();
         self.panels.props.color.forget_document();
         self.panels.props.slots.forget_document();
-        self.anim.forget_document();
-        self.forget_material_drafts(cx);
+        self.reset_animation_state();
+        self.reset_material_editor();
         self.scene = scene;
         // Parts that wait for the kernel are drawn from what was on screen
         // before. That was another document, whose parts had the same ids.
@@ -328,8 +329,9 @@ impl Studio {
     /// Move one step through the undo history. The view stays where the user
     /// has it, though it is saved with the scene. A step that set the view
     /// itself takes it back unless the user has moved it since.
-    pub(crate) fn step_history(&mut self, redo: bool) -> Option<supersolid_core::Restored> {
+    pub(crate) fn step_history(&mut self, redo: bool) -> Option<Restored> {
         let view = self.scene.camera;
+        let keys = self.scene.animation.clone();
         let restored = if redo {
             self.history.redo_step(&mut self.scene)
         } else {
@@ -342,6 +344,12 @@ impl Studio {
         });
         if !set_view {
             self.scene.camera = view;
+        }
+        // A step of the sculpted vertices holds nothing else.
+        if !matches!(restored, Restored::Vertices { .. }) {
+            self.refresh_graph_code();
+            let now = &self.scene.animation;
+            self.anim.dock.forget_changed_keys(&keys, now);
         }
         Some(restored)
     }

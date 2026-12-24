@@ -560,6 +560,65 @@ fn closed_sphere_without_seams_is_cut_into_one_island() {
 }
 
 #[test]
+fn closed_meshes_with_a_cut_of_one_edge_open_up() {
+    let tetrahedron = Mesh::new(
+        vec![
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+        ],
+        vec![vec![0, 1, 3], vec![0, 2, 1], vec![0, 3, 2], vec![1, 2, 3]],
+    );
+    let one_seam = |mut mesh: Mesh| {
+        let edge = mesh.edges()[0];
+        mesh.attributes.seams.insert(edge);
+        mesh
+    };
+    let two_seams = |mut mesh: Mesh| {
+        let edges = mesh.edges();
+        let first = edges[0];
+        let apart = edges
+            .iter()
+            .find(|edge| edge.iter().all(|v| !first.contains(v)))
+            .unwrap();
+        mesh.attributes.seams.extend([first, *apart]);
+        mesh
+    };
+    let cube = || Mesh::primitive(Primitive::Cube);
+    for (name, base) in [
+        ("tetrahedron", tetrahedron.clone()),
+        ("tetrahedron with a seam", one_seam(tetrahedron)),
+        ("cube with a seam", one_seam(cube())),
+        ("cube with two seams", two_seams(cube())),
+        ("sphere with a seam", one_seam(sphere(16, 8))),
+    ] {
+        for method in [UnwrapMethod::AngleBased, UnwrapMethod::Conformal] {
+            let mut mesh = base.clone();
+            let options = UnwrapOptions {
+                method,
+                ..UnwrapOptions::default()
+            };
+            let report = mesh.unwrap(&all(), &options).unwrap();
+            assert_map_aligned(&mesh);
+            assert_eq!(report.charts.len(), 1, "{name}");
+            assert_eq!(report.flipped(), 0, "{name} {method:?}");
+            assert_unflipped(&mesh, 0..mesh.faces.len());
+            assert_inside_unit(&mesh, 0..mesh.faces.len());
+            // Both directions of the square are used, not one line of it.
+            let faces: Vec<usize> = (0..mesh.faces.len()).collect();
+            let (low, high) = uv_bounds(&mesh, &faces);
+            assert!(
+                (high - low).min_element() > 0.2,
+                "{name} {method:?}: {low} to {high}"
+            );
+            // The extra cut is not stored as a seam.
+            assert_eq!(mesh.attributes.seams, base.attributes.seams);
+        }
+    }
+}
+
+#[test]
 fn torus_without_seams_is_cut_into_a_disc() {
     for method in [UnwrapMethod::AngleBased, UnwrapMethod::Conformal] {
         let mut mesh = torus(24, 12);

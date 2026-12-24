@@ -311,7 +311,7 @@ impl Studio {
             let (mut mesh, cancel) = (before.clone(), cancel.clone());
             async move {
                 mesh.unwrap_cancellable(&faces, &options, &cancel)
-                    .map(|_| mesh)
+                    .map(|report| (mesh, report.flipped()))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -341,12 +341,19 @@ impl Studio {
                     cx.notify();
                     return;
                 }
-                let what = if conformal {
-                    "Unwrapped (conformal)"
+                let mut what = if conformal {
+                    "Unwrapped (conformal)".to_owned()
                 } else {
-                    "Unwrapped (angle based)"
+                    "Unwrapped (angle based)".to_owned()
                 };
-                s.finish_uv(id, result, what, cx);
+                let flipped = result.as_ref().map_or(0, |(_, flipped)| *flipped);
+                if flipped > 0 {
+                    what += &format!(
+                        " · {} folded over, mark more seams",
+                        plural(flipped, "triangle", "triangles")
+                    );
+                }
+                s.finish_uv(id, result.map(|(mesh, _)| mesh), &what, cx);
             });
         })
         .detach();

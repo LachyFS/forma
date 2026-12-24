@@ -236,10 +236,11 @@ model is imported.
 
 ![The torus mesh selected: transform, dimensions and surface in the inspector](docs/images/material-preview.png)
 
-OBJ import combines groups into one object. Texture coordinates, supplied normals
-and MTL materials are not retained; normals are generated from the editable
-geometry. PNG export uses the current viewport dimensions and sample target,
-with editor selection/grid overlays disabled.
+OBJ import combines groups into one object. Texture coordinates and supplied
+normals are not retained; normals are generated from the editable geometry.
+Faces without a usable shape are left out of OBJ and STL imports, and the status
+bar says how many. PNG export uses the current viewport dimensions and sample
+target, with editor selection/grid overlays disabled.
 
 STL exchange asks for **mm**, **cm**, **m** or **in** before opening the file picker;
 STL files do not specify their own units. Import combines facets into one editable
@@ -284,7 +285,7 @@ would make millions of points fails with a message naming the node.
 Select a mesh and press `Ctrl+Tab` (or **Sculpt** in the title bar). The
 viewport switches to a matcap so the surface reads clearly.
 
-| Brush | Key | Does (`Ctrl` inverts) |
+| Brush | Key | Does (`⌘` inverts) |
 | --- | --- | --- |
 | Draw | `1` | Pushes the surface out along the average normal, or carves in. |
 | Clay Strips | `2` | Lays flat strips of clay, like a spatula. |
@@ -306,8 +307,9 @@ the dock offers a voxel remesh to even faces first.
 A bounding volume hierarchy keeps each dab's cost in proportion to the
 vertices under the brush, and the renderer patches only the triangles a dab
 moved, so strokes stay smooth on dense meshes in every shading mode. Each
-stroke is one undo step that stores only the vertices it touched. Object
-and mesh tools wait until you leave Sculpt mode (`Ctrl+Tab` again).
+stroke is one undo step that stores only the vertices it touched. A brush
+stays round on an object with uneven scale. Object and mesh tools wait until
+you leave Sculpt mode (`Ctrl+Tab` again).
 
 ## UV editing
 
@@ -317,7 +319,8 @@ or use Smart UV Project or a cube, cylinder or sphere projection. Islands are
 packed with margins that hold after scaling. Open the UV editor in Edit mode
 and the viewport splits with the UV canvas on the left: islands on a
 checker, seams in red, and a selection that stays in sync with the 3D view.
-Its rail moves, rotates and scales islands and holds the island actions.
+Its rail moves, rotates and scales islands and holds the island actions. The
+model shows a drag as it goes; `Esc` or undo puts it back.
 Unwrapping a 10,000-triangle sphere takes 344 ms angle-based and
 108 ms conformal; Smart UV Project takes 3.1 ms. Details are in
 [UV unwrapping](docs/MODELLING.md#uv-unwrapping).
@@ -410,7 +413,7 @@ with its x or y. Dashed guides show each inference, and two inferences meeting
 (for example the corner that closes a rectangle) snap to their crossing.
 Otherwise points snap to the grid, whose spacing adapts to the zoom
 (1–2–5 steps, with stronger lines every decade) and fades with distance. Hold
-`Ctrl` (or `⌘`) to place a point freely.
+`⌘` (`Ctrl` on Windows and Linux) to place a point freely.
 
 **Numeric entry.** Once a tool has its first point, type a value to lock it:
 length then angle for lines, width then height for rectangles, radius for
@@ -472,10 +475,10 @@ of the viewport with the operation, options, the value and **Done**.
 Distances follow the pointer along the arrow (the closest point between the
 pointer's ray and the axis, so it never jumps), snap to clean steps that adapt
 to the zoom, and snap to the heights of the target's parallel faces (“up to
-face”, “through”); hold `Ctrl` (or `⌘`) to move freely, as in Draw. Type at any
-time to enter an exact value with the same expressions as everywhere else
-(`25mm`, `(2+3)*10cm`, `90`); a typed value follows the side you were dragging
-toward, and a leading `-` reverses it.
+face”, “through”); hold `⌘` (`Ctrl` on Windows and Linux) to move freely, as in
+Draw. Type at any time to enter an exact value with the same expressions as
+everywhere else (`25mm`, `(2+3)*10cm`, `90`); a typed value follows the side you
+were dragging toward, and a leading `-` reverses it.
 
 **Extrude** (`E`, or **Extrude** in the Draw toolbar). Point at a region of a
 sketch (regions highlight as you hover) and press `E`, or select a sketch and
@@ -800,7 +803,7 @@ The in-app command panel opens with
 | Select object / component | Left click; the title bar switches Object and Edit, and the viewport filter selects Vertex, Edge, or Face; `Tab` toggles Object and the last component mode |
 | Extend selection | `Shift` + click; works on objects and mesh components |
 | All / none / invert / linked | `A` / `Alt+A` / `⌘I` / `L` (linked selects connected mesh components) |
-| Box selection | `B`, then drag; `Shift` adds and `Ctrl` subtracts |
+| Box selection | `B`, then drag; `Shift` adds and `⌘` subtracts |
 | Vertex / edge / face mode | `1` / `2` / `3` while editing components |
 | Orbit | Two-finger trackpad drag, middle/right drag, `Option` + left drag, or `Option` + wheel |
 | Pan | `Shift` + two-finger drag, `Shift` + middle/right drag, or `Shift` + wheel |
@@ -815,7 +818,7 @@ The in-app command panel opens with
 | Move / rotate / scale | `G` / `R` / `S` |
 | Constrain transform | `X`, `Y` or `Z`; repeat the same key for global → local → free |
 | Plane constraint | `Shift+X`, `Shift+Y` or `Shift+Z` excludes that axis |
-| Snap transform | Hold `Ctrl`; combine with `Shift` for finer increments |
+| Snap transform | Hold `⌘`; combine with `Shift` for finer increments |
 | Enter an exact transform | Arithmetic such as `(2+3)/4`; distances accept `m`, `cm`, `mm`, `in`, `ft`; angles accept `deg` or `rad`; scale is unitless |
 | Select / copy / paste numeric text | `⌘A` / `⌘C` / `⌘V` while editing an inspector field or transform expression |
 | Next / previous inspector field | `Tab` / `Shift+Tab`; commits valid input and stays within the current inspector section |

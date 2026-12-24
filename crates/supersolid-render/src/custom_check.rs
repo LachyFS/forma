@@ -176,4 +176,14 @@ mod tests {
         assert!(!diagnostics[0].error);
         assert_eq!(diagnostics[0].line, 1);
     }
+
+    /// The core crate keeps its own list, because it does not depend on naga.
+    #[test]
+    fn every_word_the_compiler_reserves_is_refused_as_a_parameter() {
+        for word in naga::keywords::wgsl::RESERVED {
+            let (params, issues) =
+                shader_code::parse_params(&format!("// @ui float {word} 0..1 = 0.5"));
+            assert!(params.is_empty() && issues.len() == 1, "{word} is accepted");
+        }
+    }
 }

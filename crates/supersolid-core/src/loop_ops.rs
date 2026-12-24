@@ -770,8 +770,9 @@ fn sort_loops(mesh: &Mesh, chains: &mut [Chain]) {
 
 /// Orient a pair of loops for bridging: the first runs the way its
 /// neighbouring faces use its edges, the second the opposite way, so bridge
-/// faces use every loop edge against its neighbour. Loops without
-/// neighbouring faces are oriented by geometry: closed loops so their
+/// faces use every loop edge against its neighbour. Two outlines facing the
+/// same way, one in front of the other, are the exception: no winding suits
+/// both, so they pair up straight. Loops without neighbouring faces are oriented by geometry: closed loops so their
 /// normals agree, open chains so their ends pair up shortest.
 fn orient_pair(
     mesh: &Mesh,
@@ -792,6 +793,9 @@ fn orient_pair(
         b.reverse();
     }
     if wa != 0 && wb != 0 {
+        if closed && stacked_facing_the_same_way(mesh, &a, &b) {
+            b.reverse();
+        }
         return (a, b);
     }
     let position = |v: u32| mesh.positions[v as usize].as_dvec3();
@@ -826,6 +830,28 @@ fn orient_pair(
         }
     }
     (a, b)
+}
+
+/// Whether closed loops `a` and `b`, oriented against each other's neighbours,
+/// bound faces that look the same way along the line between the loops. Then
+/// opposite directions would cross the walls between them. Loops side by side
+/// in one surface look across that line instead, and are joined as holes.
+fn stacked_facing_the_same_way(mesh: &Mesh, a: &[u32], b: &[u32]) -> bool {
+    let centre = |run: &[u32]| {
+        run.iter()
+            .map(|&v| mesh.positions[v as usize].as_dvec3())
+            .sum::<DVec3>()
+            / run.len().max(1) as f64
+    };
+    let between = (centre(b) - centre(a)).normalize_or_zero();
+    let along = |run: &[u32]| {
+        run_normal(&mesh.positions, run)
+            .normalize_or_zero()
+            .dot(between)
+    };
+    // `b` runs against its own faces, so its normal is their opposite.
+    let (first, second) = (along(a), -along(b));
+    first * second > 0.0 && first.abs().min(second.abs()) > 0.5
 }
 
 /// Squared distance between the loops when `b` is rotated left by `shift`,

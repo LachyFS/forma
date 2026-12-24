@@ -325,7 +325,10 @@ impl Studio {
                             t,
                             name,
                             if value {
-                                "Hold Ctrl while stroking to switch for one stroke"
+                                platform_shortcut(
+                                    "Hold ⌘ while stroking to switch for one stroke",
+                                    "Hold Ctrl while stroking to switch for one stroke",
+                                )
                             } else {
                                 "The brush's main direction"
                             },
@@ -481,7 +484,7 @@ impl Studio {
     /// offer.
     pub(crate) fn sculpt_dock(&self, t: Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.sculpt.session.as_ref()?;
-        if let Some(busy) = session.busy {
+        if let Some(busy) = session.busy_label() {
             return Some(
                 hud(t)
                     .px(px(SP_3))
@@ -796,20 +799,17 @@ impl Studio {
                 Field::Sculpt(SculptField::Spacing),
                 cx,
             ))
-            .when(
-                !brush.is_mask() && brush != Brush::Smooth && brush != Brush::Grab,
-                |d| {
-                    d.child(numeric_row(
-                        t,
-                        self,
-                        "sculpt-autosmooth-row",
-                        "Auto-smooth",
-                        "",
-                        Field::Sculpt(SculptField::AutoSmooth),
-                        cx,
-                    ))
-                },
-            )
+            .when(self.sculpt_field_shown(SculptField::AutoSmooth), |d| {
+                d.child(numeric_row(
+                    t,
+                    self,
+                    "sculpt-autosmooth-row",
+                    "Auto-smooth",
+                    "",
+                    Field::Sculpt(SculptField::AutoSmooth),
+                    cx,
+                ))
+            })
             .child(symmetry)
             .child(switch_row(
                 t,
@@ -896,7 +896,7 @@ impl Studio {
                 "Sculpt"
             },
         )];
-        hints.extend(invert.map(|label| ("Ctrl", label)));
+        hints.extend(invert.map(|label| (platform_shortcut("⌘", "Ctrl"), label)));
         if brush != Brush::Smooth {
             hints.push(("⇧", "Smooth"));
         }
@@ -1007,7 +1007,11 @@ pub(crate) fn command_info(command: SculptCommand) -> CommandInfo {
             Some(brush.description()),
         ),
         S::SetSubtract(false) => info("Main direction", None, None),
-        S::SetSubtract(true) => info("Second direction", Some("Ctrl"), None),
+        S::SetSubtract(true) => info(
+            "Second direction",
+            Some(platform_shortcut("⌘", "Ctrl")),
+            None,
+        ),
         S::ToggleSymmetry(0) => info("X symmetry", None, Some("Mirror strokes across X")),
         S::ToggleSymmetry(1) => info("Y symmetry", None, Some("Mirror strokes across Y")),
         S::ToggleSymmetry(_) => info("Z symmetry", None, Some("Mirror strokes across Z")),

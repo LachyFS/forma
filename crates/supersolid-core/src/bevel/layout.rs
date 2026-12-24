@@ -5,13 +5,17 @@
 //! computed once at full width and applied as a single scale factor.
 use super::fan::Fan;
 use super::{BevelAffect, BevelOptions, BevelWidthMode};
-use crate::{FxHashMap, MeshTopology};
+use crate::{FxHashMap, Mesh, MeshTopology};
 use anyhow::{Result, ensure};
 use glam::DVec3;
 
 /// Cosine of 2 degrees: edges closer than this to a straight line are
 /// treated as collinear when offset lines meet (Blender's `BEVEL_EPSILON_ANG`).
 const STRAIGHT_COS: f64 = 0.999_390_827;
+
+/// Smallest sine between an edge and the offset line a vertex slides along it
+/// to; anything flatter counts as parallel.
+const MIN_SLIDE: f64 = 1.0e-3;
 
 /// How a boundary vertex is attached to the original geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,7 +277,7 @@ impl Placer<'_> {
     /// in-face perpendicular is `perp` (in a face containing edge `m`).
     fn slide(&self, m: usize, perp: DVec3, offset: f64) -> Option<f64> {
         let den = self.fan.dirs[m].dot(perp);
-        (den > 1.0e-3).then(|| offset / den)
+        (den > MIN_SLIDE).then(|| offset / den)
     }
 
     /// A boundary vertex sliding along fan edge `m` away from the offset line
@@ -378,20 +382,36 @@ impl Placer<'_> {
         }
         let p_i = fan.perp_into(i, fi);
         let p_j = fan.perp_into(j, fj);
-        if between.len() == 1 && loop_slide {
-            let m = between[0];
-            if let (Some(t1), Some(t2)) = (self.slide(m, p_i, o_i), self.slide(m, p_j, o_j)) {
-                return Ok(self.push(BoundVert {
-                    disp: fan.dirs[m] * (0.5 * (t1 + t2)),
-                    home: fi,
-                    kind: BvKind::OnEdge(m),
-                }));
-            }
+        let d_i = fan.in_plane(fan.dirs[i], fi);
+        let d_j = fan.in_plane(fan.dirs[j], fj);
+        // Edges that only divide a flat face are no reason to leave the even
+        // offset: sliding along a triangulation diagonal would skew the bevel.
+        let creases: Vec<usize> = between
+            .iter()
+            .copied()
+            .filter(|&m| !fan.is_flat(m))
+            .collect();
+        let candidate = match (creases.as_slice(), between) {
+            ([m], _) | ([], [m]) => Some(*m),
+            _ => None,
+        };
+        if loop_slide
+            && let Some(m) = candidate
+            && let (Some(t1), Some(t2)) = (self.slide(m, p_i, o_i), self.slide(m, p_j, o_j))
+            // A flat edge through the point where the offset lines meet (or
+            // across a straight run, where they never do) keeps its vertex.
+            && (!creases.is_empty()
+                || d_i.dot(d_j) < -STRAIGHT_COS
+                || (t1 - t2).abs() <= 1.0e-4 * (t1 + t2))
+        {
+            return Ok(self.push(BoundVert {
+                disp: fan.dirs[m] * (0.5 * (t1 + t2)),
+                home: fan.cw_face(m).unwrap_or(fi),
+                kind: BvKind::OnEdge(m),
+            }));
         }
         // Several unbeveled edges between (or no loop slide): the point
         // closest to both offset lines, dropped onto a face of the gap.
-        let d_i = fan.in_plane(fan.dirs[i], fi);
-        let d_j = fan.in_plane(fan.dirs[j], fj);
         let meet = closest_midpoint(p_i * o_i, d_i, p_j * o_j, d_j);
         let mut order: Vec<usize> = faces.to_vec();
         // Prefer the middle faces of the gap.
@@ -448,14 +468,32 @@ impl Placer<'_> {
             self.edge_bv[other] = [tip, tip];
             return Ok(());
         }
-        let prev = (k + n - 1) % n;
-        let next = (k + 1) % n;
-        let cw = self.slide_or_offset(prev, p_cw, o_cw, f_cw);
-        let ccw = self.slide_or_offset(next, p_ccw, o_ccw, f_ccw);
+        // Steps counter-clockwise from `k` to the edges both ends slide on.
+        // Diagonals of a flat face are passed over, so the strip ends square
+        // on the face's own edges, unless a single crease continues `k`: both
+        // ends need an edge of their own.
+        let (mut first, mut last) = (1, n - 1);
+        while first < n && fan.is_flat((k + first) % n) {
+            first += 1;
+        }
+        while last > 0 && fan.is_flat((k + last) % n) {
+            last -= 1;
+        }
+        let leaves = |step: usize, perp: DVec3| fan.dirs[(k + step) % n].dot(perp) > MIN_SLIDE;
+        if first >= last || !leaves(first, p_ccw) || !leaves(last, p_cw) {
+            (first, last) = (1, n - 1);
+        }
+        let (to_cw, to_ccw) = ((k + last) % n, (k + first) % n);
+        let cw = self.slide_or_offset(to_cw, p_cw, o_cw, to_cw);
+        let ccw = self.slide_or_offset(to_ccw, p_ccw, o_ccw, (k + first - 1) % n);
         self.edge_bv[k] = [cw, ccw];
-        self.edge_bv[prev] = [cw, cw];
-        self.edge_bv[next] = [ccw, ccw];
-        for step in 2..n - 1 {
+        for step in 1..=first {
+            self.edge_bv[(k + step) % n] = [ccw, ccw];
+        }
+        for step in last..n {
+            self.edge_bv[(k + step) % n] = [cw, cw];
+        }
+        for step in first + 1..last {
             let m = (k + step) % n;
             let id = self.push(BoundVert {
                 disp: fan.dirs[m] * along,
@@ -476,10 +514,18 @@ impl Placer<'_> {
             let anchor = self.anchor();
             self.edge_bv[0][0] = anchor;
         } else {
-            let p = first - 1;
-            let perp = fan.perp_into(first, p);
+            let home = first - 1;
+            let perp = fan.perp_into(first, home);
+            // As at a closed end: over a flat face's diagonals to its edge.
+            let mut p = home;
+            while fan.is_flat(p) {
+                p -= 1;
+            }
+            if fan.dirs[p].dot(perp) <= MIN_SLIDE {
+                p = home;
+            }
             let id = self.slide_or_offset(p, perp, offsets[first][0], p);
-            self.edge_bv[p] = [id, id];
+            self.edge_bv[p..first].fill([id, id]);
             self.edge_bv[first][0] = id;
             for m in 0..p {
                 let anchor = self.anchor();
@@ -494,10 +540,16 @@ impl Placer<'_> {
             let anchor = self.anchor();
             self.edge_bv[n - 1][1] = anchor;
         } else {
-            let q = last + 1;
             let perp = fan.perp_into(last, last);
-            let id = self.slide_or_offset(q, perp, offsets[last][1], last);
-            self.edge_bv[q] = [id, id];
+            let mut q = last + 1;
+            while fan.is_flat(q) {
+                q += 1;
+            }
+            if fan.dirs[q].dot(perp) <= MIN_SLIDE {
+                q = last + 1;
+            }
+            let id = self.slide_or_offset(q, perp, offsets[last][1], q - 1);
+            self.edge_bv[last + 1..=q].fill([id, id]);
             self.edge_bv[last][1] = id;
             for m in q + 1..n {
                 let anchor = self.anchor();
@@ -612,9 +664,11 @@ fn vertex_offsets(fan: &Fan, options: &BevelOptions) -> Vec<f64> {
 
 /// The width scale (the requested width is 1) at which offsets first
 /// collide: a new vertex reaches the far end of its edge or the new vertex
-/// sliding the other way, or a strip's two offset points on one face meet.
-/// Infinite when nothing can collide.
+/// sliding the other way, a strip's two offset points on one face meet, or a
+/// face around the bevel turns over (its corners pass an edge that moves the
+/// other way, as beside a nearby hole). Infinite when nothing can collide.
 pub(super) fn max_scale(
+    mesh: &Mesh,
     topology: &MeshTopology,
     layouts: &[Layout],
     layout_of: &FxHashMap<u32, usize>,
@@ -663,5 +717,70 @@ pub(super) fn max_scale(
             }
         }
     }
+    limit.min(flip_scale(mesh, topology, layouts))
+}
+
+/// The width scale at which the first face loses its area. Corners move in
+/// proportion to the scale, so a face's area is quadratic in it.
+fn flip_scale(mesh: &Mesh, topology: &MeshTopology, layouts: &[Layout]) -> f64 {
+    let mut chains: FxHashMap<usize, (usize, usize)> = FxHashMap::default();
+    for (index, layout) in layouts.iter().enumerate() {
+        for (f, &corner) in layout.fan.corners.iter().enumerate() {
+            chains.insert(corner, (index, f));
+        }
+    }
+    let mut limit = f64::INFINITY;
+    let mut seen = vec![false; mesh.faces.len()];
+    let mut points: Vec<(DVec3, DVec3)> = Vec::new();
+    for layout in layouts {
+        for (f, &face) in layout.fan.faces.iter().enumerate() {
+            if std::mem::replace(&mut seen[face], true) {
+                continue;
+            }
+            // Relative to one corner, so distance from the origin costs no
+            // precision.
+            let origin = layout.fan.position;
+            let start = topology.corner_offset(face);
+            points.clear();
+            for (local, &vertex) in mesh.faces[face].iter().enumerate() {
+                let at = mesh.positions[vertex as usize].as_dvec3() - origin;
+                match chains.get(&(start + local)) {
+                    Some(&(index, f)) => {
+                        let moved = &layouts[index];
+                        let from = moved.edge_bv[f][1];
+                        let to = moved.edge_bv[moved.fan.next_edge(f)][0];
+                        points.push((at, moved.bvs[to].disp));
+                        if from != to {
+                            points.push((at, moved.bvs[from].disp));
+                        }
+                    }
+                    None => points.push((at, DVec3::ZERO)),
+                }
+            }
+            let normal = layout.fan.normals[f];
+            let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+            for (k, &(p, u)) in points.iter().enumerate() {
+                let (q, v) = points[(k + 1) % points.len()];
+                a += u.cross(v).dot(normal);
+                b += (p.cross(v) + u.cross(q)).dot(normal);
+                c += p.cross(q).dot(normal);
+            }
+            limit = limit.min(first_root(a, b, c));
+        }
+    }
     limit
+}
+
+/// The smallest positive root of `a x^2 + b x + c`, for `c > 0`.
+fn first_root(a: f64, b: f64, c: f64) -> f64 {
+    let discriminant = b * b - 4.0 * a * c;
+    if discriminant < 0.0 {
+        return f64::INFINITY;
+    }
+    // Avoids subtracting nearly equal numbers, and covers `a == 0`.
+    let q = -0.5 * (b + discriminant.sqrt().copysign(b));
+    [q / a, c / q]
+        .into_iter()
+        .filter(|root| root.is_finite() && *root > 0.0)
+        .fold(f64::INFINITY, f64::min)
 }

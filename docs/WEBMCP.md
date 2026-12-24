@@ -21,7 +21,7 @@ test it, and how Supersolid implements it.
 | Chrome | Dev trial since M146 behind a flag. Origin trial "WebMCP" from M149, extended to M162; an extension to M166 was requested on 11 December 2026 and is not confirmed. Stable is 160. ChromeStatus says Chrome plans to ship WebMCP based on the new (version 2) API before M166. |
 | Edge | Its own origin trial from Edge 150. |
 | Firefox, Safari | No implementation found. |
-| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Supersolid's 29 tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
+| Verified here | Chrome 158.0.8127.108 (stable), headless, with `--enable-features=WebMCP`: `document.modelContext` exists, Supersolid's tools register with an `AbortSignal`, and `getTools()`, `executeTool()` and the DevTools `WebMCP` domain (`toolsAdded`, `invokeTool`, `toolResponded`) all reach them. |
 
 Sources: the spec and its repository (`index.bs`, `README.md`,
 `implementation-status.md`, `generalized-tool-calling.md`), Chromium's
@@ -301,28 +301,33 @@ The tools:
 
 | Tool | Annotations | Does |
 | --- | --- | --- |
-| `add` | | Add a primitive, CAD part, light, camera or empty (`AddOp` of `supersolid_core::ops`). |
-| `set` | | Write dotted fields on an object or `@scene` (`SetOp`). |
-| `remove` | | Delete an object (`RemoveOp`). |
-| `duplicate` | | Copy an object (`DuplicateOp`). |
-| `rename` | | Rename an object (`RenameOp`). |
-| `parent` | | Parent or unparent an object (`ParentOp`). |
-| `material` | | Apply a preset and fields to an object's material in slot 0, or in `slot` (`MaterialOp`). |
-| `view` | | Move the view camera (`ViewOp`). |
-| `add_geometry_nodes` | | Add a Geometry Nodes modifier with a starter graph, `passthrough` or `scatter_on_surface` (`AddGeometryNodesOp`). |
-| `add_node` | | Add a node to the graph, with input `values` and `settings` (`AddNodeOp`). |
-| `remove_node` | | Remove a node and its links (`RemoveNodeOp`). |
-| `link_nodes` | | Link an output to an input; omitted sockets pick the first fit (`LinkNodesOp`). |
-| `unlink_nodes` | | Remove the links into an input (`UnlinkNodesOp`). |
-| `set_node` | | Change a node's inputs and settings, rename or move it (`SetNodeOp`). |
-| `expose_input` | | Make a node input a field on the modifier (`ExposeInputOp`). |
-| `set_modifier_input` | | Set exposed inputs by name (`SetModifierInputOp`). |
-| `add_material_slot` | | Add a slot with an existing material, or a new one from a preset (`AddMaterialSlotOp`). |
-| `remove_material_slot` | | Remove a slot; its faces fall back to the slot above (`RemoveMaterialSlotOp`). |
-| `move_material_slot` | | Reorder slots; faces keep their materials (`MoveMaterialSlotOp`). |
-| `set_slot_material` | | Put a material in one object's slot (`SetSlotMaterialOp`). |
-| `assign_material_slot` | | Move `faces`, `all` faces, or with neither the faces selected in Edit mode, to a slot (`AssignMaterialSlotOp`). |
-| `select_material_slot` | | Enter face Edit mode with exactly the slot's faces selected and list them (not an undo step). |
+| `add` | untrusted | Add a primitive, CAD part, light, camera or empty (`AddOp` of `supersolid_core::ops`). |
+| `set` | untrusted | Write dotted fields on an object or `@scene` (`SetOp`). |
+| `remove` | untrusted | Delete an object (`RemoveOp`). |
+| `duplicate` | untrusted | Copy an object (`DuplicateOp`). |
+| `rename` | untrusted | Rename an object (`RenameOp`). |
+| `parent` | untrusted | Parent or unparent an object (`ParentOp`). |
+| `material` | untrusted | Apply a preset and fields to an object's material in slot 0, or in `slot` (`MaterialOp`). |
+| `view` | untrusted | Move the view camera (`ViewOp`). |
+| `insert_keyframe` | untrusted | Key an object's current values, or `values` set first, at a frame (`InsertKeyframeOp`). |
+| `delete_keyframe` | untrusted | Delete an object's keys at a frame, or all of them (`DeleteKeyframeOp`). |
+| `set_frame` | untrusted | Move the playhead and evaluate the animation there (`SetFrameOp`). |
+| `set_frame_range` | untrusted | Set the playback range and the frame rate (`SetFrameRangeOp`). |
+| `set_interpolation` | untrusted | Change how existing keys interpolate (`SetInterpolationOp`). |
+| `add_geometry_nodes` | untrusted | Add a Geometry Nodes modifier with a starter graph, `passthrough` or `scatter_on_surface` (`AddGeometryNodesOp`). |
+| `add_node` | untrusted | Add a node to the graph, with input `values` and `settings` (`AddNodeOp`). |
+| `remove_node` | untrusted | Remove a node and its links (`RemoveNodeOp`). |
+| `link_nodes` | untrusted | Link an output to an input; omitted sockets pick the first fit (`LinkNodesOp`). |
+| `unlink_nodes` | untrusted | Remove the links into an input (`UnlinkNodesOp`). |
+| `set_node` | untrusted | Change a node's inputs and settings, rename or move it (`SetNodeOp`). |
+| `expose_input` | untrusted | Make a node input a field on the modifier (`ExposeInputOp`). |
+| `set_modifier_input` | untrusted | Set exposed inputs by name (`SetModifierInputOp`). |
+| `add_material_slot` | untrusted | Add a slot with an existing material, or a new one from a preset (`AddMaterialSlotOp`). |
+| `remove_material_slot` | untrusted | Remove a slot; its faces fall back to the slot above (`RemoveMaterialSlotOp`). |
+| `move_material_slot` | untrusted | Reorder slots; faces keep their materials (`MoveMaterialSlotOp`). |
+| `set_slot_material` | untrusted | Put a material in one object's slot (`SetSlotMaterialOp`). |
+| `assign_material_slot` | untrusted | Move `faces`, `all` faces, or with neither the faces selected in Edit mode, to a slot (`AssignMaterialSlotOp`). |
+| `select_material_slot` | untrusted | Enter face Edit mode with exactly the slot's faces selected and list them (not an undo step). |
 | `get_node_graph` | read-only, untrusted | A Geometry Nodes modifier's exposed inputs, nodes, links, and the evaluated result or the error naming the failing node (`ops::node_graph`). |
 | `list_node_kinds` | read-only | Every geometry node type with its settings, sockets and defaults (`ops::node_kinds`). |
 | `get_scene_info` | read-only, untrusted | The scene as `solid info --json` describes it, plus project, selection and viewport state. |
@@ -330,20 +335,20 @@ The tools:
 | `list_materials` | read-only, untrusted | Scene materials and the preset names. |
 | `get_selection` | read-only, untrusted | Selected objects and the edit mode. |
 | `render_viewport_png` | read-only | The viewport as a PNG data URL, after it settles. |
-| `select` | | Select objects (not an undo step). |
-| `set_mode` | | Object mode, or face, edge or vertex edit mode. |
+| `select` | untrusted | Select objects (not an undo step). |
+| `set_mode` | untrusted | Object mode, or face, edge or vertex edit mode. |
 | `undo`, `redo` | | Step the Studio's history. |
-| `frame_all` | | Fit the view to every visible object. |
-| `set_view` | | Fixed view, projection and shading mode (not an undo step). |
-| `run_batch` | | Several ops as one transaction and one undo step, with `dry_run`. |
-| `new_scene` | consequential | Replace the scene with the studio or an empty scene (undoable). |
-| `load_scene_json` | consequential | Replace the scene with a `.supersolid` document (validated, undoable). `notes` lists what had to be removed from a damaged one. |
+| `frame_all` | untrusted | Fit the view to every visible object. |
+| `set_view` | untrusted | Fixed view, projection and shading mode (not an undo step). |
+| `run_batch` | untrusted | Several ops as one transaction and one undo step, with `dry_run`. |
+| `new_scene` | consequential, untrusted | Replace the scene with the studio or an empty scene (undoable). |
+| `load_scene_json` | consequential, untrusted | Replace the scene with a `.supersolid` document (validated, undoable). `notes` lists what had to be removed from a damaged one. |
 | `save_scene_json` | read-only, untrusted | The scene as a `.supersolid` document. |
 | `import_gltf` | untrusted | Add a glTF 2.0 file, given as base64 `data` (`.glb`, or `.gltf` with data URIs) or as a `.gltf` document in `gltf`; selects and frames the new objects, lists skipped features in `notes` (one undo step). |
 | `export_gltf` | read-only, untrusted | The visible scene, or the objects in `ids`, as a base64 `.glb` (default) or `.gltf`, with the exporter's `notes`. |
 | `ping` | read-only | Check the page answers. |
 
-The op tools (the eight scene ops above, the keyframe ops, the eight
+The op tools (the eight scene ops above, the five keyframe ops, the eight
 geometry node ops and the six material slot ops) take the op's JSON without
 its `op` tag, exactly as `solid exec` does, and their input schemas are generated from the op
 types with `schemars`, with every `$ref` inlined so agents that do not
@@ -378,8 +383,10 @@ node scripts/verify-web.mjs --native-webmcp    # Chrome's own WebMCP and the Dev
   (or when the page gives up), but Chrome 158 does not have that method
   (it arrives in 160), so there agents that list tools during the module
   download see none yet.
-- **Files.** No tool opens, saves, imports or exports files; those stay
-  with the user (the Studio's File commands) and the `solid` CLI.
+- **Files on disk.** `import_gltf` and `export_gltf` carry a glTF file in the
+  call, and `load_scene_json` and `save_scene_json` a scene. No tool reads or
+  writes a file on disk, and none takes OBJ, STL or STEP; those stay with the
+  user (the Studio's File commands) and the `solid` CLI.
 - **An agent panel.** The agent-call feed exists in Rust and in the page,
   but the Studio does not show it.
 - **Version 2.** When Chrome ships the `toolManager` API, add it as a third

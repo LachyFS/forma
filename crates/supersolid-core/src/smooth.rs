@@ -10,11 +10,16 @@
 //!   values stay stable, and optional volume preservation by rescaling the
 //!   moved vertices about their centroid.
 //!
-//! Only positions change: topology, UV maps, weights and edge flags are
-//! untouched. Every function is transactional: the result is checked
-//! (finite, in range, and a valid mesh, so no face collapses) before it
-//! replaces anything. Iterations are capped at [`MAX_SMOOTH_ITERATIONS`].
-use crate::{Mesh, MeshSelection, MeshTopology, SelectMode, topology::FxHashMap};
+//! Positions change; UV maps, weights and edge flags are untouched, and so is
+//! the topology unless a polygon folds over itself, which splits it into
+//! triangles. Every function is transactional: the result is checked (finite,
+//! in range, and a valid mesh, so no face collapses) before it replaces
+//! anything. Iterations are capped at [`MAX_SMOOTH_ITERATIONS`], and the whole
+//! Laplacian solve at [`MAX_SOLVER_WORK`].
+use crate::{
+    Mesh, MeshBuilder, MeshSelection, MeshTopology, SelectMode, mesh::Triangulation,
+    topology::FxHashMap,
+};
 use anyhow::{Result, ensure};
 use glam::{BVec3, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -24,6 +29,13 @@ use std::collections::BTreeSet;
 pub const MAX_SMOOTH_ITERATIONS: u32 = 1000;
 /// Most conjugate gradient iterations per implicit Laplacian step.
 const MAX_SOLVER_ITERATIONS: usize = 500;
+/// Conjugate gradients stop when the residual is this small next to the mesh,
+/// which leaves errors near `f32` precision.
+const SOLVER_TOLERANCE: f64 = 1.0e-7;
+/// Most neighbour visits one Laplacian smooth may spend in the solver, on the
+/// order of ten seconds. Iterations, strength and mesh size multiply, so none
+/// of their own limits keeps a saved file from hanging the app.
+const MAX_SOLVER_WORK: u64 = 5_000_000_000;
 /// Cotangent weights are clamped to this range so obtuse and degenerate
 /// triangles cannot make the system indefinite.
 const COTANGENT_RANGE: (f64, f64) = (1.0e-4, 1.0e4);
@@ -155,7 +167,7 @@ impl Mesh {
     ) -> Result<MeshSelection> {
         self.validate()?;
         let influence = selected_influence(self, vertices)?;
-        let positions = laplacian(self, &influence, options)?;
+        let positions = laplacian(self, &influence, options, MAX_SOLVER_WORK)?;
         self.commit_positions(positions)?;
         Ok(MeshSelection::from_vertices(vertices.iter().copied()).flush(self, SelectMode::Vertex))
     }
@@ -187,7 +199,7 @@ impl Mesh {
     ) -> Result<Mesh> {
         self.validate()?;
         let influence = weight_influence(self, weights)?;
-        let positions = laplacian(self, &influence, options)?;
+        let positions = laplacian(self, &influence, options, MAX_SOLVER_WORK)?;
         let mut mesh = self.clone();
         mesh.commit_positions(positions)?;
         Ok(mesh)
@@ -195,19 +207,49 @@ impl Mesh {
 
     /// Replace the positions if the result is a valid mesh.
     fn commit_positions(&mut self, positions: Vec<Vec3>) -> Result<()> {
-        let mut candidate = Mesh {
-            positions,
-            faces: std::mem::take(&mut self.faces),
-            groups: Vec::new(),
-            attributes: Default::default(),
-        };
-        let checked = candidate.validate();
-        self.faces = std::mem::take(&mut candidate.faces);
-        if let Err(error) = checked {
-            anyhow::bail!("Smoothing would leave an invalid mesh ({error}); use less smoothing");
-        }
-        self.positions = candidate.positions;
+        *self = self.with_positions(positions).map_err(|error| {
+            anyhow::anyhow!("Smoothing would leave an invalid mesh ({error}); use less smoothing")
+        })?;
         Ok(())
+    }
+
+    /// The mesh with its vertices moved to `positions`. A polygon that folds
+    /// over itself there is split into triangles, which cannot, so one steep
+    /// quad does not spoil the rest. Fails when the result is still invalid.
+    pub(crate) fn with_positions(&self, positions: Vec<Vec3>) -> Result<Mesh> {
+        let mut moved = self.clone();
+        moved.positions = positions;
+        let Err(error) = moved.validate() else {
+            return Ok(moved);
+        };
+        if moved.positions.iter().any(|p| !p.is_finite()) {
+            return Err(error);
+        }
+        let mut scratch = Triangulation::default();
+        let mut builder = MeshBuilder::from_source(&moved);
+        for (index, face) in self.faces.iter().enumerate() {
+            if face.len() == 3 || moved.face_shape_is_valid(face, &mut scratch) {
+                continue;
+            }
+            let mut splits = vec![self.triangulate_face(face, &mut scratch).to_vec()];
+            if let &[a, b, c, d] = face.as_slice() {
+                splits.extend([vec![[a, b, c], [a, c, d]], vec![[a, b, d], [b, c, d]]]);
+            }
+            let triangles = splits.into_iter().find(|triangles| {
+                triangles.len() == face.len() - 2
+                    && triangles
+                        .iter()
+                        .all(|triangle| moved.face_shape_is_valid(triangle, &mut scratch))
+            });
+            for (k, triangle) in triangles.into_iter().flatten().enumerate() {
+                if k == 0 {
+                    builder.set_face(index, triangle.to_vec(), Some(index));
+                } else {
+                    builder.add_face(triangle.to_vec(), Some(index));
+                }
+            }
+        }
+        builder.finish()
     }
 }
 
@@ -302,6 +344,7 @@ fn laplacian(
     mesh: &Mesh,
     influence: &[f32],
     options: &LaplacianSmoothOptions,
+    mut budget: u64,
 ) -> Result<Vec<Vec3>> {
     options.check()?;
     let count = mesh.positions.len();
@@ -366,7 +409,14 @@ fn laplacian(
     let mask = BVec3::new(options.axes[0], options.axes[1], options.axes[2]);
     let enabled_axes = options.axes.iter().filter(|&&a| a).count();
     let lambda = f64::from(options.lambda);
-    let mut current: Vec<DVec3> = mesh.positions.iter().map(|p| p.as_dvec3()).collect();
+    // About the mesh's own centre: how closely the solver works must follow
+    // the mesh's size, not its distance from the origin.
+    let centre = mesh.positions.iter().map(|p| p.as_dvec3()).sum::<DVec3>() / count as f64;
+    let mut current: Vec<DVec3> = mesh
+        .positions
+        .iter()
+        .map(|p| p.as_dvec3() - centre)
+        .collect();
     if rows.is_empty() || lambda == 0.0 || enabled_axes == 0 {
         return Ok(mesh.positions.clone());
     }
@@ -408,7 +458,13 @@ fn laplacian(
             }
         };
         let start: Vec<DVec3> = rows.iter().map(|&v| current[v]).collect();
-        let solved = conjugate_gradient(apply, &diagonal, &rhs, start);
+        let passes = (budget / adjacency.len().max(1) as u64).min(MAX_SOLVER_ITERATIONS as u64);
+        let (solved, used) = conjugate_gradient(apply, &diagonal, &rhs, start, passes as usize);
+        ensure!(
+            used < passes as usize || passes == MAX_SOLVER_ITERATIONS as u64,
+            "This much smoothing would take too long on this mesh; lower the repeats or the lambda"
+        );
+        budget = budget.saturating_sub(used as u64 * adjacency.len() as u64);
         for (row, &v) in rows.iter().enumerate() {
             let step = (solved[row] - current[v]) * f64::from(influence[v]);
             let step = DVec3::select(mask, step, DVec3::ZERO);
@@ -418,7 +474,19 @@ fn laplacian(
             preserve_volume(&mut current, &triangles, &rows, target, mask, enabled_axes);
         }
     }
-    let positions: Vec<Vec3> = current.iter().map(|p| p.as_vec3()).collect();
+    // Vertices that did not take part keep their exact positions.
+    let positions: Vec<Vec3> = current
+        .iter()
+        .zip(&mesh.positions)
+        .zip(&free)
+        .map(|((p, &before), &free)| {
+            if free {
+                (*p + centre).as_vec3()
+            } else {
+                before
+            }
+        })
+        .collect();
     ensure!(
         positions
             .iter()
@@ -429,13 +497,15 @@ fn laplacian(
 }
 
 /// Jacobi-preconditioned conjugate gradients for three right-hand sides at
-/// once (one per coordinate), each component with its own step sizes.
+/// once (one per coordinate), each component with its own step sizes. Returns
+/// the solution and how many passes it took, at most `limit`.
 fn conjugate_gradient(
     apply: impl Fn(&[DVec3], &mut [DVec3]),
     diagonal: &[f64],
     rhs: &[DVec3],
     mut x: Vec<DVec3>,
-) -> Vec<DVec3> {
+    limit: usize,
+) -> (Vec<DVec3>, usize) {
     let n = rhs.len();
     let dot = |a: &[DVec3], b: &[DVec3]| a.iter().zip(b).map(|(a, b)| *a * *b).sum::<DVec3>();
     let divide = |a: DVec3, b: DVec3| {
@@ -445,7 +515,7 @@ fn conjugate_gradient(
             if b.z != 0.0 { a.z / b.z } else { 0.0 },
         )
     };
-    let tolerance = dot(rhs, rhs) * 1.0e-20;
+    let tolerance = DVec3::splat(dot(rhs, rhs).max_element() * SOLVER_TOLERANCE * SOLVER_TOLERANCE);
     let mut product = vec![DVec3::ZERO; n];
     apply(&x, &mut product);
     let mut residual: Vec<DVec3> = rhs.iter().zip(&product).map(|(b, ax)| *b - *ax).collect();
@@ -458,10 +528,10 @@ fn conjugate_gradient(
     let mut z = precondition(&residual);
     let mut direction = z.clone();
     let mut rz = dot(&residual, &z);
-    for _ in 0..MAX_SOLVER_ITERATIONS {
+    for pass in 0..limit {
         let rr = dot(&residual, &residual);
         if rr.cmple(tolerance).all() {
-            break;
+            return (x, pass);
         }
         apply(&direction, &mut product);
         let alpha = divide(rz, dot(&direction, &product));
@@ -477,7 +547,7 @@ fn conjugate_gradient(
             direction[i] = z[i] + beta * direction[i];
         }
     }
-    x
+    (x, limit)
 }
 
 /// Cotangent weight of each edge: half the sum of the cotangents of the
@@ -552,5 +622,55 @@ fn preserve_volume(
         for &v in rows {
             positions[v] = centroid + (positions[v] - centroid) * factor;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Primitive;
+
+    fn smoothed_within(mesh: &Mesh, options: &LaplacianSmoothOptions, budget: u64) -> Result<u64> {
+        let influence = vec![1.0; mesh.positions.len()];
+        let (mut low, mut high) = (0, budget);
+        laplacian(mesh, &influence, options, budget)?;
+        // The least budget that suffices is the work done.
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if laplacian(mesh, &influence, options, middle).is_ok() {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Ok(high)
+    }
+
+    #[test]
+    fn solver_work_is_capped_and_independent_of_placement() {
+        let mesh = Mesh::primitive(Primitive::Sphere);
+        let options = LaplacianSmoothOptions {
+            iterations: 3,
+            ..Default::default()
+        };
+        let work = smoothed_within(&mesh, &options, MAX_SOLVER_WORK).unwrap();
+        let mut far = mesh.clone();
+        for p in &mut far.positions {
+            *p += Vec3::new(64.0, -32.0, 16.0);
+        }
+        let far_work = smoothed_within(&far, &options, MAX_SOLVER_WORK).unwrap();
+        assert!(far_work <= work + work / 5, "{far_work} against {work}");
+        let error = laplacian(&mesh, &vec![1.0; mesh.positions.len()], &options, work / 2)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("take too long"), "{error}");
+        // The strongest settings the panel accepts stay within a second or so
+        // on an ordinary mesh.
+        let strongest = LaplacianSmoothOptions {
+            lambda: 1000.0,
+            iterations: 1,
+            ..Default::default()
+        };
+        assert!(smoothed_within(&mesh, &strongest, MAX_SOLVER_WORK).unwrap() < 10_000_000);
     }
 }

@@ -2,6 +2,7 @@
 //! more and less, and the shortest path (Ctrl-click).
 use super::cage::sorted;
 use crate::app::{EditMode, Studio};
+use crate::platform_shortcut;
 use glam::Vec2;
 use gpui::Context;
 use std::collections::BTreeSet;
@@ -168,11 +169,15 @@ impl Studio {
         }
     }
 
-    /// Ctrl-click: select the shortest path from the active element to the
-    /// one under `pointer`, keeping the rest of the selection.
+    /// ⌘-click or Ctrl-click: select the shortest path from the active
+    /// element to the one under `pointer`, keeping the rest of the selection.
     pub(crate) fn select_path_to(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
         let Some(target) = self.pick_cage_element(pointer) else {
-            self.status = "Ctrl-click a component to select the path to it".into();
+            self.status = platform_shortcut(
+                "⌘-click a component to select the path to it",
+                "Ctrl-click a component to select the path to it",
+            )
+            .into();
             cx.notify();
             return;
         };
@@ -180,7 +185,11 @@ impl Studio {
         let Some(from) = self.selected_element() else {
             elements.insert(target);
             self.set_clicked(elements, target);
-            self.status = "Ctrl-click another component to select the path between".into();
+            self.status = platform_shortcut(
+                "⌘-click another component to select the path between",
+                "Ctrl-click another component to select the path between",
+            )
+            .into();
             self.invalidate(false, cx);
             return;
         };

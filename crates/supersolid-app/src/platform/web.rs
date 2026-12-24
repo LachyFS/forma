@@ -503,8 +503,12 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub(crate) trait SceneFiles: Sized {
     fn load_with_notes(path: &Path) -> Result<(Self, Vec<String>)>;
     fn save(&self, path: &Path) -> Result<()>;
-    fn import_obj(&mut self, path: &Path) -> Result<u64>;
-    fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64>;
+    fn import_obj_with_notes(&mut self, path: &Path) -> Result<(u64, Vec<String>)>;
+    fn import_stl_with_notes(
+        &mut self,
+        path: &Path,
+        metres_per_unit: f32,
+    ) -> Result<(u64, Vec<String>)>;
     fn export_obj(&self, path: &Path) -> Result<()>;
     fn import_gltf(&mut self, path: &Path) -> Result<GltfImport>;
     fn export_gltf(&self, path: &Path, options: &GltfExportOptions) -> Result<GltfExport>;
@@ -532,12 +536,16 @@ impl SceneFiles for Scene {
         Ok(())
     }
 
-    fn import_obj(&mut self, path: &Path) -> Result<u64> {
-        self.import_obj_bytes(file_name(path), &read_file(path)?)
+    fn import_obj_with_notes(&mut self, path: &Path) -> Result<(u64, Vec<String>)> {
+        self.import_obj_bytes_with_notes(file_name(path), &read_file(path)?)
     }
 
-    fn import_stl(&mut self, path: &Path, metres_per_unit: f32) -> Result<u64> {
-        self.import_stl_bytes(file_name(path), &read_file(path)?, metres_per_unit)
+    fn import_stl_with_notes(
+        &mut self,
+        path: &Path,
+        metres_per_unit: f32,
+    ) -> Result<(u64, Vec<String>)> {
+        self.import_stl_bytes_with_notes(file_name(path), &read_file(path)?, metres_per_unit)
     }
 
     fn export_obj(&self, path: &Path) -> Result<()> {

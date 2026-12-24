@@ -172,8 +172,10 @@ impl Scene {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("glTF");
-        import::import(self, file_name, &bytes, &mut |uri| {
-            crate::scene::read_limited(&folder.join(relative_uri(uri)?))
+        contain_panics(|| {
+            import::import(self, file_name, &bytes, &mut |uri| {
+                crate::scene::read_limited(&folder.join(relative_uri(uri)?))
+            })
         })
     }
 
@@ -189,6 +191,20 @@ impl Scene {
         crate::scene::atomic_write(path, &export.bytes)?;
         Ok(export)
     }
+}
+
+/// Turn a panic while reading a file into an error. The importer checks what
+/// it reads, but image decoders and future mistakes also see untrusted bytes,
+/// and a panic on the desktop's background queue ends the app with unsaved
+/// work. The import runs on a copy of the scene, so nothing is left half
+/// changed. (The browser build aborts on panics and gains nothing here.)
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+fn contain_panics<T>(import: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(import)).unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "This file could not be read; it may be damaged"
+        ))
+    })
 }
 
 /// A referenced file as a path relative to the document's folder. Absolute

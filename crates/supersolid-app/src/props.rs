@@ -3,6 +3,7 @@
 //! `Command::Prop`, so each domain module owns its values, units, ranges and
 //! commands while the shared field machinery in `app.rs` (typing, scrubbing,
 //! Tab order, one undo step per edit) stays as it is.
+use crate::anim::RangeProp;
 use crate::app::{Field, Studio};
 use crate::ui::InspectorTab;
 use crate::ui::assets::Icon;
@@ -24,6 +25,8 @@ pub enum Prop {
     Render(RenderProp),
     /// The hex field of a colour picker.
     Color(ColorProp),
+    /// The playback range in the timeline's header.
+    Range(RangeProp),
 }
 
 macro_rules! each {
@@ -33,6 +36,7 @@ macro_rules! each {
             Prop::Light($p) => $body,
             Prop::Render($p) => $body,
             Prop::Color($p) => $body,
+            Prop::Range($p) => $body,
         }
     };
 }
@@ -64,7 +68,7 @@ impl Prop {
             Prop::Material(p) => Some(p.channel()),
             Prop::Light(p) => Some(p.channel()),
             Prop::Color(p) => p.channel(),
-            Prop::Render(_) => None,
+            Prop::Render(_) | Prop::Range(_) => None,
         }
     }
 
@@ -72,13 +76,8 @@ impl Prop {
     pub(crate) fn of_object(self) -> bool {
         !matches!(
             self,
-            Prop::Render(_) | Prop::Color(ColorProp::Hex(ColorTarget::World))
+            Prop::Render(_) | Prop::Range(_) | Prop::Color(ColorProp::Hex(ColorTarget::World))
         )
-    }
-
-    /// What to type instead of text that is not a value of this property.
-    pub(crate) fn example(self) -> &'static str {
-        each!(self, p => p.example())
     }
 
     /// Value change per pixel of horizontal drag, and decimals while dragging.
@@ -96,14 +95,15 @@ impl Prop {
         each!(self, p => p.group())
     }
 
-    /// The inspector page that shows this field.
-    pub(crate) fn tab(self) -> InspectorTab {
-        match self {
+    /// The inspector page that shows this field, if it is in the inspector.
+    pub(crate) fn tab(self) -> Option<InspectorTab> {
+        Some(match self {
             Prop::Material(_) => InspectorTab::Material,
             Prop::Light(_) => InspectorTab::Object,
             Prop::Render(_) => InspectorTab::Render,
             Prop::Color(p) => p.tab(),
-        }
+            Prop::Range(_) => return None,
+        })
     }
 
     /// Edited as free text (a hex color, an output folder or file name)
@@ -137,7 +137,7 @@ impl Prop {
         match self {
             Prop::Material(p) => p.fill_range(),
             Prop::Light(p) => p.fill_range(),
-            Prop::Render(_) | Prop::Color(_) => None,
+            Prop::Render(_) | Prop::Color(_) | Prop::Range(_) => None,
         }
     }
 }
@@ -221,6 +221,12 @@ pub(crate) fn parse_with_units(text: &str, units: &[&str]) -> Option<f32> {
     crate::transform::numeric_value(trimmed)
 }
 
+/// Angle text in degrees: "45", "45°", or an explicit `rad` expression.
+pub(crate) fn parse_degrees(text: &str) -> Option<f32> {
+    parse_with_units(text, &["°", "deg"])
+        .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees))
+}
+
 /// `value` with at most `decimals` decimals and no trailing zeros, then
 /// `unit` after a thin space when there is one.
 pub(crate) fn with_unit(value: f32, decimals: usize, unit: &str) -> String {
@@ -240,6 +246,21 @@ pub(crate) fn with_unit(value: f32, decimals: usize, unit: &str) -> String {
     }
 }
 
+/// What to type after an entry that is not a number, from the field's
+/// `current` text, which carries the field's own unit.
+fn entry_help(current: Option<String>) -> String {
+    match current {
+        Some(text) if text.ends_with(|c: char| !c.is_ascii_digit()) => {
+            if text.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+                format!("Enter a number, e.g. {text}. The unit is optional")
+            } else {
+                format!("Enter a number or {text}")
+            }
+        }
+        _ => "Enter a number, e.g. 3 or (2+1)/4".into(),
+    }
+}
+
 impl Studio {
     /// Commit typed or scrubbed text for a property. While a scrub drags,
     /// each move applies live without history; `finish_panel_drag` records
@@ -254,7 +275,10 @@ impl Studio {
             Prop::Render(render) if render.is_text() => render.apply_text(self, text),
             _ => {
                 let Some(value) = prop.parse(text).filter(|value| value.is_finite()) else {
-                    self.status = prop.example().into();
+                    self.status = match prop {
+                        Prop::Color(color) => color.example().into(),
+                        _ => entry_help(prop.value(self).map(|value| prop.format(value))),
+                    };
                     cx.notify();
                     return;
                 };
@@ -357,5 +381,17 @@ mod tests {
         assert_eq!(with_unit(0.25, 3, ""), "0.25");
         assert_eq!(with_unit(45., 1, "°"), "45°");
         assert_eq!(with_unit(-0.0001, 2, "EV"), "0 EV");
+    }
+
+    #[test]
+    fn entry_errors_name_the_fields_own_unit() {
+        let help = |text: &str| entry_help(Some(text.into()));
+        assert_eq!(
+            help("5600 K"),
+            "Enter a number, e.g. 5600 K. The unit is optional"
+        );
+        assert_eq!(help("Off"), "Enter a number or Off");
+        assert_eq!(help("0.25"), "Enter a number, e.g. 3 or (2+1)/4");
+        assert_eq!(entry_help(None), "Enter a number, e.g. 3 or (2+1)/4");
     }
 }

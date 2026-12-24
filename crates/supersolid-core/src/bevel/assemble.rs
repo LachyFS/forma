@@ -1,4 +1,5 @@
 //! Turn the per-vertex layouts into the beveled mesh with [`MeshBuilder`].
+use super::fan::face_normal;
 use super::layout::{self, BvKind, Fill, Layout, Segment};
 use super::patch::Patch;
 use super::profile::{Profile, Spacing};
@@ -80,6 +81,15 @@ pub(super) fn assemble(context: &Context) -> Result<Result<Assembled>> {
     let remap = output.compact_vertices(&keep);
     if let Err(error) = output.validate() {
         return Ok(Err(error));
+    }
+    // A face can fold over and still be a valid polygon.
+    let turned = context
+        .layouts
+        .iter()
+        .flat_map(|layout| layout.fan.faces.iter().zip(&layout.fan.normals))
+        .find(|&(&face, normal)| face_normal(&output, face).dot(*normal) <= 0.0);
+    if let Some((face, _)) = turned {
+        return Ok(Err(anyhow!("face {face} turns over")));
     }
     debug_assert!(new_faces.iter().all(|&f| f >= original_faces));
     let new_vertices: BTreeSet<u32> = remap

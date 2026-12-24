@@ -17,6 +17,8 @@
 //!   (Loop Slide), or where the offset lines come closest otherwise;
 //! - beside the only beveled edge at a vertex, sliding along its two
 //!   neighbouring edges, while any further edges slide by the width;
+//! - diagonals inside a flat face (as in triangulated meshes) do not count
+//!   as neighbours, so the bevel is as even as on the whole face;
 //! - at a boundary vertex, sliding along the boundary edges, with further
 //!   edges (and the open side of a beveled boundary edge) kept at the
 //!   original vertex so the open boundary keeps its shape.
@@ -48,9 +50,9 @@
 //! Only sharp miters are built. A beveled vertex must have one manifold,
 //! consistently oriented fan of faces. Widths that make offsets collide are
 //! clamped (Clamp Overlap, stopping 1% short of the collision) or rejected.
-//! A clamped result that still folds over (possible where several unbeveled
-//! edges separate beveled ones and the width dwarfs the faces) is retried at
-//! half the width, up to six times; anything still invalid is rejected. A
+//! A face turning over counts as a collision. A clamped result that still
+//! folds over (possible where the width dwarfs the faces) is retried at half
+//! the width, up to six times; anything still invalid is rejected. A
 //! vertex bevel with several segments and a shape near 1 squeezes its corner
 //! faces flat and fails with advice to lower the shape. Corner patches are
 //! exact superellipsoid octants where three beveled edges share one profile
@@ -390,7 +392,7 @@ fn run(mesh: &Mesh, target: &Target, options: &BevelOptions) -> Result<assemble:
         layout_of.insert(vertex, layouts.len());
         layouts.push(layout::build(fan, &beveled, options)?);
     }
-    let limit = layout::max_scale(&topology, &layouts, &layout_of, &beveled_edges);
+    let limit = layout::max_scale(mesh, &topology, &layouts, &layout_of, &beveled_edges);
     let scale = if limit * (1.0 - COLLISION_TOLERANCE) > 1.0 {
         1.0
     } else if options.clamp_overlap {

@@ -25,7 +25,7 @@ use crate::{
     CornerSource, Mesh, MeshBuilder, MeshSelection, MeshTopology, attributes::edge_key,
     mesh::polygon_normal, topology::FxHashMap,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,11 @@ const JOIN_PASSES: usize = 16;
 const SOLVE_ATTEMPTS: usize = 8;
 /// Most corners a merged polygon may have (the mesh validation limit).
 const MAX_POLYGON: usize = 4096;
+/// Limited Dissolve never merges a face that would turn further than this,
+/// 80 degrees, from the merged polygon or from the axis it is drawn along (see
+/// `Mesh::validate`): near 90 it would stand on edge there and fold the
+/// outline over itself.
+const MAX_TURN: f64 = 4.0 * std::f64::consts::PI / 9.0;
 /// Blender's default Limited Dissolve angle: five degrees.
 const DEFAULT_ANGLE_LIMIT: f32 = 5.0 * std::f32::consts::PI / 180.0;
 
@@ -383,6 +388,7 @@ impl Mesh {
             .map(|face| polygon_normal(&self.positions, face).as_dvec3())
             .collect();
         let mut joins: Vec<(f64, usize)> = Vec::new();
+        let mut delimited = BTreeSet::new();
         for edge in 0..topology.edge_count() {
             if topology.edge_face_count(edge) != 2 || !in_scope(edge) {
                 continue;
@@ -392,6 +398,7 @@ impl Mesh {
                 || (options.delimit_sharp && self.attributes.sharp_edges.contains(&[a, b]))
                 || (options.delimit_uvs && uv_border(self, &topology, edge))
             {
+                delimited.insert(edge);
                 continue;
             }
             let mut faces = topology.edge_faces(edge);
@@ -411,6 +418,7 @@ impl Mesh {
         };
         let plan = Plan {
             joins: joins.into_iter().map(|(_, edge)| edge).collect(),
+            delimited,
             angle_limit: Some(limit),
             removals,
             straight_limit: Some(limit),
@@ -538,6 +546,8 @@ enum Join {
 /// corner is a node; a region (union of joined faces) owns one loop.
 struct Joiner<'a> {
     topology: &'a MeshTopology,
+    /// Edges no join may dissolve, even inside a longer shared run.
+    delimited: &'a BTreeSet<usize>,
     next: Vec<u32>,
     prev: Vec<u32>,
     alive: Vec<bool>,
@@ -549,14 +559,28 @@ struct Joiner<'a> {
     head: Vec<u32>,
     face_count: Vec<u32>,
     normal: Vec<DVec3>,
+    /// Unit normal of each source face.
+    face_normal: Vec<DVec3>,
+    /// The next face of the same region, in a ring.
+    sibling: Vec<u32>,
+    /// Per region: no face turns further than this from the region's normal,
+    /// and the face that turned furthest when they were last all measured.
+    spread: Vec<f64>,
+    furthest: Vec<u32>,
 }
 
 impl<'a> Joiner<'a> {
-    fn new(mesh: &Mesh, topology: &'a MeshTopology) -> Self {
+    fn new(mesh: &Mesh, topology: &'a MeshTopology, delimited: &'a BTreeSet<usize>) -> Self {
         let corners = topology.corner_count();
         let faces = topology.face_count();
+        let normal: Vec<DVec3> = mesh
+            .faces
+            .iter()
+            .map(|face| polygon_normal(&mesh.positions, face).as_dvec3())
+            .collect();
         Self {
             topology,
+            delimited,
             next: (0..corners)
                 .map(|c| topology.next_corner(c) as u32)
                 .collect(),
@@ -571,12 +595,74 @@ impl<'a> Joiner<'a> {
                 .map(|f| topology.corner_offset(f) as u32)
                 .collect(),
             face_count: vec![1; faces],
-            normal: mesh
-                .faces
-                .iter()
-                .map(|face| polygon_normal(&mesh.positions, face).as_dvec3())
-                .collect(),
+            face_normal: normal.iter().map(|n| n.normalize_or_zero()).collect(),
+            normal,
+            sibling: (0..faces as u32).collect(),
+            spread: vec![0.0; faces],
+            furthest: (0..faces as u32).collect(),
         }
+    }
+
+    /// How far the faces of regions `r1` and `r2` would turn from the normal
+    /// of their union, and the face that turns furthest; `None` when that is
+    /// too far to stay flat ([`MAX_TURN`]).
+    fn turn(&self, r1: usize, r2: usize) -> Option<(f64, u32)> {
+        let merged = (self.normal[r1] + self.normal[r2]).normalize_or_zero();
+        let axis = DVec3::AXES[merged.abs().max_position()];
+        let axis = axis * merged.dot(axis).signum();
+        let regions = [r1, r2];
+        // Usually a bound is enough: a region's faces turn no further than its
+        // own normal does, on top of what they had.
+        let bounds = regions.map(|r| self.spread[r] + angle_between(merged, self.normal[r]));
+        let wider = usize::from(bounds[1] > bounds[0]);
+        if bounds[wider] + angle_between(merged, axis) <= MAX_TURN {
+            return Some((bounds[wider], self.furthest[regions[wider]]));
+        }
+        let limit = MAX_TURN.cos();
+        let cosine = |face: u32| merged.dot(self.face_normal[face as usize]);
+        let folds =
+            |face: u32| cosine(face) < limit || axis.dot(self.face_normal[face as usize]) < limit;
+        if regions.iter().any(|&r| folds(self.furthest[r])) {
+            return None;
+        }
+        let mut worst = (f64::INFINITY, 0);
+        for region in regions {
+            let mut face = region as u32;
+            loop {
+                if folds(face) {
+                    return None;
+                }
+                let value = cosine(face);
+                if value < worst.0 {
+                    worst = (value, face);
+                }
+                face = self.sibling[face as usize];
+                if face as usize == region {
+                    break;
+                }
+            }
+        }
+        Some((worst.0.clamp(-1.0, 1.0).acos(), worst.1))
+    }
+
+    /// Whether the run of edges from node `start` to node `end` holds one that
+    /// must stay.
+    fn is_delimited(&self, start: u32, end: u32) -> bool {
+        if self.delimited.is_empty() {
+            return false;
+        }
+        let mut node = start;
+        while node != end {
+            let next = self.next[node as usize];
+            let edge = self
+                .topology
+                .find_edge(self.vertex(node), self.vertex(next));
+            if edge.is_some_and(|edge| self.delimited.contains(&edge)) {
+                return true;
+            }
+            node = next;
+        }
+        false
     }
 
     fn find(&mut self, face: usize) -> usize {
@@ -632,6 +718,13 @@ impl<'a> Joiner<'a> {
         {
             return Join::Rejected;
         }
+        let mut turn = (0.0, r1 as u32);
+        if angle_limit.is_some() {
+            match self.turn(r1, r2) {
+                Some(found) => turn = found,
+                None => return Join::Rejected,
+            }
+        }
         let (len1, len2) = (self.loop_len[r1] as usize, self.loop_len[r2] as usize);
         let bound = len1.min(len2);
         // The shared run: s1..e1 forward in region 1, s2..e2 forward in
@@ -657,6 +750,9 @@ impl<'a> Joiner<'a> {
             || self.vertex(self.prev[s1 as usize]) == self.vertex(self.next[e2 as usize])
         {
             // One loop is entirely shared: the union would have no outline.
+            return Join::Rejected;
+        }
+        if self.is_delimited(s1, e1) {
             return Join::Rejected;
         }
         let merged = len1 + len2 - 2 * k;
@@ -702,6 +798,8 @@ impl<'a> Joiner<'a> {
         self.head[root] = s1;
         self.face_count[root] += self.face_count[child];
         self.normal[root] = self.normal[r1] + self.normal[r2];
+        self.sibling.swap(r1, r2);
+        (self.spread[root], self.furthest[root]) = turn;
         Join::Joined
     }
 
@@ -781,6 +879,8 @@ fn run_joins(joiner: &mut Joiner, edges: &[usize], angle_limit: Option<f64>) -> 
 struct Plan {
     /// Manifold edges to join across, in order.
     joins: Vec<usize>,
+    /// Edges that stay, even where they lie inside a join's shared run.
+    delimited: BTreeSet<usize>,
     /// Only join regions whose normals are within this angle.
     angle_limit: Option<f64>,
     /// Vertices to remove where they are left with exactly two edges.
@@ -823,7 +923,9 @@ struct Execution {
 
 /// Run `plan`, excluding regions that come out invalid, and let `review`
 /// exclude more joins or vertices (for all-or-nothing rules). Fails when no
-/// valid result is found within a few attempts.
+/// valid result is found within a few attempts, except for a limited dissolve
+/// (one with an `angle_limit`), which leaves the faces of such regions alone
+/// for good and at worst changes nothing.
 fn solve(
     mesh: &Mesh,
     topology: &MeshTopology,
@@ -832,6 +934,7 @@ fn solve(
 ) -> Result<Execution> {
     let mut excluded_edges = BTreeSet::new();
     let mut excluded_vertices = BTreeSet::new();
+    let limited = plan.angle_limit.is_some();
     for _ in 0..SOLVE_ATTEMPTS {
         let execution = execute(mesh, topology, plan, &excluded_edges, &excluded_vertices);
         let before = (excluded_edges.len(), excluded_vertices.len());
@@ -846,7 +949,14 @@ fn solve(
             } else {
                 for &edge in &plan.joins {
                     let mut faces = topology.edge_faces(edge);
-                    if faces.all(|f| execution.roots[f] == face.root) {
+                    // The freed faces of a limited dissolve would otherwise
+                    // merge with their neighbours into new invalid regions.
+                    let excluded = if limited {
+                        faces.any(|f| execution.roots[f] == face.root)
+                    } else {
+                        faces.all(|f| execution.roots[f] == face.root)
+                    };
+                    if excluded {
                         excluded_edges.insert(edge);
                     }
                 }
@@ -859,7 +969,18 @@ fn solve(
             return Ok(execution);
         }
     }
-    bail!("Dissolve could not find a valid result for this selection")
+    ensure!(
+        limited,
+        "Dissolve could not find a valid result for this selection"
+    );
+    let nothing = Plan::default();
+    Ok(execute(
+        mesh,
+        topology,
+        &nothing,
+        &excluded_edges,
+        &excluded_vertices,
+    ))
 }
 
 fn execute(
@@ -869,7 +990,7 @@ fn execute(
     excluded_edges: &BTreeSet<usize>,
     excluded_vertices: &BTreeSet<u32>,
 ) -> Execution {
-    let mut joiner = Joiner::new(mesh, topology);
+    let mut joiner = Joiner::new(mesh, topology, &plan.delimited);
     let joins: Vec<usize> = plan
         .joins
         .iter()

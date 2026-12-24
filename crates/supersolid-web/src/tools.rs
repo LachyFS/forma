@@ -10,7 +10,7 @@
 //!   `remove`, `duplicate`, `rename`, `parent`, `material`, `view`). The
 //!   input is the op's JSON without its `op` tag, exactly as in
 //!   `solid exec`, and the input schema is generated from the op's type.
-//!   Geometry node ops (`add_geometry_nodes`, `add_node`, `link_nodes`...)
+//!   Keyframe ops (`insert_keyframe`, `set_frame`...), geometry node ops (`add_geometry_nodes`, `add_node`, `link_nodes`...)
 //!   and material slot ops (`add_material_slot`, `assign_material_slot`...)
 //!   follow the same rule; `assign_material_slot` without faces uses the
 //!   Edit mode face selection and `select_material_slot` selects faces.
@@ -57,8 +57,9 @@ pub struct Tool {
     pub title: &'static str,
     pub description: &'static str,
     pub effect: Effect,
-    /// The result carries text from the scene, which may come from an
-    /// imported file (`untrustedContentHint`).
+    /// The result carries text from the scene, such as object names or the
+    /// status line, which may come from an imported file
+    /// (`untrustedContentHint`).
     pub untrusted_output: bool,
     input_schema: fn() -> Value,
     output_schema: fn() -> Value,
@@ -251,7 +252,7 @@ pub const TOOLS: &[Tool] = &[
             lights and cameras, and `values` sets dotted fields afterwards like the set tool. \
             The new object becomes the selection. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<AddOp>,
         output_schema: op_output,
     },
@@ -268,7 +269,7 @@ pub const TOOLS: &[Tool] = &[
             the list of known ones. Example: {\"target\": \"Torus\", \"values\": \
             {\"transform.translation.y\": 1.2, \"material.roughness\": 0.2}}. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetOp>,
         output_schema: op_output,
     },
@@ -278,7 +279,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Delete an object. Children keep their world placement unless `children` \
             is true. Unused mesh, material and part data are purged. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<RemoveOp>,
         output_schema: op_output,
     },
@@ -289,7 +290,7 @@ pub const TOOLS: &[Tool] = &[
             `linked` shares them. `at` sets the copy's local translation (default: offset by \
             0.4 m in X and Z). The copy becomes the selection. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<DuplicateOp>,
         output_schema: op_output,
     },
@@ -298,7 +299,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Rename an object",
         description: "Give an object a new, unique name. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<RenameOp>,
         output_schema: op_output,
     },
@@ -308,7 +309,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Parent `target` under `parent`, or clear its parent with null. The world \
             placement is kept unless keep_transform is false. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<ParentOp>,
         output_schema: op_output,
     },
@@ -321,7 +322,7 @@ pub const TOOLS: &[Tool] = &[
             OpenPBR fields. A shared material changes for every user unless single_user is \
             true. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<MaterialOp>,
         output_schema: op_output,
     },
@@ -332,7 +333,7 @@ pub const TOOLS: &[Tool] = &[
             points), yaw/pitch (degrees around the target), then frame to fit visible geometry \
             or `objects`. The camera is part of the document, so this is one undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<ViewOp>,
         output_schema: op_output,
     },
@@ -349,7 +350,7 @@ pub const TOOLS: &[Tool] = &[
             bounce, elastic) or `interpolation`, `easing` and `handles` say otherwise. \
             One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<InsertKeyframeOp>,
         output_schema: op_output,
     },
@@ -360,7 +361,7 @@ pub const TOOLS: &[Tool] = &[
             every key on its channels with `all`. `paths` limits the channels. Values stay \
             where they are. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<DeleteKeyframeOp>,
         output_schema: op_output,
     },
@@ -370,7 +371,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Move the playhead to `frame`. Every animated value is evaluated there, \
             so reads, edits and renders see the scene at that frame. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetFrameOp>,
         output_schema: op_output,
     },
@@ -380,7 +381,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Set the playback `start` and `end` frames and the frame rate `fps` \
             (defaults 1 to 120 at 24 fps). One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetFrameRangeOp>,
         output_schema: op_output,
     },
@@ -391,7 +392,7 @@ pub const TOOLS: &[Tool] = &[
             of `interpolation`, `easing` and `handles`. `paths` limits the channels and \
             `frames` the keys (all by default). One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetInterpolationOp>,
         output_schema: op_output,
     },
@@ -406,7 +407,7 @@ pub const TOOLS: &[Tool] = &[
             the graph with add_node, link_nodes and set_node, and inspect it with \
             get_node_graph. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<AddGeometryNodesOp>,
         output_schema: op_output,
     },
@@ -423,7 +424,7 @@ pub const TOOLS: &[Tool] = &[
             by socket name ({\"radius\": 0.2}, vectors as [x, y, z]). Rotations are XYZ degrees \
             and +Y is up. The node gets a unique name to address it by. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<AddNodeOp>,
         output_schema: op_output,
     },
@@ -433,7 +434,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Remove a node (by name or `#id`) and its links from a Geometry Nodes \
             modifier. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<RemoveNodeOp>,
         output_schema: op_output,
     },
@@ -447,7 +448,7 @@ pub const TOOLS: &[Tool] = &[
             which takes many. The outcome notes report the evaluated result or the node that \
             failed. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<LinkNodesOp>,
         output_schema: op_output,
     },
@@ -457,7 +458,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Remove the links into `input` of node `to`, or only the one from node \
             `from`. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<UnlinkNodesOp>,
         output_schema: op_output,
     },
@@ -469,7 +470,7 @@ pub const TOOLS: &[Tool] = &[
             `at` moves it on the canvas. Field inputs such as Position read their implicit \
             value and take links instead of values. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetNodeOp>,
         output_schema: op_output,
     },
@@ -480,7 +481,7 @@ pub const TOOLS: &[Tool] = &[
             it is linked from the Group Input node, shown on the modifier row in the editor and \
             set with set_modifier_input. `name` defaults to the input's label. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<ExposeInputOp>,
         output_schema: op_output,
     },
@@ -491,7 +492,7 @@ pub const TOOLS: &[Tool] = &[
             {\"values\": {\"Density\": 25, \"Seed\": 3}}. Values are clamped to each input's \
             range. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetModifierInputOp>,
         output_schema: op_output,
     },
@@ -504,7 +505,7 @@ pub const TOOLS: &[Tool] = &[
             list_materials) or the default, named `name`. Faces keep their slots; assign some \
             with assign_material_slot. Objects sharing the mesh get the slot too. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<AddMaterialSlotOp>,
         output_schema: op_output,
     },
@@ -515,7 +516,7 @@ pub const TOOLS: &[Tool] = &[
             above and later slots move up one, as in Blender. An object keeps at least one \
             slot; the material stays in the scene. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<RemoveMaterialSlotOp>,
         output_schema: op_output,
     },
@@ -525,7 +526,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Move slot `slot` to position `to`. Faces keep their materials. One undo \
             step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<MoveMaterialSlotOp>,
         output_schema: op_output,
     },
@@ -536,7 +537,7 @@ pub const TOOLS: &[Tool] = &[
             `preset` in slot `slot` of this object. Edit the material's fields with the \
             material tool and its `slot`. One undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SetSlotMaterialOp>,
         output_schema: op_output,
     },
@@ -548,7 +549,7 @@ pub const TOOLS: &[Tool] = &[
             get_selection). The viewport shows each face with its slot's material. One undo \
             step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<AssignMaterialSlotOp>,
         output_schema: op_output,
     },
@@ -559,7 +560,7 @@ pub const TOOLS: &[Tool] = &[
             with exactly those faces selected, and the result lists them. The scene does not \
             change.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: schema_of::<SelectMaterialSlotOp>,
         output_schema: slot_selection_output,
     },
@@ -775,7 +776,7 @@ pub const TOOLS: &[Tool] = &[
             `active` picks which one the inspector shows; by default the last. Selection is \
             not an undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             object(
                 json!({
@@ -794,7 +795,7 @@ pub const TOOLS: &[Tool] = &[
             selection on the active mesh). `edit` means face mode. Edit modes need an \
             editable mesh selected; CAD parts are edited through their features.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             object(
                 json!({ "mode": { "enum": ["object", "edit", "face", "edge", "vertex"] } }),
@@ -826,7 +827,7 @@ pub const TOOLS: &[Tool] = &[
         title: "Frame all",
         description: "Fit the viewport to every visible object, keeping the view direction.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: empty_input,
         output_schema: ok_output,
     },
@@ -839,7 +840,7 @@ pub const TOOLS: &[Tool] = &[
             rendered (progressive path tracing on the GPU). Shading is session state, not an \
             undo step.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             object(
                 json!({
@@ -857,12 +858,16 @@ pub const TOOLS: &[Tool] = &[
         title: "Run a batch of ops",
         description: "Apply a list of scene ops in order as one transaction and one undo step, \
             exactly like `solid exec`: every op must succeed or nothing changes, and the \
-            error names the failing op (op_index). Each op is {\"op\": \"add\" | \"set\" | \
-            \"remove\" | \"duplicate\" | \"rename\" | \"parent\" | \"material\" | \"view\", \
-            ...the fields of that tool}. With dry_run the ops are checked against a copy and \
-            nothing changes.",
+            error names the failing op (op_index). Each op is {\"op\": NAME, ...the fields of \
+            the tool NAME}. NAME is add, set, remove, duplicate, rename, parent, material, view, \
+            insert_keyframe, delete_keyframe, set_frame, set_frame_range, set_interpolation, \
+            add_geometry_nodes, add_node, remove_node, link_nodes, unlink_nodes, set_node, \
+            expose_input, set_modifier_input, add_material_slot, remove_material_slot, \
+            move_material_slot, set_slot_material, assign_material_slot or \
+            select_material_slot. With dry_run the ops are checked against a copy and nothing \
+            changes.",
         effect: Effect::Edit,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             let mut op = schema_of::<Op>();
             if let Some(map) = op.as_object_mut() {
@@ -896,7 +901,7 @@ pub const TOOLS: &[Tool] = &[
             empty one. The project becomes Untitled. One undo step, so undo brings the \
             previous scene back.",
         effect: Effect::Replace,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             object(
                 json!({ "template": { "enum": ["studio", "empty"], "default": "studio" } }),
@@ -913,7 +918,7 @@ pub const TOOLS: &[Tool] = &[
             is validated first; an invalid document changes nothing. Notes list what had to be \
             removed to make it valid. One undo step.",
         effect: Effect::Replace,
-        untrusted_output: false,
+        untrusted_output: true,
         input_schema: || {
             object(
                 json!({
@@ -2254,6 +2259,104 @@ mod tests {
                 .to_string()
                 .contains("\"material\"")
         );
+    }
+
+    #[test]
+    fn results_with_scene_text_are_marked_untrusted() {
+        for tool in TOOLS {
+            let schema = tool.output_schema();
+            let fields = schema["properties"].as_object().unwrap();
+            // Names, outcomes with names, and a status line that quotes them.
+            let scene_text = ["selection", "outcome", "outcomes", "objects", "status"]
+                .iter()
+                .any(|field| fields.contains_key(*field));
+            assert!(
+                !scene_text || tool.untrusted_output,
+                "{} returns scene text without the hint",
+                tool.name
+            );
+        }
+        for name in ["undo", "redo", "ping", "list_node_kinds"] {
+            assert!(!tool(name).unwrap().untrusted_output, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_batch_description_names_every_op() {
+        let text = tool("run_batch").unwrap().description;
+        let words: Vec<&str> = text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .collect();
+        for op in ops::OP_NAMES {
+            assert!(words.contains(&op), "run_batch does not mention {op}");
+        }
+    }
+
+    /// The first two columns of the tool table in `text`: the tools a row
+    /// names, and what it says about them.
+    fn documented_tools(text: &str) -> Vec<(&str, &str)> {
+        let table = text
+            .split("| Tool |")
+            .nth(1)
+            .expect("a table of tools")
+            .split("\n\n")
+            .next()
+            .unwrap();
+        table
+            .lines()
+            .skip(2)
+            .flat_map(|row| {
+                let mut cells = row.split('|').skip(1);
+                let (names, kind) = (cells.next().unwrap(), cells.next().unwrap().trim());
+                names
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(move |name| (name, kind))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_docs_list_every_tool_as_it_is() {
+        let listed = |rows: &[(&str, &str)]| {
+            let mut names: Vec<String> = rows.iter().map(|row| row.0.to_owned()).collect();
+            names.sort();
+            names
+        };
+        let mut names: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
+        names.sort_unstable();
+
+        let rows = documented_tools(include_str!("../../../docs/WEBMCP.md"));
+        assert_eq!(listed(&rows), names, "docs/WEBMCP.md");
+        for (name, annotations) in rows {
+            let tool = tool(name).unwrap();
+            let mut expected = Vec::new();
+            if tool.read_only() {
+                expected.push("read-only");
+            }
+            if tool.effect == Effect::Replace {
+                expected.push("consequential");
+            }
+            if tool.untrusted_output {
+                expected.push("untrusted");
+            }
+            assert_eq!(annotations, expected.join(", "), "{name} in docs/WEBMCP.md");
+        }
+
+        let rows = documented_tools(include_str!("../../../skills/supersolid-web/SKILL.md"));
+        assert_eq!(listed(&rows), names, "skills/supersolid-web/SKILL.md");
+        for (name, kind) in rows {
+            let expected: &[&str] = match tool(name).unwrap().effect {
+                Effect::Read => &["read"],
+                Effect::Edit => &["edit", "action"],
+                Effect::Replace => &["replace"],
+            };
+            assert!(
+                expected.contains(&kind),
+                "{name} is not `{kind}` in SKILL.md"
+            );
+        }
     }
 
     #[test]

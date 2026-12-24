@@ -132,10 +132,9 @@ fn node_graph(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
             .map(|node| node.id)
     });
     let surface = s.authoring_graph().and_then(|graph| graph.surface_node());
-    let target = s.node_target();
+    // Claim the graph now so the first frame keeps what is set up below.
+    s.sync_material_editor(w, cx);
     let view = &mut s.material_editor.nodes;
-    // Claim the graph now so the first frame keeps this selection.
-    view.framed_for = target;
     // Coat open (its weight is 0.4); Base closed, its linked color shown on
     // the group row.
     view.toggled_groups.extend(
@@ -195,8 +194,8 @@ fn node_selection(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
         super::arrange::snap(surface.1[0] - 40.),
         super::arrange::snap(ramp.1[1] - 40.),
     ];
-    if let Some(link) = hovered.clone() {
-        s.edit_graph(false, cx, |graph, _| {
+    if let (Some(link), Some(id)) = (hovered.clone(), s.authoring_material()) {
+        s.edit_graph(id, false, cx, |graph, _| {
             graph.set_reroute_points(&link, vec![bend]);
         });
     }

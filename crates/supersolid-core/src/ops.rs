@@ -48,6 +48,11 @@ pub use slots::{
 /// Dotted-path values for `set`, `material` and `add`.
 pub type Values = Map<String, Value>;
 
+/// What a person typed for a key of [`Values`], for those read as something
+/// other than text. Text fields take it as typed: read as a number, `2024.10`
+/// is 2024.1.
+pub type Typed = BTreeMap<String, String>;
+
 /// The target name that addresses scene-level settings in `set`:
 /// `world.*`, `render.*` and `view.*` (the scene's view camera).
 pub const SCENE_TARGET: &str = "@scene";
@@ -570,8 +575,13 @@ impl std::error::Error for BatchError {}
 
 /// Apply one op. The scene is unchanged when it fails.
 pub fn apply(scene: &mut Scene, op: &Op) -> Result<Outcome> {
+    apply_typed(scene, op, &Typed::new())
+}
+
+/// [`apply`] for an op whose `values` were typed by a person.
+pub fn apply_typed(scene: &mut Scene, op: &Op, typed: &Typed) -> Result<Outcome> {
     let mut staged = scene.clone();
-    let outcome = apply_staged(&mut staged, op)?;
+    let outcome = apply_op(&mut staged, op, typed)?;
     *scene = staged;
     Ok(outcome)
 }
@@ -599,9 +609,13 @@ pub fn apply_batch(scene: &mut Scene, ops: &[Op]) -> Result<Vec<Outcome>, BatchE
 
 /// Apply an op to a scene the caller is prepared to discard on error.
 pub fn apply_staged(scene: &mut Scene, op: &Op) -> Result<Outcome> {
+    apply_op(scene, op, &Typed::new())
+}
+
+fn apply_op(scene: &mut Scene, op: &Op, typed: &Typed) -> Result<Outcome> {
     let outcome = match op {
-        Op::Add(op) => add(scene, op),
-        Op::Set(op) => set(scene, &op.target, &op.values).map(|mut outcome| {
+        Op::Add(op) => add(scene, op, typed),
+        Op::Set(op) => set(scene, &op.target, &op.values, typed).map(|mut outcome| {
             outcome
                 .notes
                 .extend(keyframes::animated_note(scene, &op.target, &op.values));
@@ -611,7 +625,7 @@ pub fn apply_staged(scene: &mut Scene, op: &Op) -> Result<Outcome> {
         Op::Duplicate(op) => duplicate(scene, op),
         Op::Rename(op) => rename(scene, op),
         Op::Parent(op) => parent(scene, op),
-        Op::Material(op) => material(scene, op),
+        Op::Material(op) => material(scene, op, typed),
         Op::View(op) => view(scene, op),
         Op::InsertKeyframe(op) => keyframes::insert_keyframe(scene, op),
         Op::DeleteKeyframe(op) => keyframes::delete_keyframe(scene, op),
@@ -701,7 +715,7 @@ pub fn resolve(scene: &Scene, target: &str) -> Result<u64> {
 
 // ---------------------------------------------------------------- add
 
-fn add(scene: &mut Scene, op: &AddOp) -> Result<Outcome> {
+fn add(scene: &mut Scene, op: &AddOp, typed: &Typed) -> Result<Outcome> {
     let name = op.name.clone().unwrap_or_else(|| op.kind.label().into());
     if op.name.is_some() {
         ensure_name_free(scene, &name)?;
@@ -809,18 +823,19 @@ fn add(scene: &mut Scene, op: &AddOp) -> Result<Outcome> {
         }
     }
     if let Some(preset) = &op.preset {
-        let mut outcome = material(
+        let mut outcome = material_on(
             scene,
+            id,
             &MaterialOp {
-                target: id.to_string(),
                 preset: Some(preset.clone()),
                 ..MaterialOp::default()
             },
+            typed,
         )?;
         notes.append(&mut outcome.notes);
     }
     if !op.values.is_empty() {
-        let mut outcome = set(scene, &id.to_string(), &op.values)?;
+        let mut outcome = set_on(scene, Subject::Object(id), &op.values, typed)?;
         notes.append(&mut outcome.notes);
     }
     if let Some(parent_name) = &op.parent {
@@ -1044,13 +1059,20 @@ enum Subject {
     Object(u64),
 }
 
-fn set(scene: &mut Scene, target: &str, values: &Values) -> Result<Outcome> {
-    ensure!(!values.is_empty(), "Nothing to set · give key=value pairs");
+fn set(scene: &mut Scene, target: &str, values: &Values, typed: &Typed) -> Result<Outcome> {
     let subject = if target == SCENE_TARGET {
         Subject::Scene
     } else {
         Subject::Object(resolve(scene, target)?)
     };
+    set_on(scene, subject, values, typed)
+}
+
+/// [`set`] for a target that is already known. Ops that hold an id must not
+/// pass it on as a target: names come first there, and `12` or `#12` may be
+/// another object's name.
+fn set_on(scene: &mut Scene, subject: Subject, values: &Values, typed: &Typed) -> Result<Outcome> {
+    ensure!(!values.is_empty(), "Nothing to set · give key=value pairs");
     let mut sections: BTreeMap<Section, Value> = BTreeMap::new();
     let mut written: Vec<(Section, Vec<String>, Value, bool, String)> = Vec::new();
     for (key, value) in values {
@@ -1072,9 +1094,18 @@ fn set(scene: &mut Scene, target: &str, values: &Values) -> Result<Outcome> {
             continue;
         }
         let path = resolve_alias(json, section, path);
-        let existed = lookup(json, &path).is_some();
-        let value = coerce(lookup(json, &path), value)
-            .with_context(|| format!("Invalid value for `{key}`"))?;
+        let existing = lookup(json, &path);
+        let existed = existing.is_some();
+        // A name is text whatever was typed. In other fields null, a list or
+        // an object may replace text: some hold a choice, and its other forms
+        // are not text.
+        let plain = section == Section::Name || value.is_number() || value.is_boolean();
+        let value = match typed.get(key) {
+            Some(text) if plain && existing.is_some_and(Value::is_string) => {
+                Value::String(text.clone())
+            }
+            _ => coerce(existing, value).with_context(|| format!("Invalid value for `{key}`"))?,
+        };
         write_path(json, &path, value.clone()).with_context(|| format!("Cannot set `{key}`"))?;
         written.push((section, path, value, existed, key.clone()));
     }
@@ -1516,7 +1547,8 @@ fn write_path(json: &mut Value, path: &[String], value: Value) -> Result<()> {
 }
 
 /// Shape a value like the one it replaces: `"#rrggbb"` (sRGB) becomes a
-/// linear RGB array, `"1,2,3"` a number array and `"0.5"` a number.
+/// linear RGB array, `"1,2,3"` a number array, `"0.5"` a number, and a number
+/// or boolean for a text field its text (an object can be named `2024`).
 fn coerce(existing: Option<&Value>, value: Value) -> Result<Value> {
     let Some(existing) = existing else {
         return Ok(value);
@@ -1528,6 +1560,9 @@ fn coerce(existing: Option<&Value>, value: Value) -> Result<Value> {
         {
             // A single number for a vector fills every component.
             return Ok(Value::Array(vec![Value::Number(n.clone()); 3]));
+        }
+        if existing.is_string() && (value.is_number() || value.is_boolean()) {
+            return Ok(Value::String(value.to_string()));
         }
         return Ok(value);
     };
@@ -1577,6 +1612,11 @@ fn coerce(existing: Option<&Value>, value: Value) -> Result<Value> {
 /// `rrggbb` or `rgb` in sRGB, returned as linear RGB.
 pub fn parse_hex(hex: &str) -> Result<[f32; 3]> {
     let hex = hex.trim();
+    // Slicing below counts bytes, and the number parser takes a sign.
+    ensure!(
+        hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid hex color `#{hex}`"
+    );
     let digits: Vec<u8> = match hex.len() {
         6 => (0..3)
             .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16))
@@ -1663,7 +1703,8 @@ fn ensure_name_free(scene: &Scene, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn rename_object(scene: &mut Scene, id: u64, name: &str) -> Result<()> {
+/// Give object `id` a new, unique name.
+pub fn rename_object(scene: &mut Scene, id: u64, name: &str) -> Result<()> {
     if scene.object(id).is_some_and(|object| object.name == name) {
         return Ok(());
     }
@@ -2118,14 +2159,18 @@ fn shared_note(scene: &Scene, material_id: u64) -> Option<String> {
     })
 }
 
-fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
+fn material(scene: &mut Scene, op: &MaterialOp, typed: &Typed) -> Result<Outcome> {
     let id = resolve(scene, &op.target)?;
+    material_on(scene, id, op, typed)
+}
+
+/// [`material`] on object `id`; `op.target` is not read (see [`set_on`]).
+fn material_on(scene: &mut Scene, id: u64, op: &MaterialOp, typed: &Typed) -> Result<Outcome> {
+    let object = scene.object(id).context("Object does not exist")?;
     ensure!(
-        scene
-            .object(id)
-            .is_some_and(|object| !object.data.material_ids().is_empty()),
+        !object.data.material_ids().is_empty(),
         "`{}` has no material",
-        op.target
+        object.name
     );
     let slot = op.slot.unwrap_or(0);
     if slot > 0 {
@@ -2136,7 +2181,7 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
         ensure!(
             slot < count,
             "`{}` has no slot {slot} · its slots are 0 to {}",
-            op.target,
+            object.name,
             count - 1
         );
         let swap = |scene: &mut Scene| {
@@ -2148,13 +2193,14 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
             }
         };
         swap(scene);
-        let outcome = material(
+        let outcome = material_on(
             scene,
+            id,
             &MaterialOp {
-                target: id.to_string(),
                 slot: None,
                 ..op.clone()
             },
+            typed,
         );
         swap(scene);
         let mut outcome = outcome?;
@@ -2188,16 +2234,20 @@ fn material(scene: &mut Scene, op: &MaterialOp) -> Result<Outcome> {
     let mut outcome = if op.values.is_empty() {
         Outcome::object("material", scene, id)
     } else {
-        let mut values = Values::new();
-        for (key, value) in &op.values {
-            let key = if key.starts_with("material.") {
+        let full = |key: &String| {
+            if key.starts_with("material.") {
                 key.clone()
             } else {
                 format!("material.{key}")
-            };
-            values.insert(key, value.clone());
-        }
-        set(scene, &id.to_string(), &values)?
+            }
+        };
+        let values: Values = op
+            .values
+            .iter()
+            .map(|(k, v)| (full(k), v.clone()))
+            .collect();
+        let typed: Typed = typed.iter().map(|(k, v)| (full(k), v.clone())).collect();
+        set_on(scene, Subject::Object(id), &values, &typed)?
     };
     outcome.op = "material".into();
     changed.append(&mut outcome.changed);
@@ -3380,5 +3430,149 @@ mod tests {
         let mid = parse_hex("808080").unwrap()[0];
         assert!((mid - 0.2159).abs() < 1e-3);
         assert!(parse_hex("12345").is_err());
+    }
+
+    #[test]
+    fn hex_colors_with_other_characters_are_refused() {
+        let mut scene = scene_with(json!([{"op": "add", "kind": "cube", "name": "Cube"}]));
+        for text in [
+            "fff\u{2014}",
+            "12\u{20ac}4",
+            "\u{e9}\u{e9}\u{e9}",
+            "+1+2+3",
+            "+f0",
+            "ggg",
+        ] {
+            let error = parse_hex(text).unwrap_err().to_string();
+            assert!(error.contains("Invalid hex color"), "{error}");
+            let edit = op(json!({"op": "material", "target": "Cube",
+                "values": {"base_color": format!("#{text}")}}));
+            assert!(apply(&mut scene, &edit).is_err(), "{text}");
+        }
+    }
+
+    /// Cubes named after other cubes' ids: "1" has id 4, "4" has id 13.
+    #[test]
+    fn ops_edit_the_object_they_resolved_when_names_look_like_ids() {
+        let mut scene = scene_with(json!([
+            {"op": "add", "kind": "cube", "name": "1"},
+            {"op": "add", "kind": "cube", "name": "2"},
+            {"op": "add", "kind": "cube", "name": "3"},
+            {"op": "add", "kind": "cube", "name": "4"}
+        ]));
+        let id =
+            |scene: &Scene, name: &str| scene.objects.iter().find(|o| o.name == name).unwrap().id;
+        assert_eq!((id(&scene, "1"), id(&scene, "4")), (4, 13));
+        let red = Vec3::new(1.0, 0.0, 0.0);
+        let color = |scene: &Scene, name: &str, slot: u32| {
+            scene
+                .slot_material(id(scene, name), slot)
+                .unwrap()
+                .base_color
+        };
+        let outcome = apply(
+            &mut scene,
+            &op(json!({"op": "material", "target": "1", "values": {"base_color": "#ff0000"}})),
+        )
+        .unwrap();
+        assert_eq!(outcome.id, Some(4));
+        assert_eq!(color(&scene, "1", 0), red);
+        assert_ne!(color(&scene, "4", 0), red);
+
+        // A later slot goes through the same path twice.
+        for step in [
+            json!({"op": "add_material_slot", "target": "1"}),
+            json!({"op": "add_material_slot", "target": "4"}),
+            json!({"op": "material", "target": "1", "slot": 1, "values": {"base_color": "#ff0000"}}),
+        ] {
+            apply(&mut scene, &op(step)).unwrap();
+        }
+        assert_eq!(color(&scene, "1", 1), red);
+        assert_ne!(color(&scene, "4", 1), red);
+
+        // `add` styles the object it just made: "30" gets the id 10.
+        let scene = scene_with(json!([
+            {"op": "add", "kind": "cube", "name": "10"},
+            {"op": "add", "kind": "cube", "name": "20"},
+            {"op": "add", "kind": "cube", "name": "30", "preset": "gold",
+             "values": {"transform.translation.y": 2.0}}
+        ]));
+        assert_eq!(id(&scene, "30"), 10);
+        let metal = |name: &str| {
+            scene
+                .object_material(id(&scene, name))
+                .unwrap()
+                .base_metalness
+        };
+        assert_eq!((metal("10"), metal("30")), (0.0, 1.0));
+        let height = |name: &str| {
+            scene
+                .object(id(&scene, name))
+                .unwrap()
+                .transform
+                .translation
+                .y
+        };
+        assert_eq!((height("10"), height("30")), (0.0, 2.0));
+    }
+
+    #[test]
+    fn text_fields_take_numbers_and_booleans_as_text() {
+        let mut scene = scene_with(json!([{"op": "add", "kind": "cube", "name": "Cube"}]));
+        apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "Cube", "values": {"name": 2024}})),
+        )
+        .unwrap();
+        assert_eq!(scene.objects[0].name, "2024");
+        apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "@scene",
+                "values": {"render.output.file_name": true}})),
+        )
+        .unwrap();
+        assert_eq!(scene.render.output.file_name, "true");
+        let error = apply(
+            &mut scene,
+            &op(json!({"op": "set", "target": "2024", "values": {"name": [1]}})),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("must be a string"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn set_node_moves_wires_off_outputs_it_hides() {
+        let mut scene = scene_with(json!([
+            {"op": "add", "kind": "plane", "name": "Ground"},
+            {"op": "add_geometry_nodes", "target": "Ground", "preset": "scatter_on_surface"},
+        ]));
+        let scale_wire = |scene: &Scene| {
+            let info = node_graph(scene, "Ground", None).unwrap();
+            let wires: Vec<_> = info
+                .links
+                .iter()
+                .filter(|link| link.starts_with("Random scale:"))
+                .cloned()
+                .collect();
+            assert_eq!(wires.len(), 1, "{wires:?}");
+            wires[0].clone()
+        };
+        assert_eq!(
+            scale_wire(&scene),
+            "Random scale:value -> Instance:scale",
+            "the preset this test starts from"
+        );
+        apply(
+            &mut scene,
+            &op(
+                json!({"op": "set_node", "target": "Ground", "node": "Random scale",
+                "settings": {"data_type": "vector"}}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(scale_wire(&scene), "Random scale:vector -> Instance:scale");
     }
 }

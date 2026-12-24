@@ -4,7 +4,7 @@ use super::components::*;
 use super::prop_section::{Disclosure, disclosure};
 use super::tokens::*;
 use crate::app::{Command, Field, Studio};
-use crate::props::{Prop, PropCommand, parse_with_units, with_unit};
+use crate::props::{Prop, PropCommand, parse_degrees, parse_with_units, with_unit};
 use crate::theme::Colors;
 use crate::ui::assets::Icon;
 use crate::ui::commands::CommandInfo;
@@ -97,12 +97,6 @@ const GROUP: &[Field] = &[
     field(LightProp::Height),
     field(LightProp::SunAngle),
 ];
-
-/// Angle text in degrees: "45", "45°", or an explicit `rad` expression.
-fn parse_degrees(text: &str) -> Option<f32> {
-    parse_with_units(text, &["°"])
-        .or_else(|| crate::transform::angle_value(text).map(f32::to_degrees))
-}
 
 impl LightProp {
     pub(crate) fn value(self, s: &Studio) -> Option<f32> {
@@ -202,19 +196,6 @@ impl LightProp {
             LightProp::Width => "light.width",
             LightProp::Height => "light.height",
             LightProp::SunAngle => "light.sun_angle",
-        }
-    }
-
-    pub(crate) fn example(self) -> &'static str {
-        match self {
-            LightProp::Power => "Enter a power in watts, e.g. 300 or 300 W",
-            LightProp::Strength => "Enter sunlight in W/m², e.g. 3",
-            LightProp::Temperature => "Enter a temperature in kelvin, e.g. 5600 or 5600 K",
-            LightProp::Radius | LightProp::Width | LightProp::Height => {
-                "Enter a size, e.g. 25cm or 0.5"
-            }
-            LightProp::SpotAngle | LightProp::SunAngle => "Enter an angle, e.g. 45 or 0.8rad",
-            LightProp::SpotBlend => "Enter a percentage, e.g. 15 or 15%",
         }
     }
 

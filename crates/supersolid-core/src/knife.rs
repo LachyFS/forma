@@ -60,6 +60,10 @@ pub struct KnifeOptions {
     pub cut_through: bool,
     /// Cut only the selected faces (Blender: Only Selected). Default `false`.
     pub only_selected: bool,
+    /// Where the viewer stands, in object space, when the path was drawn in a
+    /// perspective view. `None` projects orthographically. Default `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eye: Option<Vec3>,
 }
 
 /// Options for [`Mesh::bisect`].
@@ -96,7 +100,9 @@ impl Default for BisectOptions {
 impl Mesh {
     /// Blender's Knife tool: cut faces along `polyline` (object space),
     /// projected along `view_direction` as an orthographic view would see
-    /// it. Each face is split where the path crosses it from edge to edge;
+    /// it, or from [`KnifeOptions::eye`] as a perspective view would (then
+    /// `view_direction` is the normal of the image plane, pointing away from
+    /// the viewer). Each face is split where the path crosses it from edge to edge;
     /// polyline points inside a face become new vertices on the face.
     /// Neighbouring faces get the new edge vertices too, so the mesh stays
     /// connected. A polyline whose last point equals its first is closed.
@@ -139,9 +145,17 @@ impl Mesh {
             !options.only_selected || !selection.faces.is_empty(),
             "Select faces to cut, or turn off Only Selected"
         );
-        let view = View::new(view_direction);
-        let path = Path::new(polyline.iter().map(|&p| view.project(p)).collect())?;
+        ensure!(
+            options
+                .eye
+                .is_none_or(|eye| eye.is_finite() && eye.abs().max_element() <= COORDINATE_LIMIT),
+            "The knife viewpoint must be finite and in range"
+        );
+        let view = View::new(view_direction, options.eye, polyline)?;
         let flat: Vec<DVec2> = self.positions.iter().map(|&p| view.project(p)).collect();
+        let mut drawn: Vec<DVec2> = polyline.iter().map(|&p| view.project(p)).collect();
+        snap_to_vertices(&mut drawn, &flat, &self.faces);
+        let path = Path::new(drawn)?;
         let (path_low, path_high) = bounds(&path.points);
 
         let mut hits: FxHashMap<[u32; 2], EdgeHits> = FxHashMap::default();
@@ -155,14 +169,17 @@ impl Mesh {
             }
             let face = &self.faces[f];
             let plane = FacePlane::new(self, f);
-            let facing = plane.normal.dot(view.direction);
+            let facing = plane.normal.dot(view.toward(plane.centre));
             if plane.normal == DVec3::ZERO
                 || facing.abs() < 1.0e-6
                 || (!options.cut_through && facing > 0.0)
             {
                 continue;
             }
-            let polygon: Vec<DVec2> = face.iter().map(|&v| flat[v as usize]).collect();
+            let polygon = view.outline(self, face, &flat);
+            if polygon.len() < 3 {
+                continue;
+            }
             let (low, high) = bounds(&polygon);
             if high.cmplt(path_low).any() || low.cmpgt(path_high).any() {
                 continue;
@@ -179,8 +196,7 @@ impl Mesh {
                             work <= MAX_KNIFE_WORK,
                             "The knife path is too long for this mesh"
                         );
-                        let [a, b] = key.map(|v| flat[v as usize]);
-                        slot.insert(edge_hits(&path, key, a, b))
+                        slot.insert(edge_hits(&path, key, view.edge(self, key, &flat)))
                     }
                 };
                 events.extend(known.events.iter().copied());
@@ -276,7 +292,8 @@ impl Mesh {
         let mut crossing_vertex: FxHashMap<([u32; 2], usize), u32> = FxHashMap::default();
         let mut inserted: FxHashMap<[u32; 2], Vec<(f64, u32)>> = FxHashMap::default();
         for &(key, index) in &crossings {
-            let t = hits[&key].ts[index];
+            let crossed = &hits[&key];
+            let t = crossed.edge.parameter(crossed.ts[index]);
             let [a, b] = key;
             let position = self.positions[a as usize].lerp(self.positions[b as usize], t as f32);
             let vertex = builder.add_vertex(position, &[(a, (1.0 - t) as f32), (b, t as f32)]);
@@ -330,10 +347,16 @@ impl Mesh {
                 continue;
             };
             let mut parts = vec![ring];
+            // A perspective image of a face that reaches behind the viewer is
+            // no polygon, so split it in its own plane.
+            let own = view
+                .eye
+                .map(|_| View::along(FacePlane::new(self, f).normal));
+            let flatten = own.as_ref().unwrap_or(&view);
             for chain in cuts {
                 let positions = builder.positions();
                 let split = split_polygon(&mut parts, chain, positions, |v| {
-                    view.project(positions[v as usize])
+                    flatten.project(positions[v as usize])
                 });
                 ensure!(
                     split,
@@ -573,32 +596,192 @@ impl Mesh {
     }
 }
 
-/// Orthographic projection along a view direction.
+/// The screen the path was drawn on: an orthographic projection along
+/// `direction`, or a perspective one from `eye`.
 struct View {
     direction: DVec3,
     u: DVec3,
     v: DVec3,
+    eye: Option<DVec3>,
+    /// Smallest depth in front of the eye that still has an image. Everything
+    /// drawn on lies well beyond it.
+    near: f64,
+}
+
+/// An edge as drawn: the part in front of the viewer.
+struct ScreenEdge {
+    a: DVec2,
+    b: DVec2,
+    /// Where `a` and `b` lie along the whole edge.
+    span: [f64; 2],
+    depths: [f64; 2],
+}
+
+impl ScreenEdge {
+    /// The position along the whole edge that is drawn at `t` between `a` and
+    /// `b`: perspective makes the nearer half look longer.
+    fn parameter(&self, t: f64) -> f64 {
+        let [da, db] = self.depths;
+        if da == db && self.span == [0.0, 1.0] {
+            return t;
+        }
+        let along = t * da / ((1.0 - t) * db + t * da);
+        self.span[0] + (self.span[1] - self.span[0]) * along
+    }
 }
 
 impl View {
-    fn new(direction: Vec3) -> Self {
-        let direction = direction.as_dvec3().normalize();
-        let u = direction.any_orthonormal_vector();
-        let v = direction.cross(u);
-        Self { direction, u, v }
+    fn new(direction: Vec3, eye: Option<Vec3>, path: &[Vec3]) -> Result<Self> {
+        let mut view = Self::along(direction.as_dvec3().normalize());
+        view.eye = eye.map(|eye| eye.as_dvec3());
+        if view.eye.is_some() {
+            let nearest = path
+                .iter()
+                .map(|&p| view.depth(p.as_dvec3()))
+                .fold(f64::INFINITY, f64::min);
+            ensure!(
+                nearest > 0.0,
+                "The knife path passes behind the point of view"
+            );
+            view.near = nearest * 1.0e-3;
+        }
+        Ok(view)
     }
 
-    /// Screen position of an object-space point.
+    /// Orthographic, along the unit vector `direction`.
+    fn along(direction: DVec3) -> Self {
+        let u = direction.any_orthonormal_vector();
+        let v = direction.cross(u);
+        Self {
+            direction,
+            u,
+            v,
+            eye: None,
+            near: 0.0,
+        }
+    }
+
+    /// Distance in front of the viewer, or 1 in an orthographic view, where it
+    /// makes no difference.
+    fn depth(&self, p: DVec3) -> f64 {
+        self.eye.map_or(1.0, |eye| (p - eye).dot(self.direction))
+    }
+
+    /// Unit direction in which the viewer looks at `p`.
+    fn toward(&self, p: DVec3) -> DVec3 {
+        self.eye
+            .map_or(self.direction, |eye| (p - eye).normalize_or_zero())
+    }
+
+    fn image(&self, p: DVec3) -> DVec2 {
+        let p = match self.eye {
+            Some(eye) => (p - eye) / self.depth(p),
+            None => p,
+        };
+        DVec2::new(p.dot(self.u), p.dot(self.v))
+    }
+
+    /// Screen position of an object-space point; NaN behind the viewer.
     fn project(&self, p: Vec3) -> DVec2 {
         let p = p.as_dvec3();
-        DVec2::new(p.dot(self.u), p.dot(self.v))
+        if self.depth(p) < self.near {
+            return DVec2::NAN;
+        }
+        self.image(p)
+    }
+
+    /// The part of edge `key` in front of the viewer. An edge entirely behind
+    /// has no image, and nothing crosses it.
+    fn edge(&self, mesh: &Mesh, key: [u32; 2], flat: &[DVec2]) -> ScreenEdge {
+        let ends = key.map(|v| mesh.positions[v as usize].as_dvec3());
+        let mut edge = ScreenEdge {
+            a: flat[key[0] as usize],
+            b: flat[key[1] as usize],
+            span: [0.0, 1.0],
+            depths: ends.map(|p| self.depth(p)),
+        };
+        let [da, db] = edge.depths;
+        if (da < self.near) != (db < self.near) {
+            let t = (self.near - da) / (db - da);
+            let image = self.image(ends[0].lerp(ends[1], t));
+            let end = usize::from(db < self.near);
+            edge.span[end] = t;
+            edge.depths[end] = self.near;
+            if end == 0 {
+                edge.a = image;
+            } else {
+                edge.b = image;
+            }
+        }
+        edge
+    }
+
+    /// The outline of a face as drawn, clipped to the part in front of the
+    /// viewer.
+    fn outline(&self, mesh: &Mesh, face: &[u32], flat: &[DVec2]) -> Vec<DVec2> {
+        let behind = |v: u32| flat[v as usize].is_nan();
+        if !face.iter().any(|&v| behind(v)) {
+            return face.iter().map(|&v| flat[v as usize]).collect();
+        }
+        let mut outline = Vec::with_capacity(face.len() + 1);
+        for (k, &a) in face.iter().enumerate() {
+            let b = face[(k + 1) % face.len()];
+            if !behind(a) {
+                outline.push(flat[a as usize]);
+            }
+            if behind(a) != behind(b) {
+                let edge = self.edge(mesh, [a, b], flat);
+                outline.push(if behind(a) { edge.a } else { edge.b });
+            }
+        }
+        outline
     }
 
     /// The point on `plane` that projects to `q`.
     fn lift(&self, q: DVec2, plane: &FacePlane) -> DVec3 {
-        let base = self.u * q.x + self.v * q.y;
-        let along = plane.normal.dot(plane.centre - base) / plane.normal.dot(self.direction);
-        base + self.direction * along
+        let across = self.u * q.x + self.v * q.y;
+        let (base, direction) = match self.eye {
+            Some(eye) => (eye, self.direction + across),
+            None => (across, self.direction),
+        };
+        let along = plane.normal.dot(plane.centre - base) / plane.normal.dot(direction);
+        base + direction * along
+    }
+}
+
+/// Move path points that were drawn on a vertex exactly onto it. Points come
+/// back from world space a rounding error away, and a path that ends or bends
+/// a hair inside a face would miss both edges at that corner.
+fn snap_to_vertices(points: &mut [DVec2], flat: &[DVec2], faces: &[Vec<u32>]) {
+    let mut reach = vec![0.0f64; flat.len()];
+    for face in faces {
+        for (k, &a) in face.iter().enumerate() {
+            let b = face[(k + 1) % face.len()];
+            let length = SNAP * flat[a as usize].distance(flat[b as usize]);
+            for v in [a, b] {
+                reach[v as usize] = reach[v as usize].max(length);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|&i, &j| points[i].x.total_cmp(&points[j].x));
+    let mut nearest = vec![(f64::INFINITY, DVec2::ZERO); points.len()];
+    for (&vertex, &reach) in flat.iter().zip(&reach) {
+        let first = order.partition_point(|&i| points[i].x < vertex.x - reach);
+        for &i in &order[first..] {
+            if points[i].x > vertex.x + reach {
+                break;
+            }
+            let distance = points[i].distance(vertex);
+            if distance <= reach && distance < nearest[i].0 {
+                nearest[i] = (distance, vertex);
+            }
+        }
+    }
+    for (point, (distance, vertex)) in points.iter_mut().zip(nearest) {
+        if distance.is_finite() {
+            *point = vertex;
+        }
     }
 }
 
@@ -706,12 +889,14 @@ struct Event {
 
 /// Every crossing of the path with one edge.
 struct EdgeHits {
-    /// Distinct crossing parameters from `key[0]` to `key[1]`, ascending.
+    /// Distinct crossing parameters along the drawn `edge`, ascending.
     ts: Vec<f64>,
     events: Vec<Event>,
+    edge: ScreenEdge,
 }
 
-fn edge_hits(path: &Path, key: [u32; 2], a: DVec2, b: DVec2) -> EdgeHits {
+fn edge_hits(path: &Path, key: [u32; 2], edge: ScreenEdge) -> EdgeHits {
+    let ScreenEdge { a, b, span, .. } = edge;
     let r = b - a;
     let margin = SNAP * r.length() + 1.0e-12;
     let (low, high) = (a.min(b) - margin, a.max(b) + margin);
@@ -742,6 +927,8 @@ fn edge_hits(path: &Path, key: [u32; 2], a: DVec2, b: DVec2) -> EdgeHits {
     ts.dedup_by(|later, earlier| *later - *earlier < MERGE);
     let events = raw
         .into_iter()
+        // An end cut off in front of the viewer is no vertex.
+        .filter(|&(t, _)| (t > SNAP || span[0] == 0.0) && (t < 1.0 - SNAP || span[1] == 1.0))
         .map(|(t, sigma)| {
             let point = if t <= SNAP {
                 CutPoint::Vertex(key[0])
@@ -754,7 +941,7 @@ fn edge_hits(path: &Path, key: [u32; 2], a: DVec2, b: DVec2) -> EdgeHits {
             Event { sigma, point }
         })
         .collect();
-    EdgeHits { ts, events }
+    EdgeHits { ts, events, edge }
 }
 
 /// Triangles that can hide a knife cut: those whose screen bounds overlap
@@ -762,6 +949,7 @@ fn edge_hits(path: &Path, key: [u32; 2], a: DVec2, b: DVec2) -> EdgeHits {
 struct Occluders {
     triangles: Vec<([DVec3; 3], usize, DVec2, DVec2)>,
     direction: DVec3,
+    eye: Option<DVec3>,
     epsilon: f64,
     work: usize,
 }
@@ -778,7 +966,12 @@ impl Occluders {
             .into_iter()
             .filter_map(|(triangle, face)| {
                 let points = triangle.map(|v| flat[v as usize]);
-                let (low, high) = bounds(&points);
+                let (low, high) = if points.iter().any(|p| p.is_nan()) {
+                    // It reaches behind the viewer: its image has no bounds.
+                    (DVec2::splat(f64::NEG_INFINITY), DVec2::splat(f64::INFINITY))
+                } else {
+                    bounds(&points)
+                };
                 (!(high.cmplt(path_low).any() || low.cmpgt(path_high).any())).then(|| {
                     (
                         triangle.map(|v| mesh.positions[v as usize].as_dvec3()),
@@ -792,6 +985,7 @@ impl Occluders {
         Self {
             triangles,
             direction: view.direction,
+            eye: view.eye,
             epsilon: 1.0e-6 * (1.0 + (mesh_high - mesh_low).length()),
             work: 0,
         }
@@ -805,12 +999,16 @@ impl Occluders {
             self.work <= MAX_KNIFE_WORK,
             "Hidden-face testing is too expensive for this mesh; use Cut Through"
         );
-        let toward_viewer = -self.direction;
+        let (toward_viewer, reach) = match self.eye {
+            Some(eye) => ((eye - point).normalize_or_zero(), eye.distance(point)),
+            None => (-self.direction, f64::INFINITY),
+        };
         Ok(self.triangles.iter().any(|(triangle, owner, low, high)| {
             *owner != face
                 && screen.cmpge(*low).all()
                 && screen.cmple(*high).all()
-                && ray_triangle(point, toward_viewer, triangle).is_some_and(|t| t > self.epsilon)
+                && ray_triangle(point, toward_viewer, triangle)
+                    .is_some_and(|t| t > self.epsilon && t < reach)
         }))
     }
 }

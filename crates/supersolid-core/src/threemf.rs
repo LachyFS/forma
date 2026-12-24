@@ -75,6 +75,13 @@ pub fn encode(scene: &Scene, options: &ThreeMfOptions) -> Result<ThreeMfExport> 
         };
         let (mesh, placed) = package.place(scene, &instance)?;
         let mesh = &package.meshes[mesh].mesh;
+        if mesh.triangles.is_empty() {
+            notes.push(format!(
+                "{} has no shape left, so it was left out.",
+                object.name
+            ));
+            continue;
+        }
         if mesh.is_sheet() {
             notes.push(format!(
                 "{} is flat, so there is nothing to print. It was left out.",

@@ -95,12 +95,29 @@ pub struct ParamIssue {
     pub message: String,
 }
 
-const RESERVED: &[&str] = &[
-    "surface", "input", "initial", "let", "var", "const", "fn", "if", "else", "for", "loop",
-    "while", "return", "true", "false", "struct", "switch", "case", "default", "break", "continue",
-    "discard", "f32", "i32", "u32", "bool", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4",
-    "array", "ptr", "alias", "override", "enable", "requires",
-];
+/// WGSL's keywords and reserved words, none of which can name a value. A test
+/// in `supersolid-render` holds the list against the shader compiler's own.
+const RESERVED: &str = "\
+    alias break case const const_assert continue continuing default diagnostic discard else \
+    enable false fn for if let loop override requires return struct switch true var while \
+    NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await \
+    become cast catch class co_await co_return co_yield coherent column_major common compile \
+    compile_fragment concept const_cast consteval constexpr constinit crate debugger \
+    decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends \
+    extern external fallthrough filter final finally friend from fxgroup get goto \
+    groupshared highp impl implements import inline instanceof interface layout lowp macro \
+    macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept \
+    noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator \
+    package packoffset partition pass patch pixelfragment precise precision premerge priv \
+    protected pub public readonly ref regardless register reinterpret_cast require resource \
+    restrict self set shared sizeof smooth snorm static static_assert static_cast std \
+    subroutine super target template this thread_local throw trait try type typedef typeid \
+    typename typeof union unless unorm unsafe unsized use using varying virtual volatile \
+    wgsl where with writeonly yield";
+
+/// Names the wrapper around the body uses, and types the body needs.
+const USED: &str = "\
+    surface input initial f32 i32 u32 bool vec2 vec3 vec4 mat2x2 mat3x3 mat4x4 array ptr";
 
 fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -110,8 +127,8 @@ fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.starts_with("ss_")
         && !name.starts_with("__")
+        && name != "_"
         && name.len() <= 48
-        && !RESERVED.contains(&name)
 }
 
 /// Rewrite code saved by Meshmallow development builds for the current library:
@@ -216,6 +233,15 @@ fn parse_one(text: &str) -> Result<UiParam, String> {
         _ => return Err(USAGE.into()),
     };
     let name = words.next().ok_or(USAGE)?.to_string();
+    if RESERVED
+        .split(' ')
+        .chain(USED.split(' '))
+        .any(|word| word == name)
+    {
+        return Err(format!(
+            "'{name}' is reserved in shader code; choose another name"
+        ));
+    }
     if !valid_name(&name) {
         return Err(format!(
             "'{name}' cannot be a parameter name; use letters, digits and underscores"
@@ -597,5 +623,26 @@ mod tests {
             assert!(preset.code.len() < crate::MAX_SHADER_BYTES);
         }
         assert!(parse_params(WGSL_TEMPLATE).1.is_empty());
+    }
+
+    #[test]
+    fn reserved_words_are_refused_on_their_own_line() {
+        for name in [
+            "smooth", "filter", "target", "static", "surface", "vec3", "let",
+        ] {
+            let (params, issues) = parse_params(&format!("\n// @ui float {name} 0..1 = 0.5\n"));
+            assert!(params.is_empty(), "{name}");
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].line, 2);
+            assert!(
+                issues[0].message.contains("choose another name"),
+                "{issues:?}"
+            );
+        }
+        assert_eq!(parse_params("// @ui float _ = 0.5").1.len(), 1);
+        for name in ["smoothness", "_offset", "Filter"] {
+            let (params, issues) = parse_params(&format!("// @ui float {name} = 0.5"));
+            assert_eq!((params.len(), issues.len()), (1, 0), "{name}: {issues:?}");
+        }
     }
 }

@@ -56,7 +56,8 @@ impl Studio {
             }
         }
         self.status = format!(
-            "{tool:?} · Move pointer or type a distance · Ctrl snap · {} applies · Esc cancels",
+            "{tool:?} · Move pointer or type a distance · {} snap · {} applies · Esc cancels",
+            crate::platform_shortcut("⌘", "Ctrl"),
             crate::return_key()
         );
         cx.notify();
@@ -232,6 +233,9 @@ impl Studio {
             .bounds
             .get()
             .contains(&gpui::point(gpui::px(pointer.x), gpui::px(pointer.y)));
+        self.end_uv_drag(false, cx);
+        // Playback would write the curves over the drag on every frame.
+        self.stop_playback();
         self.tool = tool;
         self.transform_drag = Some(TransformDrag {
             tool,
@@ -598,7 +602,7 @@ impl Studio {
                     .map(|tool| format!("{tool:?} applied"))
                     .unwrap_or_else(|| format!("{:?} applied", drag.tool));
                 if drag.mesh_tool.is_none() {
-                    self.after_transform(&drag.before);
+                    self.after_transform(&drag);
                 }
                 cx.notify();
             }

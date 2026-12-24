@@ -2,6 +2,7 @@
 //! robustness to holes, flips, overlaps and touching parts, budgets and
 //! option validation.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use supersolid_core::{Mat4, Mesh, Primitive, Vec3, VoxelRemeshOptions};
 
 /// Every edge is used exactly twice, once in each direction, and every
@@ -362,6 +363,23 @@ fn budgets_open_surfaces_and_bad_options_are_rejected() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("no enclosed volume"), "{error}");
+}
+
+#[test]
+fn a_cancelled_remesh_stops_without_a_mesh() {
+    let options = VoxelRemeshOptions::default();
+    let mesh = Mesh::primitive(Primitive::Sphere);
+    let cancelled = AtomicBool::new(false);
+    assert_eq!(
+        mesh.remeshed_voxel_cancellable(&options, &cancelled)
+            .unwrap(),
+        mesh.remeshed_voxel(&options).unwrap()
+    );
+    cancelled.store(true, Ordering::Relaxed);
+    let error = mesh
+        .remeshed_voxel_cancellable(&options, &cancelled)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Remesh cancelled");
 }
 
 #[test]

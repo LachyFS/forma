@@ -70,7 +70,7 @@ pub use attributes::{
     MAX_MATERIAL_SLOTS, MeshAttributes, UvMap, WeightLayer, decode_normal, edge_key, encode_normal,
 };
 pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL_SEGMENTS};
-pub use boolean::{BooleanOperation, BooleanOptions};
+pub use boolean::{BooleanOperation, BooleanOptions, EmptyResult};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use decimate::{DecimateAxis, DecimateOptions};
 pub use expression::{ExprError, Expression, Quantity};

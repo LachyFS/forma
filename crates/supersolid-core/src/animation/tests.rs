@@ -526,6 +526,42 @@ fn section_values_are_the_channels_keys_can_name() {
     assert!(section_values(&scene, cube, "light").is_empty());
 }
 
+#[test]
+fn changed_keys_leave_unkeyed_edits_alone() {
+    let mut scene = bench_scene(2);
+    let (first, second) = (scene.objects[0].id, scene.objects[1].id);
+    set_frame(&mut scene, 24.0);
+    // Pose both objects without keying anything.
+    scene.object_mut(first).unwrap().transform.rotation.y = 9.0;
+    scene.object_mut(second).unwrap().transform.translation.x = 9.0;
+    let before = scene.animation.clone();
+    insert_key(
+        &mut scene,
+        first,
+        "transform.translation.x",
+        20.0,
+        5.0,
+        KeyOptions::default(),
+    )
+    .unwrap();
+    let report = apply_changed(&mut scene, &before);
+    assert_eq!(report.channels, 1);
+    let curve = scene
+        .animation
+        .curve(first, "transform.translation.x")
+        .unwrap();
+    assert_eq!(
+        scene.object(first).unwrap().transform.translation.x,
+        curve.evaluate(24.0)
+    );
+    assert_eq!(scene.object(first).unwrap().transform.rotation.y, 9.0);
+    assert_eq!(scene.object(second).unwrap().transform.translation.x, 9.0);
+    // A frame change drops them, as documented.
+    set_frame(&mut scene, 25.0);
+    assert_ne!(scene.object(first).unwrap().transform.rotation.y, 9.0);
+    assert_ne!(scene.object(second).unwrap().transform.translation.x, 9.0);
+}
+
 /// 1000 cubes with location, rotation and scale keys: one evaluation must
 /// stay well inside a frame. Debug builds of core are optimized (see the
 /// workspace manifest), so the bound holds in `cargo test` too; the bench
@@ -566,4 +602,139 @@ fn dashed_names_read_as_their_snake_case_forms() {
         serde_json::from_value::<Easing>(json!("in-out")).unwrap(),
         Easing::InOut
     );
+}
+
+#[test]
+fn pasted_keys_keep_their_hand_shaped_handles() {
+    let mut curve = FCurve::new("transform.translation.x");
+    curve.insert(1.0, 0.0, None);
+    curve.insert(11.0, 2.0, None);
+    curve.insert(31.0, 0.0, None);
+    let key = &mut curve.keys[1];
+    key.set_handles(HandleType::Aligned);
+    (key.left.frame, key.left.value) = (7.0, 0.5);
+    (key.right.frame, key.right.value) = (15.0, 3.5);
+    key.back = 3.0;
+    curve.recalc_handles();
+    let copied = curve.keys[1];
+    let offsets = |key: &Keyframe| {
+        [
+            key.left.frame - key.frame,
+            key.left.value - key.value,
+            key.right.frame - key.frame,
+            key.right.value - key.value,
+        ]
+    };
+    assert_eq!(offsets(&copied), [-4.0, -1.5, 4.0, 1.5]);
+    // Onto an empty frame, and over a key that has handles of its own.
+    let index = curve.paste(21.0, copied);
+    assert_eq!(offsets(&curve.keys[index]), offsets(&copied));
+    let index = curve.paste(31.0, copied);
+    assert_eq!(curve.keys.len(), 4);
+    assert_eq!(offsets(&curve.keys[index]), offsets(&copied));
+    assert_eq!(curve.keys[index].left.kind, HandleType::Aligned);
+    assert_eq!(
+        (curve.keys[index].value, curve.keys[index].back),
+        (2.0, 3.0)
+    );
+}
+
+/// Every range in the table is exactly what the field's validator accepts, so
+/// limiting a channel always makes it valid and never cuts it short.
+#[test]
+fn channel_ranges_match_the_validators() {
+    fn check<T: serde::Serialize + serde::de::DeserializeOwned>(
+        section: &str,
+        value: T,
+        validate: impl Fn(&T) -> anyhow::Result<()>,
+    ) {
+        let json = serde_json::to_value(&value).unwrap();
+        for (field, leaf) in json.as_object().unwrap() {
+            let path = match leaf {
+                Value::Number(_) => field.clone(),
+                Value::Array(items) if items.iter().all(Value::is_number) => {
+                    format!("{field}.0")
+                }
+                _ => continue,
+            };
+            // Camera clip planes only limit each other.
+            if section == "camera" && ["near", "far"].contains(&field.as_str()) {
+                continue;
+            }
+            let (low, high) = field_range(section, field)
+                .unwrap_or_else(|| panic!("{section}.{field} has no range"));
+            let accepts = |number: f32| {
+                let mut value: T = serde_json::from_value(json.clone()).unwrap();
+                patch_all(&mut value, &[(path.as_str(), number)], &validate).is_ok()
+            };
+            for number in [low, high, limit_channel(section, &path, 0.0)] {
+                assert!(accepts(number), "{section}.{path} rejects {number}");
+            }
+            let step = (high - low) * 1.0e-3;
+            for number in [low - step, high + step] {
+                assert!(!accepts(number), "{section}.{path} accepts {number}");
+            }
+        }
+    }
+    check("material", Material::default(), Material::validate);
+    let light = Light {
+        temperature: Some(6500.0),
+        ..Light::default()
+    };
+    check("light", light, crate::scene::validate_light);
+    check(
+        "camera",
+        crate::CameraData::default(),
+        crate::scene::validate_camera_data,
+    );
+}
+
+#[test]
+fn overshooting_eases_do_not_freeze_the_material() {
+    let mut scene = Scene::empty();
+    let cube = scene.add(Primitive::Cube);
+    let back = KeyOptions {
+        interpolation: Some(Interpolation::Back),
+        easing: Some(Easing::Out),
+        ..KeyOptions::default()
+    };
+    let linear = KeyOptions {
+        interpolation: Some(Interpolation::Linear),
+        ..KeyOptions::default()
+    };
+    for (frame, value) in [(1.0, 0.0), (24.0, 1.0)] {
+        let path = "material.base_metalness";
+        insert_key(&mut scene, cube, path, frame, value, back).unwrap();
+        let path = "material.base_color.r";
+        insert_key(&mut scene, cube, path, frame, value, linear).unwrap();
+    }
+    // Straight from the first key into the overshoot, past any valid value.
+    set_frame(&mut scene, 1.0);
+    let report = set_frame(&mut scene, 15.0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let material = scene.object_material(cube).unwrap();
+    assert_eq!(material.base_metalness, 1.0);
+    assert!((material.base_color.x - 14.0 / 23.0).abs() < 1.0e-5);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn a_channel_that_cannot_be_written_leaves_the_others_moving() {
+    let mut scene = Scene::empty();
+    let camera = scene
+        .add_camera("Cam", crate::CameraData::default())
+        .unwrap();
+    let options = KeyOptions::default();
+    // The far plane may not pass the near one.
+    insert_key(&mut scene, camera, "camera.far", 1.0, 0.001, options).unwrap();
+    let path = "camera.focal_length_mm";
+    insert_key(&mut scene, camera, path, 1.0, 85.0, options).unwrap();
+    let report = set_frame(&mut scene, 1.0);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("far"), "{:?}", report.warnings);
+    let ObjectData::Camera { camera: data } = &scene.object(camera).unwrap().data else {
+        unreachable!()
+    };
+    assert_eq!((data.focal_length_mm, data.far), (85.0, 10_000.0));
+    scene.validate().unwrap();
 }

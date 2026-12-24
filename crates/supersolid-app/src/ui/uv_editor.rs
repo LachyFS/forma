@@ -13,6 +13,7 @@
 use super::assets::Icon;
 use super::components::*;
 use super::tokens::*;
+use super::uv_layout::{UvCache, UvDrawing, UvPaths, UvView};
 use crate::app::{Command, EditMode, Studio};
 use crate::edit_tools::{ModelCommand, elements_from_vertices};
 use crate::sketch::overlay::ink;
@@ -20,11 +21,11 @@ use crate::theme::Colors;
 use glam::Vec2;
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Div, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Stateful, TextAlign,
-    TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    MouseMoveEvent, MouseUpEvent, Path, Pixels, Point, Rgba, ScrollEvent, SharedString, Stateful,
+    TextAlign, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use supersolid_core::{Mesh, Scene};
 
@@ -63,6 +64,40 @@ pub(crate) struct UvDrag {
     pub moved: bool,
 }
 
+impl UvDrag {
+    /// Write the dragged faces' UVs to `scene`, each `place`d from where it
+    /// was at the press. Returns false and writes nothing when the scene no
+    /// longer has those faces: UVs of another shape would make it invalid.
+    fn write(&self, scene: &mut Scene, place: impl Fn(Vec2) -> Vec2) -> bool {
+        let Some(before) = self.before.object_mesh(self.object) else {
+            return false;
+        };
+        let index = before.attributes.active_uv_map;
+        let Some(from) = before.attributes.uv_maps.get(index) else {
+            return false;
+        };
+        let Some(mesh) = scene.object_mesh_mut(self.object) else {
+            return false;
+        };
+        let same = |face: &usize| {
+            let corners = mesh.faces.get(*face);
+            corners.is_some() && corners == before.faces.get(*face)
+        };
+        if !self.faces.iter().all(same) {
+            return false;
+        }
+        let Some(map) = mesh.attributes.uv_maps.get_mut(index) else {
+            return false;
+        };
+        for &face in &self.faces {
+            if let (Some(uvs), Some(from)) = (map.uvs.get_mut(face), from.uvs.get(face)) {
+                *uvs = from.iter().map(|uv| place(*uv)).collect();
+            }
+        }
+        true
+    }
+}
+
 /// The UV canvas's tools. Select picks faces and drags what it picked;
 /// Move, Rotate and Scale drag the selection from anywhere in the canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +131,8 @@ pub(crate) struct UvState {
     pub divider: Option<(f32, f32)>,
     /// The face under the pointer in the canvas, outlined in the 3D view.
     pub hover: Option<usize>,
+    /// What the canvas draws, kept between repaints.
+    pub(super) cache: UvCache,
 }
 
 impl Default for UvState {
@@ -114,6 +151,7 @@ impl Default for UvState {
             drag: None,
             divider: None,
             hover: None,
+            cache: Default::default(),
         }
     }
 }
@@ -191,7 +229,7 @@ pub(crate) fn frame(bounds: Bounds<Pixels>, zoom: f32, pan: Vec2) -> (Vec2, f32)
     (center + Vec2::new(-side * 0.5, side * 0.5), side)
 }
 
-fn to_screen(uv: Vec2, origin: Vec2, scale: f32) -> Point<Pixels> {
+pub(super) fn to_screen(uv: Vec2, origin: Vec2, scale: f32) -> Point<Pixels> {
     point(px(origin.x + uv.x * scale), px(origin.y - uv.y * scale))
 }
 
@@ -200,7 +238,7 @@ fn to_uv(screen: Vec2, origin: Vec2, scale: f32) -> Vec2 {
 }
 
 /// Twice the signed area of a polygon.
-fn area2(points: &[Vec2]) -> f32 {
+pub(super) fn area2(points: &[Vec2]) -> f32 {
     (0..points.len())
         .map(|i| {
             let a = points[i];
@@ -211,7 +249,7 @@ fn area2(points: &[Vec2]) -> f32 {
 }
 
 /// Area of a planar or nearly planar polygon face.
-fn face_area(mesh: &Mesh, face: &[u32]) -> f32 {
+pub(super) fn face_area(mesh: &Mesh, face: &[u32]) -> f32 {
     let p = |i: u32| mesh.positions.get(i as usize).copied().unwrap_or_default();
     let Some(&first) = face.first() else {
         return 0.;
@@ -232,7 +270,7 @@ fn bounds_center(points: &[Vec2]) -> Vec2 {
     (min + max) * 0.5
 }
 
-fn point_in_polygon(p: Vec2, polygon: &[Vec2]) -> bool {
+pub(super) fn point_in_polygon(p: Vec2, polygon: &[Vec2]) -> bool {
     let mut inside = false;
     let mut j = polygon.len().wrapping_sub(1);
     for i in 0..polygon.len() {
@@ -243,102 +281,6 @@ fn point_in_polygon(p: Vec2, polygon: &[Vec2]) -> bool {
         j = i;
     }
     inside
-}
-
-/// What the canvas draws, computed once per frame.
-#[derive(Default)]
-pub(crate) struct UvPicture {
-    /// (face, island, selected, uv polygon)
-    pub faces: Vec<(usize, usize, bool, Vec<Vec2>)>,
-    /// UV corners, merged where faces share a vertex and its UV, and whether
-    /// that vertex is selected.
-    pub points: Vec<(Vec2, bool)>,
-    /// UV edges whose two vertices are selected.
-    pub selected_edges: Vec<[Vec2; 2]>,
-    pub seams: Vec<[Vec2; 2]>,
-    pub islands: usize,
-    pub coverage: f32,
-    pub stretch: f32,
-    pub density: f32,
-    pub has_uvs: bool,
-}
-
-/// The UV layout of `faces` (every face when empty) of `mesh`.
-pub(crate) fn picture(
-    mesh: &Mesh,
-    shown: &BTreeSet<usize>,
-    selected: &BTreeSet<usize>,
-    selected_vertices: &BTreeSet<u32>,
-) -> UvPicture {
-    let Some(map) = mesh.active_uv_map() else {
-        return UvPicture::default();
-    };
-    let islands = mesh.uv_islands(shown, mesh.attributes.active_uv_map);
-    let mut island_of = vec![usize::MAX; mesh.faces.len()];
-    for (index, island) in islands.iter().enumerate() {
-        for face in island {
-            if let Some(slot) = island_of.get_mut(*face) {
-                *slot = index;
-            }
-        }
-    }
-    let mut picture = UvPicture {
-        islands: islands.len(),
-        has_uvs: true,
-        ..Default::default()
-    };
-    let (mut uv_total, mut world_total) = (0f32, 0f32);
-    let mut ratios = Vec::new();
-    let mut points: BTreeMap<(u32, i32, i32), (Vec2, bool)> = BTreeMap::new();
-    for (face, vertices) in mesh.faces.iter().enumerate() {
-        if !shown.is_empty() && !shown.contains(&face) {
-            continue;
-        }
-        let Some(uvs) = map.uvs.get(face).filter(|uvs| uvs.len() == vertices.len()) else {
-            continue;
-        };
-        for (k, uv) in uvs.iter().enumerate() {
-            let next = (k + 1) % vertices.len();
-            if mesh.is_seam(vertices[k], vertices[next]) {
-                picture.seams.push([*uv, uvs[next]]);
-            }
-            let on = selected_vertices.contains(&vertices[k]);
-            if on && selected_vertices.contains(&vertices[next]) {
-                picture.selected_edges.push([*uv, uvs[next]]);
-            }
-            let key = (
-                vertices[k],
-                (uv.x * 4096.).round() as i32,
-                (uv.y * 4096.).round() as i32,
-            );
-            points.entry(key).or_insert((*uv, on));
-        }
-        let uv_area = area2(uvs).abs() * 0.5;
-        let world_area = face_area(mesh, vertices);
-        uv_total += uv_area;
-        world_total += world_area;
-        if world_area > 1.0e-12 {
-            ratios.push((uv_area / world_area, world_area));
-        }
-        picture.faces.push((
-            face,
-            island_of.get(face).copied().unwrap_or(0),
-            selected.contains(&face),
-            uvs.clone(),
-        ));
-    }
-    picture.points = points.into_values().collect();
-    picture.coverage = uv_total;
-    if world_total > 1.0e-12 && uv_total > 1.0e-12 {
-        let mean = uv_total / world_total;
-        picture.stretch = ratios
-            .iter()
-            .map(|(ratio, area)| (ratio / mean).max(1.0e-6).ln().abs() * area)
-            .sum::<f32>()
-            / world_total;
-        picture.density = mean.sqrt() * 1024.;
-    }
-    picture
 }
 
 impl Studio {
@@ -368,7 +310,7 @@ impl Studio {
 
     /// Faces the UV canvas shows: every face with sync on, otherwise the
     /// selected ones.
-    fn uv_shown_faces(&self) -> BTreeSet<usize> {
+    pub(super) fn uv_shown_faces(&self) -> BTreeSet<usize> {
         if self.model.uv.sync {
             BTreeSet::new()
         } else {
@@ -399,23 +341,12 @@ impl Studio {
     }
 
     fn uv_face_at(&self, pointer: Vec2) -> Option<usize> {
-        let mesh = self.selected_cage()?.mesh;
         let (origin, scale) = frame(
             self.model.uv.bounds.get(),
             self.model.uv.zoom,
             self.model.uv.pan,
         );
-        let uv = to_uv(pointer, origin, scale);
-        let shown = self.uv_shown_faces();
-        let map = mesh.active_uv_map()?;
-        (0..mesh.faces.len())
-            .rev()
-            .filter(|face| shown.is_empty() || shown.contains(face))
-            .find(|face| {
-                map.uvs
-                    .get(*face)
-                    .is_some_and(|uvs| point_in_polygon(uv, uvs))
-            })
+        self.uv_layout()?.face_at(to_uv(pointer, origin, scale))
     }
 
     pub(crate) fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -544,49 +475,42 @@ impl Studio {
                 Box::new(move |uv| pivot + (uv - pivot) * factor)
             }
         };
-        let Some(before) = drag.before.object_mesh(drag.object) else {
+        if !drag.write(&mut self.scene, transform) {
+            self.model.uv.drag = None;
+            self.status = "UV drag ended because the mesh changed".into();
+            cx.notify();
             return;
-        };
-        let map_index = before.attributes.active_uv_map;
-        let Some(before_map) = before.attributes.uv_maps.get(map_index) else {
-            return;
-        };
-        let faces = drag.faces.clone();
-        let moved: Vec<(usize, Vec<Vec2>)> = faces
-            .iter()
-            .filter_map(|f| {
-                before_map
-                    .uvs
-                    .get(*f)
-                    .map(|uvs| (*f, uvs.iter().map(|uv| transform(*uv)).collect()))
-            })
-            .collect();
-        let object = drag.object;
-        let gesture = drag.gesture;
-        if let Some(mesh) = self.scene.object_mesh_mut(object)
-            && let Some(map) = mesh.attributes.uv_maps.get_mut(map_index)
-        {
-            for (face, uvs) in moved {
-                if let Some(slot) = map.uvs.get_mut(face) {
-                    *slot = uvs;
-                }
-            }
         }
-        self.status = match gesture {
+        self.status = match drag.gesture {
             UvGesture::Move => "Moving UVs · release to apply",
             UvGesture::Rotate => "Rotating UVs · release to apply",
             UvGesture::Scale => "Scaling UVs · release to apply",
         }
         .into();
-        cx.notify();
+        // The mesh wears its textures and checker by these UVs. Its surface
+        // stays where it was, so what picking and the cage over it worked out
+        // is kept: making it again would cost more than the move.
+        let revision = self.scene_revision;
+        self.invalidate_look(cx);
+        self.model.cage.keep(revision, self.scene_revision);
     }
 
-    fn finish_uv_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.model.uv.drag.take()
-            && drag.moved
-            && *drag.before != self.scene
-        {
-            self.history.checkpoint(&drag.before);
+    /// End the UV drag in progress: keep it as one undo step, or with
+    /// `cancel` put the UVs back. Returns whether it had moved anything.
+    /// Whatever else records the scene calls this first, commands and work
+    /// that finishes in the background alike. Undo steps then stay in order.
+    pub(crate) fn end_uv_drag(&mut self, cancel: bool, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.model.uv.drag.take() else {
+            return false;
+        };
+        cx.notify();
+        if !drag.moved {
+            return false;
+        }
+        if cancel {
+            drag.write(&mut self.scene, |uv| uv);
+            self.status = "UV drag cancelled".into();
+        } else if *drag.before != self.scene {
             self.mark_edited();
             self.status = format!(
                 "{} {} · ⌘Z to undo",
@@ -601,8 +525,26 @@ impl Studio {
                     format!("{} faces", drag.faces.len())
                 }
             );
-            self.invalidate(true, cx);
+            self.history.checkpoint_owned(*drag.before);
         }
+        self.invalidate(true, cx);
+        true
+    }
+
+    /// End the UV drag before `command` runs. Undo takes back the drag, not
+    /// the step before it, and is then done: returns true.
+    pub(crate) fn uv_drag_before_command(
+        &mut self,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let undo = command == Command::Undo;
+        self.end_uv_drag(undo, cx) && undo
+    }
+
+    /// The button came up, on the canvas or outside the window.
+    fn finish_uv_drag(&mut self, cx: &mut Context<Self>) {
+        self.end_uv_drag(false, cx);
         self.model.uv.divider = None;
         cx.notify();
     }
@@ -640,11 +582,8 @@ pub(crate) fn uv_editor(
     if !s.uv_editor_visible() {
         return None;
     }
-    let cage = s.selected_cage()?;
-    let selected = s.selected_faces();
-    let selected_vertices: BTreeSet<u32> = s.component_vertices().into_iter().collect();
-    let shown = s.uv_shown_faces();
-    let picture = Rc::new(picture(cage.mesh, &shown, &selected, &selected_vertices));
+    let drawing = s.uv_drawing()?;
+    let layout = drawing.layout.clone();
     let uv = &s.model.uv;
     // On/off switches as icon toggles: filled while on, and the tooltip
     // says which.
@@ -855,7 +794,7 @@ pub(crate) fn uv_editor(
         });
     let bounds_cell = uv.bounds.clone();
     let (zoom, pan, checker, hover) = (uv.zoom, uv.pan, uv.checker, uv.hover);
-    let painted = picture.clone();
+    let paths = uv.cache.paths.clone();
     let canvas_el = canvas(
         move |bounds, _, _| bounds_cell.set(bounds),
         move |bounds, _, window, cx| {
@@ -866,7 +805,7 @@ pub(crate) fn uv_editor(
                 tool,
                 hover,
             };
-            paint_canvas(t, &painted, bounds, view, window, cx);
+            paint_canvas(t, &drawing, &paths, bounds, view, window, cx);
         },
     )
     .size_full();
@@ -885,26 +824,26 @@ pub(crate) fn uv_editor(
             )
             .tooltip(tip(t, detail, None))
     };
-    let stats: Vec<Stateful<Div>> = if picture.has_uvs {
+    let stats: Vec<Stateful<Div>> = if layout.has_uvs {
         vec![
             stat(
                 "Islands",
-                picture.islands.to_string(),
+                layout.islands.to_string(),
                 "Separate pieces of the layout",
             ),
             stat(
                 "Coverage",
-                format!("{}%", (picture.coverage * 100.).round() as i64),
+                format!("{}%", (layout.coverage * 100.).round() as i64),
                 "Share of the tile the islands fill",
             ),
             stat(
                 "Stretch",
-                format!("{:.2}", picture.stretch),
+                format!("{:.2}", layout.stretch),
                 "How unevenly faces are scaled in UV space; 0 is even",
             ),
             stat(
                 "Density",
-                format!("{} px/m", picture.density.round() as i64),
+                format!("{} px/m", layout.density.round() as i64),
                 "Texture pixels per metre on a 1024 pixel map",
             ),
         ]
@@ -942,13 +881,13 @@ pub(crate) fn uv_editor(
         .text_size(px(TEXT_SM + 0.5))
         .children(stats)
         .child(spacer())
-        .when(!picture.seams.is_empty() && width >= 440., |d| {
+        .when(!layout.seams.is_empty() && width >= 440., |d| {
             d.child(swatch(t.danger, "Seam edges", true))
         })
         .when(width >= 540., |d| {
             d.child(swatch(t.accent, "Selected", false))
         });
-    let empty = (!picture.has_uvs).then(|| {
+    let empty = (!layout.has_uvs).then(|| {
         div()
             .absolute()
             .inset_0()
@@ -1009,6 +948,10 @@ pub(crate) fn uv_editor(
                     }),
                 )
                 .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
+                    if s.model.uv.drag.is_some() {
+                        // The pointer holds on to the face it pressed.
+                        return;
+                    }
                     let pointer = crate::viewport::mouse_point(event.position);
                     let hover = s.uv_face_at(pointer);
                     if s.model.uv.hover != hover {
@@ -1116,7 +1059,8 @@ struct CanvasView {
 
 fn paint_canvas(
     t: Colors,
-    picture: &UvPicture,
+    drawing: &UvDrawing,
+    paths: &RefCell<UvPaths>,
     bounds: Bounds<Pixels>,
     view: CanvasView,
     window: &mut Window,
@@ -1130,6 +1074,7 @@ fn paint_canvas(
         tool,
         hover,
     } = view;
+    let UvDrawing { layout, marks, .. } = drawing;
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         let (origin, scale) = frame(bounds, zoom, pan);
         let square = Bounds::new(
@@ -1216,57 +1161,34 @@ fn paint_canvas(
             1.,
             strong_label,
         );
-        // Island tints, then the selection on top.
-        let polygon = |uvs: &[Vec2]| -> Vec<Point<Pixels>> {
-            uvs.iter().map(|uv| to_screen(*uv, origin, scale)).collect()
+        // Island tints, then the selection on top, in the same accent wash as
+        // the faces selected in the 3D view.
+        let view = UvView {
+            bounds,
+            origin,
+            scale,
         };
-        for (index, color) in ISLAND_COLORS.iter().enumerate() {
-            let fills: Vec<Vec<Point<Pixels>>> = picture
-                .faces
-                .iter()
-                .filter(|(_, island, selected, _)| {
-                    island % ISLAND_COLORS.len() == index && !selected
-                })
-                .map(|(_, _, _, uvs)| polygon(uvs))
-                .collect();
-            fill_polygons(window, &fills, ink(*color, 0.14));
-        }
-        let selected: Vec<Vec<Point<Pixels>>> = picture
-            .faces
-            .iter()
-            .filter(|(_, _, selected, _)| *selected)
-            .map(|(_, _, _, uvs)| polygon(uvs))
-            .collect();
-        // The same accent wash as the faces selected in the 3D view.
-        fill_polygons(window, &selected, ink(t.accent, 0.42));
-        let outline = |uvs: &[Vec2]| {
-            let mut run = polygon(uvs);
-            if let Some(first) = run.first().copied() {
-                run.push(first);
+        let mut paths = paths.borrow_mut();
+        let (still, moving) = paths.get(drawing, view, ISLAND_COLORS.len());
+        let mut paint = |paths: &[Path], color: Rgba| {
+            for path in paths {
+                window.paint_path(path.clone(), color);
             }
-            run
         };
-        let edges: Vec<Vec<Point<Pixels>>> = picture
-            .faces
-            .iter()
-            .map(|(_, _, _, uvs)| outline(uvs))
-            .collect();
-        stroke_runs(window, &edges, 1.25, ink(t.text_muted, 0.9));
-        let selected_edges: Vec<Vec<Point<Pixels>>> = picture
-            .selected_edges
-            .iter()
-            .map(|[a, b]| vec![to_screen(*a, origin, scale), to_screen(*b, origin, scale)])
-            .collect();
-        stroke_runs(window, &selected_edges, 2., ink(t.accent, 1.));
-        let seams: Vec<Vec<Point<Pixels>>> = picture
-            .seams
-            .iter()
-            .map(|[a, b]| vec![to_screen(*a, origin, scale), to_screen(*b, origin, scale)])
-            .collect();
-        stroke_runs(window, &seams, 2., ink(t.danger, 1.));
+        for (tint, fill) in &still.fills {
+            paint(std::slice::from_ref(fill), ink(ISLAND_COLORS[*tint], 0.14));
+        }
+        paint(moving.fill.as_slice(), ink(t.accent, 0.42));
+        for edges in [&still.edges, &moving.edges] {
+            paint(edges, ink(t.text_muted, 0.9));
+        }
+        paint(&moving.selected_edges, ink(t.accent, 1.));
+        paint(&moving.seams, ink(t.danger, 1.));
         // The face under the pointer, outlined as it is in the 3D view.
-        if let Some((_, _, _, uvs)) = picture.faces.iter().find(|f| Some(f.0) == hover) {
-            let outline = outline(uvs);
+        if let Some(uvs) = hover.and_then(|face| layout.face_uvs(face)) {
+            let mut outline: Vec<Point<Pixels>> =
+                uvs.iter().map(|uv| to_screen(*uv, origin, scale)).collect();
+            outline.extend(outline.first().copied());
             fill_polygons(window, std::slice::from_ref(&outline), ink(t.text, 0.12));
             stroke_runs(
                 window,
@@ -1278,26 +1200,33 @@ fn paint_canvas(
         }
         // Vertices: small dots, the selected ones in the accent on a dark rim
         // and painted last.
-        let dense = picture.points.len() > DOT_LIMIT;
-        for (uv, on) in &picture.points {
-            if !on && !dense {
-                dot(window, to_screen(*uv, origin, scale), 4., ink(t.text, 0.85));
-            }
-        }
-        for (uv, on) in &picture.points {
-            if *on {
-                let at = to_screen(*uv, origin, scale);
-                dot(window, at, 7., ink(0x000000, 0.5));
-                dot(window, at, 5., ink(t.accent, 1.));
+        let dense = layout.points.len() > DOT_LIMIT;
+        for wanted in [false, true] {
+            for &corner in &layout.points {
+                let on = marks.vertices[layout.vertices[corner as usize] as usize];
+                if on != wanted || (!on && dense) {
+                    continue;
+                }
+                let at = to_screen(layout.corners[corner as usize], origin, scale);
+                if !bounds.dilate(px(7.)).contains(&at) {
+                    continue;
+                }
+                if on {
+                    dot(window, at, 7., ink(0x000000, 0.5));
+                    dot(window, at, 5., ink(t.accent, 1.));
+                } else {
+                    dot(window, at, 4., ink(t.text, 0.85));
+                }
             }
         }
         // Rotate and scale turn about the selection's center: mark it.
         if matches!(tool, UvTool::Rotate | UvTool::Scale) {
-            let points: Vec<Vec2> = picture
+            let points: Vec<Vec2> = layout
                 .faces
                 .iter()
-                .filter(|(_, _, selected, _)| *selected)
-                .flat_map(|(_, _, _, uvs)| uvs.iter().copied())
+                .zip(&marks.faces)
+                .filter(|(_, selected)| **selected)
+                .flat_map(|(face, _)| layout.uvs(face).iter().copied())
                 .collect();
             if !points.is_empty() {
                 let at = to_screen(bounds_center(&points), origin, scale);
@@ -1357,7 +1286,9 @@ pub(crate) fn split_width(s: &Studio, available: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::uv_layout::{UvLayout, UvMarks};
     use super::*;
+    use crate::testing::{NONE, TestStudio};
     use supersolid_core::{Primitive, UnwrapOptions};
 
     #[test]
@@ -1370,22 +1301,22 @@ mod tests {
         mesh.unwrap(&BTreeSet::new(), &UnwrapOptions::default())
             .unwrap();
         let vertices: BTreeSet<u32> = mesh.faces[0].iter().copied().collect();
-        let picture = picture(
-            &mesh,
-            &BTreeSet::new(),
-            &[0usize].into_iter().collect(),
-            &vertices,
-        );
-        assert!(picture.has_uvs);
-        assert!(picture.islands >= 1);
-        assert_eq!(picture.faces.len(), mesh.faces.len());
-        assert!(picture.coverage > 0.05 && picture.coverage <= 1.01);
-        assert!(!picture.seams.is_empty());
-        assert_eq!(picture.faces.iter().filter(|f| f.2).count(), 1);
+        let layout = UvLayout::new(&mesh, &BTreeSet::new(), None);
+        let marks = UvMarks::new(&layout, &[0usize].into_iter().collect(), vertices);
+        assert!(layout.has_uvs);
+        assert!(layout.islands >= 1);
+        assert_eq!(layout.faces.len(), mesh.faces.len());
+        assert!(layout.coverage > 0.05 && layout.coverage <= 1.01);
+        assert!(!layout.seams.is_empty());
+        assert_eq!(marks.faces.iter().filter(|on| **on).count(), 1);
         // The face's corners are selected (more than four where seams
         // split them) and its four edges highlighted.
-        assert!(picture.points.iter().filter(|p| p.1).count() >= 4);
-        assert!(picture.selected_edges.len() >= 4);
+        let selected = |corner: &&u32| {
+            let vertex = layout.vertices[**corner as usize];
+            marks.vertices[vertex as usize]
+        };
+        assert!(layout.points.iter().filter(selected).count() >= 4);
+        assert!(marks.edges.len() >= 4);
     }
 
     #[test]
@@ -1454,5 +1385,279 @@ mod tests {
         let stale: BTreeSet<usize> = [99].into_iter().collect();
         assert!(uv_pick(&mesh, &stale, EditMode::Face).is_empty());
         assert!(uv_pick(&mesh, &stale, EditMode::Vertex).is_empty());
+    }
+
+    /// A Studio with the UV pane open on `mesh`, its first face selected.
+    fn uv_editing(mesh: Mesh) -> (TestStudio, u64) {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        *scene.object_mesh_mut(id).unwrap() = mesh;
+        let mut studio = TestStudio::open(scene);
+        studio.update(|s, _, _| s.select_objects([id].into_iter().collect(), Some(id)));
+        edit_first_face(&mut studio);
+        studio.update(|s, w, cx| {
+            s.execute(Command::Model(ModelCommand::ToggleUvEditor), w, cx);
+            assert!(s.uv_editor_visible(), "{}", s.status);
+        });
+        (studio, id)
+    }
+
+    fn edit_first_face(studio: &mut TestStudio) {
+        studio.update(|s, w, cx| {
+            s.execute(Command::SetEditMode(EditMode::Face), w, cx);
+            s.set_components([supersolid_core::MeshElement::Face(0)].into());
+        });
+    }
+
+    fn unwrapped_cube() -> Mesh {
+        let mut mesh = Mesh::primitive(Primitive::Cube);
+        mesh.smart_uv_project(&BTreeSet::new(), &Default::default())
+            .unwrap();
+        mesh
+    }
+
+    fn uvs(studio: &mut TestStudio, id: u64) -> Vec<Vec<Vec2>> {
+        studio.update(|s, _, _| {
+            let mesh = s.scene.object_mesh(id).unwrap();
+            mesh.active_uv_map().unwrap().uvs.clone()
+        })
+    }
+
+    /// Press on the first face in the canvas and pull it sideways, keeping
+    /// the button down. Returns the UVs from before and where the pointer is.
+    fn pull(studio: &mut TestStudio, id: u64) -> (Vec<Vec<Vec2>>, Vec2) {
+        let before = uvs(studio, id);
+        let at = studio.update(|s, _, _| {
+            let uv = &s.model.uv;
+            let (origin, scale) = frame(uv.bounds.get(), uv.zoom, uv.pan);
+            let center = to_screen(bounds_center(&before[0]), origin, scale);
+            crate::viewport::mouse_point(center)
+        });
+        studio.press(at, MouseButton::Left, NONE);
+        for step in [20., 40.] {
+            let to = at + Vec2::new(step, 0.);
+            studio.drag(to, Some(MouseButton::Left), NONE);
+        }
+        assert!(uvs(studio, id) != before, "the drag moved nothing");
+        (before, at + Vec2::new(40., 0.))
+    }
+
+    fn dragging(studio: &mut TestStudio) -> bool {
+        studio.update(|s, _, _| s.model.uv.drag.is_some())
+    }
+
+    #[test]
+    fn a_command_ends_a_uv_drag_as_one_undo_step() {
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        for keys in ["tab", "alt-u", "g"] {
+            let (before, _) = pull(&mut studio, id);
+            let moved = uvs(&mut studio, id);
+            studio.keys(keys);
+            assert!(!dragging(&mut studio), "{keys} left the drag open");
+            studio.update(|s, _, cx| {
+                s.finish_transform(true, cx);
+                assert!(s.dirty, "{keys}");
+                s.dirty = false;
+            });
+            assert!(uvs(&mut studio, id) == moved, "{keys} lost the drag");
+            studio.keys("secondary-z");
+            assert!(uvs(&mut studio, id) == before, "{keys}");
+            studio.update(|s, w, cx| {
+                assert!(!s.history.can_undo(), "{keys} left a second step");
+                if !s.model.uv.open {
+                    s.execute(Command::Model(ModelCommand::ToggleUvEditor), w, cx);
+                }
+            });
+            // Back in the pane, for the next key.
+            edit_first_face(&mut studio);
+        }
+    }
+
+    /// Start typing into the Position X field.
+    fn type_x(studio: &mut TestStudio, keys: &str) {
+        studio.update(|s, w, cx| s.begin_field(crate::app::Field::Translation(0), w, cx));
+        studio.keys(keys);
+    }
+
+    /// The object's X position, and the UVs.
+    fn state(studio: &mut TestStudio, id: u64) -> (f32, Vec<Vec<Vec2>>) {
+        let x = studio.update(|s, _, _| s.scene.object(id).unwrap().transform.translation.x);
+        (x, uvs(studio, id))
+    }
+
+    #[test]
+    fn a_uv_drag_and_an_open_field_undo_in_order() {
+        for key in ["enter", "tab"] {
+            // Open before the drag: the press settles it, and the key has
+            // nothing left to apply.
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            type_x(&mut studio, "2");
+            let (before, at) = pull(&mut studio, id);
+            let (x, moved) = state(&mut studio, id);
+            studio.keys(key);
+            studio.release(at, MouseButton::Left, NONE);
+            assert!(!dragging(&mut studio));
+            assert!(state(&mut studio, id) == (x, moved), "{key}");
+            studio.keys("escape secondary-z");
+            assert!(state(&mut studio, id) == (x, before), "{key}: undo");
+
+            // Opened during the drag: applying it keeps the drag first.
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            let (before, at) = pull(&mut studio, id);
+            let (x, moved) = state(&mut studio, id);
+            type_x(&mut studio, "2");
+            studio.keys(key);
+            assert!(!dragging(&mut studio), "{key} left the drag open");
+            studio.release(at, MouseButton::Left, NONE);
+            assert!(state(&mut studio, id) == (2., moved.clone()), "{key}");
+            studio.keys("escape secondary-z");
+            assert!(state(&mut studio, id) == (x, moved), "{key}: first undo");
+            studio.keys("secondary-z");
+            assert!(state(&mut studio, id) == (x, before), "{key}: second undo");
+        }
+    }
+
+    #[test]
+    fn background_work_that_finishes_during_a_uv_drag_undoes_after_it() {
+        let path = std::env::temp_dir().join(format!("uv-drag-{}.png", std::process::id()));
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        let slot = supersolid_core::TextureSlot::BaseColor;
+        let textured = |studio: &mut TestStudio, id: u64| {
+            studio.update(|s, _, _| {
+                let material = s.scene.object_material(id).unwrap();
+                material.textures[slot as usize].is_some()
+            })
+        };
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        studio.update(|s, w, cx| s.execute(Command::LoadTexture(slot), w, cx));
+        assert!(studio.update(|s, _, _| s.uv_editor_visible()));
+        let (before, at) = pull(&mut studio, id);
+        let moved = uvs(&mut studio, id);
+        studio.choose_paths(vec![path.clone()]);
+        std::fs::remove_file(&path).unwrap();
+        assert!(textured(&mut studio, id), "{}", studio.status());
+        assert!(!dragging(&mut studio), "the texture left the drag open");
+        studio.release(at, MouseButton::Left, NONE);
+        studio.keys("secondary-z");
+        assert!(!textured(&mut studio, id) && uvs(&mut studio, id) == moved);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == before);
+
+        // The world image takes the way of every other choice in a dialog.
+        let (before, at) = pull(&mut studio, id);
+        let moved = uvs(&mut studio, id);
+        studio.update(|s, _, cx| {
+            let edit = |scene: &mut Scene| {
+                scene.world.strength += 1.;
+                Ok(String::new())
+            };
+            s.edit_scene(edit, cx)
+        });
+        assert!(!dragging(&mut studio), "the world left the drag open");
+        studio.release(at, MouseButton::Left, NONE);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == moved);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == before);
+    }
+
+    #[test]
+    fn a_node_edit_during_a_uv_drag_undoes_after_it() {
+        use supersolid_core::geometry_nodes::GeoNodeKind;
+        use supersolid_core::shader_graph::NodeKind;
+        for geometry in [false, true] {
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            studio.update(|s, _, cx| {
+                s.add_modifier(crate::ui::modifiers::ModifierType::GeometryNodes, cx)
+                    .unwrap();
+            });
+            let nodes = |studio: &mut TestStudio| {
+                studio.update(|s, _, _| {
+                    let material = s.scene.object_material(id).unwrap();
+                    let modifier = &s.scene.object_modifiers(id).unwrap()[0].kind;
+                    let supersolid_core::ModifierKind::Nodes(geometry) = modifier else {
+                        panic!("not geometry nodes");
+                    };
+                    let shader = material.graph.as_ref().map_or(0, |g| g.nodes.len());
+                    (shader, geometry.graph.nodes.len())
+                })
+            };
+            let start = nodes(&mut studio);
+            let (before, at) = pull(&mut studio, id);
+            let moved = uvs(&mut studio, id);
+            studio.update(|s, _, cx| {
+                if geometry {
+                    s.edit_geometry_graph((id, 0), true, cx, |graph| {
+                        graph.add_node(GeoNodeKind::JoinGeometry, [0., 0.]);
+                    });
+                } else {
+                    let material = s.scene.material_slots(id)[0];
+                    s.edit_graph(material, true, cx, |graph, _| {
+                        graph.add_node(NodeKind::Noise, [0., 0.]);
+                    });
+                }
+            });
+            assert!(nodes(&mut studio) != start);
+            assert!(!dragging(&mut studio), "the node edit left the drag open");
+            studio.release(at, MouseButton::Left, NONE);
+            studio.keys("secondary-z");
+            assert!(nodes(&mut studio) == start && uvs(&mut studio, id) == moved);
+            studio.keys("secondary-z");
+            assert!(uvs(&mut studio, id) == before);
+        }
+    }
+
+    #[test]
+    fn undo_and_escape_put_a_uv_drag_back_and_nothing_else() {
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        studio.update(|s, w, cx| s.execute(Command::Model(ModelCommand::MirrorUvs), w, cx));
+        for (keys, typing) in [
+            ("secondary-z", false),
+            ("escape", false),
+            ("secondary-z", true),
+            ("escape", true),
+        ] {
+            if typing {
+                type_x(&mut studio, "2");
+            }
+            let (before, at) = pull(&mut studio, id);
+            studio.keys(keys);
+            assert!(!dragging(&mut studio), "{keys} left the drag open");
+            assert!(uvs(&mut studio, id) == before, "{keys}");
+            // The rest of the pointer's travel does nothing.
+            studio.drag(at + Vec2::splat(30.), Some(MouseButton::Left), NONE);
+            studio.release(at, MouseButton::Left, NONE);
+            assert!(uvs(&mut studio, id) == before, "{keys}");
+            studio.update(|s, _, _| {
+                assert!(s.history.can_undo() && !s.history.can_redo(), "{keys}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_uv_drag_never_writes_to_another_mesh() {
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        let (_, at) = pull(&mut studio, id);
+        studio.update(|s, _, cx| {
+            let mesh = s.scene.object_mesh_mut(id).unwrap();
+            mesh.triangulate_faces(&[0].into()).unwrap();
+            s.invalidate(true, cx);
+        });
+        let before = uvs(&mut studio, id);
+        studio.drag(at + Vec2::splat(30.), Some(MouseButton::Left), NONE);
+        assert!(uvs(&mut studio, id) == before);
+        assert!(!dragging(&mut studio));
+        studio.update(|s, _, _| s.scene.validate().unwrap());
+    }
+
+    #[test]
+    fn the_3d_view_follows_a_uv_drag() {
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        let before = studio.update(|s, _, _| s.scene_revision);
+        pull(&mut studio, id);
+        studio.update(|s, _, _| {
+            assert!(s.model.uv.drag.is_some());
+            assert!(s.scene_revision > before);
+        });
     }
 }

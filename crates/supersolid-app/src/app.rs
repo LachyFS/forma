@@ -24,7 +24,7 @@ use crate::platform::shown_path;
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
-use crate::{command_modifier, platform_shortcut};
+use crate::{command_modifier, gesture_modifier, platform_shortcut};
 use glam::{Vec2, Vec3};
 use gpui::{prelude::*, *};
 use std::collections::{BTreeSet, VecDeque};
@@ -955,6 +955,7 @@ impl Studio {
             self.local_dimension_cache.get_mut().take();
             // Edits, undo and loads can leave part tessellations stale.
             self.sync_parts();
+            self.follow_sculpted_object();
         }
         self.generation += 1;
         self.pacing.rendering(self.settings.mode, self.generation);
@@ -1196,6 +1197,8 @@ impl Studio {
         if self.updates.open {
             return;
         }
+        // Undo steps, saved files and renders hold code that matches its graph.
+        self.sync_graph_now(cx);
         if let Command::Dock(command) = command {
             // The dock's tabs take the keyboard, so nothing may stay open
             // that looks as if it were still being typed into.
@@ -1262,6 +1265,9 @@ impl Studio {
             if self.transform_drag.is_some() {
                 return;
             }
+        }
+        if self.uv_drag_before_command(command, cx) {
+            return;
         }
         self.box_select = None;
         if let Some((field, text)) = &self.active_field {
@@ -1334,6 +1340,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.anim_before_command(command);
         match command {
             Command::CheckForUpdates
             | Command::ToggleUpdates
@@ -1715,8 +1722,11 @@ impl Studio {
             }
             Command::BoxSelect => {
                 self.box_select = Some(crate::viewport::BoxSelection::default());
-                self.status =
-                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel".into();
+                self.status = platform_shortcut(
+                    "Box select · Drag to select · Shift add · ⌘ subtract · Esc cancels",
+                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancels",
+                )
+                .into();
             }
             Command::Extrude | Command::Inset => {
                 self.start_mesh_tool(
@@ -1759,6 +1769,7 @@ impl Studio {
                     }
                 }
             }
+            Command::SetDenoiseQuality(quality) if quality == self.settings.denoise.quality => {}
             Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
             | Command::ToggleFastDenoise
@@ -2128,6 +2139,8 @@ impl Studio {
             return;
         }
         self.loading = true;
+        // A dropped file gets here without a command.
+        self.stop_playback();
         let import = format.is_some();
         self.status = match format {
             Some(MeshImport::Obj) => "Importing OBJ…",
@@ -2148,12 +2161,12 @@ impl Studio {
                 // What to select, what to frame, and what the import skipped.
                 let (selected, framed, notes) = match format.unwrap() {
                     MeshImport::Obj => {
-                        let id = scene.import_obj(&source)?;
-                        (vec![id], vec![id], Vec::new())
+                        let (id, notes) = scene.import_obj_with_notes(&source)?;
+                        (vec![id], vec![id], notes)
                     }
                     MeshImport::Stl(unit) => {
-                        let id = scene.import_stl(&source, unit.metres())?;
-                        (vec![id], vec![id], Vec::new())
+                        let (id, notes) = scene.import_stl_with_notes(&source, unit.metres())?;
+                        (vec![id], vec![id], notes)
                     }
                     MeshImport::Gltf => {
                         let report = scene.import_gltf(&source)?;
@@ -2575,9 +2588,7 @@ impl Studio {
         }
         // A graph edit makes its shader code a moment later. The file must
         // not hold the new graph with the old code.
-        if self.material_editor.sync_pending {
-            self.sync_graph_now(cx);
-        }
+        self.sync_graph_now(cx);
         self.saving = true;
         self.status = "Saving project…".into();
         let scene = self.scene.clone();
@@ -2694,11 +2705,13 @@ impl Studio {
     // Shared by compact display and exact edit text; dimensions retain their
     // geometry-invalidated cache rather than scanning vertices per axis.
     pub(crate) fn field_numeric_value(&self, field: Field) -> Option<f32> {
-        let object = self.selected_object();
-        let material = object.as_ref().and_then(|_| self.active_material());
+        // Only for the fields that use it: it looks up the evaluated mesh.
+        let object = || self.selected_object();
+        // The slot these fields write, which need not be the first one.
+        let material = || self.active_material();
         match field {
             Field::Name => None,
-            Field::Color(axis) => material.map(|m| linear_to_srgb(m.base_color[axis])),
+            Field::Color(axis) => material().map(|m| linear_to_srgb(m.base_color[axis])),
             // Location and rotation apply to every object kind, lights too.
             Field::Translation(axis) => self
                 .selected
@@ -2708,8 +2721,8 @@ impl Studio {
                 .selected
                 .and_then(|id| self.scene.object(id))
                 .map(|o| o.transform.rotation[axis].to_degrees()),
-            Field::Scale(axis) => object.map(|o| o.transform.scale[axis]),
-            Field::Dimensions(axis) => object.and_then(|object| {
+            Field::Scale(axis) => object().map(|o| o.transform.scale[axis]),
+            Field::Dimensions(axis) => object().and_then(|object| {
                 let mut cached = self.local_dimension_cache.borrow_mut();
                 if cached.as_ref().is_none_or(|(id, _)| *id != object.id) {
                     *cached = Some((
@@ -2724,14 +2737,13 @@ impl Studio {
                     .as_ref()
                     .and_then(|(_, dimensions)| dimensions.map(|size| size[axis]))
             }),
-            Field::Roughness => material.map(|m| m.specular_roughness),
-            Field::Ior => material.map(|m| m.specular_ior),
-            // The slot these fields write, which need not be the first one.
-            Field::NormalStrength => material.map(|m| m.normal_strength),
-            Field::TextureScale(axis) => material.map(|m| m.texture_scale[axis]),
-            Field::TextureOffset(axis) => material.map(|m| m.texture_offset[axis]),
-            Field::Metallic => material.map(|m| m.base_metalness),
-            Field::Emission => material.map(|m| m.emission().max_element()),
+            Field::Roughness => material().map(|m| m.specular_roughness),
+            Field::Ior => material().map(|m| m.specular_ior),
+            Field::NormalStrength => material().map(|m| m.normal_strength),
+            Field::TextureScale(axis) => material().map(|m| m.texture_scale[axis]),
+            Field::TextureOffset(axis) => material().map(|m| m.texture_offset[axis]),
+            Field::Metallic => material().map(|m| m.base_metalness),
+            Field::Emission => material().map(|m| m.emission().max_element()),
             Field::Exposure => Some(self.settings.exposure),
             Field::WorldStrength => Some(self.scene.world.strength),
             Field::PreviewRotation => Some(self.settings.preview.rotation.to_degrees()),
@@ -2802,6 +2814,7 @@ impl Studio {
         self.field_replace = true;
         self.field_marked = None;
         self.panels.reveal_field(field);
+        self.pause_to_edit(field);
         self.status = match field {
             Field::Translation(_) => crate::apply_hint!("Local position · m / cm / mm / in / ft"),
             Field::Dimensions(_) => crate::apply_hint!(
@@ -2860,10 +2873,11 @@ impl Studio {
             &mut drag.numeric,
             &mut drag.numeric_replace,
             input,
-            EntryKind::Expression,
+            EntryKind::Transform,
         ) {
             Ok(true) => {
-                self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx)
+                let snapping = gesture_modifier(modifiers);
+                self.update_transform(self.last_mouse, modifiers.shift, snapping, cx)
             }
             Ok(false) => {}
             Err(error) => {
@@ -2901,6 +2915,10 @@ impl Studio {
             }
             Field::Feature(field) => self.feature_field_available(field),
             Field::Prop(prop) => prop.available(self),
+            Field::Model(crate::edit_tools::ModelField::Modifier(index, param)) => {
+                self.modifier_param_shown(index as usize, param)
+            }
+            Field::Sculpt(field) => self.sculpt_field_shown(field),
             Field::WorldStrength => {
                 self.settings.mode.progressive()
                     || (self.settings.mode == RenderMode::MaterialPreview
@@ -2999,6 +3017,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_uv_drag(false, cx);
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -3063,6 +3082,13 @@ impl Studio {
         let parsed = match field {
             Field::Translation(_) | Field::Dimensions(_) => crate::transform::distance_value(&text),
             Field::Rotation(_) | Field::PreviewRotation => crate::transform::angle_value(&text),
+            Field::PreviewOpacity | Field::PreviewBlur => {
+                crate::props::parse_with_units(&text, &["%"])
+            }
+            Field::PreviewStrength | Field::NormalStrength => {
+                crate::props::parse_with_units(&text, &["×"])
+            }
+            Field::DenoiseStart => crate::props::parse_with_units(&text, &["spp"]),
             _ => crate::transform::numeric_value(&text),
         };
         let Some(value) = parsed else {
@@ -3073,7 +3099,8 @@ impl Studio {
                 Field::Rotation(_) | Field::PreviewRotation => {
                     "Enter an angle expression, e.g. 90, 45deg or 1.57rad"
                 }
-                _ => "Enter a finite, unitless expression, e.g. (2+3)/4",
+                Field::PreviewOpacity | Field::PreviewBlur => "Enter a percentage, e.g. 50 or 50%",
+                _ => "Enter a number, e.g. 3 or (2+3)/4",
             }
             .into();
             cx.notify();
@@ -3201,15 +3228,14 @@ impl Studio {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
                         Field::Rotation(axis) => {
-                            // Kept as typed: −90 stays −90, and 360 is the
-                            // full turn an animation needs.
+                            // As typed: 360 is a turn to animate, and 270 is
+                            // not a quarter turn the other way.
                             let value = if value.abs() > MAX_TYPED_TURNS * std::f32::consts::TAU {
                                 value.rem_euclid(std::f32::consts::TAU)
                             } else {
                                 value
                             };
                             self.scene.object_mut(id).unwrap().transform.rotation[axis] = value;
-                            self.anim.note_typed_rotation(id, axis, value);
                         }
                         Field::Scale(axis) => {
                             self.scene.object_mut(id).unwrap().transform.scale[axis] = value
@@ -3408,6 +3434,10 @@ impl Studio {
             }
             return;
         }
+        if key == "escape" && self.close_material_popovers(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.help_open {
             if matches!(key, "escape" | "h" | "?") {
                 self.help_open = false;
@@ -3590,7 +3620,7 @@ impl Studio {
                         },
                         mods.shift,
                     );
-                    self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                    self.update_transform(self.last_mouse, mods.shift, gesture_modifier(mods), cx);
                 }
                 "backspace" | "delete" => {
                     let drag = self.transform_drag.as_mut().unwrap();
@@ -3605,7 +3635,12 @@ impl Studio {
                     };
                     if crate::text_entry::erase(&mut drag.numeric, &mut drag.numeric_replace, erase)
                     {
-                        self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                        self.update_transform(
+                            self.last_mouse,
+                            mods.shift,
+                            gesture_modifier(mods),
+                            cx,
+                        );
                     } else {
                         cx.notify();
                     }

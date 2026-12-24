@@ -5963,6 +5963,7 @@ dependencies = [
  "supersolid-core",
  "supersolid-render",
  "supersolid-update",
+ "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

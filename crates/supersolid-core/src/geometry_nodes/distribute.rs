@@ -2,7 +2,8 @@
 //!
 //! Every triangle draws from its own seeded random stream, so a point's
 //! place and ID depend only on its triangle, the seed and the density there:
-//! editing one part of a mesh leaves the points elsewhere where they were.
+//! changing the selection or density of some faces leaves the points on the
+//! others where they were.
 use super::field::{euler_degrees, hash3, unit};
 use super::geometry::{MAX_POINTS, PointCloud};
 use crate::Mesh;
@@ -23,6 +24,9 @@ impl Stream {
 }
 
 struct Triangle {
+    /// Position among all triangles of the mesh, selected or not: the seed
+    /// of the triangle's random stream.
+    index: u32,
     corners: [Vec3; 3],
     face: usize,
     area: f32,
@@ -32,13 +36,15 @@ struct Triangle {
 fn triangles(mesh: &Mesh, selection: &[bool]) -> Vec<Triangle> {
     mesh.triangles_with_faces()
         .into_iter()
-        .filter(|(_, face)| selection.get(*face).copied().unwrap_or(false))
-        .filter_map(|(tri, face)| {
+        .enumerate()
+        .filter(|(_, (_, face))| selection.get(*face).copied().unwrap_or(false))
+        .filter_map(|(index, (tri, face))| {
             let corners = tri.map(|v| mesh.positions.get(v as usize).copied());
             let corners = [corners[0]?, corners[1]?, corners[2]?];
             let cross = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
             let area = cross.length() * 0.5;
             (area.is_finite() && area > 0.0).then(|| Triangle {
+                index: index as u32,
                 corners,
                 face,
                 area,
@@ -72,20 +78,14 @@ pub fn random(mesh: &Mesh, selection: &[bool], density: &[f32], seed: u32) -> Re
         .sum();
     check_estimate(expected)?;
     let mut cloud = PointCloud::default();
-    for (index, triangle) in triangles.iter().enumerate() {
-        scatter(
-            triangle,
-            index as u32,
-            density_of(triangle),
-            seed,
-            &mut cloud,
-        );
+    for triangle in &triangles {
+        scatter(triangle, density_of(triangle), seed, &mut cloud);
     }
     Ok(cloud)
 }
 
-fn scatter(triangle: &Triangle, index: u32, density: f32, seed: u32, cloud: &mut PointCloud) {
-    let mut stream = Stream(hash3(index, seed, 0x51ed_270b));
+fn scatter(triangle: &Triangle, density: f32, seed: u32, cloud: &mut PointCloud) {
+    let mut stream = Stream(hash3(triangle.index, seed, 0x51ed_270b));
     let expected = triangle.area * density;
     let count = expected.floor() as u32 + u32::from(stream.next() < expected.fract());
     let rotation = euler_degrees(Quat::from_rotation_arc(Vec3::Y, triangle.normal));
@@ -96,7 +96,7 @@ fn scatter(triangle: &Triangle, index: u32, density: f32, seed: u32, cloud: &mut
         cloud.positions.push(point);
         cloud.normals.push(triangle.normal);
         cloud.rotations.push(rotation);
-        cloud.ids.push(hash3(index, k, seed) & ID_MASK);
+        cloud.ids.push(hash3(triangle.index, k, seed) & ID_MASK);
     }
 }
 
@@ -120,9 +120,9 @@ pub fn poisson(
     check_estimate(expected)?;
     let mut candidates = PointCloud::default();
     let mut faces = Vec::new();
-    for (index, triangle) in triangles.iter().enumerate() {
+    for triangle in &triangles {
         let before = candidates.len();
-        scatter(triangle, index as u32, density_max, seed, &mut candidates);
+        scatter(triangle, density_max, seed, &mut candidates);
         faces.extend(std::iter::repeat_n(
             triangle.face,
             candidates.len() - before,

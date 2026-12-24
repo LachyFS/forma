@@ -1542,6 +1542,7 @@ impl Studio {
     pub(crate) fn draw_input_hints(&self) -> Option<Vec<(&'static str, &'static str)>> {
         let session = self.sketch.session.as_ref()?;
         let tools = ("L R C A P T", "Tools");
+        let free = crate::platform_shortcut("⌘", "Ctrl");
         let mut hints = match (session.tool, session.step) {
             (DrawTool::Select, _) => vec![
                 ("Click", "Select"),
@@ -1562,18 +1563,18 @@ impl Studio {
                     ("A", "Tangent arc")
                 },
                 ("Return", "End line"),
-                ("Ctrl", "Free"),
+                (free, "Free"),
             ],
             (_, step) if step.is_active() => vec![
                 ("Click", "Place"),
                 ("0–9", "Exact value"),
                 ("Tab", "Next value"),
                 ("Esc", "Cancel"),
-                ("Ctrl", "Free"),
+                (free, "Free"),
             ],
             _ => vec![
                 ("Click", "Start"),
-                ("Ctrl", "Free"),
+                (free, "Free"),
                 tools,
                 ("X", "Construction"),
                 ("Return", "Finish"),

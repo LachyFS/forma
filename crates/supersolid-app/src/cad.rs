@@ -989,6 +989,7 @@ impl Studio {
                     match result {
                         Ok(part) => {
                             let name = part.name.clone();
+                            self.end_uv_drag(false, cx);
                             let before = self.scene.clone();
                             match self.scene.add_part(name.clone(), part) {
                                 Ok(id) => {
@@ -1039,6 +1040,7 @@ impl Studio {
             self.status = "Convert to mesh skipped because the part changed · Try again".into();
             return;
         }
+        self.end_uv_drag(false, cx);
         let mut edited = self.scene.clone();
         let name = edited.object(object).unwrap().name.clone();
         let materials = edited.object(object).unwrap().data.material_ids().to_vec();

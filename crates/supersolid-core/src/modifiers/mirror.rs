@@ -26,8 +26,8 @@ pub struct MirrorModifier {
     /// Mirror across this object's origin and axes instead of the modified
     /// object's own.
     pub mirror_object: Option<u64>,
-    /// Weld each vertex to its mirror image when they are closer than
-    /// `merge_distance` (joins the halves along the plane).
+    /// Weld each vertex to its mirror image, on the plane, when they are
+    /// closer than `merge_distance` (joins the halves).
     pub merge: bool,
     pub merge_distance: f32,
     /// Keep vertices from crossing the mirror plane while editing; applied
@@ -147,6 +147,8 @@ impl MirrorModifier {
             for (vertex, &position) in mesh.positions.iter().enumerate() {
                 let distance = 2.0 * (position - point).dot(normal).abs();
                 if distance <= self.merge_distance {
+                    // Onto the plane, so neither half is stretched across it.
+                    output.positions[vertex] = position - normal * (position - point).dot(normal);
                     target[vertex_count + vertex] = vertex as u32;
                     merged = true;
                 }

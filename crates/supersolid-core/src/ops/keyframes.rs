@@ -3,10 +3,11 @@
 //! [`crate::animation`]: `location`, `rotation`, `scale`, `transform`,
 //! `visible`, and numbers, vectors or colors under `material`, `light`,
 //! `camera` and `empty`.
-use super::{Outcome, Values, resolve, set};
+use super::{Outcome, Typed, Values, resolve, set};
 use crate::Scene;
 use crate::animation::{
-    self, ActionSummary, EasePreset, Easing, HandleType, Interpolation, KeyOptions, MAX_FRAME,
+    self, ActionSummary, Animation, EasePreset, Easing, HandleType, Interpolation, KeyOptions,
+    MAX_FRAME,
 };
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -162,9 +163,10 @@ fn frame_or_current(scene: &Scene, frame: Option<f32>) -> Result<f32> {
     Ok(frame)
 }
 
-/// Re-evaluate at the current frame, turning evaluation warnings into notes.
-fn reevaluate(scene: &mut Scene, notes: &mut Vec<String>) {
-    notes.extend(animation::apply(scene).warnings);
+/// Evaluate the curves that changed since `before` at the current frame,
+/// turning evaluation warnings into notes.
+fn reevaluate(scene: &mut Scene, before: &Animation, notes: &mut Vec<String>) {
+    notes.extend(animation::apply_changed(scene, before).warnings);
 }
 
 /// Check that each of `paths` names at least one animated channel of `id`.
@@ -202,7 +204,8 @@ pub(super) fn insert_keyframe(scene: &mut Scene, op: &InsertKeyframeOp) -> Resul
     let options = key_options(op.ease, op.interpolation, op.easing, op.handles)?;
     let mut notes = Vec::new();
     if !op.values.is_empty() {
-        notes.extend(set(scene, &op.target, &op.values)?.notes);
+        // Text cannot be keyed, so nothing here depends on how it was typed.
+        notes.extend(set(scene, &op.target, &op.values, &Typed::new())?.notes);
     }
     let mut keys = op.paths.clone();
     keys.extend(op.values.keys().cloned());
@@ -210,7 +213,12 @@ pub(super) fn insert_keyframe(scene: &mut Scene, op: &InsertKeyframeOp) -> Resul
         keys.push("transform".into());
     }
     let channels = animation::key_values(scene, id, &keys, frame, options)?;
-    reevaluate(scene, &mut notes);
+    // The keyed channels rather than the changed curves: `values` wrote the
+    // scene, and keying the value a key already holds changes no curve.
+    let evaluated = animation::apply_where(scene, |object, curve| {
+        object == id && channels.contains(&curve.path)
+    });
+    notes.extend(evaluated.warnings);
     let mut outcome = Outcome::object("insert_keyframe", scene, id);
     outcome.changed = channels;
     outcome.notes = notes;
@@ -229,6 +237,7 @@ pub(super) fn delete_keyframe(scene: &mut Scene, op: &DeleteKeyframeOp) -> Resul
     } else {
         Some(frame_or_current(scene, op.frame)?)
     };
+    let before = scene.animation.clone();
     let removed = animation::delete_keys(scene, id, &op.paths, frame);
     if removed == 0 {
         let name = &scene.object(id).map(|o| o.name.clone()).unwrap_or_default();
@@ -244,7 +253,7 @@ pub(super) fn delete_keyframe(scene: &mut Scene, op: &DeleteKeyframeOp) -> Resul
         "Deleted {removed} key{}",
         if removed == 1 { "" } else { "s" }
     )];
-    reevaluate(scene, &mut notes);
+    reevaluate(scene, &before, &mut notes);
     let mut outcome = Outcome::object("delete_keyframe", scene, id);
     outcome.changed = op.paths.clone();
     outcome.notes = notes;
@@ -310,6 +319,7 @@ pub(super) fn set_interpolation(scene: &mut Scene, op: &SetInterpolationOp) -> R
     );
     let options = key_options(op.ease, op.interpolation, op.easing, op.handles)?;
     ensure_animated(scene, id, &op.paths)?;
+    let before = scene.animation.clone();
     let changed = animation::set_interpolation(scene, id, &op.paths, &op.frames, options);
     if changed == 0 {
         let frames: Vec<String> = op.frames.iter().map(f32::to_string).collect();
@@ -319,7 +329,7 @@ pub(super) fn set_interpolation(scene: &mut Scene, op: &SetInterpolationOp) -> R
         "Changed {changed} key{}",
         if changed == 1 { "" } else { "s" }
     )];
-    reevaluate(scene, &mut notes);
+    reevaluate(scene, &before, &mut notes);
     let mut outcome = Outcome::object("set_interpolation", scene, id);
     outcome.changed = op.paths.clone();
     outcome.notes = notes;
@@ -480,6 +490,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn key_ops_leave_unkeyed_edits_alone() {
+        let mut scene = keyed();
+        apply(&mut scene, &op(json!({"op": "set_frame", "frame": 24}))).unwrap();
+        for edit in [
+            json!({"op": "insert_keyframe", "target": "Cube", "paths": ["location"]}),
+            json!({"op": "set_interpolation", "target": "Cube", "paths": ["location"],
+                   "ease": "linear"}),
+            json!({"op": "delete_keyframe", "target": "Cube", "frame": 48,
+                   "paths": ["location"]}),
+        ] {
+            scene.objects[0].transform.rotation.z = 0.25;
+            apply(&mut scene, &op(edit.clone())).unwrap();
+            assert_eq!(scene.objects[0].transform.rotation.z, 0.25, "{edit}");
+        }
+        // Setting and keying the value a key away from the playhead already
+        // holds still leaves the scene as it is at the playhead.
+        apply(
+            &mut scene,
+            &op(
+                json!({"op": "insert_keyframe", "target": "Cube", "frame": 1,
+                       "values": {"transform.translation": [0, 0, 0]}}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(translation(&scene), [2.0, 0.0, 0.0]);
     }
 
     #[test]

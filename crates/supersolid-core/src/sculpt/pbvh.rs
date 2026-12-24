@@ -42,10 +42,14 @@ impl Node {
     fn ray_entry(&self, origin: Vec3, inverse: Vec3, limit: f32) -> Option<f32> {
         let a = (self.min - origin) * inverse;
         let b = (self.max - origin) * inverse;
-        let near = a.min(b).max_element().max(0.0);
-        let far = a.max(b).min_element().min(limit);
-        // NaN from 0 * inf on a slab edge fails both comparisons: a miss.
-        (near <= far).then_some(near)
+        // 0 * inf: the ray runs along a face of the box, so that axis does
+        // not limit it. Front views look at symmetric meshes this way, down
+        // the plane where the boxes meet.
+        let along = a.is_nan_mask() | b.is_nan_mask();
+        let near = Vec3::select(along, Vec3::NEG_INFINITY, a.min(b));
+        let far = Vec3::select(along, Vec3::INFINITY, a.max(b));
+        let near = near.max_element().max(0.0);
+        (near <= far.min_element().min(limit)).then_some(near)
     }
 }
 
