@@ -214,6 +214,7 @@ pub enum ToolToggle {
     Individual,
     Outset,
     Merge,
+    Reverse,
 }
 
 /// Commands of the modelling tools, the edit menus and the modifier stack.
@@ -1127,6 +1128,9 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::Toggle(ToolToggle::Merge) => model_info("Merge")
             .key("M")
             .detail("Merge the loops instead of bridging"),
+        M::Toggle(ToolToggle::Reverse) => model_info("Reverse")
+            .key("R")
+            .detail("Run the second loop the other way"),
         M::Menu(menus::EditMenu::Merge) => model_info("Merge…").key("M").palette("Merge vertices…"),
         M::Menu(menus::EditMenu::Delete) => model_info("Delete or dissolve…").key("X"),
         M::Menu(menus::EditMenu::Uv) => model_info("UV…").key("U").palette("UV mapping…"),

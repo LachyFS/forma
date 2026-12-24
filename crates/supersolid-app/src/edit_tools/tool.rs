@@ -121,7 +121,7 @@ impl ToolKind {
             Self::LoopCut => &[T::Even, T::Flip],
             Self::Knife => &[T::Snap, T::AngleSnap, T::CutThrough],
             Self::Bevel => &[T::Clamp, T::Vertices],
-            Self::Bridge => &[T::Merge],
+            Self::Bridge => &[T::Merge, T::Reverse],
             Self::Inset => &[T::Individual, T::Even, T::Outset],
             Self::ExtrudeIndividual | Self::Spin | Self::Screw => &[],
         }
@@ -229,7 +229,7 @@ impl ToolParam {
             Self::Profile => value.clamp(0., 1.),
             Self::Width | Self::Thickness => value.clamp(0., 1.0e4),
             Self::Depth | Self::Distance | Self::ScrewOffset => value.clamp(-1.0e4, 1.0e4),
-            Self::SpinAngle => value.clamp(-3600., 3600.),
+            Self::SpinAngle => value.clamp(-360., 360.),
             Self::SpinSteps | Self::ScrewSteps => value.round().clamp(1., 256.),
             Self::ScrewTurns => value.round().clamp(1., 64.),
         }
@@ -266,6 +266,7 @@ pub(crate) struct Params {
     pub bridge_cuts: u32,
     pub twist: i32,
     pub merge: bool,
+    pub reverse: bool,
     pub distance: f32,
     /// Degrees.
     pub spin_angle: f32,
@@ -298,6 +299,7 @@ impl Default for Params {
             bridge_cuts: 0,
             twist: 0,
             merge: false,
+            reverse: false,
             distance: 0.2,
             spin_angle: 360.,
             spin_steps: 12,
@@ -367,6 +369,7 @@ impl Params {
             ToolToggle::Individual => self.individual,
             ToolToggle::Outset => self.outset,
             ToolToggle::Merge => self.merge,
+            ToolToggle::Reverse => self.reverse,
         }
     }
 
@@ -383,9 +386,13 @@ impl Params {
             ToolToggle::Individual => self.individual = value,
             ToolToggle::Outset => self.outset = value,
             ToolToggle::Merge => self.merge = value,
+            ToolToggle::Reverse => self.reverse = value,
         }
     }
 }
+
+/// Furthest a loop cut slides along its ring edges, as a fraction.
+const MAX_SLIDE: f32 = 0.999;
 
 /// What the running tool is waiting for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -516,6 +523,7 @@ pub(crate) struct LastOp {
     /// Knife polyline and view direction, object space.
     pub knife: Vec<Vec3>,
     pub view: Vec3,
+    pub eye: Option<Vec3>,
     /// Scene revision after the operation; any other edit hides the panel.
     pub revision: u64,
     pub error: Option<String>,
@@ -531,6 +539,8 @@ pub(crate) struct Inputs {
     pub knife: Vec<Vec3>,
     /// Object space view direction (knife) or spin axis.
     pub view: Vec3,
+    /// Object space viewpoint of a perspective view (knife).
+    pub eye: Option<Vec3>,
     /// Mean object scale, to turn world distances into object space.
     pub scale: f32,
 }
@@ -569,11 +579,10 @@ pub(crate) fn run(
             let edge = inputs
                 .edge
                 .ok_or_else(|| anyhow::anyhow!("Point at an edge ring"))?;
-            let slide = if params.flip {
-                -params.slide
-            } else {
-                params.slide
-            };
+            // At the very end of the ring edges the new loop would fall onto
+            // the old one, which the operator rejects.
+            let slide = params.slide.clamp(-MAX_SLIDE, MAX_SLIDE);
+            let slide = if params.flip { -slide } else { slide };
             let cut = result.loop_cut(
                 sorted(edge),
                 &LoopCutOptions {
@@ -596,6 +605,7 @@ pub(crate) fn run(
                 &KnifeOptions {
                     cut_through: params.cut_through,
                     only_selected: false,
+                    eye: inputs.eye,
                 },
             )?
         }
@@ -651,6 +661,7 @@ pub(crate) fn run(
                         segments: params.bridge_cuts + 1,
                         twist: params.twist,
                         merge: params.merge,
+                        reverse: params.reverse,
                         ..Default::default()
                     },
                 )
@@ -707,6 +718,47 @@ pub(crate) fn run(
         }
     };
     Ok((result, selection_out))
+}
+
+/// The camera in an object's space: the axis toward the viewer for a spin, or
+/// for the knife the direction of view, with the viewpoint in perspective.
+fn object_view(
+    kind: ToolKind,
+    camera: supersolid_core::Camera,
+    world: Mat4,
+) -> (Vec3, Option<Vec3>) {
+    let inverse = world.inverse();
+    let back = camera.view_matrix().inverse().z_axis.truncate();
+    if kind == ToolKind::Knife && !camera.orthographic {
+        // The image plane's normal, which under uneven scale is not the image
+        // of the direction of view.
+        let normal = world.transpose().transform_vector3(-back);
+        return (
+            normal.normalize_or_zero(),
+            Some(inverse.transform_point3(camera.position())),
+        );
+    }
+    let back = inverse.transform_vector3(back).normalize_or_zero();
+    (if kind == ToolKind::Knife { -back } else { back }, None)
+}
+
+/// Knife points in object space. A point snapped to a vertex becomes that
+/// vertex again, not its position after a round trip through world space.
+fn knife_path(points: &[Vec3], mesh: &Mesh, world: Mat4) -> Vec<Vec3> {
+    let inverse = world.inverse();
+    let mut path: Vec<Vec3> = points
+        .iter()
+        .map(|&p| inverse.transform_point3(p))
+        .collect();
+    for &position in &mesh.positions {
+        let placed = world.transform_point3(position);
+        for (point, own) in points.iter().zip(&mut path) {
+            if *point == placed {
+                *own = position;
+            }
+        }
+    }
+    path
 }
 
 fn axis_or_up(axis: Vec3) -> Vec3 {
@@ -931,8 +983,19 @@ impl Studio {
                         .into();
             }
             _ => {
+                if let Some(tool) = self.model.tool.as_mut() {
+                    // Which way round the loops run belongs to this selection.
+                    tool.params.reverse = false;
+                }
                 self.rerun_tool(cx);
-                let failed = self.model.tool.as_ref().and_then(|tool| tool.error.clone());
+                let mut failed = self.model.tool.as_ref().and_then(|tool| tool.error.clone());
+                if kind == ToolKind::Bridge && failed.is_some() {
+                    // The loops may only join the other way round.
+                    self.toggle_tool_option(ToolToggle::Reverse, cx);
+                    if self.model.tool.as_ref().is_some_and(|tool| tool.applied) {
+                        failed = None;
+                    }
+                }
                 if kind == ToolKind::Bridge
                     && let Some(error) = failed
                 {
@@ -983,23 +1046,14 @@ impl Studio {
             return;
         };
         let world = tool.before.world_transform(object).unwrap_or_default();
-        let inverse = world.inverse();
-        let view = inverse
-            .transform_vector3(self.scene.camera.view_matrix().inverse().z_axis.truncate())
-            .normalize_or_zero();
+        let (view, eye) = object_view(tool.kind, self.scene.camera, world);
         let inputs = Inputs {
             selection: tool.selection_before.clone(),
             mode: Some(tool.mode_before),
             edge: tool.edge,
-            knife: tool
-                .points
-                .iter()
-                .map(|p| inverse.transform_point3(*p))
-                .collect(),
-            view: match tool.kind {
-                ToolKind::Knife => -view,
-                _ => view,
-            },
+            knife: knife_path(&tool.points, base, world),
+            view,
+            eye,
             scale: mean_scale(world),
         };
         match run(tool.kind, &tool.params, base, &inputs) {
@@ -1095,6 +1149,7 @@ impl Studio {
             edge: last.edge,
             knife: last.knife.clone(),
             view: last.view,
+            eye: last.eye,
             scale: mean_scale(world),
         };
         match run(last.kind, &last.params, base, &inputs) {
@@ -1133,7 +1188,7 @@ impl Studio {
         let Some(mut tool) = self.model.tool.take() else {
             return;
         };
-        if tool.kind == ToolKind::LoopCut && !tool.applied {
+        if tool.kind == ToolKind::LoopCut && !tool.applied && tool.phase == Phase::Hover {
             // Return while hovering cuts at the center.
             if let Some(preview) = tool.preview.as_ref() {
                 tool.edge = Some(preview.edge);
@@ -1168,10 +1223,12 @@ impl Studio {
         self.history.checkpoint(&tool.before);
         self.dirty = true;
         let world = tool.before.world_transform(tool.object).unwrap_or_default();
-        let inverse = world.inverse();
-        let view = inverse
-            .transform_vector3(self.scene.camera.view_matrix().inverse().z_axis.truncate())
-            .normalize_or_zero();
+        let (view, eye) = object_view(tool.kind, self.scene.camera, world);
+        let knife = tool
+            .before
+            .object_mesh(tool.object)
+            .map(|mesh| knife_path(&tool.points, mesh, world))
+            .unwrap_or_default();
         let label = tool.kind.label();
         self.invalidate(true, cx);
         self.model.last = Some(LastOp {
@@ -1182,16 +1239,9 @@ impl Studio {
             mode: tool.mode_before,
             params: tool.params,
             edge: tool.edge,
-            knife: tool
-                .points
-                .iter()
-                .map(|p| inverse.transform_point3(*p))
-                .collect(),
-            view: if tool.kind == ToolKind::Knife {
-                -view
-            } else {
-                view
-            },
+            knife,
+            view,
+            eye,
             revision: self.scene_revision,
             error: None,
         });
@@ -1317,6 +1367,9 @@ impl Studio {
             }
             "m" if toggle(ToolToggle::Merge).is_some() => {
                 self.toggle_tool_option(ToolToggle::Merge, cx)
+            }
+            "r" if toggle(ToolToggle::Reverse).is_some() => {
+                self.toggle_tool_option(ToolToggle::Reverse, cx)
             }
             _ => {
                 // Typing a number edits the tool's main value.
@@ -1582,6 +1635,56 @@ mod tests {
     }
 
     #[test]
+    fn sliding_a_loop_cut_to_the_end_still_cuts() {
+        let mesh = cube();
+        let edge = mesh.edges()[0];
+        for (slide, even) in [(1., false), (-1., false), (1., true), (-1., true)] {
+            let params = Params {
+                slide,
+                even,
+                ..Default::default()
+            };
+            let input = Inputs {
+                edge: Some(edge),
+                ..inputs(BTreeSet::new(), EditMode::Edge)
+            };
+            let (result, _) = run(ToolKind::LoopCut, &params, &mesh, &input).unwrap();
+            result.validate().unwrap();
+            assert_eq!(result.positions.len(), mesh.positions.len() + 4);
+        }
+    }
+
+    #[test]
+    fn knife_follows_the_camera_of_a_placed_object() {
+        let mesh = cube();
+        let world = Mat4::from_translation(Vec3::new(2., 1., -3.))
+            * Mat4::from_rotation_y(0.6)
+            * Mat4::from_scale(Vec3::new(1.5, 0.5, 4.));
+        let mut camera = supersolid_core::Camera {
+            target: world.transform_point3(Vec3::ZERO),
+            ..Default::default()
+        };
+        // Opposite corners of the top face, as clicks snapped to them.
+        let corners = [Vec3::new(-1., 1., -1.), Vec3::new(1., 1., 1.)];
+        let points = corners.map(|p| world.transform_point3(p));
+        assert_eq!(knife_path(&points, &mesh, world), corners);
+        for orthographic in [false, true] {
+            camera.orthographic = orthographic;
+            let (view, eye) = object_view(ToolKind::Knife, camera, world);
+            assert_eq!(eye.is_none(), orthographic);
+            let input = Inputs {
+                knife: knife_path(&points, &mesh, world),
+                view,
+                eye,
+                ..inputs(BTreeSet::new(), EditMode::Edge)
+            };
+            let (result, _) = run(ToolKind::Knife, &Params::default(), &mesh, &input).unwrap();
+            assert_eq!(result.positions.len(), 8);
+            assert_eq!(result.faces.len(), 7);
+        }
+    }
+
+    #[test]
     fn even_slide_keeps_new_vertices_on_their_ring_edges() {
         let mesh = cube();
         let edge = mesh.edges()[0];
@@ -1659,5 +1762,10 @@ mod tests {
         assert_eq!(ToolParam::Segments.group(), ToolKind::Bevel.params());
         assert_eq!(ToolParam::Cuts.format(2.), "2");
         assert_eq!(ToolParam::SpinAngle.format(180.), "180°");
+        // The angle control offers what the operator accepts.
+        params.set(ToolParam::SpinAngle, 360.5);
+        assert_eq!(params.spin_angle, 360.);
+        params.set(ToolParam::SpinAngle, -720.);
+        assert_eq!(params.spin_angle, -360.);
     }
 }

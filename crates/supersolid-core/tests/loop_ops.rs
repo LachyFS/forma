@@ -505,6 +505,41 @@ fn bridge_two_holes_of_a_closed_mesh_by_face_region() {
 }
 
 #[test]
+fn bridge_makes_a_straight_tube_between_planes_facing_the_same_way() {
+    for flipped in [false, true] {
+        let mut mesh = Mesh::primitive(Primitive::Plane);
+        if flipped {
+            mesh.faces[0].reverse();
+            mesh.attributes.uv_maps[0].uvs[0].reverse();
+        }
+        let lower = mesh.clone();
+        mesh.append(&lower, Mat4::from_translation(Vec3::new(0.3, 2.0, 0.0)))
+            .unwrap();
+        let bridge = mesh
+            .bridge_edge_loops(
+                &MeshSelection::from_edges(mesh.edges()),
+                &BridgeOptions::default(),
+            )
+            .unwrap();
+        mesh.validate().unwrap();
+        assert_eq!(bridge.faces.len(), 4);
+        // Every wall joins an edge to the one right above it.
+        for &face in &bridge.faces {
+            let [low, high] = [-1.0, 1.0].map(|side: f32| {
+                let ends: Vec<Vec3> = mesh.faces[face]
+                    .iter()
+                    .map(|&v| mesh.positions[v as usize])
+                    .filter(|p| (p.y - 1.0) * side > 0.0)
+                    .collect();
+                assert_eq!(ends.len(), 2);
+                (ends[0] + ends[1]) * 0.5
+            });
+            assert!((high - low).distance(Vec3::new(0.3, 2.0, 0.0)) < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn bridge_boundary_loops_with_segments_interpolates_rows() {
     let mut mesh = two_cubes();
     mesh.delete_elements(
