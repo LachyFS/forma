@@ -223,7 +223,7 @@ impl BrushSettings {
     }
 }
 
-/// One stamp of a brush, in the mesh's local space.
+/// One stamp of a brush, in the space of the working copy it is applied to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
     /// The point on the surface under the pointer.

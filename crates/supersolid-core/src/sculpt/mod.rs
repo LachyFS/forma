@@ -8,6 +8,11 @@
 //! the scene mesh and records it as a [`VertexDelta`] undo step that stores
 //! only the vertices the stroke touched.
 //!
+//! The working copy of an unevenly scaled object holds the scaled shape
+//! ([`SculptMesh::with_scale`]), so a brush stays round and pushes along the
+//! normals the user sees. Everything that reads or writes the mesh itself
+//! converts.
+//!
 //! The mask is a per-vertex value from 0 (free) to 1 (protected), kept in
 //! the mesh's [`MASK_LAYER`] weight layer so it saves with the file.
 mod brush;
@@ -29,10 +34,11 @@ pub const MASK_LAYER: &str = "Sculpt mask";
 pub const COARSE_TRIANGLES: usize = 20_000;
 
 const NONE: u32 = u32::MAX;
-/// Largest coordinate a brush may move a vertex to (see `Mesh::validate`).
+/// Largest mesh coordinate a brush may move a vertex to (see
+/// `Mesh::validate`).
 const COORDINATE_LIMIT: f32 = 1.0e8;
 
-/// A ray hit on the sculpt mesh, in its local space.
+/// A ray hit on the sculpt mesh, in the working copy's space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SculptHit {
     pub distance: f32,
@@ -108,7 +114,9 @@ impl Stroke {
 
 /// A mesh prepared for sculpting. See the module documentation.
 pub struct SculptMesh {
+    /// The mesh's positions times `scale`.
     positions: Vec<Vec3>,
+    scale: Vec3,
     normals: Vec<Vec3>,
     mask: Vec<f32>,
     triangles: Vec<[u32; 3]>,
@@ -140,7 +148,14 @@ pub struct SculptMesh {
 
 impl SculptMesh {
     pub fn new(mesh: &Mesh) -> Self {
-        let positions = mesh.positions.clone();
+        Self::with_scale(mesh, Vec3::ONE)
+    }
+
+    /// A working copy of `mesh` stretched by `scale` (positive) along its
+    /// axes. Positions, normals, bounds, rays and dabs are in that stretched
+    /// space.
+    pub fn with_scale(mesh: &Mesh, scale: Vec3) -> Self {
+        let positions: Vec<Vec3> = mesh.positions.iter().map(|&p| p * scale).collect();
         let count = positions.len();
         let with_faces = mesh.triangles_with_faces();
         let triangles: Vec<[u32; 3]> = with_faces.iter().map(|(t, _)| *t).collect();
@@ -220,6 +235,7 @@ impl SculptMesh {
             touched_triangles: Vec::new(),
             touched_vertices: Vec::new(),
             positions,
+            scale,
             triangles,
         };
         for index in 0..triangle_count {
@@ -241,6 +257,20 @@ impl SculptMesh {
 
     pub fn positions(&self) -> &[Vec3] {
         &self.positions
+    }
+
+    /// The scale the working copy was made with.
+    pub fn scale(&self) -> Vec3 {
+        self.scale
+    }
+
+    /// The position and normal of `vertex` in the mesh's own space, without
+    /// the working copy's scale.
+    pub fn mesh_vertex(&self, vertex: usize) -> (Vec3, Vec3) {
+        (
+            self.positions[vertex] / self.scale,
+            (self.normals[vertex] * self.scale).normalize_or(Vec3::Y),
+        )
     }
 
     /// Smooth (area-weighted) vertex normals.
@@ -265,14 +295,17 @@ impl SculptMesh {
         self.triangles.len() < COARSE_TRIANGLES
     }
 
+    /// The area of the mesh in its own space, which voxel sizes refer to.
     pub fn surface_area(&self) -> f32 {
+        // Cross products scale by the other two axes.
+        let unscale = self.scale / self.scale.element_product();
         self.triangle_normals
             .iter()
-            .map(|n| f64::from(n.length()) * 0.5)
+            .map(|n| f64::from((*n * unscale).length()) * 0.5)
             .sum::<f64>() as f32
     }
 
-    /// The local-space bounds of the mesh.
+    /// The bounds of the working copy.
     pub fn bounds(&self) -> (Vec3, Vec3) {
         self.pbvh
             .nodes
@@ -280,7 +313,7 @@ impl SculptMesh {
             .map_or((Vec3::ZERO, Vec3::ZERO), |root| (root.min, root.max))
     }
 
-    /// The nearest surface hit along a local-space ray.
+    /// The nearest surface hit along a ray.
     pub fn raycast(&self, origin: Vec3, direction: Vec3) -> Option<SculptHit> {
         let (distance, triangle, u, v) =
             self.pbvh
@@ -335,7 +368,7 @@ impl SculptMesh {
         Some(VertexDelta {
             object,
             indices,
-            positions,
+            positions: positions.iter().map(|&p| p / self.scale).collect(),
             mask: stroke.mask_changed.then_some(mask),
         })
     }
@@ -387,8 +420,8 @@ impl SculptMesh {
             .count()
     }
 
-    /// Move the grabbed vertices to their start positions plus `offset`
-    /// (local space), each scaled by its weight and mirrored per pass.
+    /// Move the grabbed vertices to their start positions plus `offset`,
+    /// each scaled by its weight and mirrored per pass.
     pub fn grab_to(&mut self, offset: Vec3) {
         if !offset.is_finite() {
             return;
@@ -400,7 +433,7 @@ impl SculptMesh {
             }
             let v = self.stroke.indices[slot];
             let target = self.stroke.positions[slot] + k * offset;
-            if within_limits(target) {
+            if within_limits(target, self.scale) {
                 self.positions[v as usize] = target;
                 self.moved.push(v);
             }
@@ -442,6 +475,22 @@ impl SculptMesh {
         out.append(&mut self.changed);
     }
 
+    /// [`SculptMesh::write_to`] for the stroke `delta` records. `delta` takes
+    /// the values it restores from `mesh`, so undo is exact whatever the
+    /// working copy's scale rounds.
+    pub fn write_stroke(&self, mesh: &mut Mesh, delta: &mut VertexDelta) -> Result<()> {
+        let old: Option<Vec<Vec3>> = delta
+            .indices
+            .iter()
+            .map(|&v| mesh.positions.get(v as usize).copied())
+            .collect();
+        self.write_to(mesh, &delta.indices)?;
+        if let Some(old) = old {
+            delta.positions = old;
+        }
+        Ok(())
+    }
+
     /// Copy the positions and mask values of `indices` into `mesh`, which
     /// must be the mesh this was built from. Creates the mask layer when a
     /// written vertex is masked.
@@ -456,7 +505,12 @@ impl SculptMesh {
             "Vertex index out of range"
         );
         for &v in indices {
-            mesh.positions[v as usize] = self.positions[v as usize];
+            let (position, sculpted) =
+                (&mut mesh.positions[v as usize], self.positions[v as usize]);
+            // A vertex the brush only masked must not drift by a rounding.
+            if *position * self.scale != sculpted {
+                *position = sculpted / self.scale;
+            }
         }
         if mesh.weight_layer(MASK_LAYER).is_none() {
             if indices.iter().all(|&v| self.mask[v as usize] == 0.0) {
@@ -492,7 +546,7 @@ impl SculptMesh {
         self.moved.clear();
         for &v in indices {
             let i = v as usize;
-            self.positions[i] = mesh.positions[i];
+            self.positions[i] = mesh.positions[i] * self.scale;
             self.mask[i] = layer.map_or(0.0, |layer| layer.weights[i].clamp(0.0, 1.0));
             self.moved.push(v);
             self.mark_changed(v);
@@ -804,7 +858,7 @@ impl SculptMesh {
         for (hit, &target) in self.hits.iter().zip(&self.targets) {
             let v = hit.vertex as usize;
             let old = self.positions[v];
-            if target == old || !within_limits(target) {
+            if target == old || !within_limits(target, self.scale) {
                 continue;
             }
             self.stroke.record(hit.vertex, old, self.mask[v]);
@@ -903,9 +957,10 @@ fn valid_dab(dab: &Dab) -> bool {
         && dab.pressure.is_finite()
 }
 
+/// Whether the mesh can hold the working copy's position `p`.
 #[inline]
-fn within_limits(p: Vec3) -> bool {
-    p.is_finite() && p.abs().max_element() <= COORDINATE_LIMIT
+fn within_limits(p: Vec3, scale: Vec3) -> bool {
+    p.is_finite() && p.abs().cmple(scale * COORDINATE_LIMIT).all()
 }
 
 /// Turn per-slot counts (stored one place to the right) into offsets.
