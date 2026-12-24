@@ -39,8 +39,7 @@ mod startup;
 mod text_entry;
 mod theme;
 mod timeline;
-// GPUI's test window has no native view to watch.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 mod trackpad;
 mod transform;
 mod ui;

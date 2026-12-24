@@ -306,7 +306,7 @@ pub struct Studio {
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
     pub(crate) transform_drag: Option<TransformDrag>,
     pub(crate) sketch: crate::sketch::SketchState,
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(target_os = "macos")]
     _pinch_monitor: Option<crate::trackpad::PinchMonitor>,
     worker: RenderWorker,
     pub(crate) path: Option<PathBuf>,
@@ -555,7 +555,7 @@ impl Studio {
             trackpad_gesture: Default::default(),
             transform_drag: None,
             sketch: Default::default(),
-            #[cfg(all(target_os = "macos", not(test)))]
+            #[cfg(target_os = "macos")]
             _pinch_monitor: crate::trackpad::PinchMonitor::install(window, cx),
             worker,
             path: None,

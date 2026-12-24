@@ -32,18 +32,14 @@ async-channel = "2.5"
 # Names the oneshot receivers of GPUI's file dialogs (src/platform).
 futures = "0.3"
 
-# The document tests run a whole Studio in GPUI's test window. The platform
-# needs the matching feature for GPUI's test-only methods.
-[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-gpui = { version = "0.3.0", features = ["test-support"] }
-gpui_platform = { version = "0.3.0", default-features = false, features = [
-    "test-support",
-] }
-
 [features]
 # `--ui-capture` renders GPUI's scene offscreen instead of reading the window
 # compositor, so captures still work while the screen is locked or asleep.
 offscreen-capture = ["gpui/test-support", "gpui_platform/test-support"]
+
+# Tests run the real Studio in GPUI's test window (src/app/tests.rs).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
 
 # Signed package updates replace an installed executable; browsers have none.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

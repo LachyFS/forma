@@ -1,6 +1,6 @@
 //! Document life cycle tests. A real Studio runs in GPUI's test window with a
-//! renderer that cannot start and a CAD host that answers nothing, so these
-//! need neither a GPU nor a worker process.
+//! renderer that cannot start and, unless a test needs it, a CAD kernel that
+//! has shut down, so these need neither a GPU nor a worker process.
 use super::{Command, EditMode, Field, Studio};
 use gpui::{AnyWindowHandle, TestAppContext, WindowHandle, px, size};
 use std::path::{Path, PathBuf};
@@ -11,16 +11,24 @@ use supersolid_render::Backend;
 type Window = WindowHandle<Studio>;
 
 fn studio(cx: &mut TestAppContext) -> Window {
-    // The render thread gives up on a backend this system does not have, and
-    // says so from outside GPUI's scheduler.
+    open(cx, false)
+}
+
+/// Parts regenerate, in this process and before the test goes on.
+fn studio_with_kernel(cx: &mut TestAppContext) -> Window {
+    open(cx, true)
+}
+
+fn open(cx: &mut TestAppContext, kernel: bool) -> Window {
+    // No native build has the browser's backend: the render thread gives up,
+    // and says so from outside GPUI's scheduler.
     cx.executor().allow_parking();
-    let backend = if cfg!(windows) {
-        Backend::Metal
-    } else {
-        Backend::Dx12
-    };
     let window = cx.open_window(size(px(1512.), px(960.)), |window, cx| {
-        Studio::new(backend, None, window, cx)
+        let studio = Studio::new(Backend::WebGpu, None, window, cx);
+        if !kernel {
+            studio.shutdown_cad();
+        }
+        studio
     });
     for _ in 0..1000 {
         cx.run_until_parked();
