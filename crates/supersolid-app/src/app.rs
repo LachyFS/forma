@@ -269,7 +269,7 @@ pub struct Studio {
     pub objects_selected: std::collections::BTreeSet<u64>,
     pub selected_face: Option<usize>,
     pub edit_mode: EditMode,
-    last_edit_mode: EditMode,
+    pub(crate) last_edit_mode: EditMode,
     pub selected_edge: Option<[u32; 2]>,
     pub selected_vertex: Option<u32>,
     pub components: std::collections::BTreeSet<supersolid_core::MeshElement>,

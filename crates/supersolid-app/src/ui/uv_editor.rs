@@ -1448,6 +1448,34 @@ mod tests {
     }
 
     #[test]
+    fn the_uv_editor_opens_from_object_mode() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        let mut studio = TestStudio::open(scene);
+        let toggle = Command::Model(ModelCommand::ToggleUvEditor);
+        studio.update(|s, w, cx| {
+            // Nothing to show: it says what is missing, and nothing opens by
+            // itself later.
+            s.execute(toggle, w, cx);
+            assert_eq!(s.status, "Edit a mesh first · Tab enters Edit mode");
+            assert!(!s.model.uv.open);
+
+            s.select_objects([id].into_iter().collect(), Some(id));
+            s.execute(toggle, w, cx);
+            assert!(s.uv_editor_visible(), "{}", s.status);
+            assert_eq!(s.edit_mode, EditMode::Face);
+            assert!(!s.history.can_undo());
+            // Left open, the pane goes with Edit mode and comes back.
+            s.execute(Command::SetEditMode(EditMode::Object), w, cx);
+            assert!(!s.uv_editor_visible());
+            s.execute(toggle, w, cx);
+            assert!(s.uv_editor_visible(), "{}", s.status);
+            s.execute(toggle, w, cx);
+            assert!(!s.uv_editor_visible() && s.mesh_editing());
+        });
+    }
+
+    #[test]
     fn a_command_ends_a_uv_drag_as_one_undo_step() {
         let (mut studio, id) = uv_editing(unwrapped_cube());
         for keys in ["tab", "alt-u", "g"] {

@@ -569,7 +569,20 @@ impl Studio {
             M::AverageIslandScale => self.uv_average_scale(cx),
             M::SeamsFromIslands => self.uv_seams_from_islands(cx),
             M::ToggleUvEditor => {
-                self.model.uv.open = !self.model.uv.open;
+                let open = !self.uv_editor_visible();
+                // The pane shows the faces Edit mode works on.
+                if open && !self.mesh_editing() {
+                    if self.modifier_target().is_none() {
+                        self.status = "Edit a mesh first · Tab enters Edit mode".into();
+                        cx.notify();
+                        return;
+                    }
+                    self.execute(Command::SetEditMode(self.last_edit_mode), window, cx);
+                    if !self.mesh_editing() {
+                        return;
+                    }
+                }
+                self.model.uv.open = open;
                 // Every opening starts with the tile fitted to the pane.
                 self.model.uv.zoom = 1.;
                 self.model.uv.pan = glam::Vec2::ZERO;

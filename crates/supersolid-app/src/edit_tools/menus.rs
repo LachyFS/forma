@@ -259,7 +259,7 @@ pub(crate) fn items(studio: &Studio, menu: &MenuState) -> Vec<MenuItem> {
             action(M::Seam(true)),
             action(M::Seam(false)),
             action(M::SeamsFromIslands),
-            checked(M::ToggleUvEditor, studio.model.uv.open),
+            checked(M::ToggleUvEditor, studio.uv_editor_visible()),
         ],
         EditMenu::Falloff => {
             let p = studio.model.proportional;
