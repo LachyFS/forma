@@ -297,9 +297,7 @@ fn gaps(geometry: &Geometry, result: &Tessellation) -> Option<FeatureIssue> {
             "Export it again as a closed solid from the program it came from, \
              or convert it to a mesh and repair that"
         }
-        Geometry::Solid(_) => {
-            "Try another tessellation quality, or change the last feature a little"
-        }
+        Geometry::Solid(_) => "Change the size or the position of the last feature a little",
     };
     Some(FeatureIssue {
         feature: 0,
