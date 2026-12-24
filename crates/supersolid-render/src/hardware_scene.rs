@@ -45,6 +45,7 @@ struct Shape {
 /// Where one object's triangles are, and what they were made from.
 struct Block {
     made_from: u64,
+    shape: ShapeKey,
     first: u32,
     count: u32,
     room: u32,
@@ -179,7 +180,14 @@ impl HardwareScene {
             return;
         }
         let mesh = object.instance.mesh;
-        let prepared = MeshGeometry::new(mesh);
+        // A drag changes one mesh again and again; most of the preparation
+        // stays as it was.
+        let before = self
+            .blocks
+            .get(&object.instance.object.id)
+            .and_then(|block| self.shapes.get(&block.shape))
+            .and_then(|shape| shape.prepared.as_ref());
+        let prepared = MeshGeometry::after(object.instance.shared, before);
         let place = |vertex: u32| {
             let p = mesh.positions[vertex as usize];
             let p = if object.shape.1 == 0 {
@@ -267,6 +275,7 @@ impl HardwareScene {
                 Block {
                     // Nothing is there yet.
                     made_from: 0,
+                    shape: (0, 0),
                     first: first as u32,
                     count: 0,
                     room,
@@ -287,7 +296,7 @@ impl HardwareScene {
         shape.prepared_used = self.updates;
         let prepared = shape
             .prepared
-            .get_or_insert_with(|| MeshGeometry::new(object.instance.mesh));
+            .get_or_insert_with(|| MeshGeometry::after(object.instance.shared, None));
         let source = ObjectTriangles::new(scene, object.index, &object.instance, prepared);
         let (triangles, lights) = make(&source);
         if !triangles.is_empty() {
@@ -295,6 +304,7 @@ impl HardwareScene {
             queue.write_buffer(&self.triangles, offset, bytemuck::cast_slice(&triangles));
         }
         block.made_from = object.made_from;
+        block.shape = object.shape;
         block.count = triangles.len() as u32;
         block.lights = lights;
         debug_assert!(block.count <= block.room);

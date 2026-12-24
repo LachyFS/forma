@@ -7,6 +7,9 @@
 //! holds the handful of edges around one vertex.
 use supersolid_core::Mesh;
 
+/// Stands for no edge.
+pub(crate) const NO_EDGE: u32 = u32::MAX;
+
 pub(crate) struct EdgeTable {
     /// Where each vertex's edges to higher vertices start in `far`.
     first: Vec<u32>,
@@ -22,6 +25,19 @@ pub(crate) fn polygon_edges(face: &[u32]) -> impl Iterator<Item = (u32, u32)> + 
         .zip(next)
         .filter(|(a, b)| a != b)
         .map(|(&a, &b)| (a.min(b), a.max(b)))
+}
+
+/// Every polygon with each of its edges, given [`EdgeTable::sides`].
+pub(crate) fn polygon_sides<'a>(
+    mesh: &'a Mesh,
+    sides: &'a [u32],
+) -> impl Iterator<Item = (usize, u32)> + 'a {
+    let polygons = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .flat_map(|(index, face)| std::iter::repeat_n(index, polygon_edges(face).count()));
+    polygons.zip(sides.iter().copied())
 }
 
 impl EdgeTable {
@@ -95,20 +111,27 @@ impl EdgeTable {
             })
     }
 
+    /// The numbers of every polygon's edges, one after another in the order of
+    /// [`polygon_edges`].
+    pub fn sides(&self, mesh: &Mesh) -> Vec<u32> {
+        mesh.faces
+            .iter()
+            .flat_map(|face| polygon_edges(face))
+            .map(|(a, b)| self.find(a, b).map_or(NO_EDGE, |edge| edge as u32))
+            .collect()
+    }
+
     /// Which edges a wireframe draws, as [`Mesh::display_edges`] says: all of
     /// them, or in a grouped mesh those that are not inside one group.
-    pub fn displayed(&self, mesh: &Mesh) -> Vec<bool> {
+    pub fn displayed(&self, mesh: &Mesh, sides: &[u32]) -> Vec<bool> {
         if !mesh.has_groups() {
             return vec![true; self.len()];
         }
         // (group of the first polygon, uses, every use in that group)
         let mut uses = vec![(0u32, 0u32, true); self.len()];
-        for (face, &group) in mesh.faces.iter().zip(&mesh.groups) {
-            for (a, b) in polygon_edges(face) {
-                let Some(edge) = self.find(a, b) else {
-                    continue;
-                };
-                let (first, count, same) = &mut uses[edge];
+        for (face, edge) in polygon_sides(mesh, sides) {
+            let group = mesh.groups[face];
+            if let Some((first, count, same)) = uses.get_mut(edge as usize) {
                 if *count == 0 {
                     *first = group;
                 }
@@ -129,7 +152,7 @@ mod tests {
 
     fn shown(mesh: &Mesh) -> Vec<[u32; 2]> {
         let table = EdgeTable::new(mesh);
-        let displayed = table.displayed(mesh);
+        let displayed = table.displayed(mesh, &table.sides(mesh));
         for (edge, (a, b)) in table.iter() {
             assert_eq!(table.find(a, b), Some(edge));
             assert_eq!(table.find(b, a), Some(edge));
