@@ -52,6 +52,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { inflateSync } from "node:zlib";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -154,6 +155,16 @@ const check = (step, ok, detail) => {
   console.error(`${ok ? "PASS" : "FAIL"} ${at} s ${step}${detail === undefined ? "" : ` ${JSON.stringify(detail).slice(0, 300)}`}`);
   return ok;
 };
+// How much of a PNG differs from its neighbouring pixels, 0 to 1: under 0.01
+// for a page whose canvas was never drawn, over 0.02 for any view of the Studio.
+const pngDetail = (png) => {
+  const chunks = [];
+  for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") chunks.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const filtered = inflateSync(Buffer.concat(chunks));
+  return filtered.reduce((count, byte) => count + (byte ? 1 : 0), 0) / filtered.length;
+};
 const stats = (values) => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -227,14 +238,15 @@ try {
   };
   const screenshot = async (name) => {
     // The whole app is one WebGPU canvas, which headless Chrome on Linux
-    // leaves out of its screenshots.
-    const data = headlessLinux
-      ? (await evaluate(`new Promise((done) => requestAnimationFrame(() =>
-          done(document.querySelector("canvas")?.toDataURL().split(",")[1] ?? "")))`, true))
-      : (await send("Page.captureScreenshot", { format: "png" })).data;
+    // leaves out of its screenshots. A page that shows an error has none.
+    const drawn = headlessLinux && await evaluate(`new Promise((done) => requestAnimationFrame(() =>
+      done(document.querySelector("canvas")?.toDataURL().split(",")[1])))`, true);
+    const data = drawn || (await send("Page.captureScreenshot", { format: "png" })).data;
     const path = join(out, `${label}-${name}.png`);
-    writeFileSync(path, Buffer.from(data, "base64"));
+    const png = Buffer.from(data, "base64");
+    writeFileSync(path, png);
     report.screenshots = [...(report.screenshots ?? []), path];
+    if (pngDetail(png) < 0.01) report.blank = [...(report.blank ?? []), name];
     return path;
   };
   // A tool call straight into the app (window.supersolid), for setup and
@@ -1076,6 +1088,14 @@ try {
       check("the work of a closed tab is offered as a file",
         !!copied && readFileSync(join(downloads, copied), "utf8").includes("Only in the other tab"), copied);
     });
+  }
+
+  // The checks above read the app's state, which can be right behind an empty
+  // window, so look at the pictures too.
+  if (report.blank && process.platform === "linux" && !flag("--headed")) {
+    console.error("SKIP screenshots show the Studio (headless Chrome on Linux leaves the WebGPU canvas blank; use --headed)");
+  } else {
+    check("screenshots show the Studio", !report.blank, report.blank);
   }
 
   const expected = [

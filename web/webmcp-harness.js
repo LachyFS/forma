@@ -27,13 +27,11 @@ async function call(tools, name, input = {}) {
   return parse(await document.modelContext.executeTool(tool, input));
 }
 
-async function rejects(tools, name, input) {
-  try {
-    await call(tools, name, input);
-    return null;
-  } catch (error) {
-    return String(error.message || error);
-  }
+// A tool that fails resolves to `{ ok: false, error }`, because Chrome hides
+// the message of a rejected promise. Returns that message, or null.
+async function failure(tools, name, input) {
+  const output = await call(tools, name, input);
+  return output.ok === false && output.error ? String(output.error) : null;
 }
 
 function registered() {
@@ -53,8 +51,8 @@ async function run() {
 
   const pong = await call(tools, "ping", { message: "hello from the harness" });
   log("ping", pong.reply === "pong" && pong.echo === "hello from the harness", pong);
-  const bad = await rejects(tools, "ping", { message: 42 });
-  log("ping rejects bad input", !!bad, bad);
+  const bad = await failure(tools, "ping", { message: 42 });
+  log("ping reports bad input", !!bad, bad);
 
   // The bracket regenerates in WebAssembly shortly after startup.
   let info;
@@ -71,9 +69,9 @@ async function run() {
   const object = await call(tools, "get_object", { target: "Harness Ball" });
   log("material + get_object", object.materials[0].material.base_metalness > 0.5, object.info);
   const materials = await call(tools, "list_materials");
-  log("list_materials", materials.presets.some((preset) => preset.name === "glass"), materials.presets.map((preset) => preset.name));
+  log("list_materials", materials.presets.some((preset) => preset.name === "clear-glass"), materials.presets.map((preset) => preset.name));
 
-  const failed = await rejects(tools, "run_batch", { ops: [
+  const failed = await failure(tools, "run_batch", { ops: [
     { op: "add", kind: "cube", name: "Never" },
     { op: "set", target: "Missing object", values: { visible: false } },
   ] });

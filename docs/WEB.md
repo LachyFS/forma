@@ -45,7 +45,10 @@ calls the tools the way an agent would and shows the results in a panel.
 `verify-web.mjs` has no npm dependencies. It serves `web/dist` itself,
 starts Chrome (headless unless `--headed`) with `--enable-unsafe-webgpu`
 and `--use-angle=metal` on macOS, and drives it over the DevTools protocol.
-It checks, with a screenshot at each step and a JSON report:
+On Linux it uses Vulkan. Headless Chrome there runs WebGPU but leaves the
+canvas blank in screenshots, so the script takes the pictures from the canvas
+itself. If they are blank too, it skips its check of them; use `--headed`
+then. It checks, with a screenshot at each step and a JSON report:
 
 1. startup: the Studio up, the bracket regenerated, the first viewport frame;
 2. Material Preview, Solid and Rendered;
@@ -326,8 +329,8 @@ What still differs:
 
 ## Known gaps
 
-- Only Chrome 158 on macOS (WebGPU on Metal) has been checked. Safari,
-  Firefox, Windows, Linux and mobile browsers are untested.
+- Only Chrome 158 has been checked, on macOS (WebGPU on Metal) and Linux
+  (Vulkan). Safari, Firefox, Windows and mobile browsers are untested.
 - WebGPU is required for the viewport. Under WebGL2 the UI runs but the
   viewport reports that it cannot render.
 - Chrome's own File System Access pickers were not exercised by the
