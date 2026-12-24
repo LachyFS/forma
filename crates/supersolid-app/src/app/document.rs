@@ -48,7 +48,7 @@ impl Studio {
     /// Whether replacing the document now could lose something: edits, code
     /// typed in the Code tab, or a save that may still fail.
     fn holds_unsaved_work(&self, cx: &App) -> bool {
-        self.dirty || self.saving || self.has_unapplied_code(cx)
+        self.dirty || self.saving || self.holds_earlier_scene() || self.has_unapplied_code(cx)
     }
 
     /// What closing or replacing the project would throw away, for a prompt.
@@ -56,7 +56,8 @@ impl Studio {
         let mut lost = Vec::new();
         if self.saving {
             lost.push("The project is still being saved.");
-        } else if self.dirty {
+        } else if self.dirty || self.holds_earlier_scene() {
+            // A move or a tool that still runs has not marked its edit yet.
             lost.push("This project has unsaved changes. Save it first to keep your work.");
         }
         // Saving does not keep this: it is not part of the project yet.
@@ -362,7 +363,7 @@ impl Studio {
 
     /// Whether something in progress would put back, or record for undo, the
     /// whole scene as it was when it began. An import waits for it to end.
-    pub(super) fn holds_earlier_scene(&self) -> bool {
+    pub(crate) fn holds_earlier_scene(&self) -> bool {
         self.transform_drag.is_some()
             || self.panels.dragging()
             || self.model.modifiers.width_drag.is_some()

@@ -723,6 +723,20 @@ impl Studio {
     fn receive_cad(&mut self, event: HostEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::Started { .. } => {}
+            // These add to the document. A drag or a tool ends by going back
+            // to the scene it began with, which would drop them again.
+            event @ (HostEvent::Mesh { .. } | HostEvent::Imported { .. })
+                if self.holds_earlier_scene() =>
+            {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let _ = this.update(cx, |s, cx| s.receive_cad(event, cx));
+                })
+                .detach();
+                return;
+            }
             HostEvent::Regenerated(result) if crate::cad_tools::is_preview_job(result.part_id) => {
                 let outcome = crate::cad_tools::PreviewOutcome {
                     mesh: result.mesh,

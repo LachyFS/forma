@@ -2194,7 +2194,7 @@ impl Studio {
             let result = export.await;
             let _ = this.update(cx, |s, cx| {
                 s.exporting_obj = false;
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {
@@ -2229,7 +2229,7 @@ impl Studio {
             let result = export.await;
             let _ = this.update(cx, |s, cx| {
                 s.exporting_gltf = false;
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {
@@ -2356,7 +2356,7 @@ impl Studio {
             let _ = this.update(cx, |s, cx| {
                 s.exporting_stl = false;
                 // Export owns a snapshot, so editing need not discard its completion.
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {

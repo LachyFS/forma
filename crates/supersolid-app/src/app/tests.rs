@@ -1164,3 +1164,38 @@ fn a_running_step_export_counts_as_an_export(cx: &mut TestAppContext) {
     assert!(path.exists());
     assert!(!close(window, cx));
 }
+
+#[gpui::test]
+fn a_part_import_waits_for_a_transform_to_end(cx: &mut TestAppContext) {
+    let folder = Folder::new("step-import");
+    let path = folder.file("bracket.step");
+    let window = studio_with_kernel(cx);
+    run(window, cx, Command::Cad(crate::cad::CadCommand::ExportStep));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    let count = get(window, cx, |s| s.scene.objects.len());
+    window
+        .update(cx, |s, _, cx| {
+            s.import_step_from(path, cx);
+            s.start_transform(super::Tool::Move, None, true, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |s, _, cx| s.finish_transform(true, cx))
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    get(window, cx, |s| {
+        assert_eq!(s.scene.objects.len(), count + 1, "{}", s.status);
+    });
+}
+
+#[gpui::test]
+fn closing_in_the_middle_of_an_edit_asks(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    press(window, cx, "g");
+    assert!(get(window, cx, |s| s.transform_drag.is_some() && !s.dirty));
+    assert!(close(window, cx));
+    assert!(cx.has_pending_prompt());
+}
