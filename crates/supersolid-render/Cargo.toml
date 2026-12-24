@@ -16,12 +16,13 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"
 
 # Native desktop: Vulkan, Metal and DirectX 12 through wgpu, blocking device
 # creation and readback on the render worker, and the dynamically loaded
-# Open Image Denoise runtime.
+# Open Image Denoise runtime. `naga-ir` takes the modules inline.rs expands.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "metal", "dx12"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "metal", "dx12", "naga-ir"] }
 pollster = "0.4"
 libloading = "0.8"
-# Parses custom WGSL for editor diagnostics; wgpu already builds it.
+# Parses custom WGSL for editor diagnostics and expands shader calls for Metal;
+# wgpu already builds it.
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 
 # Browser: WebGPU only. Device creation and buffer mapping are asynchronous;

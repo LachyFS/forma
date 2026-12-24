@@ -1,7 +1,8 @@
-//! Register pressure of the portable kernels on this Mac: translate them to
-//! MSL as wgpu does, compile them with Metal and print each pipeline's
-//! maximum threads per threadgroup (1024 means no occupancy limit from
-//! registers; lower values mean the kernel holds more live state).
+//! Register pressure of the portable kernels on this Mac: expand their calls
+//! as the renderer does for Metal, translate them to MSL as wgpu does,
+//! compile them with Metal and print each pipeline's maximum threads per
+//! threadgroup (1024 means no occupancy limit from registers; lower values
+//! mean the kernel holds more live state).
 //! cargo test -p supersolid-render --test kernel_stats -- --ignored --nocapture
 #![cfg(target_os = "macos")]
 use naga::{
@@ -12,8 +13,7 @@ use naga::{
 use supersolid_render::{Traversal, wgsl_kernels};
 
 fn msl_source(wgsl: &str) -> String {
-    let module = naga::front::wgsl::parse_str(wgsl)
-        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(wgsl)));
+    let module = supersolid_render::inlined_module(wgsl).expect("the kernels expand");
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(wgsl)));

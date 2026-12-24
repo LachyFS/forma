@@ -407,8 +407,9 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(
-                        specialized_wgsl_source(codes, self.active_traversal(), features).into(),
+                    source: shader_source(
+                        &self.device,
+                        specialized_wgsl_source(codes, self.active_traversal(), features),
                     ),
                 }))
         })
@@ -1294,13 +1295,13 @@ impl Kernels {
             // leaves out every optional path tracer feature (`ShaderFeatures`).
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Supersolid viewport and path tracer"),
-                source: wgpu::ShaderSource::Wgsl(
+                source: shader_source(
+                    device,
                     format!(
                         "{}\n{}",
                         specialized_wgsl_source(&[], traversal, ShaderFeatures::default()),
                         gpu_denoise::SOURCE
-                    )
-                    .into(),
+                    ),
                 ),
             });
             let bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1525,6 +1526,14 @@ pub(super) fn checked_gpu<T>(
         let _ = device;
         action().with_context(|| label.to_string())
     }
+}
+
+/// WGSL as `device` should compile it; every shader module goes through here.
+#[cfg(not(target_family = "wasm"))]
+pub(super) use crate::inline::shader_source;
+#[cfg(target_family = "wasm")]
+pub(super) fn shader_source(_: &wgpu::Device, source: String) -> wgpu::ShaderSource<'static> {
+    wgpu::ShaderSource::Wgsl(source.into())
 }
 
 pub(super) fn pipeline(
