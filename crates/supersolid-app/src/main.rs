@@ -115,6 +115,7 @@ fn main() -> Result<()> {
         harness: options.harness,
         ..Default::default()
     };
+    supersolid::guard_system_quit();
     gpui_platform::application()
         .with_assets(supersolid::Assets)
         .run(move |cx| supersolid::run_studio(cx, options));

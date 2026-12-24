@@ -168,6 +168,14 @@ impl Default for StudioOptions {
     }
 }
 
+/// Let quits that the system starts ask about unsaved work: the Dock's Quit,
+/// logging out and shutting down on macOS, where GPUI has no hook for them.
+/// Call it before `gpui::Application::run`.
+pub fn guard_system_quit() {
+    #[cfg(target_os = "macos")]
+    platform::terminate::install();
+}
+
 /// Open the Supersolid window in a launched GPUI application and wire up its
 /// actions. Call it from `gpui::Application::run`, after `with_assets(Assets)`.
 ///
@@ -227,6 +235,22 @@ pub fn run_studio_with(
         let window = opening.await.expect("could not open Supersolid window");
         cx.update(|cx| {
             register_actions(window, cx);
+            #[cfg(target_os = "macos")]
+            if !unattended {
+                let mut app = cx.to_async();
+                platform::terminate::before_quit(move || {
+                    let may_quit = window.update(&mut app, |s, w, cx| {
+                        let may_quit = s.should_close(w, cx);
+                        if !may_quit {
+                            // The question may be behind another app's windows.
+                            cx.activate(true);
+                        }
+                        may_quit
+                    });
+                    // Without a window the user has already answered.
+                    may_quit.unwrap_or(true)
+                });
+            }
             #[cfg(not(target_family = "wasm"))]
             set_menus(cx);
             #[cfg(not(target_family = "wasm"))]

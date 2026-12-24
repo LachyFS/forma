@@ -21,6 +21,9 @@ mod native;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use native::*;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod terminate;
+
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(target_family = "wasm")]
