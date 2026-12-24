@@ -33,6 +33,7 @@ pub mod host;
 mod polyhedron;
 pub mod protocol;
 pub mod regions;
+mod slide;
 mod step;
 mod tessellate;
 mod trace;

@@ -4,7 +4,9 @@ use common::*;
 use glam::Vec3;
 use std::f64::consts::PI;
 use supersolid_core::FeatureOperation::Join;
-use supersolid_core::{ChamferFeature, EdgeRef, FeatureKind, SketchEntity};
+use supersolid_core::{
+    ChamferFeature, EdgeRef, FaceRef, FeatureKind, PushPullFeature, SketchEntity,
+};
 
 const TURNED: Vec3 = Vec3::new(0.4, 0.2, -0.7);
 
@@ -195,5 +197,85 @@ fn chamfers_beside_a_hole_are_cut_or_refused() {
             result.issues
         );
         assert_closed("all", &result.mesh.unwrap(), drilled, 1.0e-3);
+    }
+}
+
+/// A plate with a hole whose right side is drawn as two lines.
+fn split(scale: f32, turn: Vec3) -> FeatureKind {
+    let corners = [
+        (-50.0, -30.0),
+        (50.0, -30.0),
+        (50.0, 0.0),
+        (50.0, 30.0),
+        (-50.0, 30.0),
+    ];
+    let mut sketch = outline(&corners.map(|(x, y)| (x * scale, y * scale)));
+    sketch.push(circle((-10.0 * scale, 0.0), 10.0 * scale));
+    extrude(plane(Vec3::ZERO, turn, 0.0), sketch, 8.0 * scale, Join)
+}
+
+/// Push the side at `x`, picked at height `y`.
+fn push(turn: Vec3, (x, y): (f32, f32), scale: f32, distance: f32) -> FeatureKind {
+    let plane = plane(Vec3::ZERO, turn, 0.0);
+    let normal = plane.x_axis * x.signum();
+    let up = plane.x_axis.cross(plane.y_axis);
+    let point = (plane.x_axis * x + plane.y_axis * y + up * 4.0) * scale * MM;
+    FeatureKind::PushPull(PushPullFeature {
+        face: FaceRef { point, normal },
+        distance: distance * scale * MM,
+    })
+}
+
+#[test]
+fn a_side_drawn_as_two_lines_stays_two_sides() {
+    let flat = (6000.0 - PI * 100.0) * 8.0;
+    for scale in [0.05_f32, 1.0, 20.0] {
+        for turn in [Vec3::ZERO, TURNED] {
+            let cube = f64::from(scale).powi(3);
+            for distance in [6.0_f32, -6.0, 45.0] {
+                let name = format!("half a side at {scale}, turned by {turn}, by {distance}");
+                let half = part(
+                    &name,
+                    vec![
+                        split(scale, turn),
+                        push(turn, (50.0, 15.0), scale, distance),
+                    ],
+                );
+                let expected = (flat + 240.0 * f64::from(distance)) * cube;
+                assert_closed(&name, &clean(&half), expected, 4.0e-4);
+            }
+            // The far side is one line and moves as a whole.
+            let name = format!("a whole side at {scale}, turned by {turn}");
+            let whole = part(
+                &name,
+                vec![split(scale, turn), push(turn, (-50.0, 0.0), scale, 6.0)],
+            );
+            let expected = (flat + 480.0 * 6.0) * cube;
+            assert_closed(&name, &clean(&whole), expected, 4.0e-4);
+        }
+    }
+}
+
+#[test]
+fn pushes_that_meet_something_still_cut() {
+    // The half side goes 20 mm past the hole's nearest point.
+    let deep = part(
+        "Deep",
+        vec![split(1.0, TURNED), push(TURNED, (50.0, 15.0), 1.0, -55.0)],
+    );
+    let steps = 4000;
+    // What is left of the hole's upper half beyond x = -5.
+    let gone: f64 = (0..steps)
+        .map(|k| {
+            let x = 5.0 * (f64::from(k) + 0.5) / f64::from(steps) + 5.0;
+            (100.0 - x * x).sqrt() * 5.0 / f64::from(steps)
+        })
+        .sum();
+    let expected = (6000.0 - PI * 100.0 - 55.0 * 30.0 + gone) * 8.0;
+    let result = regen(&deep);
+    match result.issues.iter().find(|issue| !issue.warning) {
+        None => assert_closed("deep", &result.mesh.unwrap(), expected, 1.0e-3),
+        // Never a wrong shape without a word.
+        Some(issue) => assert!(issue.message.contains("push/pull"), "{issue:?}"),
     }
 }

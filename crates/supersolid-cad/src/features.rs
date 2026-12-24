@@ -20,6 +20,7 @@ use crate::facets::{Detail, Facets};
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
+use crate::slide::slide_face;
 use crate::tessellate::tessellate;
 use crate::units::{self, Frame, length_token, mm, mm2, mm3};
 use glam::DVec3;
@@ -584,14 +585,18 @@ fn push_pull_face(body: &Body, feature: &PushPullFeature) -> Result<Body, Kernel
             Err(error) => polyhedral_error = Some(error),
         }
     }
-    // 2. Prisms along the face normal (plates with holes): re-extrude.
+    // 2. Faces among walls along their normal: move the outline.
+    if let Some(moved) = slide_face(body, &mesh, face as usize, distance)? {
+        return Ok(moved);
+    }
+    // 3. Prisms along the face normal (plates with holes): re-extrude.
     if let Some(result) = prism_push_pull(body, solid, face, normal, distance, size) {
         return result;
     }
     if let Some(error) = polyhedral_error {
         return Err(error);
     }
-    // 3. General case: extrude the face and join or cut with overlap.
+    // 4. General case: extrude the face and join or cut with overlap.
     let copy = builder::clone(solid);
     bake_intersection_curves(&copy, tolerance)?;
     let source = copy

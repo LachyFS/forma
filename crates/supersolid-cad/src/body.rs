@@ -171,11 +171,20 @@ pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, KernelError>) -> Result<T, 
     }
 }
 
-/// Turn a freshly built solid into a body: facing outward, with the flat ends
-/// that truck makes from sectors meeting on an axis merged into single faces
-/// that later features can cut through, and with surfaces that are quick to
-/// search (see [`brep::standardize`]).
-pub(crate) fn finish(mut solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
+/// Turn a freshly built solid into a body: facing outward, and with surfaces
+/// that are quick to search (see [`brep::standardize`]).
+pub(crate) fn finish(solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
+    finish_with(solid, min_radius, false)
+}
+
+/// [`finish`] for solids turned around an axis. truck makes their flat ends
+/// from sectors that meet on it, which become single faces so that later
+/// features can cut through them.
+fn finish_turned(solid: Solid, min_radius: f64) -> Result<Body, KernelError> {
+    finish_with(solid, min_radius, true)
+}
+
+fn finish_with(mut solid: Solid, min_radius: f64, turned: bool) -> Result<Body, KernelError> {
     let body = Body::solid(solid.clone(), min_radius);
     let tolerance = body.tolerance(4.0e-3, 0.4);
     let volume = body.volume(tolerance)?;
@@ -199,7 +208,9 @@ pub(crate) fn finish(mut solid: Solid, min_radius: f64) -> Result<Body, KernelEr
     let size = body.size();
     let mut shells = brep::open(&body, tolerance)?;
     for shell in &mut shells {
-        brep::merge_flat_faces(shell, size);
+        if turned {
+            brep::merge_sectors(shell, size);
+        }
         brep::standardize(shell, size);
     }
     brep::close(shells, min_radius)
@@ -249,7 +260,7 @@ pub(crate) fn sphere_body(radius: f64) -> Result<Body, KernelError> {
     let south = builder::vertex(Point3::new(0.0, -radius, 0.0));
     let arc = builder::circle_arc(&north, &south, Point3::new(radius, 0.0, 0.0));
     let shell = builder::cone(&Wire::from(vec![arc]), Vector3::unit_y(), Rad(TAU));
-    finish(Solid::new(vec![shell]), radius)
+    finish_turned(Solid::new(vec![shell]), radius)
 }
 
 /// A cone or frustum centered on the origin along Y. A `top` radius of zero
@@ -278,7 +289,7 @@ pub(crate) fn cone_body(bottom: f64, top: f64, height: f64) -> Result<Body, Kern
     } else {
         top.min(bottom)
     };
-    finish(Solid::new(vec![shell]), tightest)
+    finish_turned(Solid::new(vec![shell]), tightest)
 }
 
 /// A torus centered on the origin around Y.
@@ -290,7 +301,7 @@ pub(crate) fn torus_body(major: f64, minor: f64) -> Result<Body, KernelError> {
         Vector3::unit_y(),
         Rad(TAU),
     );
-    finish(solid, minor)
+    finish_turned(solid, minor)
 }
 
 /// Axis-aligned box face at `min.y`, spanning `size.x` by `size.z`.
@@ -661,7 +672,7 @@ pub(crate) fn revolve_profiles(
             let face = profile_face(&wires)?;
             builder::rsweep(&face, point(origin), vector(axis), Rad(angle))
         };
-        let body = finish(solid, min_radius)?;
+        let body = finish_turned(solid, min_radius)?;
         if let Geometry::Solid(solid) = body.geometry {
             shells.extend(solid.into_boundaries());
         }
