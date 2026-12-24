@@ -34,6 +34,7 @@ pub(crate) mod timeline_dock;
 mod titlebar;
 pub(crate) mod tokens;
 pub(crate) mod uv_editor;
+mod uv_layout;
 
 use crate::app::{Command, Field, Studio};
 use crate::theme::Colors;

@@ -279,7 +279,7 @@ would make millions of points fails with a message naming the node.
 Select a mesh and press `Ctrl+Tab` (or **Sculpt** in the title bar). The
 viewport switches to a matcap so the surface reads clearly.
 
-| Brush | Key | Does (`Ctrl` inverts) |
+| Brush | Key | Does (`⌘` inverts) |
 | --- | --- | --- |
 | Draw | `1` | Pushes the surface out along the average normal, or carves in. |
 | Clay Strips | `2` | Lays flat strips of clay, like a spatula. |
@@ -301,8 +301,9 @@ the dock offers a voxel remesh to even faces first.
 A bounding volume hierarchy keeps each dab's cost in proportion to the
 vertices under the brush, and the renderer patches only the triangles a dab
 moved, so strokes stay smooth on dense meshes in every shading mode. Each
-stroke is one undo step that stores only the vertices it touched. Object
-and mesh tools wait until you leave Sculpt mode (`Ctrl+Tab` again).
+stroke is one undo step that stores only the vertices it touched. A brush
+stays round on an object with uneven scale. Object and mesh tools wait until
+you leave Sculpt mode (`Ctrl+Tab` again).
 
 ## UV editing
 
@@ -312,7 +313,8 @@ or use Smart UV Project or a cube, cylinder or sphere projection. Islands are
 packed with margins that hold after scaling. Open the UV editor in Edit mode
 and the viewport splits with the UV canvas on the left: islands on a
 checker, seams in red, and a selection that stays in sync with the 3D view.
-Its rail moves, rotates and scales islands and holds the island actions.
+Its rail moves, rotates and scales islands and holds the island actions. The
+model shows a drag as it goes; `Esc` or undo puts it back.
 Unwrapping a 10,000-triangle sphere takes 344 ms angle-based and
 108 ms conformal; Smart UV Project takes 3.1 ms. Details are in
 [UV unwrapping](docs/MODELLING.md#uv-unwrapping).
@@ -794,7 +796,7 @@ The in-app command panel opens with
 | Select object / component | Left click; the title bar switches Object and Edit, and the viewport filter selects Vertex, Edge, or Face; `Tab` toggles Object and the last component mode |
 | Extend selection | `Shift` + click; works on objects and mesh components |
 | All / none / invert / linked | `A` / `Alt+A` / `⌘I` / `L` (linked selects connected mesh components) |
-| Box selection | `B`, then drag; `Shift` adds and `Ctrl` subtracts |
+| Box selection | `B`, then drag; `Shift` adds and `⌘` subtracts |
 | Vertex / edge / face mode | `1` / `2` / `3` while editing components |
 | Orbit | Two-finger trackpad drag, middle/right drag, `Option` + left drag, or `Option` + wheel |
 | Pan | `Shift` + two-finger drag, `Shift` + middle/right drag, or `Shift` + wheel |

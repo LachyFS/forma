@@ -39,10 +39,10 @@ pub(crate) use hud::floating;
 pub(crate) use tool::{ToolKind, ToolParam};
 
 use crate::app::{Command, EditMode, Field, Studio};
-use crate::command_modifier;
 use crate::ui::assets::Icon;
 use crate::ui::commands::CommandInfo;
 use crate::ui::modifiers::{ModChoice, ModParam, ModToggle, ModifierType};
+use crate::{command_modifier, platform_shortcut};
 use glam::Vec2;
 use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ScrollEvent, Window};
 use std::collections::BTreeSet;
@@ -432,7 +432,11 @@ impl Studio {
             M::SelectLoop => self.select_through_active(false, cx),
             M::SelectRing => self.select_through_active(true, cx),
             M::SelectShortestPath => {
-                self.status = "Ctrl-click a second element to select the shortest path".into();
+                self.status = platform_shortcut(
+                    "⌘-click a second element to select the shortest path",
+                    "Ctrl-click a second element to select the shortest path",
+                )
+                .into();
                 cx.notify();
             }
             M::Seam(mark) => self.mark_edges(true, mark, cx),
@@ -549,6 +553,13 @@ impl Studio {
         }
     }
 
+    /// Leave the tools that hold on to the scene's meshes, before another
+    /// scene replaces it.
+    pub(crate) fn leave_mesh_tools(&mut self, cx: &mut Context<Self>) {
+        self.end_uv_drag(false, cx);
+        self.exit_sculpt(cx);
+    }
+
     /// Keyboard for the open menu, a running tool, proportional editing
     /// during transforms and the Edit-mode shortcuts. Returns whether it used
     /// the key.
@@ -562,6 +573,10 @@ impl Studio {
             return self.menu_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.model.uv.drag.is_some() {
+            self.end_uv_drag(true, cx);
+            return true;
+        }
         let mods = event.keystroke.modifiers;
         let plain = !mods.platform && !mods.control && !mods.alt;
         if self.model.modifiers.width_drag.is_some() && self.active_field.is_none() {

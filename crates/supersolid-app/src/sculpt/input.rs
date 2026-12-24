@@ -2,6 +2,7 @@
 //! dabs, Grab drags, and the F / ⇧ F radius and strength adjustments.
 use super::Session;
 use crate::app::Studio;
+use crate::command_modifier;
 use crate::viewport::{NavigationMode, mouse_point};
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window};
@@ -18,7 +19,9 @@ pub(crate) struct Hover {
     pub screen: Vec2,
     /// The surface under the pointer, in world space.
     pub hit: Option<HoverHit>,
-    /// Ctrl is held: the brush works in its second direction.
+    /// ⌘ (Ctrl on Windows and Linux) is held: the brush works in its second
+    /// direction. A Ctrl press on a Mac arrives as a right click, so Ctrl
+    /// cannot start a stroke there.
     pub invert: bool,
     /// ⇧ is held: the brush smooths.
     pub smooth: bool,
@@ -34,11 +37,11 @@ pub(crate) struct HoverHit {
 
 /// A stroke in progress.
 pub(crate) struct Stroke {
-    /// The settings the stroke started with (Ctrl and ⇧ applied).
+    /// The settings the stroke started with (⌘ or Ctrl, and ⇧, applied).
     pub settings: BrushSettings,
     /// Screen position of the last dab.
     last: Vec2,
-    /// Local position of the last dab, for the stroke direction.
+    /// Where the last dab hit the working copy, for the stroke direction.
     last_center: Option<Vec3>,
     grab: Option<Grab>,
 }
@@ -61,17 +64,18 @@ pub(crate) struct Adjust {
     pub start: f32,
 }
 
-/// A local-space hit with its world-space counterparts.
+/// A hit on the working copy with its world-space counterparts.
 struct Pick {
     hit: SculptHit,
-    /// Local direction from the surface towards the viewer.
+    /// Direction from the surface towards the viewer, in the working copy.
     view: Vec3,
     world: Vec3,
     world_normal: Vec3,
 }
 
-/// Uniform scale estimate of `matrix` (local units per world unit when
-/// given the inverse transform).
+/// Uniform scale estimate of `matrix` (working copy units per world unit
+/// when given the session's inverse transform, which is even: an uneven scale
+/// is in the working copy).
 fn scale_of(matrix: Mat4) -> f32 {
     let lengths = [
         matrix.x_axis.truncate().length(),
@@ -145,7 +149,7 @@ impl Studio {
             session.hover = inside.then_some(Hover {
                 screen,
                 hit,
-                invert: modifiers.control,
+                invert: command_modifier(modifiers),
                 smooth: modifiers.shift,
             });
         }
@@ -183,8 +187,9 @@ impl Studio {
         if !self.is_sculpting() {
             return false;
         }
-        if self.sculpt.falloff_menu {
-            self.sculpt.falloff_menu = false;
+        if self.sculpt.falloff_menu || self.sculpt.matcap_menu {
+            // The click only dismisses the list.
+            self.sculpt.close_menus();
             cx.notify();
             return true;
         }
@@ -198,10 +203,11 @@ impl Studio {
             self.end_sculpt_adjust(event.button != MouseButton::Left, cx);
             return true;
         }
-        if event.button != MouseButton::Left || event.modifiers.alt || event.modifiers.platform {
+        if event.button != MouseButton::Left || event.modifiers.alt {
             return false;
         }
-        if let Some(label) = self.sculpt.session.as_ref().and_then(|s| s.busy) {
+        let session = self.sculpt.session.as_ref();
+        if let Some(label) = session.and_then(Session::busy_label) {
             self.status = label.into();
             cx.notify();
             return true;
@@ -215,7 +221,8 @@ impl Studio {
             ));
             return true;
         };
-        let settings = self.stroke_settings(event.modifiers.control, event.modifiers.shift);
+        let settings =
+            self.stroke_settings(command_modifier(event.modifiers), event.modifiers.shift);
         let radius = self.sculpt_world_radius(pick.world);
         let forward = self.scene.camera.target - self.scene.camera.position();
         let Some(session) = self.sculpt.session.as_mut() else {

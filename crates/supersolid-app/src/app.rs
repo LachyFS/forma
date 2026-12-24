@@ -833,6 +833,7 @@ impl Studio {
             self.local_dimension_cache.get_mut().take();
             // Edits, undo and loads can leave part tessellations stale.
             self.sync_parts();
+            self.follow_sculpted_object();
         }
         self.generation += 1;
         self.denoised_generation = None;
@@ -1055,6 +1056,9 @@ impl Studio {
             if self.transform_drag.is_some() {
                 return;
             }
+        }
+        if self.uv_drag_before_command(command, cx) {
+            return;
         }
         self.box_select = None;
         self.active_field = None;
@@ -1524,8 +1528,11 @@ impl Studio {
             }
             Command::BoxSelect => {
                 self.box_select = Some(crate::viewport::BoxSelection::default());
-                self.status =
-                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel".into();
+                self.status = platform_shortcut(
+                    "Box select · Drag to select · Shift add · ⌘ subtract · Esc cancel",
+                    "Box select · Drag to select · Shift add · Ctrl subtract · Esc cancel",
+                )
+                .into();
             }
             Command::Extrude | Command::Inset => {
                 self.start_mesh_tool(
@@ -1704,6 +1711,7 @@ impl Studio {
     }
 
     fn new_scene(&mut self, cx: &mut Context<Self>) {
+        self.leave_mesh_tools(cx);
         self.preview_load_id += 1;
         self.preview_loading = false;
         self.project_epoch += 1;
@@ -1990,6 +1998,7 @@ impl Studio {
                 }
                 match result {
                     Ok((scene, Some((ids, notes)))) => {
+                        s.leave_mesh_tools(cx);
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
@@ -2007,6 +2016,7 @@ impl Studio {
                         s.invalidate(true, cx);
                     }
                     Ok((scene, None)) => {
+                        s.leave_mesh_tools(cx);
                         s.project_epoch += 1;
                         s.reset_cad_tools();
                         s.scene = scene;

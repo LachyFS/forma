@@ -16,6 +16,10 @@
 //! - `Studio::sculpt_overlay` / `overlay::paint` from the viewport canvas;
 //! - `Studio::sculpt_live` from the render request;
 //! - `Studio::sculpt_render_scene` from `Studio::render_scene`;
+//! - `Studio::follow_sculpted_object` from `Studio::invalidate`, for every
+//!   scene change;
+//! - `Studio::exit_sculpt` before another scene replaces this one, and
+//!   `Studio::restart_sculpt_session` after an edit to the mesh from outside;
 //! - `hud::rail`, `Studio::sculpt_chips`, `Studio::sculpt_dock` and
 //!   `Studio::sculpt_section` from the shell;
 //! - `Studio::sculpt_hints` from the status bar;
@@ -27,6 +31,8 @@ pub(crate) mod capture;
 pub(crate) mod hud;
 mod input;
 pub(crate) mod overlay;
+#[cfg(test)]
+mod session_tests;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
 
@@ -37,6 +43,7 @@ use gpui::{Context, KeyDownEvent, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use supersolid_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, MaskEdit, SculptMesh, faces_for_voxel_size,
     voxel_size_for_faces,
@@ -153,6 +160,9 @@ pub(crate) struct SculptState {
     pub matcap: Matcap,
     /// The rail lists brushes with their names, not just glyphs.
     pub rail_labels: bool,
+    /// Remeshes and subdivisions started, over all sessions: the latest
+    /// one's number.
+    jobs: u64,
 }
 
 impl Default for SculptState {
@@ -172,6 +182,7 @@ impl Default for SculptState {
             matcap_menu: false,
             matcap: Matcap::Clay,
             rail_labels: false,
+            jobs: 0,
         }
     }
 }
@@ -205,16 +216,21 @@ impl SculptState {
 }
 
 /// Segments where a mirror plane cuts the mesh, with the normals of the
-/// triangles they cross (object space).
+/// triangles they cross (the working copy's space).
 type Slice = Rc<Vec<[Vec3; 3]>>;
 
 /// One object being sculpted.
 pub(crate) struct Session {
     pub object: u64,
+    /// The working copy, stretched by the object's scale when that is
+    /// uneven (`baked_scale`).
     pub mesh: SculptMesh,
+    /// The stretched working copy's positions and normals in the object's
+    /// own space, as the live mesh takes them.
+    unscaled: Option<(Vec<Vec3>, Vec<Vec3>)>,
     /// What the renderer draws instead of the scene mesh, when it can.
     pub live: Option<Arc<LiveMesh>>,
-    /// Object to world, and back.
+    /// Working copy to world, and back.
     pub transform: Mat4,
     pub inverse: Mat4,
     /// Polygons of the scene mesh, for the readouts.
@@ -225,8 +241,7 @@ pub(crate) struct Session {
     pub hover: Option<Hover>,
     pub adjust: Option<Adjust>,
     /// A remesh or subdivision running in the background.
-    pub busy: Option<&'static str>,
-    pub job: u64,
+    pub busy: Option<Busy>,
     /// Scratch list of changed vertices.
     changed: Vec<u32>,
     /// Bumped whenever the working copy changes, for caches over it.
@@ -235,9 +250,30 @@ pub(crate) struct Session {
     mirror_cache: RefCell<Vec<(u64, usize, Slice)>>,
 }
 
+/// A mesh rebuild a session waits for. Dropping it, with its session,
+/// abandons the rebuild.
+pub(crate) struct Busy {
+    pub label: &'static str,
+    /// Its number in `SculptState::jobs`.
+    job: u64,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Session {
-    /// Where the mirror plane across `axis` cuts the mesh, in object space,
-    /// cached until the mesh next changes.
+    /// Put the working copy where `world` puts the object.
+    fn place(&mut self, world: Mat4) {
+        self.transform = world * Mat4::from_scale(self.mesh.scale().recip());
+        self.inverse = self.transform.inverse();
+    }
+
+    /// Where the mirror plane across `axis` cuts the working copy, cached
+    /// until it next changes.
     pub(crate) fn mirror_slice(&self, axis: usize) -> Slice {
         let mut cache = self.mirror_cache.borrow_mut();
         if let Some((_, _, slice)) = cache
@@ -256,6 +292,11 @@ impl Session {
         slice
     }
 
+    /// What to say while a remesh or subdivision runs.
+    pub(crate) fn busy_label(&self) -> Option<&'static str> {
+        self.busy.as_ref().map(|busy| busy.label)
+    }
+
     pub(crate) fn is_coarse(&self) -> bool {
         self.mesh.is_coarse()
     }
@@ -266,6 +307,29 @@ impl Session {
         // Two significant digits read better in a field.
         round_significant(size, 2)
     }
+}
+
+/// The scale the working copy of an object at `world` holds. Brushes are
+/// round in the working copy, so an uneven scale has to be in it for them to
+/// be round in the world; an even one only sizes them.
+fn baked_scale(world: Mat4) -> Vec3 {
+    let axes = [world.x_axis, world.y_axis, world.z_axis];
+    let scale = Vec3::from_array(axes.map(|axis| axis.truncate().length()));
+    let (min, max) = (scale.min_element(), scale.max_element());
+    if min > 0.0 && max.is_finite() && max > min * 1.001 {
+        scale
+    } else {
+        Vec3::ONE
+    }
+}
+
+/// `Session::unscaled` for `mesh`.
+fn unscaled(mesh: &SculptMesh) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    (mesh.scale() != Vec3::ONE).then(|| {
+        (0..mesh.vertex_count())
+            .map(|v| mesh.mesh_vertex(v))
+            .unzip()
+    })
 }
 
 fn round_significant(value: f32, digits: i32) -> f32 {
@@ -392,35 +456,78 @@ impl Studio {
             return Err("This mesh is too dense to sculpt".into());
         }
         let faces = mesh.faces.len();
-        let sculpt = SculptMesh::new(mesh);
-        let live = (self.renderer_backend != Backend::NativeMetal)
-            .then(|| LiveMesh::new(id, sculpt.positions(), sculpt.normals(), sculpt.mask()));
-        let transform = self.scene.world_transform(id).unwrap_or(Mat4::IDENTITY);
-        let job = self.sculpt.session.as_ref().map_or(0, |s| s.job);
-        self.sculpt.session = Some(Session {
+        let world = self.scene.world_transform(id).unwrap_or(Mat4::IDENTITY);
+        let sculpt = SculptMesh::with_scale(mesh, baked_scale(world));
+        let unscaled = unscaled(&sculpt);
+        let live = (self.renderer_backend != Backend::NativeMetal).then(|| {
+            let (positions, normals) = unscaled
+                .as_ref()
+                .map_or((sculpt.positions(), sculpt.normals()), |(p, n)| (p, n));
+            LiveMesh::new(id, positions, normals, sculpt.mask())
+        });
+        let mut session = Session {
             object: id,
             mesh: sculpt,
+            unscaled,
             live,
-            transform,
-            inverse: transform.inverse(),
+            transform: world,
+            inverse: world,
             faces,
             previous_mode,
             stroke: None,
             hover: None,
             adjust: None,
             busy: None,
-            job,
             changed: Vec::new(),
             revision: 0,
             mirror_cache: RefCell::default(),
-        });
+        };
+        session.place(world);
+        self.sculpt.session = Some(session);
         Ok(())
+    }
+
+    /// Keep the session on its object. The timeline, an agent or a parent
+    /// can move the object while Sculpt mode is open, so every scene change
+    /// calls this.
+    pub(crate) fn follow_sculpted_object(&mut self) {
+        let Some(session) = self.sculpt.session.as_mut() else {
+            return;
+        };
+        let Some(world) = self.scene.world_transform(session.object) else {
+            return;
+        };
+        let scale = baked_scale(world);
+        // A stroke in progress keeps the shape it started on.
+        if scale != session.mesh.scale()
+            && !session.mesh.in_stroke()
+            && let Some(mesh) = self.scene.object_mesh(session.object)
+        {
+            session.mesh = SculptMesh::with_scale(mesh, scale);
+            session.unscaled = unscaled(&session.mesh);
+            session.revision += 1;
+        }
+        let before = session.transform;
+        session.place(world);
+        if session.transform != before {
+            // The ring lies where the surface was; the pointer's next move
+            // finds it again.
+            session.hover = None;
+        }
+    }
+
+    /// Whether other objects draw the sculpted mesh too. The live view moves
+    /// only the session's object, so they need a new snapshot of the scene.
+    fn sculpted_mesh_is_shared(&self) -> bool {
+        self.sculpt_object()
+            .and_then(|id| self.scene.object(id)?.mesh_id())
+            .is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
     }
 
     /// Rebuild the session after the scene mesh changed shape or topology
     /// (a remesh, a subdivision, a whole-scene undo). Leaves Sculpt mode if
     /// the object is gone.
-    fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.sculpt.session.as_ref() else {
             return;
         };
@@ -594,6 +701,7 @@ impl Studio {
             | Command::FrameAll
             | Command::SetMode(_)
             | Command::ToggleGrid
+            | Command::ToggleMeasurements
             | Command::TogglePalette
             | Command::ToggleHelp
             | Command::ToggleTheme
@@ -605,6 +713,7 @@ impl Studio {
             | Command::ResetPreview
             | Command::ToggleViewportDenoise
             | Command::ToggleRenderDenoise
+            | Command::ToggleFastDenoise
             | Command::SetDenoiseQuality(_)
             | Command::Dock(_) => {
                 self.finish_sculpt_stroke(cx);
@@ -671,6 +780,15 @@ impl Studio {
         }
         if !self.is_sculpting() {
             return false;
+        }
+        // F starts and ends sizing, Return and Space end it. A held key
+        // repeats, and must neither undo its own press nor reach what the
+        // key does elsewhere.
+        if event.is_held
+            && matches!(key, "f" | "enter" | "space")
+            && !(mods.alt || mods.platform || mods.control)
+        {
+            return true;
         }
         if self.sculpt_adjust_key(key, cx) {
             return true;
@@ -775,12 +893,17 @@ impl Studio {
         }
         session.revision += 1;
         if let Some(live) = &session.live {
-            live.update(
-                &session.changed,
-                session.mesh.positions(),
-                session.mesh.normals(),
-                session.mesh.mask(),
-            );
+            let (positions, normals) = match &mut session.unscaled {
+                Some((positions, normals)) => {
+                    for &v in &session.changed {
+                        let v = v as usize;
+                        (positions[v], normals[v]) = session.mesh.mesh_vertex(v);
+                    }
+                    (&positions[..], &normals[..])
+                }
+                None => (session.mesh.positions(), session.mesh.normals()),
+            };
+            live.update(&session.changed, positions, normals, session.mesh.mask());
             self.invalidate(false, cx);
         }
     }
@@ -794,13 +917,13 @@ impl Studio {
         };
         session.stroke = None;
         let object = session.object;
-        let Some(delta) = session.mesh.end_stroke(object) else {
+        let Some(mut delta) = session.mesh.end_stroke(object) else {
             return;
         };
         let Some(mesh) = self.scene.object_mesh_mut(object) else {
             return;
         };
-        if let Err(error) = session.mesh.write_to(mesh, &delta.indices) {
+        if let Err(error) = session.mesh.write_stroke(mesh, &mut delta) {
             self.status = format!("Sculpt: {error:#}");
             self.exit_sculpt(cx);
             return;
@@ -830,7 +953,7 @@ impl Studio {
                     // Face indices moved: rebuild the working copy. The
                     // drawn triangles are the same, so the view keeps going.
                     if let Some(mesh) = self.scene.object_mesh(object) {
-                        session.mesh = SculptMesh::new(mesh);
+                        session.mesh = SculptMesh::with_scale(mesh, session.mesh.scale());
                         session.revision += 1;
                     }
                 }
@@ -845,7 +968,7 @@ impl Studio {
                 }
             }
         }
-        if !live {
+        if !live || self.sculpted_mesh_is_shared() {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
         }
@@ -911,9 +1034,11 @@ impl Studio {
                     self.restart_sculpt_session(cx);
                     return;
                 }
-                if self.sculpt_live().is_some() {
+                let live = self.sculpt_live().is_some();
+                if live {
                     self.sync_sculpt_view(cx);
-                } else {
+                }
+                if !live || self.sculpted_mesh_is_shared() {
                     self.invalidate(true, cx);
                 }
             }
@@ -949,13 +1074,18 @@ impl Studio {
             Rebuild::Remesh(_) => "Remeshing…",
             Rebuild::Subdivide => "Subdividing…",
         };
-        session.busy = Some(label);
-        session.job += 1;
-        let job = session.job;
+        self.sculpt.jobs += 1;
+        let job = self.sculpt.jobs;
+        let abandoned = Arc::new(AtomicBool::new(false));
+        session.busy = Some(Busy {
+            label,
+            job,
+            abandoned: abandoned.clone(),
+        });
         self.status = label.into();
         let task = cx
             .background_executor()
-            .spawn(async move { rebuild_mesh(&mesh, rebuild) });
+            .spawn(async move { rebuild_mesh(&mesh, rebuild, &abandoned) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -974,10 +1104,12 @@ impl Studio {
         result: anyhow::Result<Mesh>,
         cx: &mut Context<Self>,
     ) {
+        // Only the rebuild this session waits for may land: an earlier one
+        // worked on the mesh as it was before later strokes.
         let Some(session) = self.sculpt.session.as_mut() else {
             return;
         };
-        if session.object != object || session.job != job {
+        if session.busy.as_ref().is_none_or(|busy| busy.job != job) {
             return;
         }
         session.busy = None;
@@ -1077,13 +1209,16 @@ impl Studio {
     }
 }
 
-fn rebuild_mesh(mesh: &Mesh, rebuild: Rebuild) -> anyhow::Result<Mesh> {
+fn rebuild_mesh(mesh: &Mesh, rebuild: Rebuild, abandoned: &AtomicBool) -> anyhow::Result<Mesh> {
     match rebuild {
-        Rebuild::Remesh(voxel_size) => mesh.remeshed_voxel(&VoxelRemeshOptions {
-            voxel_size,
-            max_voxels: 1 << 27,
-            ..VoxelRemeshOptions::default()
-        }),
+        Rebuild::Remesh(voxel_size) => {
+            let options = VoxelRemeshOptions {
+                voxel_size,
+                max_voxels: 1 << 27,
+                ..VoxelRemeshOptions::default()
+            };
+            mesh.remeshed_voxel_cancellable(&options, abandoned)
+        }
         Rebuild::Subdivide => {
             let mut mesh = mesh.clone();
             mesh.subdivide_checked()?;

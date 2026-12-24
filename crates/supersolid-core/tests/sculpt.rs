@@ -821,3 +821,78 @@ fn bench_million_triangle_strokes() {
     );
     mesh.end_stroke(1);
 }
+
+#[test]
+fn a_ray_along_the_tree_boxes_still_hits() {
+    // Straight down onto the crossing of the grid's middle lines, where the
+    // tree's boxes meet.
+    let mesh = SculptMesh::new(&grid(40));
+    for x in [-1.0, -0.5, 0.0, 0.05, 0.5, 1.0] {
+        for z in [-1.0, -0.25, 0.0, 0.5, 1.0] {
+            let origin = Vec3::new(x, 5.0, z);
+            let hit = mesh.raycast(origin, -Vec3::Y);
+            assert!(hit.is_some_and(|hit| hit.distance == 5.0), "{x} {z}");
+        }
+    }
+    assert!(
+        mesh.raycast(Vec3::new(1.5, 5.0, 0.0), -Vec3::Y).is_none(),
+        "beside the grid"
+    );
+}
+
+#[test]
+fn a_scaled_working_copy_sculpts_the_scaled_shape() {
+    let source = sphere();
+    let scale = Vec3::new(3.7, 0.3, 1.1);
+    let mut stretched = source.clone();
+    for p in &mut stretched.positions {
+        *p *= scale;
+    }
+    for brush in [Brush::Draw, Brush::Inflate, Brush::Smooth, Brush::Pinch] {
+        let mut mesh = SculptMesh::with_scale(&source, scale);
+        let mut expected = SculptMesh::new(&stretched);
+        let hit = expected
+            .raycast(Vec3::new(0.4, 5.0, 0.1), -Vec3::Y)
+            .unwrap();
+        let dab = Dab::new(hit.position, 0.5, hit.normal, Vec3::Y);
+        assert!(expected.apply_dab(&settings(brush), &dab) > 0);
+        mesh.apply_dab(&settings(brush), &dab);
+        assert_eq!(mesh.positions(), expected.positions(), "{brush:?}");
+
+        // The mesh gets the shape without the scale, and undo is exact.
+        let mut written = source.clone();
+        let mut delta = mesh.end_stroke(7).unwrap();
+        mesh.write_stroke(&mut written, &mut delta).unwrap();
+        for (v, p) in written.positions.iter().enumerate() {
+            let shown = *p * scale;
+            assert!(shown.distance(expected.positions()[v]) < 1.0e-5);
+            let (position, normal) = mesh.mesh_vertex(v);
+            assert!(position.distance(*p) < 1.0e-5);
+            let world = (normal / scale).normalize();
+            assert!(world.distance(expected.normals()[v]) < 1.0e-3);
+        }
+        for (&v, old) in delta.indices.iter().zip(&delta.positions) {
+            assert_eq!(*old, source.positions[v as usize]);
+        }
+        mesh.sync_from(&source, &delta.indices).unwrap();
+        assert_eq!(
+            mesh.positions(),
+            SculptMesh::with_scale(&source, scale).positions()
+        );
+    }
+}
+
+#[test]
+fn a_scaled_working_copy_measures_and_masks_the_mesh_itself() {
+    let source = sphere();
+    let scale = Vec3::new(3.7, 0.3, 1.1);
+    let mut mesh = SculptMesh::with_scale(&source, scale);
+    let area = SculptMesh::new(&source).surface_area();
+    assert!((mesh.surface_area() - area).abs() < area * 1.0e-4);
+    // Masking alone leaves every position as it was, to the bit.
+    mesh.edit_mask(MaskEdit::Fill);
+    let mut masked = source.clone();
+    let mut delta = mesh.end_stroke(7).unwrap();
+    mesh.write_stroke(&mut masked, &mut delta).unwrap();
+    assert_eq!(masked.positions, source.positions);
+}
