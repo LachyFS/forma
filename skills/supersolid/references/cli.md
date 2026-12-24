@@ -152,7 +152,7 @@ Moves the scene's view camera, which `render` and `blender` use by default.
 it set colour, specular, roughness and opacity, and a note names one that
 could not be read), `.stl` (binary or
 ASCII; `--unit` gives the file's unit, default mm; faces of either without
-area are left out and counted in a note), `.step`/`.stp`
+a usable shape are left out and counted in a note), `.step`/`.stp`
 (becomes a part with a feature history) and `.gltf`/`.glb` (glTF 2.0: the
 node hierarchy, meshes with one material slot per primitive material, PBR
 materials and textures, cameras, lights and

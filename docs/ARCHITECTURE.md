@@ -657,9 +657,11 @@ each run of faces with the same slot material; it does not write a `.mtl`. It
 covers visible objects, like the other formats, or a selection of them.
 
 Real files hold faces that are no use as geometry: slivers without area,
-repeated corners and polygons that cross themselves. OBJ and STL import leave
-those out, as glTF import does, and report how many in the import's notes; only
-a file with no usable face fails. Corners repeated in a row are merged first.
+repeated corners, polygons that cross themselves and, in OBJ, faces with one or
+two corners. OBJ and STL import leave those out, as glTF import does, and report
+how many in the import's notes; such faces fail a file only when no usable one is
+left. Corners repeated in a row are merged first. A line that cannot be read, or
+a corner that names a missing vertex, still fails the whole file.
 
 STL is a unitless triangle exchange path. The app asks for millimetres,
 centimetres, metres or inches before import/export; core APIs take an explicit

@@ -11,8 +11,9 @@
 //! opacity. Byte-based import (the browser) has no neighbouring files, so
 //! its materials are named after `usemtl` with default values.
 //!
-//! Exporters write the odd face without area. Such faces are left out and
-//! counted in the import's notes, so one of them does not cost the file.
+//! Exporters write the odd face without area, or a loose edge as a face with
+//! two corners. Such faces are left out and counted in the import's notes, so
+//! one of them does not cost the file.
 //!
 //! Export writes the world-space geometry of visible objects with a `usemtl`
 //! line wherever the material changes between faces; no `.mtl` is written.
@@ -23,7 +24,7 @@ use crate::scene::{atomic_write, read_limited};
 use crate::{MAX_MATERIAL_SLOTS, Material, Mesh, Scene};
 use anyhow::{Context, Result, bail, ensure};
 use glam::Vec3;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -37,7 +38,8 @@ pub(crate) struct ObjFile {
     /// What follows each `mtllib`, in order: one file name, which may hold
     /// spaces, or several separated by them.
     pub libraries: Vec<String>,
-    /// Faces left out because they have no area or cross themselves.
+    /// Faces left out because they have no area, cross themselves or have
+    /// fewer than three corners.
     pub skipped_faces: usize,
 }
 
@@ -100,6 +102,10 @@ fn import_path(scene: &mut Scene, path: &Path) -> Result<(u64, Vec<String>)> {
 struct Groups {
     materials: Vec<Option<String>>,
     libraries: Vec<String>,
+    /// The same names, to find repeated ones.
+    known_libraries: HashSet<String>,
+    /// Faces with fewer than three corners.
+    short_faces: usize,
     current: Option<usize>,
     /// One slot per face, in face order.
     indices: Vec<u32>,
@@ -151,11 +157,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ObjFile> {
         continuation.is_empty(),
         "OBJ ends with an unfinished continuation"
     );
-    let skipped_faces = if mesh.validate().is_err() {
-        drop_bad_faces(&mut mesh, &mut groups.indices)
-    } else {
-        0
-    };
+    let mut skipped_faces = groups.short_faces;
+    if mesh.validate().is_err() {
+        skipped_faces += drop_bad_faces(&mut mesh, &mut groups.indices);
+    }
     ensure!(
         skipped_faces == 0 || !mesh.faces.is_empty(),
         "No face of this OBJ covers any area"
@@ -244,10 +249,7 @@ fn parse_line(
             *normals += 1;
         }
         "f" => {
-            ensure!(
-                (4..=4097).contains(&fields.len()),
-                "Face needs 3–4096 vertices"
-            );
+            ensure!(fields.len() <= 4097, "Face has more than 4096 vertices");
             let mut face = Vec::with_capacity(fields.len() - 1);
             for vertex in &fields[1..] {
                 let parts: Vec<_> = vertex.split('/').collect();
@@ -267,6 +269,11 @@ fn parse_line(
                     "Incomplete face vertex {vertex}"
                 );
             }
+            // Loose edges and points, written as faces.
+            if face.len() < 3 {
+                groups.short_faces += 1;
+                return Ok(());
+            }
             mesh.faces.push(face);
             // Faces before the first usemtl use slot 0 (see `usemtl`).
             groups.indices.push(groups.current.unwrap_or(0) as u32);
@@ -283,7 +290,7 @@ fn parse_line(
         "mtllib" => {
             let names = line[kind.len()..].trim();
             // Some exporters repeat the line for every object.
-            if !names.is_empty() && !groups.libraries.iter().any(|known| known == names) {
+            if !names.is_empty() && groups.known_libraries.insert(names.to_owned()) {
                 groups.libraries.push(names.to_owned());
             }
         }
@@ -406,7 +413,7 @@ pub(crate) fn import(
     let mut notes = Vec::new();
     if file.skipped_faces > 0 {
         notes.push(format!(
-            "Left out {} face{} without a usable shape (no area, or edges that cross)",
+            "Left out {} face{} without a usable shape (no area, edges that cross, or fewer than three corners)",
             file.skipped_faces,
             if file.skipped_faces == 1 { "" } else { "s" }
         ));

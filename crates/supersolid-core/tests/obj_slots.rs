@@ -275,6 +275,48 @@ f 2 5 3 2
     assert_eq!(scene, before);
 }
 
+#[test]
+fn points_and_lines_written_as_faces_are_left_out() {
+    let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    let source = format!("{vertices}usemtl Red\nf 1 2\nf 1 2 3\nf 1\nf\n");
+    let mut scene = Scene::empty();
+    let (id, notes) = scene
+        .import_obj_bytes_with_notes("lines.obj", source.as_bytes())
+        .unwrap();
+    assert_eq!(scene.object_mesh(id).unwrap().faces, [[0, 1, 2]]);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].starts_with("Left out 3 faces"), "{notes:?}");
+    // Nothing usable, and a corner that is not one, are still errors.
+    for (faces, reason) in [("f 1 2\n", "covers any area"), ("f 1 x\n", "OBJ line 4")] {
+        let error = scene
+            .import_obj_bytes("bad.obj", format!("{vertices}{faces}").as_bytes())
+            .unwrap_err();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+    }
+}
+
+#[test]
+fn many_material_libraries_are_read_in_one_pass() {
+    // Comparing each name with all before it took minutes for this many.
+    let count = 300_000;
+    let mut source = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Red\nf 1 2 3\n");
+    for i in 0..2 * count {
+        source.push_str(&format!("mtllib {}.mtl\n", i % count));
+    }
+    let mut scene = Scene::empty();
+    let start = std::time::Instant::now();
+    let (_, notes) = scene
+        .import_obj_bytes_with_notes("many.obj", source.as_bytes())
+        .unwrap();
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    // Repeated names count once.
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("300000 material files, 0.mtl first"),
+        "{notes:?}"
+    );
+}
+
 /// Names of the objects in the OBJ text of `scene`.
 fn exported(scene: &Scene) -> Vec<String> {
     let text = String::from_utf8(scene.export_obj_bytes().unwrap()).unwrap();

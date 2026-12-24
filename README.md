@@ -233,9 +233,9 @@ cargo run --locked --release -p supersolid
 
 OBJ import combines groups into one object. Texture coordinates and supplied
 normals are not retained; normals are generated from the editable geometry.
-Faces without area are left out of OBJ and STL imports, and the status bar says
-how many. PNG export uses the current viewport dimensions and sample target,
-with editor selection/grid overlays disabled.
+Faces without a usable shape are left out of OBJ and STL imports, and the status
+bar says how many. PNG export uses the current viewport dimensions and sample
+target, with editor selection/grid overlays disabled.
 
 STL exchange asks for **mm**, **cm**, **m** or **in** before opening the file picker;
 STL files do not specify their own units. Import combines facets into one editable
