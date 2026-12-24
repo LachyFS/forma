@@ -24,6 +24,7 @@ mod body;
 mod boolean;
 #[allow(dead_code)]
 mod brep;
+mod chamfer;
 mod convert;
 mod facets;
 mod features;

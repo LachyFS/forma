@@ -33,13 +33,7 @@ pub(crate) type Face = CompressedFace<Surface>;
 /// The shells of a body for editing. Intersection curves become lines, arcs
 /// or splines within `tolerance` first; the body itself is not changed.
 pub(crate) fn open(body: &Body, tolerance: f64) -> Result<Vec<Shell>, KernelError> {
-    let solid = body.as_solid().ok_or_else(|| {
-        KernelError::new(
-            "This is not available on imported STEP bodies yet",
-            "Convert the STEP part to a mesh and back to a part first",
-        )
-    })?;
-    let copy = builder::clone(solid);
+    let copy = builder::clone(editable(body)?);
     let (_, failed) = bake_intersection_curves(&copy, tolerance)?;
     if failed > 0 {
         return Err(KernelError::new(
@@ -47,8 +41,27 @@ pub(crate) fn open(body: &Body, tolerance: f64) -> Result<Vec<Shell>, KernelErro
             "Move this feature before the last cut or join",
         ));
     }
+    solid_lists(&copy)
+}
+
+/// The shells of a body with every curve as it is, for changes that leave
+/// curves and curved faces alone.
+pub(crate) fn lists(body: &Body) -> Result<Vec<Shell>, KernelError> {
+    solid_lists(editable(body)?)
+}
+
+fn editable(body: &Body) -> Result<&Solid, KernelError> {
+    body.as_solid().ok_or_else(|| {
+        KernelError::new(
+            "This is not available on imported STEP bodies yet",
+            "Convert the STEP part to a mesh and back to a part first",
+        )
+    })
+}
+
+fn solid_lists(solid: &Solid) -> Result<Vec<Shell>, KernelError> {
     guard(|| {
-        Ok(copy
+        Ok(solid
             .boundaries()
             .iter()
             .map(|shell| {
@@ -266,16 +279,32 @@ pub(crate) fn standardize(shell: &mut Shell, size: f64) {
 }
 
 /// Merge neighbouring faces that lie in one plane into single faces, and the
-/// straight edges this leaves in a row into single edges. truck makes the
-/// end of a turned part from sectors around the axis, and a glued join
-/// leaves one flat side in two halves; later features could not cut across
-/// either. Faces whose merged outline would touch itself are left alone.
+/// straight edges this leaves in a row into single edges. A glued join leaves
+/// one flat side in two halves, which later features could not cut across.
+/// Do not use this on what a sketch drew: there two lines in a row are two
+/// sides (see [`merge_sectors`]). Faces whose merged outline would touch itself are left alone.
 /// Returns how many faces disappeared.
 pub(crate) fn merge_flat_faces(shell: &mut Shell, size: f64) -> usize {
+    merge_across(shell, size, |_| true)
+}
+
+/// Merge only the sectors truck makes the flat ends of a turned part from.
+/// They meet in straight edges. Rings meet in arcs, and stay apart because
+/// they come from separate lines of the sketch, each a side to select and
+/// move on its own.
+pub(crate) fn merge_sectors(shell: &mut Shell, size: f64) -> usize {
+    let tolerance = size * 1.0e-7;
+    merge_across(shell, size, |edge| {
+        recognize_curve(&edge.curve, tolerance) == CurveShape::Line
+    })
+}
+
+fn merge_across(shell: &mut Shell, size: f64, open: impl Fn(&Edge) -> bool) -> usize {
     let shapes = face_shapes(shell, size);
     let mut group: Vec<usize> = (0..shell.faces.len()).collect();
-    for used in edge_faces(shell) {
+    for (edge, used) in shell.edges.iter().zip(edge_faces(shell)) {
         if let [(a, _), (b, _)] = used[..]
+            && open(edge)
             && matches!(shapes[a], Shape::Plane { .. })
             && shapes[a].same(&shapes[b], size)
         {

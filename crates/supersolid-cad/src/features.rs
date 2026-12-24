@@ -15,6 +15,7 @@ use crate::body::{
     sketch_profiles,
 };
 use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
+use crate::chamfer::{chamfer, share_a_corner};
 use crate::facets::{Detail, Facets};
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
 use crate::polyhedron;
@@ -741,12 +742,26 @@ fn chamfer_edges(body: &Body, feature: &ChamferFeature) -> Result<Body, KernelEr
             "",
         ));
     };
+    let distance = mm(feature.distance);
+    let picks: Vec<(DVec3, DVec3)> = feature
+        .edges
+        .iter()
+        .map(|edge| (mm3(edge.start), mm3(edge.end)))
+        .collect();
+    if let Some(chamfered) = chamfer(body, &picks, distance)? {
+        return Ok(chamfered);
+    }
+    // Wedges that meet at a corner cut only by chance.
+    if share_a_corner(body, &picks) {
+        return Err(KernelError::new(
+            "another face reaches into a corner between chamfered edges",
+            "Use a smaller distance, or move the chamfer before the feature that is \
+             this close to the edge",
+        ));
+    }
     let size = body.size();
     let tolerance = body.tolerance(1.0e-3, 0.2);
     let mesh = body.trimesh(tolerance)?;
-    let distance = mm(feature.distance);
-    // Build every wedge from the original body first; cutting one edge
-    // changes the neighbours of the next.
     let wedges = feature
         .edges
         .iter()
