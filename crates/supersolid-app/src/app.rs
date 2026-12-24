@@ -2692,6 +2692,7 @@ impl Studio {
         let Some((field, text)) = self.active_field.clone() else {
             return;
         };
+        self.end_uv_drag(false, cx);
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -3961,6 +3962,7 @@ impl Studio {
                 }
                 match result {
                     Some(Ok(image)) => {
+                        s.end_uv_drag(false, cx);
                         let name = image.name.clone();
                         let mut candidate = s.scene.clone();
                         candidate.material_mut(id).unwrap().material.textures[slot as usize] =

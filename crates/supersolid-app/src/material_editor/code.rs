@@ -385,6 +385,7 @@ impl Studio {
                             || original.custom_language != language
                             || (reset_params && !original.custom_params.is_empty());
                         if changed {
+                            s.end_uv_drag(false, cx);
                             let record = !(live && s.material_editor.code.burst_open);
                             if record {
                                 s.history.checkpoint(&s.scene);
