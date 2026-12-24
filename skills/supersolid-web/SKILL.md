@@ -218,9 +218,10 @@ args, ok, result, mutated}` (args and result are short summaries). In Rust,
 - **Undo is shared with the user.** `undo` undoes the newest edit, which may
   be the user's. Check `get_scene_info().project.can_undo` and prefer
   reversing your own change explicitly when the user has been working.
-- **The user comes first.** Edits are refused with "The user is
-  transforming objects; try again when they finish" while the user drags a
-  gizmo. Wait and retry. Your edits show in the status bar as
+- **The user comes first.** Edits, `undo`, `redo` and view changes are refused
+  while the user is in the middle of an edit, such as a drag, a sculpt stroke
+  or a running mesh tool, with "The user is transforming objects; try again
+  when they finish" or the like. Wait and retry. Your edits show in the status bar as
   `Agent · add, set, ...`.
 - **Check `ok`.** A failed call still resolves; an edit that returns
   `"ok": false` changed nothing. Read `error` and fix the input rather than

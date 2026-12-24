@@ -214,7 +214,9 @@ impl RenderWorker {
             exports.set(exports.get().saturating_sub(1));
             output.publish(|output| {
                 output.messages.push_back(Ok(match result {
-                    Ok(()) => format!("Image saved · {}", path.display()),
+                    Ok(()) => {
+                        format!("Image saved · {}", crate::platform::shown_path(&path))
+                    }
                     Err(error) => format!("Image export failed: {error:#}"),
                 }));
                 output.export_finished = true;
@@ -299,6 +301,7 @@ async fn run(
         let Some(request) = &active else {
             continue;
         };
+        renderer.set_live_mesh(request.live.clone());
         let started = web_time::Instant::now();
         // Without Open Image Denoise, the fast GPU denoiser is the browser's
         // viewport denoising.

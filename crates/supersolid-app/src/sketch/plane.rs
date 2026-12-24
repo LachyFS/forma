@@ -1,9 +1,10 @@
 //! Choosing the plane a new sketch is drawn on, and the camera that looks
 //! straight at it.
+use crate::platform::Instant;
 use glam::DVec3;
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use supersolid_cad::{FaceInfo, SurfaceKind};
 use supersolid_core::{Camera, Ray, Scene, SketchCurve, SketchPlane, Vec3};
 

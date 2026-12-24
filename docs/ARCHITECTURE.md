@@ -734,6 +734,15 @@ Save validates first, writes and syncs a temporary file beside the destination,
 then renames it atomically. A failed write leaves the previous document intact.
 The app asks before discarding a dirty document on new/open/close.
 
+`app/document.rs` holds the rules for replacing and losing documents. `mark_edited`
+is the one way to record an edit: it sets `dirty` and counts the edit, so a save
+clears `dirty` only if nothing changed while it ran. The render generation is no
+measure of that, because camera moves, playback and finished parts bump it too.
+The project epoch changes with the document, and dialogs, saves and imports check
+it before they use their result. An import merges into the scene as it is when the
+file has been read, after any running drag or tool has ended (`holds_earlier_scene`).
+It takes the selection only if nobody is working on it (`selection_in_use`).
+
 History stores up to 64 whole-scene checkpoints and trims older snapshots using
 an estimated 256 MiB geometry budget. Shared mesh data is counted once per scene
 rather than once per object instance. At least one transaction is retained even
@@ -873,7 +882,7 @@ regeneration never runs on the UI thread: it happens in the CAD worker, where
 parts with many booleans take a few tenths of a second from scratch and edits to
 the last feature reuse the memoized bodies before it; drags stay at frame rate
 because they draw the last exact solid bent into shape until the kernel answers.
-Generation and document-identity guards reject stale loads and preserve edits made during
+The edit count and the project epoch reject stale loads and preserve edits made during
 an asynchronous save. Material Preview produces deterministic IBL shading in one
 frame; its reflections use the environment and contact shading approximates
 occlusion. Rendered has optional Open Image Denoise reconstruction for the viewport

@@ -174,6 +174,9 @@ impl Studio {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut GeometryGraph),
     ) {
+        if record {
+            self.end_live_tool(cx);
+        }
         let Some((object, index)) = self.geometry_target() else {
             return;
         };
@@ -201,7 +204,7 @@ impl Studio {
                 if let Some(snapshot) = snapshot {
                     self.history.checkpoint(&snapshot);
                 }
-                self.dirty = true;
+                self.mark_edited();
                 if !layout_only {
                     self.invalidate(true, cx);
                 }
@@ -290,6 +293,7 @@ impl Studio {
             return;
         };
         if record {
+            self.end_live_tool(cx);
             // Undo steps always hold code that matches their graph.
             if self.material_editor.sync_pending {
                 self.sync_graph_now(cx);
@@ -315,7 +319,7 @@ impl Studio {
             a != b
         };
         let graph_changed = before.graph != material.graph;
-        self.dirty = true;
+        self.mark_edited();
         if surface_changed {
             self.invalidate(true, cx);
         }

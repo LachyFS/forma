@@ -76,7 +76,7 @@ pub use decimate::{DecimateAxis, DecimateOptions};
 pub use expression::{ExprError, Expression, Quantity};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
-pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
+pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions, LoopCutPreview};
 pub use params::{Parameter, ParameterKind, Parameters};
 pub use part::{
     BaseBody, BaseBodyFeature, CapEnd, ChamferFeature, CombineFeature, EdgeRef, EdgeShape,
@@ -140,6 +140,8 @@ pub use modifiers::{
 };
 pub use object_ops::ApplyTransform;
 pub use render_settings::{ImageFormat, RenderOutput, RenderQuality, ViewTransform, WorldSource};
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+pub use scene::atomic_write;
 pub use scene::{
     AreaShape, CameraData, CameraProjection, Collection, DenoiseQuality, DenoiseSettings, Hit,
     Light, LightKind, MAX_SCENE_PARTS, MaterialData, MeshData, MeshInstance, Object, ObjectData,

@@ -1696,29 +1696,10 @@ fn remove(scene: &mut Scene, op: &RemoveOp) -> Result<Outcome> {
             index += 1;
         }
     }
-    let mut blocks = BTreeSet::new();
-    for &object in &doomed {
-        if let Some(object) = scene.object(object) {
-            blocks.extend(object.mesh_id());
-            blocks.extend(object.data.material_ids().iter().copied());
-            blocks.extend(object.part_id());
-        }
-    }
     // Remove leaves first so surviving children of a removed parent keep
     // their world placement.
-    for &object in doomed.iter().rev() {
-        scene.remove(object);
-    }
-    // Purge only the removed objects' own data blocks that lost every user.
-    scene.meshes.retain(|data| {
-        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Mesh)
-    });
-    scene.materials.retain(|data| {
-        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Material)
-    });
-    scene.parts.retain(|data| {
-        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Part)
-    });
+    doomed.reverse();
+    remove_objects(scene, &doomed);
     let mut outcome = Outcome::new("remove");
     outcome.id = Some(id);
     outcome.name = name;
@@ -1729,6 +1710,29 @@ fn remove(scene: &mut Scene, op: &RemoveOp) -> Result<Outcome> {
         ));
     }
     Ok(outcome)
+}
+
+/// Remove `ids` in order, with those of their meshes, materials and parts
+/// that no other object uses. Data blocks no object used before stay.
+pub fn remove_objects(scene: &mut Scene, ids: &[u64]) {
+    let mut blocks = BTreeSet::new();
+    for &id in ids {
+        if let Some(object) = scene.object(id) {
+            blocks.extend(object.mesh_id());
+            blocks.extend(object.data.material_ids().iter().copied());
+            blocks.extend(object.part_id());
+        }
+        scene.remove(id);
+    }
+    scene.meshes.retain(|data| {
+        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Mesh)
+    });
+    scene.materials.retain(|data| {
+        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Material)
+    });
+    scene.parts.retain(|data| {
+        !blocks.contains(&data.id) || scene_uses(&scene.objects, data.id, Block::Part)
+    });
 }
 
 enum Block {

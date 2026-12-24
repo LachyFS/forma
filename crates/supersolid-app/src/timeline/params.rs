@@ -56,12 +56,12 @@ pub fn scrub_step(field: FeatureField) -> (f32, usize) {
 /// Status-line help while the field is being typed into.
 pub fn entry_hint(field: FeatureField) -> &'static str {
     match field.quantity() {
-        None => "Feature name · Enter apply · Esc cancel",
-        Some(Quantity::Length) => "Length · m / cm / mm / in / ft · Enter apply · Esc cancel",
+        None => crate::apply_hint!("Feature name"),
+        Some(Quantity::Length) => crate::apply_hint!("Length · m / cm / mm / in / ft"),
         Some(Quantity::Angle) => {
-            "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel"
+            crate::apply_hint!("Angle · Degrees by default, or use deg / rad")
         }
-        Some(Quantity::Number) => "Whole number · Enter apply · Esc cancel",
+        Some(Quantity::Number) => crate::apply_hint!("Whole number"),
     }
 }
 
@@ -77,7 +77,7 @@ pub fn parse(field: FeatureField, text: &str) -> Option<f32> {
 /// Example input for an error message.
 pub fn example(field: FeatureField) -> &'static str {
     match field.quantity() {
-        None => "Use a name between 1 and 128 bytes",
+        None => "Enter a name",
         Some(Quantity::Length) => "Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm",
         Some(Quantity::Angle) => "Enter an angle expression, e.g. 90, 45deg or 1.57rad",
         Some(Quantity::Number) => "Enter a whole number, e.g. 4 or 2*3",

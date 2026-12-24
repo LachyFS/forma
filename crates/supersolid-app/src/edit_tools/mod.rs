@@ -24,7 +24,6 @@
 //! - `ModelField` through `Field::Model` (value, commit, scrub, Tab order).
 pub(crate) mod cage;
 #[cfg(not(target_family = "wasm"))]
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod capture;
 pub(crate) mod hud;
 pub(crate) mod menus;
@@ -33,6 +32,8 @@ pub(crate) mod overlay;
 pub(crate) mod select;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod smoke;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
 pub(crate) mod tool;
 
 pub(crate) use hud::floating;
@@ -66,6 +67,12 @@ pub(crate) struct ModelState {
     pub uv: crate::ui::uv_editor::UvState,
     /// An Alt-press that becomes a loop select if released without moving.
     pub pending: Option<PendingClick>,
+    /// The selected components in the order they were clicked, oldest first.
+    /// `None` stands for any selected before the first click. Cleared with
+    /// the component selection.
+    pub clicks: Vec<Option<MeshElement>>,
+    /// Set while an unwrap runs in the background; the flag calls it off.
+    pub unwrapping: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Wheel travel not yet turned into a step.
     pub scroll: f32,
     /// The cage wire, cached per revision, camera and viewport.
@@ -276,6 +283,32 @@ pub enum ModelCommand {
     NodeInputToggle(u8, u8),
 }
 
+impl ModelCommand {
+    /// Commands of the running tool itself, and those that only change what
+    /// is shown or how the next edit behaves. The rest edit the document.
+    fn keeps_tool(self) -> bool {
+        matches!(
+            self,
+            // Starting a tool ends the running one itself.
+            Self::Tool(_)
+                | Self::ToolDone
+                | Self::ToolCancel
+                | Self::Toggle(_)
+                | Self::Menu(_)
+                | Self::SelectShortestPath
+                | Self::ToggleProportional
+                | Self::ToggleConnected
+                | Self::SetFalloff(_)
+                | Self::ToggleUvEditor
+                | Self::ToggleUvChecker
+                | Self::ToggleUvSync
+                | Self::ExpandModifier(_)
+                | Self::CollapseModifiers
+                | Self::EditNodeGraph(_)
+        )
+    }
+}
+
 /// Numeric values the modelling UI edits through the shared field machinery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelField {
@@ -350,6 +383,17 @@ pub(crate) fn owns_undo(field: Field) -> bool {
     )
 }
 
+impl EditMode {
+    /// The core's select mode for this mode's components.
+    pub(crate) fn select_mode(self) -> supersolid_core::SelectMode {
+        match self {
+            Self::Vertex => supersolid_core::SelectMode::Vertex,
+            Self::Edge => supersolid_core::SelectMode::Edge,
+            _ => supersolid_core::SelectMode::Face,
+        }
+    }
+}
+
 impl Studio {
     /// Component editing on an editable mesh (not a CAD part).
     pub(crate) fn mesh_editing(&self) -> bool {
@@ -367,17 +411,39 @@ impl Studio {
     }
 
     pub(crate) fn select_mode(&self) -> supersolid_core::SelectMode {
-        match self.edit_mode {
-            EditMode::Vertex => supersolid_core::SelectMode::Vertex,
-            EditMode::Edge => supersolid_core::SelectMode::Edge,
-            _ => supersolid_core::SelectMode::Face,
-        }
+        self.edit_mode.select_mode()
     }
 
     /// Replace the component selection with `selection` in the current mode.
     pub(crate) fn set_mesh_selection(&mut self, selection: &supersolid_core::MeshSelection) {
         let elements = selection.to_elements(self.select_mode());
         self.set_components(elements);
+    }
+
+    /// Note where the pointer is before something starts to follow it: the
+    /// viewport does not see it move over the palette or a panel.
+    pub(crate) fn find_pointer(&mut self, window: &Window) {
+        self.last_mouse = crate::viewport::mouse_point(window.mouse_position());
+    }
+
+    /// End a running tool, or keep the ⌘B modifier being dragged, before
+    /// something else edits the document. The edit then starts from the real
+    /// scene instead of a preview, and undo steps stay in order.
+    pub(crate) fn end_live_tool(&mut self, cx: &mut Context<Self>) {
+        self.cancel_model_tool(cx);
+        self.finish_width_drag(false, cx);
+    }
+
+    /// [`Self::end_live_tool`] before `field` changes, unless it belongs to
+    /// what is running.
+    pub(crate) fn end_live_tool_for(&mut self, field: Field, cx: &mut Context<Self>) {
+        let own = match field {
+            Field::Model(ModelField::Modifier(index, _)) => self.drags_width_of(index as usize),
+            _ => owns_undo(field),
+        };
+        if !own {
+            self.end_live_tool(cx);
+        }
     }
 
     /// Run `command` if it belongs to the modelling tools; otherwise end a
@@ -388,16 +454,39 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(
+            command,
+            Command::Extrude
+                | Command::Inset
+                | Command::Bevel
+                | Command::Duplicate
+                | Command::Model(ModelCommand::Tool(_))
+        ) {
+            self.find_pointer(window);
+        }
         if let Command::Model(command) = command {
             self.model.menu = None;
+            if !command.keeps_tool() {
+                self.end_live_tool(cx);
+            }
             self.model_command(command, window, cx);
             return true;
         }
-        if self.model.tool.is_some() && !keeps_tool(command) {
-            self.cancel_model_tool(cx);
+        if matches!(command, Command::Undo | Command::Redo)
+            && (self.model.tool.is_some() || self.model.modifiers.width_drag.is_some())
+        {
+            // Undo while a tool runs is about the tool, never the edit before
+            // it: the knife gives back its last point, the others cancel.
+            if command == Command::Redo {
+                self.status = "Finish or cancel the tool first, then redo".into();
+            } else if !self.remove_knife_point(cx) {
+                self.cancel_model_tool(cx);
+                self.finish_width_drag(true, cx);
+            }
+            return true;
         }
-        if self.model.modifiers.width_drag.is_some() && !keeps_tool(command) {
-            self.finish_width_drag(false, cx);
+        if !keeps_tool(command) {
+            self.end_live_tool(cx);
         }
         self.model.menu = None;
         false
@@ -595,6 +684,8 @@ impl Studio {
             false
         } else if self.model.tool.is_some() {
             self.model_tool_key(event, window, cx)
+        } else if key == "escape" && self.cancel_unwrap(cx) {
+            true
         } else {
             self.edit_shortcut(event, window, cx)
         }
@@ -816,8 +907,12 @@ impl Studio {
                 ("Esc", "Cancel"),
             ]);
         }
-        let tool = self.model.tool.as_ref()?;
-        Some(tool.hints())
+        if let Some(tool) = self.model.tool.as_ref() {
+            return Some(tool.hints());
+        }
+        // The keys for a drag come first while there is one.
+        (self.model.unwrapping.is_some() && self.transform_drag.is_none())
+            .then(|| vec![("Esc", "Cancel unwrap")])
     }
 
     /// The value shown in a model field.
@@ -834,7 +929,7 @@ impl Studio {
             ModelField::Radius => Some(self.model.proportional.radius),
             ModelField::Median(axis) => self
                 .mesh_editing()
-                .then(|| self.selection_center())
+                .then(|| self.shown_center())
                 .flatten()
                 .map(|center| center[axis.min(2) as usize]),
         }
@@ -946,14 +1041,21 @@ impl Studio {
         let Some(world) = self.scene.world_transform(id) else {
             return;
         };
-        if !self.panels.is_scrubbing() {
-            self.history.checkpoint(&self.scene);
-        }
+        // A scrub records its own undo step when it ends.
+        let before = (!self.panels.is_scrubbing()).then(|| self.scene.clone());
         let Some(mesh) = self.scene.object_mesh_mut(id) else {
             return;
         };
-        mesh.transform_vertices(&vertices, world, glam::Mat4::from_translation(delta));
-        self.dirty = true;
+        let operation = glam::Mat4::from_translation(delta);
+        if let Err(error) = mesh.try_transform_vertices(&vertices, world, operation) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(before) = before {
+            self.history.checkpoint_owned(before);
+        }
+        self.mark_edited();
         self.status = format!(
             "Moved {} · median {} {} m",
             crate::ui::format::plural(vertices.len(), "vertex", "vertices"),
@@ -1175,7 +1277,7 @@ pub(crate) fn command_info(command: ModelCommand) -> ModelInfo {
         M::ToggleConnected => model_info("Proportional connected only").key(keys("⌥ O", "Alt+O")),
         M::SetFalloff(falloff) => model_info(falloff.label()),
         M::Unwrap(false) => model_info("Unwrap")
-            .key("U")
+            .key("U then 1")
             .palette("Unwrap (angle based)")
             .detail("Flatten along seams with low stretch"),
         M::Unwrap(true) => model_info("Unwrap conformal").palette("Unwrap (conformal, LSCM)"),

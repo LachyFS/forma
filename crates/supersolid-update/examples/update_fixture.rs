@@ -1,11 +1,7 @@
 //! Tiny installed application used by the native A -> B upgrade smoke test.
 use anyhow::{Context, Result};
 use std::{fs, path::PathBuf};
-use velopack::{
-    UpdateInfo, UpdateManager,
-    locator::{LocationContext, auto_locate_app_manifest},
-    sources::FileSource,
-};
+use velopack::{UpdateInfo, UpdateManager, sources::FileSource};
 
 fn main() -> Result<()> {
     supersolid_update::startup();
@@ -27,14 +23,18 @@ fn main() -> Result<()> {
         }
         Some("--update") => {
             let source = PathBuf::from(&args[1]);
-            let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
+            let locator = supersolid_update::locator()?;
             let manifest = supersolid_update::verify_manifest(
                 &fs::read(source.join(format!("update-{}.json", supersolid_update::platform())))?,
                 &fs::read_to_string(&args[2])?,
                 supersolid_update::platform(),
                 &locator.get_manifest_version(),
             )?;
-            let manager = UpdateManager::new(FileSource::new(&source), None, None)?;
+            let manager = UpdateManager::new(
+                FileSource::new(&source),
+                None,
+                supersolid_update::locator_config()?,
+            )?;
             let update = UpdateInfo {
                 TargetFullRelease: manifest.asset,
                 ..Default::default()

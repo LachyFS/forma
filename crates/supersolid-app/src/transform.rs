@@ -1,5 +1,7 @@
 //! Pure input math for modal modelling tools, independent of window dispatch.
-use glam::{Vec2, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
+use supersolid_core::Transform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
@@ -52,6 +54,9 @@ pub struct PointerMotion {
     pub previous: Vec2,
     pub effective: Vec2,
     pub angle: f32,
+    /// `start` is only where the pointer was last seen; the next move says
+    /// where it really is and becomes the start.
+    unplaced: bool,
 }
 
 impl PointerMotion {
@@ -61,9 +66,22 @@ impl PointerMotion {
             previous: start,
             effective: start,
             angle: 0.,
+            unplaced: false,
+        }
+    }
+    /// Motion begun while the pointer was away from the viewport, for example
+    /// over a panel: the way back does not count.
+    pub fn unplaced(last_seen: Vec2) -> Self {
+        Self {
+            unplaced: true,
+            ..Self::new(last_seen)
         }
     }
     pub fn update(&mut self, pointer: Vec2, pivot: Vec2, precise: bool) {
+        if self.unplaced && pointer != self.previous {
+            *self = Self::new(pointer);
+            return;
+        }
         let previous = self.effective - pivot;
         self.effective += (pointer - self.previous) * if precise { 0.1 } else { 1. };
         self.previous = pointer;
@@ -83,8 +101,184 @@ impl PointerMotion {
     }
 }
 
+/// `transform` after `operation` (world space) on an object whose parent has
+/// the world matrix `parent`. Only the fields the operation changes are
+/// rewritten: a move keeps the rotation and scale as they were typed, a turn
+/// keeps the scale, and scaling along an axis the object is not aligned with
+/// keeps the rotation, because the shear that would really cause cannot be
+/// stored.
+pub fn moved_transform(transform: Transform, parent: Mat4, operation: Mat4) -> Transform {
+    let origin = parent.transform_point3(transform.translation);
+    let travel = operation.transform_point3(origin) - origin;
+    Transform {
+        translation: transform.translation + parent.inverse().transform_vector3(travel),
+        ..transform
+    }
+}
+
+/// [`moved_transform`] for turning by `angle` about `axis` (world space)
+/// through a pivot. Turns past half way round keep their direction.
+pub fn turned_transform(
+    transform: Transform,
+    parent: Mat4,
+    operation: Mat4,
+    axis: Vec3,
+    angle: f32,
+) -> Transform {
+    let axes = parent_axes(parent);
+    let start = rotation_quat(transform.rotation);
+    let at = |angle: f32| {
+        let turn = Mat3::from_quat(Quat::from_axis_angle(axis, angle));
+        Quat::from_mat3(&(axes.transpose() * turn * axes)).normalize() * start
+    };
+    Transform {
+        rotation: turned_euler(transform.rotation, angle, at),
+        ..moved_transform(transform, parent, operation)
+    }
+}
+
+/// [`moved_transform`] for scaling by `factors` along the columns of `basis`
+/// (orthonormal, world space).
+pub fn scaled_transform(
+    transform: Transform,
+    parent: Mat4,
+    operation: Mat4,
+    basis: Mat3,
+    factors: Vec3,
+) -> Transform {
+    if factors == Vec3::splat(factors.x) {
+        // The same in every direction, so no parent can turn or shear it.
+        return Transform {
+            scale: transform.scale * factors.x,
+            ..moved_transform(transform, parent, operation)
+        };
+    }
+    let along = |diagonal: Vec3| basis * Mat3::from_diagonal(diagonal) * basis.transpose();
+    let axes = parent_axes(parent);
+    let linear = Mat3::from_mat4(parent);
+    let rotation = Mat3::from_quat(rotation_quat(transform.rotation));
+    // Mirroring is exact: it flips the signs of local axes and turns the
+    // object to its mirrored pose. Of the sign choices that amount to the
+    // same pose, take the one that turns it least.
+    let mirror = if factors.min_element() < 0. {
+        axes.transpose() * along(factors.signum()) * axes
+    } else {
+        Mat3::IDENTITY
+    };
+    let mirrored = mirror * rotation;
+    let facing = Vec3::from_array(std::array::from_fn(|i| {
+        mirrored.col(i).dot(rotation.col(i))
+    }));
+    let mut signs = Vec3::from_array(std::array::from_fn(
+        |i| if facing[i] < 0. { -1. } else { 1. },
+    ));
+    if (signs.element_product() < 0.) != (mirror.determinant() < 0.) {
+        let weakest = facing.abs().min_position();
+        signs[weakest] = -signs[weakest];
+    }
+    let turned = mirrored * Mat3::from_diagonal(signs);
+    let stretch = linear.inverse() * along(factors.abs()) * linear;
+    let stretched: [f32; 3] = std::array::from_fn(|i| (stretch * turned.col(i)).length());
+    Transform {
+        rotation: if turned.abs_diff_eq(rotation, 1e-6) {
+            transform.rotation
+        } else {
+            nearest_euler(Quat::from_mat3(&turned).normalize(), transform.rotation)
+        },
+        scale: transform.scale * signs * Vec3::from_array(stretched),
+        ..moved_transform(transform, parent, operation)
+    }
+}
+
+fn rotation_quat(euler: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::XYZ, euler.x, euler.y, euler.z)
+}
+
+/// The directions of a parent's axes in world space, without its scale, at
+/// right angles to each other. The world matrix of a turned object inside an
+/// unevenly scaled one is sheared and has no such axes; this is then the
+/// rotation closest to it.
+fn parent_axes(parent: Mat4) -> Mat3 {
+    let linear = Mat3::from_mat4(parent);
+    let columns = Mat3::from_cols(
+        linear.x_axis.normalize_or_zero(),
+        linear.y_axis.normalize_or_zero(),
+        linear.z_axis.normalize_or_zero(),
+    );
+    let square = columns.transpose() * columns;
+    if square.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
+        return columns;
+    }
+    // Newton's iteration for the orthogonal part of a polar decomposition.
+    let mut axes = linear.as_dmat3();
+    for _ in 0..64 {
+        let next = (axes + axes.inverse().transpose()) * 0.5;
+        if !next.is_finite() {
+            return columns;
+        }
+        let settled = next.abs_diff_eq(axes, 1e-12);
+        axes = next;
+        if settled {
+            break;
+        }
+    }
+    axes.as_mat3()
+}
+
+/// Whether the pointer is still on its way in, for a value that grows with
+/// its distance from `center`. A tool often starts at a button, in the
+/// palette or beside the viewport, and counting the way from there to the
+/// model would shrink the value to nothing. So while `arriving` the nearest
+/// point reached becomes the new `start`, until the pointer clearly turns
+/// back out; from then on the value follows it both ways.
+pub fn arrive(arriving: bool, start: &mut Vec2, center: Vec2, pointer: Vec2) -> bool {
+    let nearest = start.distance(center);
+    let out = pointer.distance(center) - nearest;
+    if arriving && out <= 0. {
+        *start = pointer;
+    }
+    // A hand does not move in a straight line, less so on a long way.
+    arriving && out <= (nearest / 8.).max(8.)
+}
+
 pub fn snap(value: f32, increment: f32) -> f32 {
     (value / increment).round() * increment
+}
+
+/// The XYZ angles of `rotation` closest to the angles `near`. A quaternion
+/// decomposes into Y within a quarter turn only, so 120 degrees about Y comes
+/// back as (180, 60, 180): the same pose, but keys on it would tumble through
+/// all three axes.
+pub(crate) fn nearest_euler(rotation: Quat, near: Vec3) -> Vec3 {
+    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    // With Y at a quarter turn X and Z turn about one axis and only their
+    // combination is defined: leave Z where it was.
+    let (x, z) = if y.cos().abs() < 1.0e-4 {
+        (x + y.signum() * (z - near.z), near.z)
+    } else {
+        (x, z)
+    };
+    let unwrap = |angles: Vec3| angles + ((near - angles) / TAU).round() * TAU;
+    let direct = unwrap(Vec3::new(x, y, z));
+    let flipped = unwrap(Vec3::new(x + PI, PI - y, z + PI));
+    if flipped.distance_squared(near) < direct.distance_squared(near) {
+        flipped
+    } else {
+        direct
+    }
+}
+
+/// The XYZ angles reached by turning through `angle` from the angles `from`,
+/// where `at` gives the rotation part of the way through. Following the turn
+/// in steps keeps its direction and its whole turns, which the final rotation
+/// alone cannot tell.
+pub(crate) fn turned_euler(from: Vec3, angle: f32, at: impl Fn(f32) -> Quat) -> Vec3 {
+    // Under a quarter turn a step, so the nearest angles are never ambiguous.
+    // The limit bounds the work of a typed angle of many turns.
+    let steps = (angle.abs() / (PI / 5.)).ceil().clamp(1., 1024.) as u32;
+    (1..=steps).fold(from, |near, step| {
+        nearest_euler(at(angle * (step as f32 / steps as f32)), near)
+    })
 }
 
 /// Numeric input accepts unit suffixes without treating them as tool shortcuts.
@@ -458,6 +652,199 @@ mod tests {
         assert!(!c.plane);
         assert_eq!(c.orientation, Orientation::Global);
     }
+    #[test]
+    fn motion_begun_elsewhere_starts_at_the_first_move() {
+        let mut p = PointerMotion::unplaced(Vec2::new(1200., 0.));
+        // A key pressed before any move refreshes with the same position.
+        p.update(Vec2::new(1200., 0.), Vec2::ZERO, false);
+        p.update(Vec2::new(900., 40.), Vec2::ZERO, false);
+        assert_eq!(p.effective - p.start, Vec2::ZERO);
+        p.update(Vec2::new(890., 40.), Vec2::ZERO, false);
+        assert_eq!(p.effective - p.start, Vec2::new(-10., 0.));
+    }
+
+    fn close(a: Mat4, b: Mat4) -> bool {
+        a.abs_diff_eq(b, 1e-4)
+    }
+
+    fn degrees(x: f32, y: f32, z: f32) -> Vec3 {
+        Vec3::new(x, y, z) * PI / 180.
+    }
+
+    #[test]
+    fn a_move_or_turn_matches_the_operation_under_a_parent() {
+        let object = Transform {
+            translation: Vec3::new(1., 2., 3.),
+            rotation: degrees(20., 120., -30.),
+            scale: Vec3::new(1., -2., 0.5),
+        };
+        let parent = Transform {
+            translation: Vec3::new(-4., 0., 1.),
+            rotation: degrees(10., 50., 70.),
+            scale: Vec3::splat(-3.),
+        }
+        .matrix();
+        let shift = Mat4::from_translation(Vec3::new(5., -1., 2.));
+        let after = moved_transform(object, parent, shift);
+        assert_eq!(
+            (after.rotation, after.scale),
+            (object.rotation, object.scale)
+        );
+        assert!(close(
+            parent * after.matrix(),
+            shift * parent * object.matrix()
+        ));
+
+        let axis = Vec3::new(1., 2., 3.).normalize();
+        let pivot = Mat4::from_translation(Vec3::new(2., 2., 0.));
+        let operation = pivot * Mat4::from_axis_angle(axis, 0.7) * pivot.inverse();
+        let after = turned_transform(object, parent, operation, axis, 0.7);
+        assert_eq!(after.scale, object.scale);
+        assert!(close(
+            parent * after.matrix(),
+            operation * parent * object.matrix()
+        ));
+    }
+
+    #[test]
+    fn a_turn_changes_only_its_own_angle() {
+        let object = Transform {
+            rotation: degrees(0., 120., 0.),
+            ..Default::default()
+        };
+        for angle in [10_f32, 80., -300., 720.] {
+            let turn = angle.to_radians();
+            let after = turned_transform(
+                object,
+                Mat4::IDENTITY,
+                Mat4::from_rotation_y(turn),
+                Vec3::Y,
+                turn,
+            );
+            let expected = degrees(0., 120. + angle, 0.);
+            assert!(after.rotation.distance(expected) < 1e-3, "{angle}");
+        }
+    }
+
+    fn scaled(object: Transform, basis: Mat3, factors: Vec3) -> (Transform, Mat4) {
+        let operation = Mat4::from_mat3(basis * Mat3::from_diagonal(factors) * basis.transpose());
+        (
+            scaled_transform(object, Mat4::IDENTITY, operation, basis, factors),
+            operation,
+        )
+    }
+
+    #[test]
+    fn scaling_keeps_the_rotation_and_does_not_drift() {
+        let object = Transform {
+            translation: Vec3::new(1., 0., 0.),
+            rotation: degrees(0., 45., 0.),
+            scale: Vec3::new(1., 2., 1.),
+        };
+        let along = 2.5_f32.sqrt();
+        let (once, _) = scaled(object, Mat3::IDENTITY, Vec3::new(2., 1., 1.));
+        assert_eq!(once.rotation, object.rotation);
+        assert!(once.scale.distance(Vec3::new(along, 2., along)) < 1e-5);
+        assert_eq!(once.translation, Vec3::new(2., 0., 0.));
+        // Along its own axis the result is exact.
+        let own = Mat3::from_quat(rotation_quat(object.rotation));
+        let (after, operation) = scaled(object, own, Vec3::new(3., 1., 1.));
+        assert_eq!(after.rotation, object.rotation);
+        assert!(close(after.matrix(), operation * object.matrix()));
+    }
+
+    #[test]
+    fn a_sheared_parent_does_not_change_proportions() {
+        // Turned inside an unevenly scaled group.
+        let parent =
+            Mat4::from_scale(Vec3::new(3., 1., 1.)) * Mat4::from_rotation_y(45_f32.to_radians());
+        let apply = |object: Transform, basis: Mat3, factors: Vec3| {
+            let along = basis * Mat3::from_diagonal(factors) * basis.transpose();
+            scaled_transform(object, parent, Mat4::from_mat3(along), basis, factors)
+        };
+        let turned = Mat3::from_rotation_y(0.3);
+        for y in [0., 40., 130.] {
+            let object = Transform {
+                rotation: degrees(10., y, 0.),
+                scale: Vec3::new(1., -2., 3.),
+                ..Default::default()
+            };
+            for basis in [Mat3::IDENTITY, turned] {
+                for factor in [1.01, 2., -1., -3.] {
+                    let after = apply(object, basis, Vec3::splat(factor));
+                    assert_eq!(after.scale, object.scale * factor);
+                    assert_eq!(after.rotation, object.rotation);
+                }
+            }
+        }
+        // The group does not touch Y, so neither does scaling along it.
+        let upright = Transform {
+            rotation: degrees(0., 40., 0.),
+            ..Default::default()
+        };
+        let after = apply(upright, Mat3::IDENTITY, Vec3::new(1., 1.01, 1.));
+        assert!(after.scale.distance(Vec3::new(1., 1.01, 1.)) < 1e-5);
+        assert_eq!(after.rotation, upright.rotation);
+        let after = apply(upright, Mat3::IDENTITY, Vec3::new(1., -1., 1.));
+        assert!(after.scale.distance(Vec3::new(1., -1., 1.)) < 1e-5);
+        assert!(after.rotation.distance(upright.rotation) < 1e-5);
+        // A turn of nothing leaves it alone, and the axes stay a rotation.
+        let after = turned_transform(upright, parent, Mat4::IDENTITY, Vec3::X, 0.);
+        assert!(after.rotation.distance(upright.rotation) < 1e-5);
+        let axes = parent_axes(parent);
+        assert!((axes.transpose() * axes).abs_diff_eq(Mat3::IDENTITY, 1e-6));
+        assert!(axes.abs_diff_eq(Mat3::from_rotation_y(45_f32.to_radians()), 1e-6));
+    }
+
+    #[test]
+    fn the_way_in_does_not_count_until_the_pointer_turns_out() {
+        let center = Vec2::new(500., 400.);
+        let mut start = Vec2::new(30., 300.);
+        let mut arriving = true;
+        // A wobble outwards on a long way in is still the way in.
+        for (x, y) in [(60., 310.), (40., 280.), (200., 340.), (420., 390.)] {
+            arriving = arrive(arriving, &mut start, center, Vec2::new(x, y));
+            assert!(arriving, "{x} {y}");
+        }
+        assert_eq!(start, Vec2::new(420., 390.));
+        arriving = arrive(arriving, &mut start, center, Vec2::new(380., 390.));
+        assert!(!arriving, "it turned back out");
+        arrive(arriving, &mut start, center, Vec2::new(490., 400.));
+        assert_eq!(start, Vec2::new(420., 390.), "both ways count now");
+    }
+
+    #[test]
+    fn a_negative_factor_mirrors_exactly() {
+        let straight = Transform::default();
+        let (after, _) = scaled(straight, Mat3::IDENTITY, Vec3::new(1., -1., 1.));
+        assert_eq!(after.scale, Vec3::new(1., -1., 1.));
+        assert_eq!(after.rotation, Vec3::ZERO);
+        let (after, _) = scaled(straight, Mat3::IDENTITY, Vec3::splat(-2.));
+        assert_eq!(
+            (after.scale, after.rotation),
+            (Vec3::splat(-2.), Vec3::ZERO)
+        );
+        for y in [30., 45., 80., 120.] {
+            let object = Transform {
+                rotation: degrees(15., y, 0.),
+                scale: Vec3::new(1., 2., 3.),
+                ..Default::default()
+            };
+            for factors in [
+                Vec3::new(-1., 1., 1.),
+                Vec3::new(1., 1., -1.),
+                Vec3::new(1., -1., -1.),
+                Vec3::splat(-1.),
+            ] {
+                let (after, operation) = scaled(object, Mat3::IDENTITY, factors);
+                assert!(
+                    close(after.matrix(), operation * object.matrix()),
+                    "{y} {factors}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn precision_motion_is_continuous_and_rotation_tracks_pivot() {
         let mut p = PointerMotion::new(Vec2::new(100., 0.));

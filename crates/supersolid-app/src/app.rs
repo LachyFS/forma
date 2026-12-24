@@ -1,21 +1,33 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
+#[cfg(test)]
+mod agent_tests;
+#[cfg(any(test, target_family = "wasm"))]
+mod autosave;
+pub(crate) mod document;
+mod field_input;
+pub(crate) mod selection;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
 mod update_flow;
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(target_family = "wasm")]
 use crate::platform::SceneFiles as _;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod agent_smoke;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod update_smoke;
 use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
 use crate::part_preview::Snapshot;
+use crate::platform::shown_path;
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
 use crate::{command_modifier, platform_shortcut};
 use glam::{Vec2, Vec3};
 use gpui::{prelude::*, *};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::{
     cell::{Cell, OnceCell},
     path::PathBuf,
@@ -31,6 +43,12 @@ use supersolid_render::{Backend, Frame, PreviewSettings, RenderMode, RenderSetti
 /// Longest the first frame waits for the startup scene's part, so a slow or
 /// failed CAD worker never keeps the viewport blank.
 const STARTUP_HOLD: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Angles beyond this are wrapped: an f32 has no accuracy left to spare.
+const MAX_TYPED_TURNS: f32 = 100.;
+
+/// The status after an edit made while a project was being opened.
+const OPEN_SKIPPED: &str = "Open skipped because the project changed · Open again to replace it";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -99,6 +117,28 @@ pub enum Field {
 }
 
 impl Field {
+    /// Whether the value belongs to the selected object, rather than to the
+    /// view, the scene, a brush or a running tool.
+    fn of_object(self) -> bool {
+        use crate::edit_tools::ModelField;
+        match self {
+            Field::Exposure
+            | Field::WorldStrength
+            | Field::Samples
+            | Field::Bounces
+            | Field::DenoiseStart
+            | Field::PreviewRotation
+            | Field::PreviewStrength
+            | Field::PreviewOpacity
+            | Field::PreviewBlur
+            | Field::CadAdjust(_)
+            | Field::Sculpt(_)
+            | Field::Model(ModelField::Tool(_) | ModelField::Radius) => false,
+            Field::Prop(prop) => prop.of_object(),
+            _ => true,
+        }
+    }
+
     /// Fields edited as free text rather than numeric expressions.
     pub(crate) fn is_text(self) -> bool {
         matches!(
@@ -233,6 +273,9 @@ pub struct Studio {
     pub selected_edge: Option<[u32; 2]>,
     pub selected_vertex: Option<u32>,
     pub components: std::collections::BTreeSet<supersolid_core::MeshElement>,
+    /// Counts changes to the component selection.
+    selection_version: u64,
+    shown_components: selection::Cache,
     pub(crate) box_select: Option<crate::viewport::BoxSelection>,
     pub(crate) show_measurements: bool,
     pub(crate) measurement_cache: std::cell::RefCell<Option<crate::viewport::MeasurementCache>>,
@@ -248,6 +291,14 @@ pub struct Studio {
     pub status: String,
     pub project_name: String,
     pub dirty: bool,
+    /// Counts changes to the document (see `mark_edited`), unlike
+    /// `generation`, which also counts redraws.
+    pub(crate) edits: u64,
+    /// Views that edits set themselves, before and after each, for undo: an
+    /// agent's, or an import's that framed what it brought in.
+    edit_views: Vec<[supersolid_core::Camera; 2]>,
+    /// Why the browser is not keeping this session, until it is again.
+    pub(crate) autosave_problem: Option<String>,
     pub(crate) theme: Theme,
     pub(crate) theme_picker: Option<ThemePicker>,
     pub(crate) theme_path: Option<PathBuf>,
@@ -272,10 +323,17 @@ pub struct Studio {
     pub(crate) panels: crate::ui::PanelState,
     pub(crate) shading_pie: Option<ShadingPie>,
     pub active_field: Option<(Field, String)>,
+    /// The object that was selected when `active_field` opened.
+    pub(crate) field_object: Option<u64>,
+    /// Why typed text was just dropped, until the next frame adds it to
+    /// whatever status the press or command that dropped it has set.
+    dropped_text: Option<String>,
     pub(crate) stl_dialog: Option<StlDialog>,
     pub(crate) stl_unit: StlUnit,
     pub tool: Tool,
     pub render_error: Option<String>,
+    /// The shader error of the last frame, so each is reported once.
+    last_shader_error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) viewport_scale: f32,
@@ -289,6 +347,9 @@ pub struct Studio {
     /// When the draw in progress began.
     pub(crate) draw_started: crate::platform::Instant,
     pub(crate) last_mouse: Vec2,
+    /// Modifier keys held, from the last key change or pointer motion. On
+    /// macOS a press with Ctrl does not carry it.
+    pub(crate) held_modifiers: Modifiers,
     pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
     pub(crate) transform_drag: Option<TransformDrag>,
@@ -301,6 +362,9 @@ pub struct Studio {
     pub(crate) surface_query: OnceCell<supersolid_core::SurfaceQuery>,
     pub(crate) generation: u64,
     field_replace: bool,
+    /// Where the text being composed begins, in the open field.
+    field_marked: Option<usize>,
+    field_input_ready: Rc<Cell<bool>>,
     exporting: bool,
     prompt_open: bool,
     pub(crate) scene_snapshot: Arc<Snapshot>,
@@ -308,6 +372,13 @@ pub struct Studio {
     pub(crate) needs_snapshot: bool,
     pub(crate) project_epoch: u64,
     saving: bool,
+    /// The saves asked for while one runs, in order.
+    save_next: VecDeque<document::NextSave>,
+    /// Closing, New or Open, waiting for the running save.
+    after_save: Option<document::AfterSave>,
+    pub(crate) window_handle: AnyWindowHandle,
+    /// What had the keyboard before the palette, help or theme picker took it.
+    overlay_return: Option<FocusHandle>,
     loading: bool,
     exporting_obj: bool,
     exporting_stl: bool,
@@ -428,6 +499,8 @@ impl Studio {
         }
         cx.observe_window_activation(window, |s, w, cx| {
             if !w.is_window_active() {
+                // Keys let go of in another application are not reported.
+                s.held_modifiers = Modifiers::default();
                 s.close_shading_pie(cx);
                 s.finish_panel_drag(cx);
             }
@@ -450,6 +523,8 @@ impl Studio {
             selected_edge: None,
             selected_vertex: None,
             components: Default::default(),
+            selection_version: 0,
+            shown_components: Default::default(),
             box_select: None,
             show_measurements: false,
             measurement_cache: Default::default(),
@@ -490,6 +565,9 @@ impl Studio {
             }),
             project_name: "Studio study".into(),
             dirty: false,
+            edits: 0,
+            edit_views: Vec::new(),
+            autosave_problem: None,
             theme,
             theme_picker: None,
             theme_path,
@@ -513,10 +591,13 @@ impl Studio {
             panels: crate::ui::PanelState::with_render_sections(render_sections),
             shading_pie: None,
             active_field: None,
+            field_object: None,
+            dropped_text: None,
             stl_dialog: None,
             stl_unit: StlUnit::Millimetres,
             tool: Tool::Select,
             render_error: None,
+            last_shader_error: None,
             focus,
             bounds: Rc::new(Cell::new(Bounds::default())),
             viewport_scale: window.scale_factor(),
@@ -527,6 +608,7 @@ impl Studio {
             pacing: Default::default(),
             draw_started: crate::platform::Instant::now(),
             last_mouse: Vec2::ZERO,
+            held_modifiers: Modifiers::default(),
             navigation: None,
             trackpad_gesture: Default::default(),
             transform_drag: None,
@@ -539,6 +621,8 @@ impl Studio {
             surface_query: OnceCell::new(),
             generation: 0,
             field_replace: false,
+            field_marked: None,
+            field_input_ready: Default::default(),
             exporting: false,
             prompt_open: false,
             scene_snapshot,
@@ -546,6 +630,10 @@ impl Studio {
             needs_snapshot: false,
             project_epoch: 0,
             saving: false,
+            save_next: VecDeque::new(),
+            after_save: None,
+            window_handle: window.window_handle(),
+            overlay_return: None,
             loading: false,
             exporting_obj: false,
             exporting_stl: false,
@@ -620,6 +708,19 @@ impl Studio {
         ids
     }
 
+    /// Every selected object, hidden and locked ones too, as the outliner
+    /// lists them. Only [`selected_ids`](Self::selected_ids) may be edited.
+    pub(crate) fn listed_ids(&self) -> BTreeSet<u64> {
+        let mut ids = if self.edit_mode == EditMode::Object {
+            self.objects_selected.clone()
+        } else {
+            Default::default()
+        };
+        ids.extend(self.selected);
+        ids.retain(|id| self.scene.object(*id).is_some());
+        ids
+    }
+
     pub(crate) fn select_objects(
         &mut self,
         ids: std::collections::BTreeSet<u64>,
@@ -635,7 +736,9 @@ impl Studio {
     }
 
     pub(crate) fn clear_components(&mut self) {
+        self.selection_version += 1;
         self.components.clear();
+        self.model.clicks.clear();
         self.selected_face = None;
         self.selected_edge = None;
         self.selected_vertex = None;
@@ -702,32 +805,11 @@ impl Studio {
     }
 
     pub(crate) fn selected_faces(&self) -> std::collections::BTreeSet<usize> {
-        let vertices: std::collections::BTreeSet<_> =
-            self.component_vertices().into_iter().collect();
-        if self.edit_mode == EditMode::Face {
-            self.component_elements()
-                .into_iter()
-                .filter_map(|e| {
-                    if let supersolid_core::MeshElement::Face(i) = e {
-                        Some(i)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            self.selected_object()
-                .map(|o| {
-                    o.mesh
-                        .faces
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.iter().all(|i| vertices.contains(i)))
-                        .map(|(i, _)| i)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
+        let Some(object) = self.selected_object() else {
+            return Default::default();
+        };
+        supersolid_core::MeshSelection::from_elements(&self.component_elements())
+            .implied_faces(object.mesh, self.select_mode())
     }
 
     pub(crate) fn component_vertices(&self) -> Vec<u32> {
@@ -780,38 +862,6 @@ impl Studio {
             return self.scene.cage_instance(id);
         }
         self.scene.mesh_instance(id)
-    }
-
-    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.updates.restart_pending {
-            return false;
-        }
-        if !self.dirty {
-            return true;
-        }
-        if self.prompt_open {
-            return false;
-        }
-        self.prompt_open = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Close this project?",
-            Some("This project has unsaved changes. Save it before closing to keep your work."),
-            &["Cancel", "Discard changes"],
-            cx,
-        );
-        let handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let discard = answer.await.ok() == Some(1);
-            let _ = this.update(cx, |s, _| {
-                s.prompt_open = false;
-            });
-            if discard {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
-        })
-        .detach();
-        false
     }
 
     fn request(&self) -> Request {
@@ -930,6 +980,15 @@ impl Studio {
         cx.notify();
     }
 
+    /// A material, light or render setting changed. The renderer needs the
+    /// scene again, but no surface moved: picking and measurements keep what
+    /// they worked out, which takes a dense mesh longer than a frame.
+    pub(crate) fn invalidate_look(&mut self, cx: &mut Context<Self>) {
+        self.scene_revision += 1;
+        self.needs_snapshot = true;
+        self.invalidate(false, cx);
+    }
+
     pub(crate) fn visibility_query(&self) -> &supersolid_core::SurfaceQuery {
         // Camera moves, selection changes and completed GPU frames all repaint
         // overlays. Their world-space geometry is unchanged; rebuild lazily only
@@ -970,9 +1029,7 @@ impl Studio {
         } else {
             0
         };
-        if let Some(error) = &frame.shader_error {
-            self.status = error.clone();
-        }
+        self.note_shader_error(frame.shader_error.clone());
         self.render_ms = frame.elapsed_ms;
         if let Some(mode) = self.pacing.mode_of(generation) {
             self.pacing.measured(
@@ -1081,6 +1138,18 @@ impl Studio {
         }
     }
 
+    /// The renderer repeats a shader's error with every frame. Saying it each
+    /// time would wipe every other message, so only news reaches the status.
+    fn note_shader_error(&mut self, error: Option<String>) {
+        if error == self.last_shader_error {
+            return;
+        }
+        if let Some(error) = &error {
+            self.status = error.clone();
+        }
+        self.last_shader_error = error;
+    }
+
     /// Called after viewport layout and when a window changes its backing scale.
     pub(crate) fn resize_viewport(&mut self, cx: &mut Context<Self>) {
         if self.update_viewport_dimensions() {
@@ -1120,6 +1189,7 @@ impl Studio {
                 | Command::ToggleUpdateChecks
                 | Command::ToggleUpdateDownloads
         ) {
+            self.overlay_return = None;
             self.execute_update(command, window, cx);
             return;
         }
@@ -1127,6 +1197,15 @@ impl Studio {
             return;
         }
         if let Command::Dock(command) = command {
+            // The dock's tabs take the keyboard, so nothing may stay open
+            // that looks as if it were still being typed into.
+            self.close_field(cx);
+            self.overlay_return = None;
+            self.stl_dialog = None;
+            self.theme_picker = None;
+            self.palette_open = false;
+            self.help_open = false;
+            self.panels.close_menu();
             self.execute_dock(command, window, cx);
             return;
         }
@@ -1137,9 +1216,27 @@ impl Studio {
             editor.update(cx, |editor, cx| editor.undo(command == Command::Redo, cx));
             return;
         }
+        // An overlay borrows the keyboard and gives it back when it closes;
+        // one that opens from another takes that over. Saving leaves the
+        // keyboard where it was before the overlay, and any other command
+        // leaves it with the viewport. With no overlay open, what an earlier
+        // one borrowed no longer counts: its owner may be hidden by now.
+        let saves = matches!(command, Command::Save | Command::SaveAs);
+        let borrows = matches!(
+            command,
+            Command::TogglePalette | Command::ToggleTheme | Command::ToggleHelp
+        );
+        if borrows
+            && let Some(focused) = window.focused(cx).filter(|focused| *focused != self.focus)
+        {
+            self.overlay_return = Some(focused);
+        } else if !(self.overlay_open() && (borrows || saves)) {
+            self.overlay_return = None;
+        }
         // Undo from the node canvas keeps the canvas focused.
-        if !(matches!(command, Command::Undo | Command::Redo)
-            && self.material_editor.nodes.focus.is_focused(window))
+        if !(saves
+            || matches!(command, Command::Undo | Command::Redo)
+                && self.material_editor.nodes.focus.is_focused(window))
         {
             window.focus(&self.focus, cx);
         }
@@ -1167,7 +1264,52 @@ impl Studio {
             }
         }
         self.box_select = None;
-        self.active_field = None;
+        if let Some((field, text)) = &self.active_field {
+            let typed = *text != self.field_edit_text(*field);
+            match command {
+                // Undo takes back what is being typed before any edit.
+                Command::Undo | Command::Redo if typed => {
+                    self.active_field = None;
+                    self.status = "Value edit cancelled".into();
+                    cx.notify();
+                    return;
+                }
+                Command::Model(crate::edit_tools::ModelCommand::ToolCancel) => {
+                    self.active_field = None;
+                }
+                // Not without the value being typed for it.
+                Command::Model(crate::edit_tools::ModelCommand::ToolDone) if typed => {
+                    if !self.settle_field(cx) {
+                        return;
+                    }
+                }
+                // These read the document or leave it: the value belongs in
+                // it, and one that is wrong is put right first.
+                Command::New
+                | Command::Open
+                | Command::Save
+                | Command::SaveAs
+                | Command::ExportObj
+                | Command::ExportStl
+                | Command::ExportGltf
+                | Command::ExportImage
+                | Command::Cad(crate::cad::CadCommand::ExportStep)
+                | Command::TogglePalette
+                    if typed =>
+                {
+                    self.commit_field(cx);
+                    if self.active_field.is_some() {
+                        return;
+                    }
+                }
+                _ => self.close_field(cx),
+            }
+        }
+        self.run_command(command, window, cx);
+        self.return_focus(window, cx);
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(command, Command::TogglePalette | Command::ToggleHelp) {
             self.palette_open = false;
             self.help_open = false;
@@ -1200,33 +1342,7 @@ impl Studio {
             | Command::SkipUpdate
             | Command::ToggleUpdateChecks
             | Command::ToggleUpdateDownloads => unreachable!(),
-            Command::New | Command::Open if self.dirty => {
-                if self.prompt_open {
-                    return;
-                }
-                self.prompt_open = true;
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    "Replace this project?",
-                    Some("Save your current project first if you want to keep the changes."),
-                    &["Cancel", "Discard changes"],
-                    cx,
-                );
-                cx.spawn(async move |this, cx| {
-                    let discard = answer.await.ok() == Some(1);
-                    let _ = this.update(cx, |s, cx| {
-                        s.prompt_open = false;
-                        if discard {
-                            if command == Command::New {
-                                s.new_scene(cx);
-                            } else {
-                                s.choose_open(false, cx);
-                            }
-                        }
-                    });
-                })
-                .detach();
-            }
+            Command::New | Command::Open if !self.may_replace_project(command, window, cx) => {}
             Command::New => self.new_scene(cx),
             Command::Open => self.choose_open(false, cx),
             Command::ImportObj => self.choose_open(true, cx),
@@ -1244,7 +1360,9 @@ impl Studio {
                 });
             }
             Command::Save => {
-                if let Some(path) = self.path.clone() {
+                if self.saving {
+                    self.save_again();
+                } else if let Some(path) = self.path.clone() {
                     self.save_to(path, cx);
                 } else {
                     self.choose_save(Command::SaveAs, cx);
@@ -1257,7 +1375,7 @@ impl Studio {
                 self.history.checkpoint(&self.scene);
                 let id = self.scene.add(primitive);
                 self.select_objects([id].into_iter().collect(), Some(id));
-                self.dirty = true;
+                self.mark_edited();
                 self.status = format!("Added {}", primitive.label());
                 self.invalidate(true, cx);
             }
@@ -1275,7 +1393,7 @@ impl Studio {
                 if let Some(object) = self.scene.object_mut(id) {
                     object.visible = !object.visible;
                 }
-                self.dirty = true;
+                self.mark_edited();
                 self.invalidate(true, cx);
             }
             Command::Delete if self.edit_mode.is_component() => {
@@ -1292,7 +1410,7 @@ impl Studio {
                             Ok(()) => {
                                 self.history.checkpoint(&before);
                                 self.clear_components();
-                                self.dirty = true;
+                                self.mark_edited();
                                 self.status = "Component deleted".into();
                                 self.invalidate(true, cx);
                             }
@@ -1304,17 +1422,23 @@ impl Studio {
                 }
             }
             Command::Delete => {
-                let ids = self.selected_ids();
-                if !ids.is_empty() {
+                let ids: Vec<u64> = self.selected_ids().into_iter().collect();
+                if ids.is_empty() {
+                    self.status = self.nothing_to_edit().unwrap_or_default().into();
+                } else {
                     self.history.checkpoint(&self.scene);
-                    for id in &ids {
-                        self.scene.remove(*id);
-                    }
+                    supersolid_core::ops::remove_objects(&mut self.scene, &ids);
                     self.select_objects(Default::default(), None);
-                    self.dirty = true;
-                    self.status = format!("{} objects deleted", ids.len());
+                    self.mark_edited();
+                    self.status = format!(
+                        "{} deleted",
+                        crate::ui::format::plural(ids.len(), "object", "objects")
+                    );
                     self.invalidate(true, cx);
                 }
+            }
+            Command::Duplicate if self.nothing_to_edit().is_some() => {
+                self.status = self.nothing_to_edit().unwrap_or_default().into();
             }
             Command::Duplicate => {
                 if let Some(id) = self.selected {
@@ -1378,53 +1502,27 @@ impl Studio {
                         drag.selection_object_before = Some(id);
                         drag.objects_before = objects_before;
                         drag.changed = true;
-                        self.status =
-                            "Duplicate · Move the copy · Enter confirm · Esc cancel".into();
+                        self.status = crate::apply_hint!("Duplicate · Move the copy").into();
                         self.invalidate(true, cx);
                     } else if self.scene != before {
                         // Objects without a mesh (sketches) duplicate in place.
                         self.history.checkpoint(&before);
-                        self.dirty = true;
+                        self.mark_edited();
                         self.status = "Duplicated".into();
                         self.invalidate(true, cx);
                     }
                 }
             }
-            Command::Undo | Command::Redo => {
-                let changed = if command == Command::Undo {
-                    self.history.undo(&mut self.scene)
-                } else {
-                    self.history.redo(&mut self.scene)
-                };
-                if changed {
-                    self.restore_render_preferences();
-                    if self
-                        .selected
-                        .is_some_and(|id| self.scene.object(id).is_none())
-                    {
-                        self.selected = self.scene.objects.first().map(|o| o.id);
-                    }
-                    self.clear_components();
-                    self.objects_selected.clear();
-                    self.dirty = true;
-                    self.status = if command == Command::Undo {
-                        "Undone"
-                    } else {
-                        "Redone"
-                    }
-                    .into();
-                    self.invalidate(true, cx);
-                }
-            }
+            Command::Undo | Command::Redo => self.undo_or_redo(command == Command::Redo, cx),
             Command::FrameSelected => {
                 if let Some((center, radius)) = self.selection_frame() {
                     let size = self.bounds.get().size;
                     let aspect = f32::from(size.width) / f32::from(size.height).max(1.);
                     self.scene.camera.frame_in_viewport(center, radius, aspect);
-                    self.status = "Selection focused".into();
+                    self.status = "Selection framed".into();
                     self.invalidate(false, cx);
                 } else {
-                    self.status = "Select an object or face to focus".into();
+                    self.status = "Select an object or face to frame".into();
                 }
             }
             Command::FrameAll => {
@@ -1449,7 +1547,7 @@ impl Studio {
                         minimum.distance(maximum) * 0.5,
                         aspect,
                     );
-                    self.status = "All visible geometry focused".into();
+                    self.status = "All visible geometry framed".into();
                     self.invalidate(false, cx);
                 } else {
                     self.status = "No visible geometry to frame".into();
@@ -1530,15 +1628,10 @@ impl Studio {
                     self.selected_vertex
                         .map(supersolid_core::MeshElement::Vertex),
                 );
-                let vertices: std::collections::BTreeSet<_> = self
-                    .selected_object()
-                    .map(|o| {
-                        stored
-                            .iter()
-                            .flat_map(|e| e.vertex_indices(o.mesh))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let covered = self.selected_cage().map(|cage| {
+                    supersolid_core::MeshSelection::from_elements(&stored)
+                        .flush(cage.mesh, previous_mode.select_mode())
+                });
                 self.edit_mode = match command {
                     Command::SetEditMode(mode) => mode,
                     _ if self.edit_mode.is_component() => EditMode::Object,
@@ -1551,19 +1644,7 @@ impl Studio {
                     && self.edit_mode.is_component()
                     && previous_mode != self.edit_mode
                 {
-                    let object = self.selected_object();
-                    let elements = self
-                        .all_components()
-                        .into_iter()
-                        .filter(|e| {
-                            object.is_some_and(|o| {
-                                e.vertex_indices(o.mesh)
-                                    .iter()
-                                    .all(|i| vertices.contains(i))
-                            })
-                        })
-                        .collect();
-                    self.set_components(elements);
+                    self.set_mesh_selection(&covered.unwrap_or_default());
                 }
                 self.box_select = None;
                 self.status = format!(
@@ -1628,7 +1709,7 @@ impl Studio {
                         _ => selected,
                     };
                     self.select_objects(ids, self.selected);
-                    self.status = format!("{} objects selected", self.selected_ids().len());
+                    self.status = self.objects_summary();
                     self.invalidate(false, cx);
                 }
             }
@@ -1655,7 +1736,9 @@ impl Studio {
                 self.apply_object_command(command, cx);
             }
             Command::Subdivide => {
-                if let Some(id) = self
+                if let Some(reason) = self.command_unavailable(command) {
+                    self.status = reason.into();
+                } else if let Some(id) = self
                     .selected
                     .filter(|id| self.scene.object_mesh(*id).is_some())
                 {
@@ -1667,7 +1750,7 @@ impl Studio {
                             Ok(()) => {
                                 self.history.checkpoint(&before);
                                 self.clear_components();
-                                self.dirty = true;
+                                self.mark_edited();
                                 self.status = "Catmull–Clark subdivision applied".into();
                                 self.invalidate(true, cx);
                             }
@@ -1695,7 +1778,7 @@ impl Studio {
                     _ => unreachable!(),
                 }
                 self.scene.render.denoise = self.settings.denoise;
-                self.dirty = true;
+                self.mark_edited();
                 self.status = "Denoising updated".into();
                 self.invalidate(false, cx);
             }
@@ -1816,14 +1899,9 @@ impl Studio {
     fn new_scene(&mut self, cx: &mut Context<Self>) {
         self.preview_load_id += 1;
         self.preview_loading = false;
-        self.project_epoch += 1;
-        self.reset_cad_tools();
-        self.scene = crate::startup::studio_scene();
+        self.replace_document(crate::startup::studio_scene(), cx);
         self.history = History::default();
-        self.restore_render_preferences();
         self.selected = crate::startup::hero(&self.scene);
-        self.objects_selected.clear();
-        self.clear_components();
         self.path = None;
         self.project_name = "Untitled".into();
         self.dirty = false;
@@ -1911,7 +1989,7 @@ impl Studio {
             return;
         }
         let epoch = self.project_epoch;
-        let generation = self.generation;
+        let edits = self.edits;
         let receiver = crate::platform::prompt_for_paths(
             cx,
             PathPromptOptions {
@@ -1931,13 +2009,20 @@ impl Studio {
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |s, cx| {
-                if !s.accepts_document_result(epoch, generation) {
-                    return;
-                }
                 match result {
                     Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.first() {
-                            s.open_from(path.clone(), import, cx);
+                        let what = if import { "Import" } else { "Open" };
+                        if let Some(path) = paths.first()
+                            && s.accepts_choice(epoch, what)
+                        {
+                            // The user agreed to lose what there was when
+                            // the dialog opened, not what came after.
+                            s.close_field(cx);
+                            if import || s.edits == edits {
+                                s.open_from(path.clone(), import, cx);
+                            } else {
+                                s.status = OPEN_SKIPPED.into();
+                            }
                         }
                     }
                     Ok(Err(error)) => s.status = format!("File dialog: {error}"),
@@ -1956,7 +2041,6 @@ impl Studio {
             return;
         }
         let epoch = self.project_epoch;
-        let generation = self.generation;
         let receiver = crate::platform::prompt_for_paths(
             cx,
             PathPromptOptions {
@@ -1969,12 +2053,11 @@ impl Studio {
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |s, cx| {
-                if !s.accepts_document_result(epoch, generation) {
-                    return;
-                }
                 match result {
                     Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.first() {
+                        if let Some(path) = paths.first()
+                            && s.accepts_choice(epoch, "Import")
+                        {
                             s.open_gltf_from(path.clone(), cx);
                         }
                     }
@@ -1991,41 +2074,43 @@ impl Studio {
         self.open_document(path, Some(MeshImport::Gltf), cx);
     }
 
+    /// Open the file Supersolid was launched with: another program's model
+    /// is imported into the startup scene.
+    pub(crate) fn open_at_launch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let extension = extension_of(&path);
+        if is_import(&extension) {
+            self.import_path(path, &extension, cx);
+        } else {
+            self.open_from(path, false, cx);
+        }
+    }
+
+    fn import_path(&mut self, path: PathBuf, extension: &str, cx: &mut Context<Self>) {
+        match extension {
+            "gltf" | "glb" => self.open_gltf_from(path, cx),
+            "obj" => self.open_from(path, true, cx),
+            "stl" => self.open_stl_from(path, self.stl_unit, cx),
+            _ => self.import_step_from(path, cx),
+        }
+    }
+
     /// Open or import a file dropped on the window, by its extension.
     pub(crate) fn open_dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let Some(path) = paths.paths().first().cloned() else {
             return;
         };
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+        let extension = extension_of(&path);
         match extension.as_str() {
-            "gltf" | "glb" => self.open_gltf_from(path, cx),
-            "obj" => self.open_from(path, true, cx),
-            "stl" => self.open_stl_from(path, self.stl_unit, cx),
-            "step" | "stp" => self.import_step_from(path, cx),
-            // The other two are the app's earlier names; see `Scene::from_bytes`.
-            "supersolid" | "forma" | "mallow" if self.dirty => {
-                self.status = "Save or discard your changes, then drop the project again".into();
-                cx.notify();
+            _ if is_import(&extension) => self.import_path(path, &extension, cx),
+            project if update_flow::is_project_extension(project) => {
+                self.open_dropped_project(path, cx)
             }
-            "supersolid" | "forma" | "mallow" => self.open_from(path, false, cx),
             _ => {
                 self.status =
                     "Drop a .supersolid project or a .gltf, .glb, .obj, .stl or .step file".into();
                 cx.notify();
             }
         }
-    }
-
-    fn accepts_document_result(&self, epoch: u64, generation: u64) -> bool {
-        !self.updates.restart_pending
-            && self.project_epoch == epoch
-            && self.generation == generation
-            && self.transform_drag.is_none()
-            && self.active_field.is_none()
     }
 
     pub(crate) fn open_from(&mut self, path: PathBuf, import: bool, cx: &mut Context<Self>) {
@@ -2052,10 +2137,11 @@ impl Studio {
         }
         .into();
         let epoch = self.project_epoch;
-        let generation = self.generation;
+        let edits = self.edits;
         // The worker owns its candidate. Neither parsing failures nor rejected
         // completions can mutate the live document or its undo history.
         let snapshot = import.then(|| self.scene.clone());
+        let base = document::ImportBase::of(&self.scene);
         let source = path.clone();
         let read = move || {
             if let Some(mut scene) = snapshot {
@@ -2094,48 +2180,46 @@ impl Studio {
         });
         cx.spawn(async move |this, cx| {
             let result = load.await;
+            // A drag or a tool ends by going back to, or recording, the whole
+            // scene it began with, which would drop an import landing now.
+            while import
+                && this
+                    .update(cx, |s, _| {
+                        s.project_epoch == epoch && s.holds_earlier_scene()
+                    })
+                    .unwrap_or(false)
+            {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
             let _ = this.update(cx, |s, cx| {
                 s.loading = false;
-                if !s.accepts_document_result(epoch, generation) {
-                    if s.project_epoch == epoch {
-                        s.status = if import {
-                            "Import skipped because the project changed · Import again to apply it"
-                        } else {
-                            "Open skipped because the project changed · Open again to replace it"
-                        }
-                        .into();
-                        cx.notify();
-                    }
+                if !s.accepts_choice(epoch, if import { "Import" } else { "Open" }) {
+                    cx.notify();
                     return;
                 }
                 match result {
                     Ok((scene, Some(ids), notes)) => {
-                        s.reset_cad_tools();
-                        s.history.checkpoint(&s.scene);
-                        s.scene = scene;
-                        if let [id] = ids[..] {
-                            s.selected = Some(id);
-                            s.objects_selected.clear();
-                            s.clear_components();
-                        } else {
-                            let active = ids.first().copied();
-                            s.select_objects(ids.into_iter().collect(), active);
-                        }
-                        s.dirty = true;
-                        s.navigation = None;
-                        s.status = with_notes(format!("Imported {}", path.display()), &notes);
-                        s.invalidate(true, cx);
+                        s.status = match s.land_import(&base, scene, ids, cx) {
+                            Some(Ok(())) => {
+                                with_notes(format!("Imported {}", shown_path(&path)), &notes)
+                            }
+                            Some(Err(error)) => format!("Import failed: {error:#}"),
+                            None => return s.open_document(path, format, cx),
+                        };
                     }
                     Ok((scene, None, notes)) => {
-                        s.project_epoch += 1;
-                        s.reset_cad_tools();
-                        s.scene = scene;
-                        s.restore_render_preferences();
+                        // What was typed or dragged meanwhile is an edit too.
+                        s.close_field(cx);
+                        if s.edits != edits || s.holds_earlier_scene() {
+                            s.status = OPEN_SKIPPED.into();
+                            cx.notify();
+                            return;
+                        }
+                        s.replace_document(scene, cx);
                         s.history = History::default();
                         s.selected = s.scene.objects.first().map(|o| o.id);
-                        s.objects_selected.clear();
-                        s.clear_components();
-                        s.navigation = None;
                         s.path = Some(path.clone());
                         s.project_name = file_stem(&path);
                         s.dirty = false;
@@ -2170,14 +2254,13 @@ impl Studio {
             return;
         }
         let epoch = self.project_epoch;
-        let generation = self.generation;
         let output = &self.scene.render.output;
         let extension = match kind {
             Command::ExportObj => "obj",
             Command::ExportGltf => "glb",
             Command::ExportImage if cfg!(not(target_family = "wasm")) => output.format.extension(),
             Command::ExportImage => "png",
-            _ => "supersolid",
+            _ => update_flow::PROJECT_EXTENSION,
         };
         // Images start from the Render tab's output: its file name, and its
         // folder when that folder exists.
@@ -2198,33 +2281,31 @@ impl Studio {
             })
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        let window = self.window_handle;
         let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
+            let result = document::confirm_path(result, extension, window, cx).await;
             let _ = this.update(cx, |s, cx| {
-                if !s.accepts_document_result(epoch, generation) {
-                    return;
-                }
                 match result {
-                    Ok(Ok(Some(mut path))) => {
-                        if path.extension().is_none() {
-                            path.set_extension(extension);
-                        }
-                        match kind {
-                            Command::ExportObj => {
-                                s.export_obj_to(path, cx);
+                    Ok(Some(path)) => {
+                        let what = match kind {
+                            Command::SaveAs => "Save",
+                            _ => "Export",
+                        };
+                        if s.accepts_choice(epoch, what) {
+                            // The window stayed live behind the dialog.
+                            s.settle_live_edits(cx);
+                            match kind {
+                                Command::ExportObj => s.export_obj_to(path, cx),
+                                Command::ExportGltf => s.export_gltf_to(path, cx),
+                                Command::ExportImage => s.export_image_to(path, cx),
+                                _ => s.save_to(path, cx),
                             }
-                            Command::ExportGltf => {
-                                s.export_gltf_to(path, cx);
-                            }
-                            Command::ExportImage => {
-                                s.export_image_to(path, cx);
-                            }
-                            _ => s.save_to(path, cx),
                         }
                     }
-                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
-                    _ => {}
+                    Ok(None) => {}
+                    Err(error) => s.status = format!("File dialog: {error}"),
                 }
                 cx.notify();
             });
@@ -2250,11 +2331,11 @@ impl Studio {
             let result = export.await;
             let _ = this.update(cx, |s, cx| {
                 s.exporting_obj = false;
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {
-                    Ok(()) => format!("OBJ exported · {}", path.display()),
+                    Ok(()) => format!("OBJ exported · {}", shown_path(&path)),
                     Err(error) => format!("OBJ export failed: {error:#}"),
                 };
                 cx.notify();
@@ -2285,13 +2366,14 @@ impl Studio {
             let result = export.await;
             let _ = this.update(cx, |s, cx| {
                 s.exporting_gltf = false;
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {
-                    Ok(export) => {
-                        with_notes(format!("glTF exported · {}", path.display()), &export.notes)
-                    }
+                    Ok(export) => with_notes(
+                        format!("glTF exported · {}", shown_path(&path)),
+                        &export.notes,
+                    ),
                     Err(error) => format!("glTF export failed: {error:#}"),
                 };
                 cx.notify();
@@ -2326,7 +2408,6 @@ impl Studio {
         self.stl_dialog = None;
         self.stl_unit = options.unit;
         let epoch = self.project_epoch;
-        let generation = self.generation;
         if options.direction == StlDirection::Import {
             let receiver = crate::platform::prompt_for_paths(
                 cx,
@@ -2340,12 +2421,11 @@ impl Studio {
             cx.spawn(async move |this, cx| {
                 let result = receiver.await;
                 let _ = this.update(cx, |s, cx| {
-                    if !s.accepts_document_result(epoch, generation) {
-                        return;
-                    }
                     match result {
                         Ok(Ok(Some(paths))) => {
-                            if let Some(path) = paths.first() {
+                            if let Some(path) = paths.first()
+                                && s.accepts_choice(epoch, "Import")
+                            {
                                 s.open_stl_from(path.clone(), options.unit, cx);
                             }
                         }
@@ -2366,21 +2446,20 @@ impl Studio {
                 .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("."));
             let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
+            let window = self.window_handle;
             cx.spawn(async move |this, cx| {
                 let result = receiver.await;
+                let result = document::confirm_path(result, "stl", window, cx).await;
                 let _ = this.update(cx, |s, cx| {
-                    if !s.accepts_document_result(epoch, generation) {
-                        return;
-                    }
                     match result {
-                        Ok(Ok(Some(mut path))) => {
-                            if path.extension().is_none() {
-                                path.set_extension("stl");
+                        Ok(Some(path)) => {
+                            if s.accepts_choice(epoch, "Export") {
+                                s.settle_live_edits(cx);
+                                s.export_stl_to(path, options.unit, selection, cx);
                             }
-                            s.export_stl_to(path, options.unit, selection, cx);
                         }
-                        Ok(Err(error)) => s.status = format!("File dialog: {error}"),
-                        _ => {}
+                        Ok(None) => {}
+                        Err(error) => s.status = format!("File dialog: {error}"),
                     }
                     cx.notify();
                 });
@@ -2415,11 +2494,11 @@ impl Studio {
             let _ = this.update(cx, |s, cx| {
                 s.exporting_stl = false;
                 // Export owns a snapshot, so editing need not discard its completion.
-                if s.project_epoch != epoch {
+                if s.project_epoch != epoch && result.is_ok() {
                     return;
                 }
                 s.status = match result {
-                    Ok(()) => format!("STL exported · {} · {}", unit.label(), path.display()),
+                    Ok(()) => format!("STL exported · {} · {}", unit.label(), shown_path(&path)),
                     Err(error) => format!("STL export failed: {error:#}"),
                 };
                 cx.notify();
@@ -2488,15 +2567,23 @@ impl Studio {
 
     pub(crate) fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.saving {
-            self.status = "A project save is already in progress".into();
+            // The running save may miss the newest edit, or write another
+            // file: this one follows it.
+            self.save_next.push_back(document::NextSave::To(path));
             cx.notify();
             return;
+        }
+        // A graph edit makes its shader code a moment later. The file must
+        // not hold the new graph with the old code.
+        if self.material_editor.sync_pending {
+            self.sync_graph_now(cx);
         }
         self.saving = true;
         self.status = "Saving project…".into();
         let scene = self.scene.clone();
-        let generation = self.generation;
+        let edits = self.edits;
         let epoch = self.project_epoch;
+        let window = self.window_handle;
         let destination = path.clone();
         let restart_after_save = self.updates.restart_pending;
         let save = cx
@@ -2504,33 +2591,53 @@ impl Studio {
             .spawn(async move { scene.save(&destination) });
         cx.spawn(async move |this, cx| {
             let result = save.await;
-            let _ = this.update(cx, |s, cx| {
+            let next = this.update(cx, |s, cx| {
                 s.saving = false;
+                let waiting = s.after_save.take();
                 if s.project_epoch != epoch {
                     if restart_after_save {
                         s.updates.restart_pending = false;
                     }
-                    return;
+                    // Any save that waits is for the project open now.
+                    let current = s.path.clone();
+                    s.run_next_save(current, cx);
+                    return None;
                 }
                 let saved = result.is_ok();
                 match result {
                     Ok(()) => {
                         s.project_name = file_stem(&path);
-                        s.path = Some(path);
-                        if s.generation == generation {
-                            s.dirty = false;
-                            s.status = "Project saved".into();
-                        } else {
+                        s.path = Some(path.clone());
+                        if s.edits != edits {
                             s.status = "Project saved · Newer changes remain unsaved".into();
+                        } else {
+                            s.dirty = false;
+                            s.status = if s.has_unapplied_code(cx) {
+                                "Project saved · Without the shader code that is not applied"
+                            } else {
+                                "Project saved"
+                            }
+                            .into();
                         }
                     }
                     Err(error) => s.status = format!("Save failed: {error:#}"),
                 }
-                if restart_after_save {
-                    s.finish_update_save(saved, (epoch, generation), cx);
-                }
                 cx.notify();
+                if restart_after_save {
+                    s.finish_update_save(saved, (epoch, edits), cx);
+                    return None;
+                }
+                if s.run_next_save(Some(path), cx) {
+                    s.after_save = waiting;
+                    return None;
+                }
+                waiting.filter(|_| saved)
             });
+            if let Ok(Some(action)) = next {
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |s, cx| s.resume_after_save(action, window, cx))
+                });
+            }
         })
         .detach();
         cx.notify();
@@ -2588,9 +2695,10 @@ impl Studio {
     // geometry-invalidated cache rather than scanning vertices per axis.
     pub(crate) fn field_numeric_value(&self, field: Field) -> Option<f32> {
         let object = self.selected_object();
+        let material = object.as_ref().and_then(|_| self.active_material());
         match field {
             Field::Name => None,
-            Field::Color(axis) => object.map(|o| linear_to_srgb(o.material.base_color[axis])),
+            Field::Color(axis) => material.map(|m| linear_to_srgb(m.base_color[axis])),
             // Location and rotation apply to every object kind, lights too.
             Field::Translation(axis) => self
                 .selected
@@ -2616,13 +2724,14 @@ impl Studio {
                     .as_ref()
                     .and_then(|(_, dimensions)| dimensions.map(|size| size[axis]))
             }),
-            Field::Roughness => object.map(|o| o.material.specular_roughness),
-            Field::Ior => object.map(|o| o.material.specular_ior),
-            Field::NormalStrength => object.map(|o| o.material.normal_strength),
-            Field::TextureScale(axis) => object.map(|o| o.material.texture_scale[axis]),
-            Field::TextureOffset(axis) => object.map(|o| o.material.texture_offset[axis]),
-            Field::Metallic => object.map(|o| o.material.base_metalness),
-            Field::Emission => object.map(|o| o.material.emission().max_element()),
+            Field::Roughness => material.map(|m| m.specular_roughness),
+            Field::Ior => material.map(|m| m.specular_ior),
+            // The slot these fields write, which need not be the first one.
+            Field::NormalStrength => material.map(|m| m.normal_strength),
+            Field::TextureScale(axis) => material.map(|m| m.texture_scale[axis]),
+            Field::TextureOffset(axis) => material.map(|m| m.texture_offset[axis]),
+            Field::Metallic => material.map(|m| m.base_metalness),
+            Field::Emission => material.map(|m| m.emission().max_element()),
             Field::Exposure => Some(self.settings.exposure),
             Field::WorldStrength => Some(self.scene.world.strength),
             Field::PreviewRotation => Some(self.settings.preview.rotation.to_degrees()),
@@ -2674,7 +2783,7 @@ impl Studio {
         if self
             .active_field
             .as_ref()
-            .is_some_and(|(active, _)| *active != field)
+            .is_some_and(|(active, _)| *active != field || self.field_object != self.selected)
         {
             self.commit_field(cx);
             if self.active_field.is_some() {
@@ -2689,18 +2798,25 @@ impl Studio {
             self.field_edit_text(field)
         };
         self.active_field = Some((field, text));
+        self.field_object = self.selected;
         self.field_replace = true;
+        self.field_marked = None;
         self.panels.reveal_field(field);
         self.status = match field {
-            Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
-            Field::Name => "Object name · Enter apply · Esc cancel",
+            Field::Translation(_) => crate::apply_hint!("Local position · m / cm / mm / in / ft"),
+            Field::Dimensions(_) => crate::apply_hint!(
+                "Local dimensions · Parent transform excluded · m / cm / mm / in / ft"
+            ),
+            Field::Rotation(_) | Field::PreviewRotation => {
+                crate::apply_hint!("Angle · Degrees by default, or use deg / rad")
+            }
+            Field::Name => crate::apply_hint!("Object name"),
             Field::Feature(field) => crate::timeline::params::entry_hint(field),
             Field::Prop(prop) => prop.hint(),
             Field::Sculpt(field) => field.hint(),
-            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
-        }.into();
+            _ => crate::apply_hint!("Arithmetic supported: (2+3)/4"),
+        }
+        .into();
         cx.notify();
     }
 
@@ -2721,7 +2837,8 @@ impl Studio {
             },
         ) {
             self.status = match error {
-                InputError::TooLong => "Input exceeds 128 bytes; current text kept",
+                InputError::TooLong if is_name => "That name is too long",
+                InputError::TooLong => "That is too long for a value",
                 InputError::UnsupportedCharacter if is_name => {
                     "Names must be a single line without control characters"
                 }
@@ -2751,7 +2868,7 @@ impl Studio {
             Ok(false) => {}
             Err(error) => {
                 self.status = match error {
-                    InputError::TooLong => "Input exceeds 128 bytes; current expression kept",
+                    InputError::TooLong => "That is too long for a value",
                     InputError::UnsupportedCharacter => {
                         "Use a single numeric expression with arithmetic or supported unit suffixes"
                     }
@@ -2773,11 +2890,11 @@ impl Studio {
         }
         let next = crate::text_entry::next_field(current, backwards, |field| match field {
             Field::Metallic => self
-                .selected_object()
-                .is_some_and(|object| object.material.shader != ShaderKind::Glass),
-            Field::NormalStrength => self.selected_object().is_some_and(|object| {
-                object.material.textures[TextureSlot::Normal as usize].is_some()
-            }),
+                .active_material()
+                .is_some_and(|material| material.shader != ShaderKind::Glass),
+            Field::NormalStrength => self
+                .active_material()
+                .is_some_and(|material| material.textures[TextureSlot::Normal as usize].is_some()),
             Field::Samples | Field::Bounces => self.settings.mode.progressive(),
             Field::DenoiseStart => {
                 self.settings.mode.progressive() && self.settings.denoise.viewport
@@ -2795,12 +2912,93 @@ impl Studio {
         self.panels.scroll_to_active_field(next, window, cx);
     }
 
+    /// Apply the value being typed before a press, a command or a menu moves
+    /// on from it; Esc is the way to drop one. Text that is not a value is
+    /// dropped, and the status says so. A running tool's own value is the
+    /// exception: applying the tool without it would commit another size, so
+    /// the field stays open and this returns false.
+    pub(crate) fn settle_field(&mut self, cx: &mut Context<Self>) -> bool {
+        use crate::edit_tools::ModelField;
+        let Some((field, text)) = &self.active_field else {
+            return true;
+        };
+        if *text == self.field_edit_text(*field) {
+            // Opened and left alone: nothing to report.
+            self.active_field = None;
+            cx.notify();
+            return true;
+        }
+        self.commit_field(cx);
+        let held = match self.active_field {
+            Some((Field::Model(ModelField::Tool(_)), _)) => self.model.tool.is_some(),
+            Some((Field::Model(ModelField::Modifier(..)), _)) => {
+                self.model.modifiers.width_drag.is_some()
+            }
+            _ => false,
+        };
+        if !held {
+            self.drop_field();
+        }
+        !held
+    }
+
+    /// [`settle_field`](Self::settle_field) where the field cannot stay open.
+    pub(crate) fn close_field(&mut self, cx: &mut Context<Self>) {
+        if !self.settle_field(cx) {
+            self.drop_field();
+        }
+    }
+
+    /// Close the open field without applying its text. The status holds the
+    /// reason, which has to outlast what the user did to move on.
+    pub(crate) fn drop_field(&mut self) {
+        if self.active_field.take().is_some() {
+            self.dropped_text = Some(self.status.clone());
+        }
+    }
+
+    /// Before painting: say why typed text went away, ahead of the message
+    /// of the press or command that followed it.
+    fn explain_dropped_text(&mut self) {
+        let Some(reason) = self.dropped_text.take() else {
+            return;
+        };
+        let since = std::mem::take(&mut self.status);
+        self.status = format!("Value not applied · {reason}");
+        if since != reason {
+            self.status += &format!(" · {since}");
+        }
+    }
+
+    /// Whether something that borrows the keyboard is open.
+    fn overlay_open(&self) -> bool {
+        self.palette_open || self.help_open || self.theme_picker.is_some()
+    }
+
+    /// Give the keyboard back to what had it before an overlay opened.
+    pub(crate) fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay_open() {
+            return;
+        }
+        if let Some(focus) = self.overlay_return.take() {
+            window.focus(&focus, cx);
+        }
+    }
+
     pub(crate) fn commit_field(&mut self, cx: &mut Context<Self>) {
         // Keep invalid input active so users can correct an expression or cancel
         // it. History is recorded only after a valid value actually changes data.
         let Some((field, text)) = self.active_field.clone() else {
             return;
         };
+        // An import or an agent can select something else while a value is
+        // being typed. It was not meant for that object.
+        if field.of_object() && self.field_object != self.selected {
+            self.status = "The selection changed · Select the object to type it again".into();
+            self.drop_field();
+            cx.notify();
+            return;
+        }
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -2809,6 +3007,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_live_tool_for(field, cx);
         if let Field::CadAdjust(param) = field {
             // Amends the last operation within its own undo step.
             self.commit_adjust(param, &text, cx);
@@ -2832,8 +3031,13 @@ impl Studio {
         }
         if field == Field::Name {
             let name = text.trim();
-            if name.is_empty() || name.len() > 128 {
-                self.status = "Use a name between 1 and 128 bytes".into();
+            if name.is_empty() || name.len() > crate::text_entry::MAX_BYTES {
+                self.status = if name.is_empty() {
+                    "Enter a name"
+                } else {
+                    "That name is too long"
+                }
+                .into();
                 cx.notify();
                 return;
             }
@@ -2851,7 +3055,7 @@ impl Studio {
             let id = object.id;
             self.history.checkpoint(&self.scene);
             self.scene.object_mut(id).unwrap().name = name.to_owned();
-            self.dirty = true;
+            self.mark_edited();
             self.status = "Object renamed".into();
             self.invalidate(true, cx);
             return;
@@ -2997,8 +3201,15 @@ impl Studio {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
                         Field::Rotation(axis) => {
-                            self.scene.object_mut(id).unwrap().transform.rotation[axis] =
+                            // Kept as typed: −90 stays −90, and 360 is the
+                            // full turn an animation needs.
+                            let value = if value.abs() > MAX_TYPED_TURNS * std::f32::consts::TAU {
                                 value.rem_euclid(std::f32::consts::TAU)
+                            } else {
+                                value
+                            };
+                            self.scene.object_mut(id).unwrap().transform.rotation[axis] = value;
+                            self.anim.note_typed_rotation(id, axis, value);
                         }
                         Field::Scale(axis) => {
                             self.scene.object_mut(id).unwrap().transform.scale[axis] = value
@@ -3026,7 +3237,7 @@ impl Studio {
         if !self.panels.is_scrubbing() {
             self.history.checkpoint(&before);
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = "Value updated".into();
         self.after_field_commit(field);
         self.invalidate(geometry, cx);
@@ -3094,6 +3305,16 @@ impl Studio {
         }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        let workspace = workspace_command(key, mods);
+        // Saving works wherever the keyboard is: a save that silently does
+        // nothing is found out too late.
+        if let Some(command @ (Command::Save | Command::SaveAs)) = workspace {
+            if !event.is_held {
+                self.execute(command, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if crate::ui::dock::key(self, event, window, cx) {
             cx.stop_propagation();
             return;
@@ -3150,6 +3371,7 @@ impl Studio {
                     }
                 }
             }
+            self.return_focus(window, cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -3175,11 +3397,21 @@ impl Studio {
             return;
         }
         if self.code_editor_focused(window, cx) {
+            // The editor has its own undo and leaves these alone.
+            if let Some(command) =
+                workspace.filter(|command| !matches!(command, Command::Undo | Command::Redo))
+            {
+                if !event.is_held {
+                    self.execute(command, window, cx);
+                }
+                cx.stop_propagation();
+            }
             return;
         }
         if self.help_open {
             if matches!(key, "escape" | "h" | "?") {
                 self.help_open = false;
+                self.return_focus(window, cx);
                 cx.notify();
             }
             cx.stop_propagation();
@@ -3205,9 +3437,11 @@ impl Studio {
                             cx.stop_propagation();
                             return;
                         }
-                        self.palette_open = false;
                         self.panels.remember_command(*command);
+                        // Closed last: the command has to know it came from
+                        // here, to return the keyboard.
                         self.execute(*command, window, cx);
+                        self.palette_open = false;
                     }
                 }
                 "backspace" => {
@@ -3226,6 +3460,7 @@ impl Studio {
                     }
                 }
             }
+            self.return_focus(window, cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -3270,7 +3505,14 @@ impl Studio {
                     cx.notify();
                 }
                 _ => {
-                    if !mods.platform
+                    if let Some(command) = workspace {
+                        if !event.is_held {
+                            self.execute(command, window, cx);
+                        }
+                    } else if !mods.platform && !mods.control && self.system_types_into_field() {
+                        // Left to go on to the input method.
+                        return;
+                    } else if !mods.platform
                         && !mods.control
                         && let Some(chars) = &event.keystroke.key_char
                     {
@@ -3293,8 +3535,11 @@ impl Studio {
                         self.open_shading_pie(Vec2::new(pointer.x.into(), pointer.y.into()), cx);
                     }
                 }
-                "k" if command_modifier(mods) => self.execute(Command::TogglePalette, window, cx),
-                _ => {}
+                _ => {
+                    if let Some(command) = workspace.filter(|_| !event.is_held) {
+                        self.execute(command, window, cx);
+                    }
+                }
             }
             cx.stop_propagation();
             return;
@@ -3402,19 +3647,13 @@ impl Studio {
             cx.stop_propagation();
             return;
         }
-        let command = if command_modifier(mods) {
+        let command = if workspace.is_some() {
+            workspace
+        } else if command_modifier(mods) {
             match key {
-                "s" if mods.shift => Some(Command::SaveAs),
-                "s" => Some(Command::Save),
-                "o" => Some(Command::Open),
-                "n" => Some(Command::New),
-                "z" if mods.shift => Some(Command::Redo),
-                "z" => Some(Command::Undo),
-                "y" if cfg!(not(target_os = "macos")) => Some(Command::Redo),
                 "d" => Some(Command::Duplicate),
                 "b" => Some(Command::Bevel),
                 "i" => Some(Command::InvertSelection),
-                "k" => Some(Command::TogglePalette),
                 _ => None,
             }
         } else if mods.platform || mods.control {
@@ -3430,6 +3669,7 @@ impl Studio {
                     None
                 }
                 "g" | "r" | "s" => {
+                    self.find_pointer(window);
                     self.start_transform(
                         match key {
                             "g" => Tool::Move,
@@ -3516,6 +3756,8 @@ impl Render for Studio {
         }
         self.sync_material_editor(window, cx);
         self.sync_inspector_context();
+        self.follow_draw_camera();
+        self.explain_dropped_text();
         let viewport = self.viewport(cx);
         let chrome = crate::ui::render(self, viewport, window, cx);
         div()
@@ -3525,24 +3767,33 @@ impl Render for Studio {
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| s.open_dropped(paths, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, event: &MouseUpEvent, _, cx| {
-                    s.draw_mouse_up(event, cx);
-                    s.cad_tool_mouse_up(event, cx);
-                    s.model_mouse_up(event, cx);
-                    s.sculpt_mouse_up(event, cx);
-                    if s.transform_drag.as_ref().is_some_and(|d| !d.modal) {
-                        s.finish_transform(false, cx);
-                    }
-                    if s.box_select.as_ref().is_some_and(|b| b.start.is_some()) {
-                        s.finish_box_select(cx);
-                    }
-                    s.navigation = None;
-                }),
-            )
+            .on_modifiers_changed(cx.listener(|s, event: &ModifiersChangedEvent, _, cx| {
+                s.modifiers_changed(event.modifiers, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_released))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_released))
             .child(chrome)
+            .child(self.field_input(cx))
     }
+}
+
+/// The shortcuts of the workspace itself, which stay in force while a value
+/// or shader code is being typed.
+fn workspace_command(key: &str, mods: Modifiers) -> Option<Command> {
+    if !command_modifier(mods) {
+        return None;
+    }
+    Some(match key {
+        "s" if mods.shift => Command::SaveAs,
+        "s" => Command::Save,
+        "o" => Command::Open,
+        "n" => Command::New,
+        "z" if mods.shift => Command::Redo,
+        "z" => Command::Undo,
+        "y" if cfg!(not(target_os = "macos")) => Command::Redo,
+        "k" => Command::TogglePalette,
+        _ => return None,
+    })
 }
 
 /// The app's preview lighting at startup and after Reset: the renderer's
@@ -3563,6 +3814,18 @@ fn with_notes(status: String, notes: &[String]) -> String {
         [note] => format!("{status} · {note}"),
         [note, rest @ ..] => format!("{status} · {note} (+{} more)", rest.len()),
     }
+}
+
+fn extension_of(path: &std::path::Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// Files that add to the open project instead of replacing it.
+fn is_import(extension: &str) -> bool {
+    matches!(extension, "gltf" | "glb" | "obj" | "stl" | "step" | "stp")
 }
 
 fn file_stem(path: &std::path::Path) -> String {
@@ -3807,11 +4070,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         // Mesh
         ("Extrude face region", "E", Command::Extrude),
         ("Inset face region", "I", Command::Inset),
-        (
-            "Bevel convex mesh edges",
-            platform_shortcut("⌘ B", "Ctrl+B"),
-            Command::Bevel,
-        ),
+        ("Bevel convex mesh edges", "", Command::Bevel),
         ("Subdivide mesh", "", Command::Subdivide),
         ("Triangulate faces", "", Command::Triangulate),
         ("Flip face normals", "", Command::FlipNormals),
@@ -3918,7 +4177,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             Command::ToggleFastDenoise,
         ),
         // View
-        ("Frame selected", "F", Command::FrameSelected),
+        ("Frame selection", "F", Command::FrameSelected),
         ("Frame all visible geometry", "Home", Command::FrameAll),
         ("Perspective view", "0", Command::ViewPerspective),
         (
@@ -3986,7 +4245,33 @@ impl Studio {
 
     /// Why a palette command cannot run now (shown on its row), if so.
     pub(crate) fn command_unavailable(&self, command: Command) -> Option<&'static str> {
-        crate::exchange::export_unavailable(&self.scene, command)
+        match command {
+            // Draw and Sculpt have their own meaning for these.
+            Command::Delete | Command::Duplicate | Command::Subdivide
+                if self.is_drawing() || self.is_sculpting() =>
+            {
+                None
+            }
+            Command::Delete | Command::Duplicate => self.nothing_to_edit(),
+            Command::Subdivide => self.nothing_to_edit().or_else(|| {
+                self.selected
+                    .is_none_or(|id| self.scene.object_mesh(id).is_none())
+                    .then_some("Select a mesh first")
+            }),
+            _ => crate::exchange::export_unavailable(&self.scene, command),
+        }
+    }
+
+    /// Why no object can be edited, when none can: nothing is selected, or
+    /// all of it is hidden or locked.
+    pub(crate) fn nothing_to_edit(&self) -> Option<&'static str> {
+        if !self.selected_ids().is_empty() {
+            None
+        } else if self.listed_ids().is_empty() {
+            Some("Select an object first")
+        } else {
+            Some("Show or unlock the object first")
+        }
     }
 
     fn selected_material_id(&self) -> Option<u64> {
@@ -4007,7 +4292,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         self.scene.material_mut(id).unwrap().material = material;
-        self.dirty = true;
+        self.mark_edited();
         self.status = "Material updated".into();
         self.invalidate(true, cx);
     }
@@ -4067,6 +4352,7 @@ impl Studio {
                 }
                 match result {
                     Some(Ok(image)) => {
+                        s.end_live_tool(cx);
                         let name = image.name.clone();
                         let mut candidate = s.scene.clone();
                         candidate.material_mut(id).unwrap().material.textures[slot as usize] =
@@ -4075,7 +4361,7 @@ impl Studio {
                             Ok(()) => {
                                 s.history.checkpoint(&s.scene);
                                 s.scene = candidate;
-                                s.dirty = true;
+                                s.mark_edited();
                                 s.status = format!("{} texture · {name}", slot.label());
                                 s.invalidate(true, cx);
                             }

@@ -286,7 +286,7 @@ pub(crate) fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "unsaved",
             enter: |s, _, cx| {
-                s.dirty = true;
+                s.mark_edited();
                 cx.notify();
             },
             leave: |s, _, cx| {

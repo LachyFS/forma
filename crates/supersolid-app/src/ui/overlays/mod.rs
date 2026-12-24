@@ -5,6 +5,8 @@ pub(crate) mod menu;
 pub(crate) mod palette;
 mod pie;
 mod preview;
+#[cfg(target_family = "wasm")]
+pub(super) mod question;
 mod reference;
 mod stl;
 mod theme_picker;

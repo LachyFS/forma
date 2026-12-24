@@ -1347,6 +1347,7 @@ impl Studio {
             return;
         }
         let slot = self.active_slot();
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         match self.scene.assign_material(object, slot, material) {
             Ok(()) => {
@@ -1356,7 +1357,7 @@ impl Studio {
                     .map(|data| data.name.clone())
                     .unwrap_or_default();
                 self.status = format!("Material slot uses {name}");
-                self.dirty = true;
+                self.mark_edited();
             }
             Err(error) => self.status = format!("{error:#}"),
         }
@@ -1364,7 +1365,7 @@ impl Studio {
     }
 
     /// A new material, or a copy of the current one, in the active slot.
-    fn new_slot_material(&mut self, duplicate: bool, cx: &mut Context<Self>) {
+    pub(crate) fn new_slot_material(&mut self, duplicate: bool, cx: &mut Context<Self>) {
         self.material_editor.nodes.materials = None;
         let Some(object) = self.selected else {
             return;
@@ -1383,6 +1384,7 @@ impl Studio {
             ("Material".to_owned(), material)
         });
         let slot = self.active_slot();
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         let created = self
             .scene
@@ -1400,7 +1402,7 @@ impl Studio {
                 } else {
                     format!("New material {name}")
                 };
-                self.dirty = true;
+                self.mark_edited();
             }
             Err(error) => self.status = format!("{error:#}"),
         }
@@ -4526,7 +4528,7 @@ fn search_popover<K: EditorKind>(
                         .child(if search.connect.is_some() {
                             "Connects the new link"
                         } else {
-                            "Return adds"
+                            crate::platform_shortcut("Return adds", "Enter adds")
                         }),
                 ),
         )

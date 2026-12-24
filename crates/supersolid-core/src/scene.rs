@@ -2650,7 +2650,7 @@ pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>> {
 /// A same-directory temporary file followed by rename prevents a failed save
 /// from truncating the user's existing document.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

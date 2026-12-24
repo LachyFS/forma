@@ -22,7 +22,7 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Orbit", "two finger drag"),
                     ("Pan", "⇧ two finger drag"),
                     ("Zoom", platform_shortcut("Pinch / Wheel", "Wheel")),
-                    ("Focus selection", "` / . / F"),
+                    ("Frame selection", "` / . / F"),
                     ("Frame all", "Home"),
                     ("Front / right / top", "1 / 3 / 7"),
                     (

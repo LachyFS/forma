@@ -404,13 +404,17 @@ fn object_row(
         )
         .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
             if event.modifiers().shift && s.edit_mode == EditMode::Object {
+                // The value being typed belongs to what is selected now.
+                if !s.settle_field(cx) {
+                    return;
+                }
                 if s.transform_drag.is_some() {
                     s.finish_transform(false, cx);
                 }
                 if s.transform_drag.is_some() {
                     return;
                 }
-                let mut ids = s.selected_ids();
+                let mut ids = s.listed_ids();
                 if !ids.insert(id) {
                     ids.remove(&id);
                 }
@@ -537,7 +541,7 @@ fn collection_row(
 }
 
 pub(super) fn outliner(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
-    let tree = Tree::new(&s.scene, s.selected_ids(), s.selected);
+    let tree = Tree::new(&s.scene, s.listed_ids(), s.selected);
     let scroll = &s.panels.outliner_scroll;
     let height = f32::from(scroll.bounds().size.height);
     let mut rows = Rows::new(-f32::from(scroll.offset().y), height);
@@ -635,6 +639,7 @@ impl Studio {
     /// viewport's Solid and Material Preview draw it either way. One undo
     /// step.
     pub(crate) fn toggle_render_visible(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         let Some(object) = self.scene.object_mut(id) else {
             return;
@@ -649,13 +654,14 @@ impl Studio {
             },
             object.name
         );
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(true, cx);
     }
 
     /// Lock or unlock an object: a locked object stays visible but clicks in
     /// the viewport pass through it. One undo step.
     pub(crate) fn toggle_selectable(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         let Some(object) = self.scene.object_mut(id) else {
             return;
@@ -670,7 +676,7 @@ impl Studio {
             },
             object.name
         );
-        self.dirty = true;
+        self.mark_edited();
         self.invalidate(false, cx);
     }
 }
@@ -678,8 +684,62 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{ROW, Rows, Tree, object_kind};
+    use crate::app::Field;
+    use crate::testing::{NONE, TestStudio};
+    use crate::viewport::mouse_point;
+    use gpui::{Modifiers, MouseButton};
     use std::collections::BTreeSet;
     use supersolid_core::{Primitive, Scene, Vec3};
+
+    /// A Shift-click on another object's row makes that one active.
+    #[test]
+    fn a_typed_value_stays_with_its_object_when_a_row_is_added() {
+        let mut scene = Scene::empty();
+        let a = scene.add(Primitive::Cube);
+        let b = scene.add(Primitive::Cube);
+        let mut test = TestStudio::open(scene);
+        let mut type_then_add = |field: Field, text: &str| {
+            test.update(|s, w, cx| {
+                s.select_objects([a].into(), Some(a));
+                s.begin_field(field, w, cx);
+            });
+            test.keys(text);
+            let row = test.update(|s, _, _| {
+                // The list starts with the space of the rows above the view,
+                // then come the collections and the first cube.
+                let index = 1 + s.scene.collections.len() + 1;
+                let row = s.panels.outliner_scroll.bounds_for_item(index).unwrap();
+                mouse_point(row.center())
+            });
+            let shift = Modifiers {
+                shift: true,
+                ..NONE
+            };
+            test.press(row, MouseButton::Left, shift);
+            test.release(row, MouseButton::Left, shift);
+            let beside = test.update(|s, _, _| {
+                let bounds = s.bounds.get();
+                let (origin, corner) = (
+                    mouse_point(bounds.origin),
+                    mouse_point(bounds.bottom_right()),
+                );
+                origin.lerp(corner, 0.25)
+            });
+            test.update(|s, _, _| assert_eq!(s.selected, Some(b), "the row was clicked"));
+            test.click(beside);
+            test.update(|s, _, _| {
+                [a, b].map(|id| {
+                    let object = s.scene.object(id).unwrap();
+                    (object.name.clone(), object.transform.translation.y)
+                })
+            })
+        };
+        let [_, (name, y)] = type_then_add(Field::Translation(1), "5");
+        assert_eq!(y, 0.);
+        let [first, second] = type_then_add(Field::Name, "b r k t");
+        assert_eq!(first, ("brkt".to_owned(), 5.));
+        assert_eq!(second, (name, 0.));
+    }
 
     #[test]
     fn emissive_meshes_list_as_lights() {

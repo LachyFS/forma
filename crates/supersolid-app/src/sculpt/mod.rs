@@ -336,6 +336,8 @@ impl Studio {
     }
 
     pub(crate) fn enter_sculpt(&mut self, cx: &mut Context<Self>) {
+        // An edit tool left running would write its preview over the strokes.
+        self.end_live_tool(cx);
         let id = match self.sculpt_target() {
             Ok(id) => id,
             Err(reason) => {
@@ -420,7 +422,7 @@ impl Studio {
     /// Rebuild the session after the scene mesh changed shape or topology
     /// (a remesh, a subdivision, a whole-scene undo). Leaves Sculpt mode if
     /// the object is gone.
-    fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restart_sculpt_session(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.sculpt.session.as_ref() else {
             return;
         };
@@ -649,7 +651,7 @@ impl Studio {
             minimum.distance(maximum) * 0.5,
             aspect,
         );
-        self.status = "Sculpt object focused".into();
+        self.status = "Selection framed".into();
         self.invalidate(false, cx);
     }
 
@@ -702,6 +704,7 @@ impl Studio {
                     .map(|brush| SculptCommand::Brush(*brush))
             }
             "f" if !mods.alt => {
+                self.find_pointer(window);
                 self.begin_sculpt_adjust(mods.shift, cx);
                 return true;
             }
@@ -806,7 +809,6 @@ impl Studio {
             return;
         }
         let invalid = session.mesh.invalid_faces(mesh, &delta.indices);
-        self.dirty = true;
         let live = session.live.is_some();
         if invalid.is_empty() {
             self.history.checkpoint_vertices(delta);
@@ -845,6 +847,7 @@ impl Studio {
                 }
             }
         }
+        self.mark_edited();
         if !live {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
@@ -881,12 +884,7 @@ impl Studio {
             self.status = "Wait for the remesh to finish".into();
             return;
         }
-        let restored = if redo {
-            self.history.redo_step(&mut self.scene)
-        } else {
-            self.history.undo_step(&mut self.scene)
-        };
-        let Some(restored) = restored else {
+        let Some(restored) = self.step_history(redo) else {
             self.status = if redo {
                 "Nothing to redo"
             } else {
@@ -895,7 +893,7 @@ impl Studio {
             .into();
             return;
         };
-        self.dirty = true;
+        self.mark_edited();
         self.status = if redo { "Redone" } else { "Undone" }.into();
         let object = self.sculpt_object();
         match restored {
@@ -996,7 +994,7 @@ impl Studio {
         };
         *target = mesh;
         self.history.checkpoint_owned(before);
-        self.dirty = true;
+        self.mark_edited();
         self.restart_sculpt_session(cx);
         self.status = match rebuild {
             Rebuild::Remesh(size) => format!(

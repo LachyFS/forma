@@ -114,6 +114,8 @@ pub(crate) struct CadState {
     /// Stamp requested per part, so unchanged parts are not resubmitted.
     requested: HashMap<u64, u64>,
     pending: HashMap<u64, Pending>,
+    /// STEP files being written, after the kernel has produced them.
+    writing: usize,
     next_ticket: u64,
     /// Face groups of each part's latest tessellation, for face picking.
     pub(crate) faces: HashMap<u64, Vec<FaceInfo>>,
@@ -141,10 +143,27 @@ impl CadState {
         })
         .detach();
         Self {
+            // A test binary cannot serve as the worker process, so there the
+            // same kernel answers from the event loop.
+            #[cfg(test)]
+            host: Some(Box::new(supersolid_cad::InProcessHost::with_scheduler(
+                {
+                    let events = events.clone();
+                    move |event| {
+                        let _ = events.try_send(CadEvent::new(event));
+                    }
+                },
+                {
+                    let executor = cx.foreground_executor().clone();
+                    move |task| executor.spawn(async move { task() }).detach()
+                },
+            ))),
+            #[cfg(not(test))]
             host: None,
             events,
             requested: HashMap::new(),
             pending: HashMap::new(),
+            writing: 0,
             next_ticket: 0,
             faces: HashMap::new(),
             last_stats: None,
@@ -176,6 +195,23 @@ impl CadState {
         self.next_ticket += 1;
         self.pending.insert(self.next_ticket, pending);
         self.next_ticket
+    }
+
+    /// Drop results kept by part id with the document they belong to.
+    pub(crate) fn forget_document(&mut self) {
+        self.faces.clear();
+        self.last_stats = None;
+        self.previews.clear();
+        self.held = false;
+    }
+
+    /// Whether a STEP export has not finished writing its file.
+    pub(crate) fn exporting(&self) -> bool {
+        self.writing > 0
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export { .. }))
     }
 
     /// Regenerate a candidate part for display under a preview job id (see
@@ -376,7 +412,7 @@ impl Studio {
             Ok(id) => {
                 self.history.checkpoint(&before);
                 self.select_objects([id].into_iter().collect(), Some(id));
-                self.dirty = true;
+                self.mark_edited();
                 self.cad.announce = true;
                 self.status = format!("Added part {} · Regenerating…", shape.label());
                 self.invalidate(true, cx);
@@ -415,7 +451,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.clear_components();
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = format!(
             "Converted {} to part{} · Regenerating…",
@@ -538,7 +574,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.select_objects([target].into_iter().collect(), Some(target));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = format!(
             "{verb} with {count} tool{} · Regenerating…",
@@ -596,7 +632,7 @@ impl Studio {
         self.history.checkpoint(&self.scene);
         self.scene = edited;
         self.select_objects([object].into_iter().collect(), Some(object));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         self.status = "Extruded sketch 1 m · Regenerating…".into();
         self.invalidate(true, cx);
@@ -695,16 +731,17 @@ impl Studio {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let name = format!("{}.step", parts[0].name);
+        let window = self.window_handle;
         let receiver = crate::platform::prompt_for_new_path(cx, &directory, Some(&name));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = receiver.await else {
-                return;
-            };
-            if path.extension().is_none() {
-                path.set_extension("step");
-            }
+            let answer = receiver.await;
+            let answer = crate::app::document::confirm_path(answer, "step", window, cx).await;
             let _ = this.update(cx, |s, cx| {
-                s.export_step_to(path, parts);
+                match answer {
+                    Ok(Some(path)) => s.export_step_to(path, parts),
+                    Ok(None) => {}
+                    Err(error) => s.status = format!("File dialog: {error}"),
+                }
                 cx.notify();
             });
         })
@@ -719,7 +756,10 @@ impl Studio {
                 host.submit(Job::ExportStep { ticket, parts });
                 self.status = "Exporting STEP…".into();
             }
-            Err(error) => self.status = error,
+            Err(error) => {
+                self.cad.pending.remove(&ticket);
+                self.status = error;
+            }
         }
     }
 
@@ -772,6 +812,20 @@ impl Studio {
     fn receive_cad(&mut self, CadEvent { event, mesh }: CadEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::Started { .. } => {}
+            // These add to the document. A drag or a tool ends by going back
+            // to the scene it began with, which would drop them again.
+            event @ (HostEvent::Mesh { .. } | HostEvent::Imported { .. })
+                if self.holds_earlier_scene() =>
+            {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let _ = this.update(cx, |s, cx| s.receive_cad(CadEvent { event, mesh }, cx));
+                })
+                .detach();
+                return;
+            }
             HostEvent::Regenerated(result) if crate::cad_tools::is_preview_job(result.part_id) => {
                 let whole = result.issues.iter().all(|issue| issue.warning);
                 self.cad.previews.received(
@@ -899,6 +953,7 @@ impl Studio {
                 if let Some(Pending::Export { path }) = self.cad.pending.remove(&ticket) {
                     match result {
                         Ok(text) => {
+                            self.cad.writing += 1;
                             let destination = path.clone();
                             let write = cx.background_executor().spawn(async move {
                                 crate::platform::write_file(&destination, text.as_bytes())
@@ -906,9 +961,13 @@ impl Studio {
                             cx.spawn(async move |this, cx| {
                                 let result = write.await;
                                 let _ = this.update(cx, |s, cx| {
+                                    s.cad.writing -= 1;
                                     s.status = match result {
-                                        Ok(()) => format!("STEP exported · {}", path.display()),
-                                        Err(error) => format!("STEP export failed: {error}"),
+                                        Ok(()) => {
+                                            let file = crate::platform::shown_path(&path);
+                                            format!("STEP exported · {file}")
+                                        }
+                                        Err(error) => format!("STEP export failed: {error:#}"),
                                     };
                                     cx.notify();
                                 });
@@ -934,8 +993,11 @@ impl Studio {
                             match self.scene.add_part(name.clone(), part) {
                                 Ok(id) => {
                                     self.history.checkpoint(&before);
-                                    self.select_objects([id].into_iter().collect(), Some(id));
-                                    self.dirty = true;
+                                    if !self.selection_in_use() {
+                                        let ids = [id].into_iter().collect();
+                                        self.select_objects(ids, Some(id));
+                                    }
+                                    self.mark_edited();
                                     self.cad.announce = true;
                                     self.status = format!("Imported STEP {name}");
                                     self.invalidate(true, cx);
@@ -999,7 +1061,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         self.scene = edited;
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!("{name} is now an editable mesh · Tab to edit polygons");
         self.invalidate(true, cx);
     }

@@ -20,6 +20,11 @@ fn suppress_snapping(modifiers: gpui::Modifiers) -> bool {
     modifiers.control || modifiers.platform
 }
 
+/// Letters that start a mesh tool or transform outside Draw.
+fn is_mesh_letter(key: &str) -> bool {
+    matches!(key, "g" | "r" | "s" | "e" | "i" | "b" | "l" | "d")
+}
+
 impl Studio {
     fn session_mut(&mut self) -> Option<&mut super::DrawSession> {
         self.sketch.session.as_mut()
@@ -548,7 +553,7 @@ impl Studio {
                     self.session_mut().unwrap().numeric.push(&text);
                     true
                 } else if mods.alt {
-                    false
+                    is_mesh_letter(key)
                 } else {
                     self.draw_letter(key, mods.shift, window, cx)
                 }
@@ -569,8 +574,9 @@ impl Studio {
             self.status = match dimensions.get(session.numeric.active) {
                 Some(dimension) if !numeric.is_empty() => {
                     format!(
-                        "{} {numeric} · Return to apply · Tab next value",
-                        dimension.label()
+                        "{} {numeric} · {} applies · Tab next value",
+                        dimension.label(),
+                        crate::return_key()
                     )
                 }
                 _ => hint,
@@ -586,7 +592,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         if shift {
-            return false;
+            // Shift is often still down from picking curves. The letters of
+            // mesh tools would act on the sketch object behind Draw's back.
+            return is_mesh_letter(key);
         }
         let session = self.sketch.session.as_ref().unwrap();
         let (tool, step) = (session.tool, session.step);
@@ -1257,7 +1265,7 @@ impl Studio {
         self.set_sketch_entities_live(drag.before);
         self.history.checkpoint(&self.scene);
         self.set_sketch_entities_live(after);
-        self.dirty = true;
+        self.mark_edited();
         self.status = "Moved".into();
         if let Some(id) = self.session_object() {
             self.sync_sketch_links(id, cx);
@@ -1361,9 +1369,45 @@ impl Studio {
             .object(id)
             .map(|o| o.name.clone())
             .unwrap_or_default();
-        self.status = format!("{name} · Double-click or Return to edit");
+        self.status = format!("{name} · Double-click or {} to edit", crate::return_key());
         self.invalidate(false, cx);
         true
+    }
+
+    /// Before painting: when the view has moved under a still pointer, by a
+    /// zoom, a pan or an eased move, place the pointer on the plane again.
+    /// The preview and its lengths stay under the cursor, where a click puts
+    /// the point.
+    pub(crate) fn follow_draw_camera(&mut self) {
+        let camera = self.scene.camera;
+        if let Some(session) = self.session_mut()
+            && session.pointer_camera != Some(camera)
+        {
+            session.pointer_camera = Some(camera);
+            self.place_draw_pointer();
+        }
+    }
+
+    /// Re-evaluate the drawing pointer where it is, with the modifiers held.
+    /// The pointer did not travel, so what lies under it now was not hovered
+    /// and must not draw later points into line with it.
+    pub(crate) fn place_draw_pointer(&mut self) {
+        let Some(session) = self.sketch.session.as_ref() else {
+            return;
+        };
+        if session.pointer_in_hud {
+            return;
+        }
+        let suppress = suppress_snapping(self.held_modifiers);
+        if session.drag.as_ref().is_some_and(|drag| drag.started) {
+            self.apply_sketch_drag(self.last_mouse, suppress);
+        } else {
+            let memory = session.memory.clone();
+            self.update_draw_pointer(self.last_mouse, suppress);
+            if let Some(session) = self.session_mut() {
+                session.memory = memory;
+            }
+        }
     }
 
     /// Pointer leaves the viewport for the Draw HUD.

@@ -6,7 +6,7 @@
 use crate::app::{Field, Studio};
 use crate::ui::InspectorTab;
 use crate::ui::assets::Icon;
-use crate::ui::color_picker::{ColorPickerUi, ColorProp};
+use crate::ui::color_picker::{ColorPickerUi, ColorProp, ColorTarget};
 use crate::ui::commands::CommandInfo;
 use crate::ui::light_inspector::{LightCommand, LightProp, LightUi};
 use crate::ui::material_slots::{SlotCommand, SlotUi};
@@ -56,6 +56,29 @@ impl Prop {
     /// Store `value` (display units) in the scene, clamped to the valid range.
     pub(crate) fn apply(self, s: &mut Studio, value: f32) -> Result<(), String> {
         each!(self, p => p.apply(s, value))
+    }
+
+    /// The animation channel this property is keyed on, if it can be.
+    pub(crate) fn channel(self) -> Option<&'static str> {
+        match self {
+            Prop::Material(p) => Some(p.channel()),
+            Prop::Light(p) => Some(p.channel()),
+            Prop::Color(p) => p.channel(),
+            Prop::Render(_) => None,
+        }
+    }
+
+    /// Whether the value belongs to the selected object, not to the scene.
+    pub(crate) fn of_object(self) -> bool {
+        !matches!(
+            self,
+            Prop::Render(_) | Prop::Color(ColorProp::Hex(ColorTarget::World))
+        )
+    }
+
+    /// What to type instead of text that is not a value of this property.
+    pub(crate) fn example(self) -> &'static str {
+        each!(self, p => p.example())
     }
 
     /// Value change per pixel of horizontal drag, and decimals while dragging.
@@ -222,13 +245,16 @@ impl Studio {
     /// each move applies live without history; `finish_panel_drag` records
     /// the whole drag as one undo step.
     pub(crate) fn commit_prop(&mut self, prop: Prop, text: &str, cx: &mut Context<Self>) {
-        let before = self.scene.clone();
+        // A drag already holds the scene from before it, so its moves take no
+        // copy of their own: copying the meshes can outlast a frame.
+        let before = (!self.panels.is_scrubbing()).then(|| self.scene.clone());
+        let previous = prop.value(self);
         let applied = match prop {
             // Folder and file name are stored as typed, not parsed.
             Prop::Render(render) if render.is_text() => render.apply_text(self, text),
             _ => {
                 let Some(value) = prop.parse(text).filter(|value| value.is_finite()) else {
-                    self.status = "Enter a number; units are optional, e.g. 300 W or 5600 K".into();
+                    self.status = prop.example().into();
                     cx.notify();
                     return;
                 };
@@ -238,25 +264,36 @@ impl Studio {
         let status = match applied {
             Ok(status) => status,
             Err(error) => {
-                self.scene = before;
+                match (before, previous) {
+                    (Some(before), _) => self.scene = before,
+                    (None, Some(previous)) => {
+                        let _ = prop.apply(self, previous);
+                    }
+                    (None, None) => {}
+                }
                 self.status = error;
                 cx.notify();
                 return;
             }
         };
         self.active_field = None;
-        if self.scene == before {
+        let unchanged = match &before {
+            Some(before) => self.scene == *before,
+            None => prop.value(self) == previous,
+        };
+        if unchanged {
             self.status = "Value unchanged".into();
             cx.notify();
             return;
         }
-        if !self.panels.is_scrubbing() {
-            self.history.checkpoint(&before);
+        if let Some(before) = &before {
+            self.history.checkpoint(before);
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = status;
         self.restore_render_preferences();
-        self.invalidate(true, cx);
+        self.after_field_commit(Field::Prop(prop));
+        self.invalidate_look(cx);
     }
 
     /// Change the scene as one undo step, for commands (presets, toggles,
@@ -267,6 +304,7 @@ impl Studio {
         edit: impl FnOnce(&mut Scene) -> Result<String, String>,
         cx: &mut Context<Self>,
     ) {
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         match edit(&mut self.scene) {
             Ok(status) => {
@@ -279,7 +317,7 @@ impl Studio {
                 self.status = status;
                 if self.scene != before {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     self.restore_render_preferences();
                     self.invalidate(true, cx);
                     return;

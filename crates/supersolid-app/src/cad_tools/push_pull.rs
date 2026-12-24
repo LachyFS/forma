@@ -255,8 +255,7 @@ impl Studio {
             self.cancel_cad_tool(cx);
         }
         let face = &faces[0];
-        let mut drag = AxisDrag::new(self, face.anchor(), face.normal, 0.0, self.last_mouse);
-        drag.started = true;
+        let drag = AxisDrag::from_pointer(self, face.anchor(), face.normal);
         let heights = self.parallel_heights_for(face);
         let count = faces.len();
         let tool = PushPullTool {
@@ -277,8 +276,9 @@ impl Studio {
         };
         self.cad_tool.tool = Some(Tool::PushPull(Box::new(tool)));
         self.status = format!(
-            "Push/Pull {count} face{} · Move the pointer or type a distance · Click or Return when done · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Push/Pull {count} face{} · Move the pointer or type a distance · Click or {} when done · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -329,8 +329,9 @@ impl Studio {
             from_selection: true,
         })));
         self.status = format!(
-            "Push/Pull {count} face{} · Drag the arrow · Type a distance and press Return · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Push/Pull {count} face{} · Drag the arrow · Type a distance and press {} · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -559,7 +560,9 @@ impl Studio {
             .and_then(|a| a.drag)
             .filter(|_| held || modal);
         if let Some(mut drag) = dragging {
-            if !drag.started {
+            if modal {
+                drag.start_at(self, position);
+            } else if !drag.started {
                 if drag.press.distance(position) <= DRAG_PIXELS {
                     return true;
                 }
@@ -661,7 +664,10 @@ impl Studio {
         if dragged && active.distance.abs() >= MIN_DISTANCE {
             self.commit_push_pull(cx);
         } else if !dragged {
-            self.status = "Push/Pull · Type a distance and press Return, or drag the arrow".into();
+            self.status = format!(
+                "Push/Pull · Type a distance and press {}, or drag the arrow",
+                crate::return_key()
+            );
         }
         cx.notify();
     }
@@ -806,7 +812,7 @@ impl Studio {
         let first = &active.faces[0];
         self.scene = scene;
         self.history.checkpoint_owned(before);
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         // Every face of one part shares the part's final content: each
         // ghost waits for that stamp, not the one after its own feature.

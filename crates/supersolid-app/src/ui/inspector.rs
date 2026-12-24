@@ -499,7 +499,8 @@ fn part_selection(t: Colors, s: &Studio, id: u64, cx: &mut Context<Studio>) -> O
 fn mesh_edit_tools(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> Div {
     let mode = s.edit_mode.label();
     let no_faces = s
-        .selected_faces()
+        .shown_components()
+        .faces(s)
         .is_empty()
         .then_some("Select faces first · 3 for face mode, A selects all");
     use crate::edit_tools::{ModelCommand, ToolKind, menus::EditMenu};
@@ -625,7 +626,7 @@ fn tab_button(
 /// Edit mode's Selection: the median of the selected vertices in world
 /// space. Typing or dragging a value moves the selection.
 fn selection_section(t: Colors, s: &Studio, stacked: bool, cx: &mut Context<Studio>) -> Div {
-    let count = s.component_vertices().len();
+    let count = s.shown_components().vertices.len();
     let contents = if count == 0 {
         col().child(
             div()

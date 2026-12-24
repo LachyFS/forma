@@ -533,9 +533,9 @@ fn command_row(
         )
         .when(enabled, |d| {
             d.on_click(cx.listener(move |s, _, w, cx| {
-                s.palette_open = false;
                 s.panels.remember_command(command);
                 s.execute(command, w, cx);
+                s.palette_open = false;
             }))
         })
 }
@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn overlapping_word_matches_merge() {
         let (_, ranges) = match_command(
-            "Frame selected",
+            "Frame selection",
             Command::FrameSelected,
             &words("fra frame"),
         )

@@ -32,6 +32,14 @@ impl PickIndex {
         }
     }
 
+    /// The same meshes before their modifiers, as `Scene::pick_cage` sees
+    /// them.
+    pub(crate) fn cages(scene: &Scene) -> Self {
+        Self {
+            surfaces: InstanceTree::cages(scene, |instance| instance.selectable),
+        }
+    }
+
     /// The nearest triangle hit by `ray`.
     pub(crate) fn pick(&self, ray: Ray) -> Option<PickHit> {
         let hit = self.surfaces.nearest(ray)?;
@@ -70,6 +78,7 @@ mod tests {
             object.transform.scale = Vec3::new(1.0, 0.8 + 0.1 * k as f32, 1.2);
         }
         let index = PickIndex::new(&scene, None);
+        let cages = PickIndex::cages(&scene);
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         let mut random = || {
             state ^= state << 13;
@@ -87,6 +96,8 @@ mod tests {
             };
             let expected = scene.pick(ray);
             let actual = index.pick(ray);
+            // No modifiers here, so the cages are the same meshes.
+            assert_eq!(cages.pick(ray), actual);
             match (expected, actual) {
                 (None, None) => {}
                 (Some(e), Some(a)) => {

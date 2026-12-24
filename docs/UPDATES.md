@@ -6,7 +6,11 @@ shows **Update ready**; installation starts only when the user chooses
 **Restart to update**. The application menu and command palette also expose
 **Check for updates** and update preferences. Automatic checks and downloads can
 be disabled independently, and a version can be skipped. A manual check overrides
-the skipped version. Preferences live in `updates.json` beside the theme setting.
+the skipped version. Checks go on while an update is on offer, so a release that
+supersedes it takes its place; one that finds nothing newer, or fails, leaves it.
+**Restart to update** installs the update that has been downloaded, also when a
+check that is still running finds a newer one.
+Preferences live in `updates.json` beside the theme setting.
 
 Save, Discard, and Cancel are offered for unsaved projects. A save must succeed
 before restart. Active saves, imports, exports, texture loads and shader work
@@ -14,6 +18,10 @@ block restart, and edits are locked while saving for an update. Project identity
 and edit generation are checked again after asynchronous work. The helper waits
 for Supersolid to exit, replaces the installation, then opens the saved project using
 the same renderer selection. A failed save leaves the editor open.
+
+On Windows the helper ends every process started from the installation folder.
+Running copies therefore share a lock beside the downloaded packages, and a copy
+that is not the only one asks the user to close the others instead of restarting.
 
 ## Packaging and authenticity
 
@@ -43,9 +51,13 @@ Each platform has an Ed25519-signed manifest. Supersolid authenticates the exact
 payload bytes with an embedded public key before reading package details. It
 checks repository, platform, channel, package identity, version, full-package
 type, filename, size and SHA-256. Package bytes are checked after downloading and
-again before handing them to the native helper. Missing metadata, bad signatures,
+again before handing them to the native helper. On Linux they wait in
+`supersolid-updates` in the user's cache folder, which must belong to that user
+and be closed to writing by anybody else, not in Velopack's shared folder in
+`/var/tmp`. Missing metadata, bad signatures,
 wrong architecture, corrupt packages, and downgrades fail closed. HTTPS requests
-have timeouts; metadata reads have a size limit. Velopack's automatic startup
+have timeouts, the one for a package in proportion to its size; metadata reads
+have a size limit. Velopack's automatic startup
 installation is disabled so it cannot bypass the verification and save flow.
 
 Stable installations consume only stable releases. Preview installations consume

@@ -1,8 +1,9 @@
 use crate::app::{Command, EditMode, Studio, Tool};
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{
-    AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, ScrollEvent, Size, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, Bounds, Context, DispatchPhase, HitboxBehavior, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, Size,
+    TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use std::{collections::BTreeSet, rc::Rc};
 use supersolid_render::RenderMode;
@@ -46,7 +47,7 @@ pub(crate) struct SelectionMeasurements {
 /// clears this cache, so camera motion and progressive frames do not walk meshes.
 pub(crate) struct MeasurementCache {
     objects: BTreeSet<u64>,
-    components: BTreeSet<supersolid_core::MeshElement>,
+    components: Rc<crate::app::selection::ShownComponents>,
     mode: EditMode,
     values: Rc<SelectionMeasurements>,
 }
@@ -228,6 +229,17 @@ pub(crate) fn mouse_point(point: Point<Pixels>) -> Vec2 {
     Vec2::new(point.x.into(), point.y.into())
 }
 
+/// GPUI on macOS turns Ctrl with the left button into a right button without
+/// Ctrl. Ctrl snaps, subtracts and inverts here, so the button the user
+/// pressed is put back. A real right button keeps its Ctrl flag, which is
+/// how the two are told apart while Ctrl is held.
+fn undo_ctrl_remap(button: &mut MouseButton, modifiers: &mut Modifiers, held: Modifiers) {
+    if *button == MouseButton::Right && held.control && !modifiers.control {
+        *button = MouseButton::Left;
+        modifiers.control = true;
+    }
+}
+
 /// Modelling modes match the display's backing pixels. Keep the path tracer's
 /// logical-pixel budget, and fit oversized viewports uniformly to avoid stretching
 /// geometry. Align only after scaling because the NV12 planes need even dimensions.
@@ -265,6 +277,68 @@ pub(crate) fn project(world: Vec3, matrix: Mat4, bounds: Bounds<Pixels>) -> Opti
         bounds.origin.x + bounds.size.width * (ndc.x * 0.5 + 0.5),
         bounds.origin.y + bounds.size.height * (0.5 - ndc.y * 0.5),
     ))
+}
+
+/// The part of the endless line through `center` along `direction` that
+/// crosses the viewport. It is clipped before the perspective divide: in most
+/// views one end runs behind the camera, where a point has no place on screen,
+/// and near the camera plane coordinates grow past what a path can hold.
+fn guide_line(
+    center: Vec3,
+    direction: Vec3,
+    matrix: Mat4,
+    bounds: Bounds<Pixels>,
+) -> Option<[Point<Pixels>; 2]> {
+    let at = (matrix * center.extend(1.)).as_dvec4();
+    let along = (matrix * direction.extend(0.)).as_dvec4();
+    let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+    // In front of the camera, and inside each side of the view.
+    for (value, slope) in [
+        (at.w - 1e-5, along.w),
+        (at.w + at.x, along.w + along.x),
+        (at.w - at.x, along.w - along.x),
+        (at.w + at.y, along.w + along.y),
+        (at.w - at.y, along.w - along.y),
+    ] {
+        if slope.abs() < 1e-12 {
+            if value < 0. {
+                return None;
+            }
+        } else if slope > 0. {
+            from = from.max(-value / slope);
+        } else {
+            to = to.min(-value / slope);
+        }
+    }
+    // A line straight at the viewer is a point, with no end to draw to.
+    if !(from < to && from.is_finite() && to.is_finite()) {
+        return None;
+    }
+    Some([from, to].map(|t| {
+        let clip = at + along * t;
+        point(
+            bounds.origin.x + bounds.size.width * ((clip.x / clip.w) as f32 * 0.5 + 0.5),
+            bounds.origin.y + bounds.size.height * (0.5 - (clip.y / clip.w) as f32 * 0.5),
+        )
+    }))
+}
+
+/// Where a finished frame is drawn in `bounds`. One rendered before the
+/// viewport was resized keeps its shape instead of stretching: the field of
+/// view is measured up the view, so at the full height it still lines up with
+/// everything drawn over it.
+fn frame_bounds(width: u32, height: u32, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let shape = width as f32 / height.max(1) as f32;
+    let current = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
+    // Frame sizes round up to even pixels, which is not a different shape.
+    if (shape / current.max(0.001) - 1.).abs() < 0.01 {
+        return bounds;
+    }
+    let width = bounds.size.height * shape;
+    Bounds::new(
+        point(bounds.center().x - width * 0.5, bounds.origin.y),
+        size(width, bounds.size.height),
+    )
 }
 
 fn line(window: &mut Window, points: &[Point<Pixels>], color: u32, width: f32) {
@@ -681,25 +755,99 @@ struct HighlightKey {
     bounds: Bounds<Pixels>,
     mode: EditMode,
     active: Option<u64>,
-    elements: BTreeSet<supersolid_core::MeshElement>,
+    shown: Rc<crate::app::selection::ShownComponents>,
     others: Vec<u64>,
 }
 
 thread_local! {
     static HIGHLIGHT: std::cell::RefCell<Option<(HighlightKey, Rc<ComponentHighlight>)>> =
         const { std::cell::RefCell::new(None) };
+    static OUTLINES: std::cell::RefCell<Option<OutlineCache>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// Clips the selected components of `active` and the display edges of
-/// `others` (other selected objects) to what the camera sees. Returns the
-/// highlight and how many visibility rays it took.
+/// Edges clipped along the selected objects that are not the active one, all
+/// together. Every one takes a visibility ray or more each time the view
+/// moves, so this holds a view change to a few milliseconds whatever is
+/// selected.
+const OUTLINE_EDGES: usize = 3000;
+
+/// How a selected object that is not the active one is marked.
+pub(crate) enum Outline {
+    /// Its display edges, clipped to what the camera sees.
+    Edges(Vec<[u32; 2]>),
+    /// Its box, for an object with too many edges.
+    Box([Vec3; 8]),
+}
+
+impl Outline {
+    fn corners(&self) -> Option<&[Vec3; 8]> {
+        match self {
+            Self::Box(corners) => Some(corners),
+            Self::Edges(_) => None,
+        }
+    }
+}
+
+/// The outlines of the objects listed, for one scene revision: finding the
+/// edges of a mesh costs more than drawing them.
+type OutlineCache = (u64, Vec<u64>, Rc<Vec<(u64, Outline)>>);
+
+fn outlines(scene: &supersolid_core::Scene, others: &[u64]) -> Vec<(u64, Outline)> {
+    // An equal share each, so what an object looks like does not depend on
+    // the order the others were made in.
+    let share = OUTLINE_EDGES / others.len().max(1);
+    others
+        .iter()
+        .filter_map(|&id| Some((id, outline(&scene.mesh_instance(id)?, share)?)))
+        .collect()
+}
+
+fn outline(object: &supersolid_core::MeshInstance, share: usize) -> Option<Outline> {
+    let mesh = object.mesh;
+    let faces = mesh.faces.len();
+    // Judged by its faces first, without finding the edges: a closed mesh has
+    // at least three edges to every two faces, and a part shows only the few
+    // between its faces.
+    let small = if mesh.has_groups() {
+        faces <= share * 16
+    } else {
+        faces * 3 <= share * 2
+    };
+    if small {
+        let edges = mesh.display_edges();
+        if edges.len() <= share {
+            return Some(Outline::Edges(edges));
+        }
+    }
+    let WorldBounds { min, max } = WorldBounds::from_points(mesh.positions.iter().copied())?;
+    Some(Outline::Box(std::array::from_fn(|corner| {
+        object.world_transform.transform_point3(Vec3::new(
+            if corner & 1 == 0 { min.x } else { max.x },
+            if corner & 2 == 0 { min.y } else { max.y },
+            if corner & 4 == 0 { min.z } else { max.z },
+        ))
+    })))
+}
+
+fn box_edges(corners: &[Vec3; 8], runs: &mut Vec<Vec<Vec3>>) {
+    for axis in [1, 2, 4] {
+        for corner in (0..8).filter(|corner| corner & axis == 0) {
+            runs.push(vec![corners[corner], corners[corner | axis]]);
+        }
+    }
+}
+
+/// Clips the selected components of `active` and the outlines of `others`
+/// (other selected objects) to what the camera sees. Returns the highlight
+/// and how many visibility rays it took.
 pub(crate) fn clip_highlight(
     scene: &supersolid_core::Scene,
     query: &supersolid_core::SurfaceQuery,
     bounds: Bounds<Pixels>,
     active: Option<u64>,
     elements: &BTreeSet<supersolid_core::MeshElement>,
-    others: &[u64],
+    others: &[(u64, Outline)],
 ) -> (ComponentHighlight, usize) {
     let camera = scene.camera;
     let aspect = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(1.);
@@ -801,17 +949,23 @@ pub(crate) fn clip_highlight(
             }
         }
     }
-    for &id in others {
-        if let Some(object) = scene.mesh_instance(id) {
-            // Parts outline their B-rep edges, not tessellation diagonals.
-            for edge in object.mesh.display_edges() {
-                let points = edge.map(|i| {
-                    object
-                        .world_transform
-                        .transform_point3(object.mesh.positions[i as usize])
-                });
-                clipper.runs(id, &edge, &points, &mut highlight.runs);
+    for (id, outline) in others {
+        match outline {
+            Outline::Edges(edges) => {
+                let Some(object) = scene.mesh_instance(*id) else {
+                    continue;
+                };
+                // Parts outline their B-rep edges, not tessellation diagonals.
+                for edge in edges {
+                    let points = edge.map(|i| {
+                        object
+                            .world_transform
+                            .transform_point3(object.mesh.positions[i as usize])
+                    });
+                    clipper.runs(*id, edge, &points, &mut highlight.runs);
+                }
             }
+            Outline::Box(corners) => box_edges(corners, &mut highlight.runs),
         }
     }
     (highlight, clipper.rays)
@@ -909,7 +1063,7 @@ impl Studio {
 
     pub(crate) fn selection_measurements(&self) -> Rc<SelectionMeasurements> {
         let objects = self.selected_ids();
-        let components = self.component_elements();
+        let components = self.shown_components();
         let mut cache = self.measurement_cache.borrow_mut();
         if let Some(cache) = cache.as_ref()
             && cache.objects == objects
@@ -921,7 +1075,7 @@ impl Studio {
         let values = Rc::new(measure_selection(
             &self.scene,
             &objects,
-            &components,
+            &components.elements,
             self.edit_mode,
         ));
         *cache = Some(MeasurementCache {
@@ -1113,7 +1267,7 @@ impl Studio {
                 }
             }
             self.select_objects(ids, self.selected);
-            self.status = format!("{} objects selected", self.selected_ids().len());
+            self.status = self.objects_summary();
             self.invalidate(false, cx);
             return;
         }
@@ -1154,7 +1308,48 @@ impl Studio {
         cx.notify();
     }
 
+    /// The bounds of the faces and edges selected on the part being edited, or
+    /// of the whole part. The middle of the box, not the mean of the points:
+    /// the many points around a hole would pull a mean toward it.
+    fn part_selection_frame(&self, id: u64) -> Option<(Vec3, f32)> {
+        let object = self
+            .scene
+            .mesh_instance(id)
+            .filter(|_| self.scene.is_effectively_visible(id))?;
+        let mesh = object.mesh;
+        let groups: BTreeSet<u32> = self
+            .selected_edit_faces(id)
+            .iter()
+            .map(|(group, _)| *group)
+            .collect();
+        let mut selected: Vec<u32> = mesh
+            .faces
+            .iter()
+            .zip(&mesh.groups)
+            .filter(|(_, group)| groups.contains(group))
+            .flat_map(|(face, _)| face.iter().copied())
+            .collect();
+        if let Some(topology) = self.part_topology(id) {
+            for edge in self.selected_edit_edges(id) {
+                selected.extend(&topology.edges[edge].points);
+            }
+        }
+        let world = |point: &Vec3| object.world_transform.transform_point3(*point);
+        let bounds = if selected.is_empty() {
+            WorldBounds::from_points(mesh.positions.iter().map(world))
+        } else {
+            WorldBounds::from_points(selected.iter().map(|i| world(&mesh.positions[*i as usize])))
+        }?;
+        Some((
+            (bounds.min + bounds.max) * 0.5,
+            bounds.dimensions().length() * 0.5,
+        ))
+    }
+
     pub(crate) fn selection_frame(&self) -> Option<(Vec3, f32)> {
+        if let Some(id) = self.part_editing() {
+            return self.part_selection_frame(id);
+        }
         if self.edit_mode.is_component() {
             let object = self.selected_object().filter(|object| object.visible)?;
             let face = self.component_vertices();
@@ -1208,7 +1403,7 @@ impl Studio {
     /// re-tests visibility: each vertex and edge once, with only the pieces
     /// that cross an occluder's outline split further.
     fn component_highlight(&self) -> Option<Rc<ComponentHighlight>> {
-        let elements = self.component_elements();
+        let shown = self.shown_components();
         let others: Vec<u64> = if self.edit_mode == EditMode::Object {
             self.selected_ids()
                 .into_iter()
@@ -1217,7 +1412,7 @@ impl Studio {
         } else {
             Vec::new()
         };
-        if elements.is_empty() && others.is_empty() {
+        if shown.elements.is_empty() && others.is_empty() {
             return None;
         }
         let key = HighlightKey {
@@ -1226,7 +1421,7 @@ impl Studio {
             bounds: self.bounds.get(),
             mode: self.edit_mode,
             active: self.selected,
-            elements,
+            shown,
             others,
         };
         HIGHLIGHT.with(|cache| {
@@ -1235,17 +1430,43 @@ impl Studio {
             {
                 return Some(highlight.clone());
             }
-            let (highlight, _) = clip_highlight(
-                &self.scene,
-                self.visibility_query(),
-                key.bounds,
-                key.active,
-                &key.elements,
-                &key.others,
-            );
+            let outlines = self.outlines(&key.others);
+            let mut highlight = ComponentHighlight::default();
+            // Nothing hides a box, so moving a large selection does not work
+            // out again what the camera sees of the whole scene.
+            if key.shown.elements.is_empty() && outlines.iter().all(|(_, o)| o.corners().is_some())
+            {
+                for corners in outlines.iter().filter_map(|(_, o)| o.corners()) {
+                    box_edges(corners, &mut highlight.runs);
+                }
+            } else {
+                (highlight, _) = clip_highlight(
+                    &self.scene,
+                    self.visibility_query(),
+                    key.bounds,
+                    key.active,
+                    &key.shown.elements,
+                    &outlines,
+                );
+            }
             let highlight = Rc::new(highlight);
             *cache.borrow_mut() = Some((key, highlight.clone()));
             Some(highlight)
+        })
+    }
+
+    /// The outlines of `others`, kept until the scene or the list changes.
+    fn outlines(&self, others: &[u64]) -> Rc<Vec<(u64, Outline)>> {
+        OUTLINES.with(|cache| {
+            if let Some((revision, listed, outlines)) = cache.borrow().as_ref()
+                && *revision == self.scene_revision
+                && *listed == others
+            {
+                return outlines.clone();
+            }
+            let found = Rc::new(outlines(&self.scene, others));
+            *cache.borrow_mut() = Some((self.scene_revision, others.to_vec(), found.clone()));
+            found
         })
     }
 
@@ -1255,7 +1476,7 @@ impl Studio {
             .show_measurements
             .then(|| self.selection_measurements());
         let painted_measurements = measurements.clone();
-        let geometry = self.selection_center().filter(|_| {
+        let geometry = self.shown_center().filter(|_| {
             self.selected
                 .is_some_and(|id| self.scene.is_effectively_visible(id))
         });
@@ -1268,6 +1489,8 @@ impl Studio {
         let bounds_cell = self.bounds.clone();
         let studio = cx.weak_entity();
         let presentation_studio = cx.weak_entity();
+        let moved_outside = cx.listener(Self::mouse_moved_outside);
+        let released = cx.listener(Self::drag_released);
         let edit_mode = self.edit_mode;
         let tool = self.tool;
         let constraint = self
@@ -1290,7 +1513,7 @@ impl Studio {
         let model_overlay = self.model_overlay();
         let sculpt_overlay = self.sculpt_overlay();
         let canvas = canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, cx| {
                 if bounds_cell.replace(bounds).size != bounds.size {
                     // Layout runs while the view is borrowed. Defer its resize
                     // request until that borrow ends, without an idle poll loop.
@@ -1298,25 +1521,39 @@ impl Studio {
                         let _ = studio.update(cx, |s, cx| s.resize_viewport(cx));
                     });
                 }
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
-            move |bounds, _, window, cx| {
+            move |bounds, hitbox, window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    // Over the viewport its own handler takes the motion.
+                    if phase == DispatchPhase::Capture && !hitbox.is_hovered(window) {
+                        moved_outside(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        released(event, window, cx);
+                    }
+                });
                 // Layout is done and the frame had that long to finish: the
                 // newest one is chosen only now.
-                let frame_image = presentation_studio
+                let (frame_image, frame_at) = presentation_studio
                     .update(cx, |s, cx| {
                         s.catch_up_frame(cx);
                         painted_generation.set(s.frame_generation);
+                        let frame_at = s.frame.as_ref().map_or(bounds, |frame| {
+                            frame_bounds(frame.width(), frame.height(), bounds)
+                        });
                         #[cfg(target_os = "macos")]
                         if let Some(surface) = s.frame.as_ref().and_then(|f| f.native_surface()) {
-                            window.paint_surface(bounds, gpui_surface(surface));
+                            window.paint_surface(frame_at, gpui_surface(surface));
                         }
-                        s.frame_image.clone()
+                        (s.frame_image.clone(), frame_at)
                     })
-                    .ok()
-                    .flatten();
+                    .unwrap_or((None, bounds));
                 if let Some(image) = frame_image
                     && let Err(error) =
-                        window.paint_image(bounds, bounds, Default::default(), image, 0, false)
+                        window.paint_image(bounds, frame_at, Default::default(), image, 0, false)
                 {
                     let error = format!("Viewport presentation failed: {error:#}");
                     cx.defer(move |cx| {
@@ -1453,20 +1690,12 @@ impl Studio {
                         for (i, color) in t.axis.into_iter().enumerate() {
                             let active = axis
                                 .is_some_and(|a| if constraint.plane { a != i } else { a == i });
-                            if transforming && active {
-                                let a = project(
-                                    *center - gizmo_basis.col(i) * camera.distance * 100.,
-                                    matrix,
-                                    bounds,
-                                );
-                                let b = project(
-                                    *center + gizmo_basis.col(i) * camera.distance * 100.,
-                                    matrix,
-                                    bounds,
-                                );
-                                if let (Some(a), Some(b)) = (a, b) {
-                                    line(window, &[a, b], color, 1.);
-                                }
+                            if transforming
+                                && active
+                                && let Some(guide) =
+                                    guide_line(*center, gizmo_basis.col(i), matrix, bounds)
+                            {
+                                line(window, &guide, color, 1.);
                             }
                             if tool == Tool::Rotate {
                                 let ring =
@@ -1550,14 +1779,6 @@ impl Studio {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|s, _, _, _| s.navigation = None),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|s, _, _, _| s.navigation = None),
-            )
             .on_scroll(cx.listener(|s, event: &ScrollEvent, _, cx| {
                 s.scroll_wheel(event, cx);
             }))
@@ -1658,6 +1879,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        let event = &event;
         if self.updates.open || self.updates.restart_pending {
             cx.stop_propagation();
             return;
@@ -1668,12 +1892,13 @@ impl Studio {
         }
         if self.theme_picker.is_some() {
             self.cancel_theme(cx);
+            self.return_focus(window, cx);
             cx.stop_propagation();
             return;
         }
         if self.preview_open {
             self.preview_open = false;
-            self.active_field = None;
+            self.settle_field(cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1695,8 +1920,14 @@ impl Studio {
             return;
         }
         window.focus(&self.focus, cx);
-        self.active_field = None;
         self.last_mouse = mouse_point(event.position);
+        if !self.settle_field(cx) {
+            // This click would apply the tool without the value being typed.
+            if event.button == MouseButton::Left && !event.modifiers.alt {
+                return;
+            }
+            self.active_field = None;
+        }
         if self.draw_mouse_down(event, window, cx) {
             return;
         }
@@ -1785,37 +2016,26 @@ impl Studio {
         let uv = (self.last_mouse - mouse_point(bounds.origin))
             / Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let previous = (self.selected, self.component_vertices());
-        let component = if self.cage_overlay_active() {
-            self.selected.zip(self.pick_cage_element(self.last_mouse))
-        } else if matches!(self.edit_mode, EditMode::Edge | EditMode::Vertex) {
-            pick_component(
-                &self.scene,
-                self.visibility_query(),
-                self.edit_mode,
-                self.last_mouse,
-                bounds,
-            )
-            .map(|(id, edge)| {
-                (
-                    id,
-                    if self.edit_mode == EditMode::Vertex {
-                        supersolid_core::MeshElement::Vertex(edge[0])
-                    } else {
-                        supersolid_core::MeshElement::Edge(edge)
-                    },
-                )
-            })
-        } else if let Some(light) = (self.edit_mode == EditMode::Object)
-            .then(|| crate::viewport_lights::pick(&self.scene, matrix, bounds, self.last_mouse))
-            .flatten()
-        {
-            // Light icons sit in front of surfaces, as overlays.
-            Some((light, supersolid_core::MeshElement::Face(0)))
-        } else {
-            self.visibility_query()
-                .nearest(self.scene.camera.ray(uv, aspect))
-                .filter(|hit| self.scene.object(hit.object).is_some_and(|o| o.selectable))
+        let surface = |s: &Self| {
+            s.visibility_query()
+                .nearest(s.scene.camera.ray(uv, aspect))
+                .filter(|hit| s.scene.object(hit.object).is_some_and(|o| o.selectable))
                 .map(|hit| (hit.object, supersolid_core::MeshElement::Face(hit.face)))
+        };
+        let component = if self.edit_mode.is_component() {
+            self.pick_edit_component(bounds, surface)
+        } else if let Some(light) = crate::viewport_lights::pick(
+            &self.scene,
+            &self.selected_ids(),
+            self.settings.mode == RenderMode::Rendered,
+            matrix,
+            bounds,
+            self.last_mouse,
+        ) {
+            // Light icons sit in front of surfaces, as overlays.
+            Some((light, None))
+        } else {
+            surface(self).map(|(id, _)| (id, None))
         };
         if let Some((id, element)) = component {
             if self.edit_mode.is_component() {
@@ -1824,11 +2044,19 @@ impl Studio {
                 } else {
                     Default::default()
                 };
-                if !elements.insert(element) {
-                    elements.remove(&element);
+                if self.selected != Some(id) {
+                    self.select_objects_keep_edit(id);
                 }
-                self.selected = Some(id);
-                self.set_components(elements);
+                // The cage of a mesh can be picked once the mesh is active.
+                let element = element.or_else(|| self.pick_cage_element(self.last_mouse));
+                if let Some(element) = element {
+                    if !elements.insert(element) {
+                        elements.remove(&element);
+                    }
+                    self.set_clicked(elements, element);
+                } else {
+                    self.set_components(elements);
+                }
                 self.status = self.component_summary();
             } else {
                 let mut ids = if event.modifiers.shift {
@@ -1840,7 +2068,7 @@ impl Studio {
                     ids.remove(&id);
                 }
                 self.select_objects(ids, Some(id));
-                self.status = format!("{} objects selected", self.selected_ids().len());
+                self.status = self.objects_summary();
             }
         } else if !event.modifiers.shift {
             self.clear_components();
@@ -1855,6 +2083,49 @@ impl Studio {
             self.start_transform(self.tool, None, false, cx);
         }
         self.invalidate(false, cx);
+    }
+
+    /// The component under the pointer in Edit mode and the object it belongs
+    /// to. A mesh with viewport modifiers is picked on its cage: the tools
+    /// change the base mesh, and an index into the evaluated surface names
+    /// some other part of it. For such a mesh that is not the active one yet
+    /// there is only the object, with no component.
+    fn pick_edit_component(
+        &self,
+        bounds: Bounds<Pixels>,
+        surface: impl Fn(&Self) -> Option<(u64, supersolid_core::MeshElement)>,
+    ) -> Option<(u64, Option<supersolid_core::MeshElement>)> {
+        // The active cage first: it may reach outside the surface it shapes.
+        let active = self.selected.filter(|_| self.cage_overlay_active());
+        if let Some(id) = active
+            && let Some(element) = self.pick_cage_element(self.last_mouse)
+        {
+            return Some((id, Some(element)));
+        }
+        let (id, element) = if self.edit_mode == EditMode::Face {
+            surface(self)?
+        } else {
+            let (id, edge) = pick_component(
+                &self.scene,
+                self.visibility_query(),
+                self.edit_mode,
+                self.last_mouse,
+                bounds,
+            )?;
+            (
+                id,
+                if self.edit_mode == EditMode::Vertex {
+                    supersolid_core::MeshElement::Vertex(edge[0])
+                } else {
+                    supersolid_core::MeshElement::Edge(edge)
+                },
+            )
+        };
+        if Some(id) == active {
+            return None;
+        }
+        let caged = crate::edit_tools::cage::has_viewport_modifiers(&self.scene, id);
+        Some((id, (!caged).then_some(element)))
     }
 
     pub(crate) fn mouse_move(
@@ -1872,6 +2143,16 @@ impl Studio {
             return;
         }
         let position = mouse_point(event.position);
+        // While a button is down, macOS sends the last motion again and again
+        // with the modifiers it had then. Only a pointer that moved knows
+        // which are held now.
+        if event.pressed_button.is_none() || position != self.last_mouse {
+            self.held_modifiers = event.modifiers;
+        }
+        let event = &MouseMoveEvent {
+            modifiers: self.held_modifiers,
+            ..event.clone()
+        };
         if self.preview_open {
             cx.stop_propagation();
             return;
@@ -1882,6 +2163,10 @@ impl Studio {
             }
             cx.stop_propagation();
             return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The release never arrived, so this motion is not a drag.
+            self.finish_pointer_drag(cx);
         }
         self.model_mouse_move(position, cx);
         if self.sculpt_mouse_move(event, cx) {
@@ -1918,6 +2203,88 @@ impl Studio {
             }
         }
         self.last_mouse = position;
+    }
+
+    /// Pointer motion anywhere outside the viewport. The viewport's own
+    /// handler hears nothing there, and a drag that stopped at the edge
+    /// would jump by the whole detour when the pointer came back.
+    fn mouse_moved_outside(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.navigation.is_some()
+            || self.transform_drag.is_some()
+            || self.box_select.is_some_and(|b| b.start.is_some())
+        {
+            self.mouse_move(event, window, cx);
+        }
+    }
+
+    /// A button release anywhere, in the window or out of it: the viewport's
+    /// drags end with the button that began them.
+    fn drag_released(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        if event.button == MouseButton::Left {
+            self.finish_pointer_drag(cx);
+        }
+        if self.navigation.is_some_and(|(b, _)| b == event.button) {
+            self.navigation = None;
+        }
+    }
+
+    /// End a gizmo drag or a box selection whose button has come up. A value
+    /// the transform refuses cannot wait for a correction with nothing held,
+    /// so the drag is cancelled and says why.
+    fn finish_pointer_drag(&mut self, cx: &mut Context<Self>) {
+        if self.transform_drag.as_ref().is_some_and(|d| !d.modal) {
+            self.finish_transform(false, cx);
+            if self.transform_drag.is_some() {
+                let reason = std::mem::take(&mut self.status);
+                self.finish_transform(true, cx);
+                self.status = format!("Cancelled · {reason}");
+            }
+        }
+        if self.box_select.is_some_and(|b| b.start.is_some()) {
+            self.finish_box_select(cx);
+        }
+    }
+
+    /// A left button release for every tool that acts on one.
+    pub(crate) fn mouse_released(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut event = event.clone();
+        undo_ctrl_remap(&mut event.button, &mut event.modifiers, self.held_modifiers);
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.draw_mouse_up(&event, cx);
+        self.cad_tool_mouse_up(&event, cx);
+        self.model_mouse_up(&event, cx);
+        self.sculpt_mouse_up(&event, cx);
+        self.finish_pointer_drag(cx);
+        self.navigation = None;
+    }
+
+    /// A modifier key went down or up. Snapping follows at once: a click with
+    /// a still pointer commits what is on screen.
+    pub(crate) fn modifiers_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.held_modifiers, modifiers);
+        if (before.control, before.platform) == (modifiers.control, modifiers.platform) {
+            return;
+        }
+        if self.transform_drag.is_some() {
+            self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx);
+        } else if self.is_drawing() {
+            self.place_draw_pointer();
+            cx.notify();
+        }
     }
 }
 
@@ -1961,6 +2328,9 @@ fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let t = ((p - a).dot(segment) / segment.length_squared().max(0.001)).clamp(0., 1.);
     p.distance(a + segment * t)
 }
+
+#[cfg(test)]
+mod input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2485,5 +2855,94 @@ mod tests {
         assert!((f32::from(p.x) - 440.).abs() < 0.01);
         assert!((f32::from(p.y) - 520.).abs() < 0.01);
         assert!(project(ray.origin - ray.direction, matrix, bounds).is_none());
+    }
+
+    /// The guide runs from one side of the view to the other through the
+    /// object, though one end of the axis is behind the camera.
+    #[test]
+    fn axis_guides_cross_the_view_from_any_side() {
+        let bounds = Bounds::new(point(px(200.), px(100.)), size(px(800.), px(600.)));
+        let edge = |p: Point<Pixels>| {
+            let (x, y) = (f32::from(p.x), f32::from(p.y));
+            (x - 200.).abs().min((x - 1000.).abs()) < 0.01
+                || (y - 100.).abs().min((y - 700.).abs()) < 0.01
+        };
+        for orthographic in [false, true] {
+            let camera = supersolid_core::Camera {
+                orthographic,
+                ..Default::default()
+            };
+            let matrix = camera.projection_matrix(4. / 3.) * camera.view_matrix();
+            let center = Vec3::new(0.4, 0.2, -0.3);
+            let at = mouse_point(project(center, matrix, bounds).unwrap());
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let ends = guide_line(center, axis, matrix, bounds).unwrap();
+                let [a, b] = ends.map(mouse_point);
+                assert!(
+                    ends.into_iter().all(edge) || a.distance(b) > 40.,
+                    "{ends:?}"
+                );
+                assert!(segment_distance(at, a, b) < 0.05, "{axis}: {a} {b} {at}");
+            }
+        }
+        // Looking down an axis there is no line to draw.
+        let front = supersolid_core::Camera {
+            yaw: 0.,
+            pitch: 0.,
+            orthographic: true,
+            ..Default::default()
+        };
+        let matrix = front.projection_matrix(4. / 3.) * front.view_matrix();
+        assert!(guide_line(Vec3::ZERO, Vec3::Z, matrix, bounds).is_none());
+        assert!(guide_line(Vec3::ZERO, Vec3::X, matrix, bounds).is_some());
+    }
+
+    /// Orbiting with everything selected clips every outline again on each
+    /// frame, so the work must not grow with the selection.
+    #[test]
+    fn outlines_of_many_selected_objects_cost_a_bounded_number_of_rays() {
+        let mut scene = supersolid_core::Scene::empty();
+        let ids: Vec<u64> = (0..100)
+            .map(|i| {
+                let id = scene.add(supersolid_core::Primitive::Sphere);
+                scene.object_mut(id).unwrap().transform.translation =
+                    Vec3::new((i % 10) as f32 * 3., 0., (i / 10) as f32 * 3.);
+                id
+            })
+            .collect();
+        scene
+            .camera
+            .frame_in_viewport(Vec3::new(13.5, 0., 13.5), 20., 1.5);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        let query = supersolid_core::SurfaceQuery::new(&scene);
+        let clip = |others: &[u64]| {
+            let outlines = outlines(&scene, others);
+            clip_highlight(&scene, &query, bounds, None, &BTreeSet::new(), &outlines)
+        };
+        let (few, rays) = clip(&ids[..2]);
+        let edges = scene.object_mesh(ids[0]).unwrap().display_edges().len();
+        assert!(rays > edges, "two spheres are outlined edge by edge");
+        assert!(few.runs.len() > 12 * 2);
+        let (many, rays) = clip(&ids);
+        assert!(rays < OUTLINE_EDGES * 4, "{rays} rays");
+        // Every object is still marked, by the twelve edges of its box.
+        assert_eq!(many.runs.len(), 12 * ids.len());
+        // Simple shapes keep their edges in a large selection.
+        let cube = scene.add(supersolid_core::Primitive::Cube);
+        let share = OUTLINE_EDGES / 200;
+        assert!(matches!(
+            outline(&scene.mesh_instance(cube).unwrap(), share),
+            Some(Outline::Edges(edges)) if edges.len() == 12
+        ));
+    }
+
+    #[test]
+    fn a_frame_from_before_a_resize_keeps_its_shape() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(400.)));
+        assert_eq!(frame_bounds(1202, 800, bounds), bounds);
+        // The window was wider: the frame is cut evenly at both sides.
+        let placed = frame_bounds(1600, 800, bounds);
+        assert_eq!(placed.size, size(px(800.), px(400.)));
+        assert_eq!(placed.center(), bounds.center());
     }
 }

@@ -40,7 +40,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         self.scene = edited;
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!("{label} applied · Undo to restore");
         self.invalidate(true, cx);
     }
@@ -116,7 +116,7 @@ impl Studio {
         } else if command == Command::Triangulate {
             self.clear_components();
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!("{label} applied · Undo to restore");
         self.invalidate(true, cx);
     }

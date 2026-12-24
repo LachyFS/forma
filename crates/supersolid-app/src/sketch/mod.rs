@@ -23,17 +23,13 @@ pub(crate) mod snap;
 pub(crate) mod tools;
 
 use crate::app::{EditMode, Studio, Tool};
+use crate::platform::Instant;
 use analysis::Analysis;
 use gpui::Context;
 use numeric::Numeric;
 use plane::CameraAnimation;
 use snap::{Snap, SnapContext};
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 use supersolid_core::{
     Camera, Mat4, Ray, Sketch, SketchCurve, SketchEntity, SketchPlane, Vec2, Vec3,
 };
@@ -174,6 +170,8 @@ pub(crate) struct DrawSession {
     pub press: Option<Vec2>,
     pub memory: Memory,
     pub pointer_in_hud: bool,
+    /// The camera the pointer was last placed on the plane with.
+    pointer_camera: Option<Camera>,
     /// Scene revision the selection refers to.
     pub selection_revision: u64,
     previous_tool: Tool,
@@ -332,6 +330,7 @@ impl Studio {
     pub(crate) fn enter_draw(&mut self, target: DrawTarget, cx: &mut Context<Self>) {
         // Drawing ends any modelling tool (it would act on a stale view).
         self.cancel_cad_tool(cx);
+        self.end_live_tool(cx);
         if let (DrawTarget::Object(id), Some(current)) = (&target, self.session_object())
             && *id == current
         {
@@ -459,13 +458,14 @@ impl Studio {
             press: None,
             memory: Memory::default(),
             pointer_in_hud: false,
+            pointer_camera: None,
             selection_revision: self.scene_revision,
             previous_tool,
             previous_grid,
             camera_restore,
             analysis: RefCell::new(None),
         });
-        self.status = format!("Draw · {label} · Return to finish");
+        self.status = format!("Draw · {label} · {} finishes", crate::return_key());
         // The ground grid change renders through the GPU frame.
         self.invalidate(false, cx);
     }
@@ -495,7 +495,7 @@ impl Studio {
                 self.history.checkpoint(&self.scene);
                 self.scene.remove(id);
                 self.sketch.revision += 1;
-                self.dirty = true;
+                self.mark_edited();
                 summary = "Draw finished · Removed the empty sketch".into();
                 if self.selected == Some(id) {
                     self.select_objects(Default::default(), None);
@@ -772,7 +772,7 @@ impl Studio {
             }
         }
         self.sketch.revision += 1;
-        self.dirty = true;
+        self.mark_edited();
         // Features made from this sketch follow it, in the same undo step.
         if let Some(id) = self.session_object() {
             self.sync_sketch_links(id, cx);

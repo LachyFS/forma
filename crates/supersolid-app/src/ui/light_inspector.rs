@@ -45,14 +45,19 @@ pub(crate) fn light_mut(scene: &mut Scene, id: u64) -> Option<&mut Light> {
 pub(crate) fn closest_kelvin(color: Vec3) -> f32 {
     let target = color / color.max_element().max(1e-6);
     let (low, high) = (1.0e6 / MAX_KELVIN, 1.0e6 / MIN_KELVIN);
-    (0..=400)
-        .map(|step| 1.0e6 / (low + (high - low) * step as f32 / 400.))
-        .min_by(|a, b| {
-            let da = (kelvin_to_rgb(*a) - target).length_squared();
-            let db = (kelvin_to_rgb(*b) - target).length_squared();
-            da.total_cmp(&db)
-        })
-        .map_or(6500., |kelvin| (kelvin / 10.).round() * 10.)
+    let kelvin = |step: usize| 1.0e6 / (low + (high - low) * step as f32 / 400.);
+    let distance = |step: &usize| (kelvin_to_rgb(kelvin(*step)) - target).length_squared();
+    let closest = |steps: &mut dyn Iterator<Item = usize>| {
+        steps
+            .map(|step| (step, distance(&step)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(0, |(step, _)| step)
+    };
+    // Coarse, then fine around the best: an animated color asks every frame,
+    // and all 401 steps take milliseconds.
+    let near = closest(&mut (0..=400).step_by(20));
+    let step = closest(&mut (near.saturating_sub(19)..=(near + 19).min(400)));
+    (kelvin(step) / 10.).round() * 10.
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +109,16 @@ impl LightProp {
         let (_, light) = selected_light(s)?;
         Some(match self {
             LightProp::Power | LightProp::Strength => light.energy,
-            LightProp::Temperature => light.temperature?,
+            LightProp::Temperature => {
+                let kelvin = light.temperature?;
+                let picked = kelvin_to_rgb(kelvin);
+                // Keys move the color and leave the number it was picked by.
+                if light.color.abs_diff_eq(picked, 1e-3) {
+                    kelvin
+                } else {
+                    closest_kelvin(light.color)
+                }
+            }
             LightProp::Radius => light.radius,
             LightProp::SpotAngle => light.spot_angle.to_degrees(),
             LightProp::SpotBlend => light.spot_blend * 100.,
@@ -176,20 +190,48 @@ impl LightProp {
         GROUP
     }
 
+    /// The animation channel. A temperature is a way to pick the colour,
+    /// which is what renders and what its keys hold.
+    pub(crate) fn channel(self) -> &'static str {
+        match self {
+            LightProp::Power | LightProp::Strength => "light.energy",
+            LightProp::Temperature => "light.color",
+            LightProp::Radius => "light.radius",
+            LightProp::SpotAngle => "light.spot_angle",
+            LightProp::SpotBlend => "light.spot_blend",
+            LightProp::Width => "light.width",
+            LightProp::Height => "light.height",
+            LightProp::SunAngle => "light.sun_angle",
+        }
+    }
+
+    pub(crate) fn example(self) -> &'static str {
+        match self {
+            LightProp::Power => "Enter a power in watts, e.g. 300 or 300 W",
+            LightProp::Strength => "Enter sunlight in W/m², e.g. 3",
+            LightProp::Temperature => "Enter a temperature in kelvin, e.g. 5600 or 5600 K",
+            LightProp::Radius | LightProp::Width | LightProp::Height => {
+                "Enter a size, e.g. 25cm or 0.5"
+            }
+            LightProp::SpotAngle | LightProp::SunAngle => "Enter an angle, e.g. 45 or 0.8rad",
+            LightProp::SpotBlend => "Enter a percentage, e.g. 15 or 15%",
+        }
+    }
+
     pub(crate) fn hint(self) -> &'static str {
         match self {
-            LightProp::Power => "Power in watts · Enter apply · Esc cancel",
-            LightProp::Strength => "Sunlight in W/m² · Enter apply · Esc cancel",
+            LightProp::Power => crate::apply_hint!("Power in watts"),
+            LightProp::Strength => crate::apply_hint!("Sunlight in W/m²"),
             LightProp::Temperature => {
-                "Color temperature in kelvin: 2700 warm, 6500 daylight · Enter apply"
+                crate::apply_hint!("Color temperature in kelvin: 2700 warm, 6500 daylight")
             }
             LightProp::Radius | LightProp::Width | LightProp::Height => {
-                "Size · m / cm / mm / in / ft · Enter apply · Esc cancel"
+                crate::apply_hint!("Size · m / cm / mm / in / ft")
             }
             LightProp::SpotAngle | LightProp::SunAngle => {
-                "Angle · Degrees by default · Enter apply · Esc cancel"
+                crate::apply_hint!("Angle · Degrees by default")
             }
-            LightProp::SpotBlend => "Soft edge as a percentage of the cone · Enter apply",
+            LightProp::SpotBlend => crate::apply_hint!("Soft edge as a percentage of the cone"),
         }
     }
 }
@@ -377,7 +419,7 @@ fn edit_light(s: &mut Studio, cx: &mut Context<Studio>, edit: impl FnOnce(&mut L
     let Some(id) = s.selected else {
         return;
     };
-    s.edit_scene(
+    s.edit_look(
         |scene| {
             let light = light_mut(scene, id).ok_or("Select a light first")?;
             Ok(edit(light))
@@ -853,6 +895,30 @@ mod tests {
         assert!((kelvin - 4800.).abs() < 120., "{kelvin}");
     }
 
+    /// The search skips most temperatures, and must not settle for a dip
+    /// beside the real minimum, also for colors no temperature has.
+    #[test]
+    fn the_closest_temperature_is_the_closest_of_all() {
+        for color in [
+            kelvin_to_rgb(1000.),
+            kelvin_to_rgb(2700.),
+            kelvin_to_rgb(39000.),
+            Vec3::new(1., 0.5, 0.3),
+            Vec3::new(0.4, 0.5, 1.),
+            Vec3::new(0.2, 1., 0.2),
+            Vec3::new(1., 0., 1.),
+            Vec3::ONE,
+        ] {
+            let target = color / color.max_element();
+            let distance = |kelvin: f32| (kelvin_to_rgb(kelvin) - target).length();
+            let found = distance(closest_kelvin(color));
+            let best = (25..=1000)
+                .map(|mired| distance(1.0e6 / mired as f32))
+                .fold(f32::MAX, f32::min);
+            assert!(found < best + 0.01, "{color}: {found} against {best}");
+        }
+    }
+
     #[test]
     fn display_units_store_as_radians_and_fractions() {
         let mut light = Light::default();
@@ -930,5 +996,16 @@ mod tests {
         }
         assert!(history.undo(&mut scene));
         assert_eq!(scene, before);
+    }
+
+    #[test]
+    fn every_light_value_can_be_keyed() {
+        let mut scene = Scene::empty();
+        let id = scene.add_light("Lamp", Light::default()).unwrap();
+        for field in super::GROUP {
+            let channel = crate::anim::field_group(*field).unwrap();
+            let found = supersolid_core::animation::resolve_channels(&scene, id, channel);
+            assert_eq!(found.unwrap(), crate::anim::field_channels(*field));
+        }
     }
 }

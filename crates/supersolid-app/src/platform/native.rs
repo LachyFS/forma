@@ -9,9 +9,10 @@ use supersolid_render::Backend;
 
 pub(crate) use std::time::Instant;
 
-/// The native smoke harness changes a few startup defaults.
+/// The native smoke harness changes a few startup defaults, and so do unit
+/// tests: neither looks for updates.
 pub(crate) fn smoke_session() -> bool {
-    std::env::args().any(|arg| arg == "--smoke-test")
+    cfg!(test) || std::env::args().any(|arg| arg == "--smoke-test")
 }
 
 pub(crate) fn process_id() -> u32 {
@@ -37,12 +38,16 @@ pub(crate) fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+pub(crate) fn file_exists(path: &Path) -> bool {
+    path.exists()
+}
+
 pub(crate) fn file_len(path: &Path) -> std::io::Result<u64> {
     Ok(std::fs::metadata(path)?.len())
 }
 
-pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    supersolid_core::atomic_write(path, bytes)
 }
 
 /// Compile a scene's custom shaders off the UI thread.
@@ -53,4 +58,29 @@ pub(crate) fn validate_custom_shaders(
 ) -> Task<Result<()>> {
     cx.background_executor()
         .spawn(async move { backend.validate_custom_shaders(&scene) })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::write_file;
+    use std::io::Read as _;
+
+    #[test]
+    fn writing_replaces_the_old_file_only_once_the_new_one_is_complete() {
+        let folder = std::env::temp_dir().join(format!("supersolid-write-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("part.step");
+        write_file(&path, b"first").unwrap();
+        // The old file must never be truncated: whoever has it open, like
+        // whoever finds it after a failed write, still reads all of it.
+        let mut old = std::fs::File::open(&path).unwrap();
+        write_file(&path, b"second").unwrap();
+        let mut text = String::new();
+        old.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "first");
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        // No temporary file stays behind.
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -218,9 +218,27 @@ impl InstanceTree {
     /// The visible mesh objects `keep` accepts. Meshes that have no triangle
     /// tree yet get one now.
     pub fn new(scene: &Scene, keep: impl Fn(&MeshInstance<'_>) -> bool) -> Self {
+        Self::of(scene, scene.mesh_instances(), keep)
+    }
+
+    /// [`InstanceTree::new`] for the meshes before their modifiers, which edit
+    /// modes show and [`Scene::pick_cage`] picks.
+    pub fn cages(scene: &Scene, keep: impl Fn(&MeshInstance<'_>) -> bool) -> Self {
+        let cages = scene
+            .objects
+            .iter()
+            .filter_map(|object| scene.cage_instance(object.id));
+        Self::of(scene, cages, keep)
+    }
+
+    fn of<'a>(
+        scene: &'a Scene,
+        instances: impl Iterator<Item = MeshInstance<'a>>,
+        keep: impl Fn(&MeshInstance<'_>) -> bool,
+    ) -> Self {
         let mut placed = Vec::new();
         let mut items = Vec::new();
-        for instance in scene.mesh_instances() {
+        for instance in instances {
             if !scene.is_effectively_visible(instance.id) || !keep(&instance) {
                 continue;
             }

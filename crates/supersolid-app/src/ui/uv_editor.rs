@@ -418,11 +418,16 @@ impl Studio {
             })
     }
 
-    fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let pointer = crate::viewport::mouse_point(event.position);
+        // A median being typed belongs to the faces selected now.
+        if !self.settle_field(cx) {
+            return;
+        }
         let Some(id) = self.selected else {
             return;
         };
+        self.end_live_tool(cx);
         let tool = self.model.uv.tool;
         let face = self.uv_face_at(pointer);
         let mut selected = self.selected_faces();
@@ -582,7 +587,7 @@ impl Studio {
             && *drag.before != self.scene
         {
             self.history.checkpoint(&drag.before);
-            self.dirty = true;
+            self.mark_edited();
             self.status = format!(
                 "{} {} · ⌘Z to undo",
                 match drag.gesture {

@@ -179,8 +179,7 @@ impl Studio {
         let mut elements = self.component_elements();
         let Some(from) = self.selected_element() else {
             elements.insert(target);
-            self.set_components(elements);
-            self.set_active_element(target);
+            self.set_clicked(elements, target);
             self.status = "Ctrl-click another component to select the path between".into();
             self.invalidate(false, cx);
             return;
@@ -192,8 +191,7 @@ impl Studio {
             Ok(path) => {
                 let count = path.len();
                 elements.extend(path);
-                self.set_components(elements);
-                self.set_active_element(target);
+                self.set_clicked(elements, target);
                 self.status = format!("Shortest path · {}", plural(count, self.edit_mode));
                 self.invalidate(false, cx);
             }
@@ -202,6 +200,40 @@ impl Studio {
                 cx.notify();
             }
         }
+    }
+
+    /// A click on `element` that leaves `elements` selected. The clicked
+    /// element becomes the active one, and the clicks keep their order for
+    /// the merge menu's At first and At last.
+    pub(crate) fn set_clicked(&mut self, elements: BTreeSet<MeshElement>, element: MeshElement) {
+        let mut clicks = std::mem::take(&mut self.model.clicks);
+        if clicks.is_empty() && elements.len() > 1 {
+            // Added to a selection made some other way, whose order is unknown.
+            clicks.push(None);
+        }
+        clicks.retain(|click| {
+            click.is_none_or(|clicked| clicked != element && elements.contains(&clicked))
+        });
+        if elements.contains(&element) {
+            clicks.push(Some(element));
+        }
+        self.set_components(elements);
+        if let Some(active) = clicks.last().copied().flatten() {
+            self.set_active_element(active);
+        }
+        self.model.clicks = clicks;
+    }
+
+    /// The first and the last vertex clicked of those selected, where known.
+    pub(crate) fn clicked_ends(&self) -> [Option<u32>; 2] {
+        let vertex = |click: Option<&Option<MeshElement>>| match click {
+            Some(Some(MeshElement::Vertex(v))) => Some(*v),
+            _ => None,
+        };
+        [
+            vertex(self.model.clicks.first()),
+            vertex(self.model.clicks.last()),
+        ]
     }
 
     fn set_active_element(&mut self, element: MeshElement) {

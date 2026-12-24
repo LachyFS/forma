@@ -882,19 +882,22 @@ impl Studio {
         let picked = format!("{regions} region{}", if regions == 1 { "" } else { "s" });
         self.status = match tool.kind {
             SketchToolKind::Extrude if tool.distance == 0.0 => format!(
-                "Extrude · {picked} · Drag the arrow or a region, or type a distance · Return when done"
+                "Extrude · {picked} · Drag the arrow or a region, or type a distance · {} when done",
+                crate::return_key()
             ),
             SketchToolKind::Extrude => format!(
-                "Extrude {} · {picked} · {} · Return when done · Esc cancel",
+                "Extrude {} · {picked} · {} · {} when done · Esc cancels",
                 crate::sketch::overlay::format_length(tool.distance),
-                tool.operation().label()
+                tool.operation().label(),
+                crate::return_key()
             ),
             SketchToolKind::Revolve if tool.axis.is_none() => {
                 format!("Revolve · {picked} · Click a line for the axis, or press X or Y")
             }
             SketchToolKind::Revolve => format!(
-                "Revolve {} · {picked} · Drag the handle or type an angle · Return when done",
-                super::format_sweep(tool.angle)
+                "Revolve {} · {picked} · Drag the handle or type an angle · {} when done",
+                super::format_sweep(tool.angle),
+                crate::return_key()
             ),
         };
     }
@@ -1460,7 +1463,7 @@ impl Studio {
         let before = std::mem::replace(&mut self.scene, scene);
         self.history.checkpoint_owned(before);
         self.select_objects([applied.object].into_iter().collect(), Some(applied.object));
-        self.dirty = true;
+        self.mark_edited();
         self.cad.announce = true;
         let stamp = self.scene.part(applied.part).map(|p| p.stamp).unwrap_or(0);
         let color = super::operation_color(&self.theme_colors(), operation);

@@ -286,8 +286,7 @@ impl StudioHandle {
                     bail!("Edit modes need an editable mesh selected; select one first");
                 }
             }
-            studio.agent_command(Command::SetEditMode(mode.edit_mode()), window, cx);
-            Ok(())
+            studio.agent_command(Command::SetEditMode(mode.edit_mode()), window, cx)
         })??;
         self.selection(cx)
     }
@@ -334,7 +333,7 @@ impl StudioHandle {
             }
             studio.agent_select(&[object], Some(object), cx)?;
             if studio.edit_mode != EditMode::Face {
-                studio.agent_command(Command::SetEditMode(EditMode::Face), window, cx);
+                studio.agent_command(Command::SetEditMode(EditMode::Face), window, cx)?;
             }
             studio.set_components(
                 faces
@@ -364,18 +363,19 @@ impl StudioHandle {
 
     fn history_step(&self, cx: &mut App, command: Command) -> Result<bool> {
         self.update(cx, |studio, window, cx| {
-            // A step that changes the scene bumps its revision.
-            let before = studio.scene_revision;
-            studio.agent_command(command, window, cx);
-            studio.scene_revision != before
-        })
+            // Not the scene revision: undoing a sculpt stroke moves vertices
+            // in place and leaves that alone.
+            let before = studio.history_version();
+            studio.agent_command(command, window, cx)?;
+            Ok(studio.history_version() != before)
+        })?
     }
 
     /// Fit the view to every visible object.
     pub fn frame_all(&self, cx: &mut App) -> Result<()> {
         self.update(cx, |studio, window, cx| {
             studio.agent_command(Command::FrameAll, window, cx)
-        })
+        })?
     }
 
     /// Change the view: a fixed view, the projection and the viewport
@@ -389,17 +389,18 @@ impl StudioHandle {
     ) -> Result<()> {
         self.update(cx, |studio, window, cx| {
             if let Some(view) = view {
-                studio.agent_command(view.command(), window, cx);
+                studio.agent_command(view.command(), window, cx)?;
             }
             if let Some(orthographic) = orthographic
                 && studio.scene.camera.orthographic != orthographic
             {
-                studio.agent_command(Command::ToggleProjection, window, cx);
+                studio.agent_command(Command::ToggleProjection, window, cx)?;
             }
             if let Some(mode) = shading {
-                studio.agent_command(Command::SetMode(mode), window, cx);
+                studio.agent_command(Command::SetMode(mode), window, cx)?;
             }
-        })
+            Ok(())
+        })?
     }
 
     /// Replace the scene with the startup studio scene, or an empty one, as
@@ -543,15 +544,23 @@ impl StudioHandle {
 }
 
 impl Studio {
-    /// Run an editor command on behalf of an agent, without stealing focus
-    /// state the user is in the middle of.
-    fn agent_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run an editor command on behalf of an agent. Any command ends the
+    /// user's running gesture, even one that only changes the view or takes
+    /// an edit back, so it waits like the edits do.
+    fn agent_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
         self.execute(command, window, cx);
+        Ok(())
     }
 
     fn ensure_idle_for_agent(&self) -> Result<()> {
-        if self.transform_drag.is_some() {
-            bail!("The user is transforming objects; try again when they finish");
+        if let Some(doing) = self.unfinished_edit() {
+            bail!("The user is {doing}; try again when they finish");
         }
         if self.updates.restart_pending {
             bail!("Supersolid is restarting to install an update");
@@ -559,7 +568,62 @@ impl Studio {
         Ok(())
     }
 
-    fn agent_apply(&mut self, ops: &[Op], cx: &mut Context<Self>) -> Result<Vec<Outcome>> {
+    /// What the user is in the middle of. Each of these remembers the scene
+    /// from before it, to put back on Esc or to record as the undo step at
+    /// the end, so a change made meanwhile would be lost.
+    pub(crate) fn unfinished_edit(&self) -> Option<&'static str> {
+        let sculpting = self.sculpt.session.as_ref();
+        let drawing = self.sketch.session.as_ref();
+        [
+            (self.transform_drag.is_some(), "transforming objects"),
+            (self.model.tool.is_some(), "using a mesh tool"),
+            (
+                self.model.modifiers.width_drag.is_some(),
+                "setting a bevel width",
+            ),
+            (self.model.uv.drag.is_some(), "moving UVs"),
+            (
+                self.cad_tool.feature.drag.is_some(),
+                "dragging a part feature",
+            ),
+            (
+                self.panels.timeline.marker.is_some(),
+                "moving the history marker",
+            ),
+            (self.panels.holds_scrub(), "changing a value"),
+            (self.panels.props.color.dragging(), "choosing a color"),
+            (
+                self.anim.dock.holds_earlier_scene(),
+                "dragging in the timeline",
+            ),
+            (
+                self.material_editor.nodes.drag.is_some(),
+                "dragging in the node editor",
+            ),
+            (drawing.is_some_and(|s| s.drag.is_some()), "moving curves"),
+            (
+                sculpting.is_some_and(|s| s.stroke.is_some() || s.busy.is_some()),
+                "sculpting",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(active, doing)| active.then_some(doing))
+    }
+
+    /// Whether `edited` changes the object being sculpted, which Sculpt mode
+    /// works on in a copy of its own.
+    fn sculpt_outdated_by(&self, edited: &Scene) -> bool {
+        self.sculpt_object().is_some_and(|id| {
+            edited.object_mesh(id) != self.scene.object_mesh(id)
+                || edited.world_transform(id) != self.scene.world_transform(id)
+        })
+    }
+
+    pub(crate) fn agent_apply(
+        &mut self,
+        ops: &[Op],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Outcome>> {
         self.ensure_idle_for_agent()?;
         let mut staged = self.scene.clone();
         let outcomes = ops::apply_batch(&mut staged, ops).map_err(anyhow::Error::from)?;
@@ -567,7 +631,11 @@ impl Studio {
             return Ok(outcomes);
         }
         self.history.checkpoint(&self.scene);
+        if staged.camera != self.scene.camera {
+            self.edit_views.push([self.scene.camera, staged.camera]);
+        }
         let render_changed = staged.render != self.scene.render;
+        let resculpt = self.sculpt_outdated_by(&staged);
         self.scene = staged;
         if render_changed {
             self.restore_render_preferences();
@@ -578,18 +646,23 @@ impl Studio {
             .zip(ops)
             .filter(|(_, op)| matches!(op, Op::Add(_) | Op::Duplicate(_)))
             .filter_map(|(outcome, _)| outcome.id)
-            .next_back();
+            .next_back()
+            // A value being typed goes to the object it was typed for.
+            .filter(|_| self.active_field.is_none());
         if let Some(id) = created {
             self.select_objects([id].into_iter().collect(), Some(id));
         } else {
             self.drop_missing_selection();
         }
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Agent · {}",
             ops.iter().map(Op::name).collect::<Vec<_>>().join(", ")
         );
         self.invalidate(true, cx);
+        if resculpt {
+            self.restart_sculpt_session(cx);
+        }
         Ok(outcomes)
     }
 
@@ -613,6 +686,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
+        if self.active_field.is_some() {
+            bail!("The user is typing a value for the selection; try again when they finish");
+        }
         for id in ids.iter().chain(active.iter()) {
             let object = self
                 .scene
@@ -652,20 +728,31 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
+        if self.saving {
+            bail!("The project is being saved; try again in a moment");
+        }
+        if self.has_unapplied_code(cx) {
+            // Undo would not bring it back.
+            bail!(
+                "The Code tab has shader code that is not applied; try again when the user has applied or undone it"
+            );
+        }
         scene.validate()?;
-        self.reset_cad_tools();
+        // Ending the tools first leaves the undo step as they leave the scene.
+        // Finishing Draw also takes out a sketch that is still empty.
+        self.finish_draw(cx);
+        self.leave_all_modes(cx);
         self.history.checkpoint(&self.scene);
-        self.scene = scene;
-        self.restore_render_preferences();
+        // The history goes on, and so do the views its steps set.
+        let mut views = std::mem::take(&mut self.edit_views);
+        views.push([self.scene.camera, scene.camera]);
+        self.replace_document(scene, cx);
+        self.edit_views = views;
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
-        self.objects_selected.clear();
-        self.clear_components();
-        self.edit_mode = EditMode::Object;
-        self.navigation = None;
         self.path = None;
         self.project_name = name.into();
-        self.dirty = true;
+        self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
         Ok(())
@@ -687,6 +774,7 @@ impl Studio {
         }
         self.history.checkpoint(&self.scene);
         let render_changed = scene.render != self.scene.render;
+        let resculpt = self.sculpt_outdated_by(&scene);
         self.scene = scene;
         if render_changed {
             self.restore_render_preferences();
@@ -699,39 +787,52 @@ impl Studio {
             .copied()
             .filter(|id| self.scene.object(*id).is_some())
             .collect();
-        self.select_objects(
-            selected.iter().copied().collect(),
-            selected.first().copied(),
-        );
-        self.dirty = true;
+        if self.active_field.is_some() {
+            self.drop_missing_selection();
+        } else {
+            self.select_objects(
+                selected.iter().copied().collect(),
+                selected.first().copied(),
+            );
+        }
+        self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);
+        if resculpt {
+            self.restart_sculpt_session(cx);
+        }
         Ok(())
     }
 
+    /// Whether this is still the scene the page started with, so a restored
+    /// session may take its place.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn is_untouched(&self) -> bool {
+        !self.dirty
+            && self.project_epoch == 0
+            && self.history.version() == 0
+            && self.unfinished_edit().is_none()
+    }
+
     /// Adopt a scene restored from storage as a fresh document: no undo
-    /// history, no file, not dirty. Used by the browser's autosave.
+    /// history and no file. `unsaved` says that no file has all of it, so
+    /// New and Open ask first. Used by the browser's autosave.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn adopt_restored_scene(
         &mut self,
         scene: Scene,
         name: &str,
         notes: &[String],
+        unsaved: bool,
         cx: &mut Context<Self>,
     ) {
-        self.project_epoch += 1;
-        self.reset_cad_tools();
-        self.scene = scene;
-        self.restore_render_preferences();
+        self.replace_document(scene, cx);
         self.history = History::default();
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
-        self.objects_selected.clear();
-        self.clear_components();
-        self.navigation = None;
         self.path = None;
         self.project_name = name.into();
-        self.dirty = false;
+        self.dirty = unsaved;
         self.status = with_notes("Restored your last session from this browser".into(), notes);
         self.invalidate(true, cx);
     }

@@ -40,6 +40,9 @@ mod sketch;
 #[cfg(not(target_family = "wasm"))]
 mod smoke;
 mod startup;
+#[cfg(test)]
+#[allow(dead_code)]
+mod testing;
 mod text_entry;
 mod theme;
 mod timeline;
@@ -181,6 +184,14 @@ impl Default for StudioOptions {
     }
 }
 
+/// Let quits that the system starts ask about unsaved work: the Dock's Quit,
+/// logging out and shutting down on macOS, where GPUI has no hook for them.
+/// Call it before `gpui::Application::run`.
+pub fn guard_system_quit() {
+    #[cfg(target_os = "macos")]
+    platform::terminate::install();
+}
+
 /// Open the Supersolid window in a launched GPUI application and wire up its
 /// actions. Call it from `gpui::Application::run`, after `with_assets(Assets)`.
 ///
@@ -201,6 +212,8 @@ pub fn run_studio_with(
 ) {
     platform::init(cx);
     ui::register_fonts(cx);
+    #[cfg(target_family = "wasm")]
+    ui::ask_in_window(cx);
     // Closing the only window ends the session on every platform.
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     let StudioOptions {
@@ -246,6 +259,22 @@ pub fn run_studio_with(
         let window = opening.await.expect("could not open Supersolid window");
         cx.update(|cx| {
             register_actions(window, cx);
+            #[cfg(target_os = "macos")]
+            if !unattended {
+                let mut app = cx.to_async();
+                platform::terminate::before_quit(move || {
+                    let may_quit = window.update(&mut app, |s, w, cx| {
+                        let may_quit = s.should_close(w, cx);
+                        if !may_quit {
+                            // The question may be behind another app's windows.
+                            cx.activate(true);
+                        }
+                        may_quit
+                    });
+                    // Without a window the user has already answered.
+                    may_quit.unwrap_or(true)
+                });
+            }
             #[cfg(not(target_family = "wasm"))]
             set_menus(cx);
             #[cfg(not(target_family = "wasm"))]
@@ -260,12 +289,12 @@ pub fn run_studio_with(
                 None => {}
             }
             if let Some(path) = project {
-                let _ = window.update(cx, |s, _, cx| s.open_from(path, false, cx));
+                let _ = window.update(cx, |s, _, cx| s.open_at_launch(path, cx));
             }
             // In the browser, automation starts once the autosave has been
             // restored, so it never edits a scene the restore then replaces.
             #[cfg(target_family = "wasm")]
-            if let Ok(restored) = window.update(cx, |s, _, cx| s.start_autosave(cx)) {
+            if let Ok(restored) = window.update(cx, |s, w, cx| s.start_autosave(w, cx)) {
                 cx.spawn(async move |cx| {
                     let _ = restored.await;
                     cx.update(|cx| on_open(agent::StudioHandle::new(window), cx));
@@ -449,6 +478,22 @@ pub(crate) fn platform_shortcut(mac: &'static str, other: &'static str) -> &'sta
         other
     }
 }
+
+/// The key that applies a value, named as on the platform's keyboards.
+pub(crate) fn return_key() -> &'static str {
+    platform_shortcut("Return", "Enter")
+}
+
+/// How to end typing or adjusting a value, after what it is.
+macro_rules! apply_hint {
+    ($what:literal) => {
+        crate::platform_shortcut(
+            concat!($what, " · Return applies · Esc cancels"),
+            concat!($what, " · Enter applies · Esc cancels"),
+        )
+    };
+}
+pub(crate) use apply_hint;
 
 pub(crate) fn command_modifier(modifiers: gpui::Modifiers) -> bool {
     if platform::mac_shortcuts() {

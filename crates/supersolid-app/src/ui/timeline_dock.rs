@@ -138,6 +138,26 @@ pub(crate) struct TimelineDockState {
 }
 
 impl TimelineDockState {
+    /// Drop what names objects of a document about to be replaced. Copied
+    /// keys stay: they paste onto the selected object.
+    pub(crate) fn forget_document(&mut self) {
+        self.expanded.clear();
+        self.groups.clear();
+        self.selection.clear();
+        self.channel = None;
+        self.range_lock = None;
+        self.drag = None;
+    }
+
+    /// Whether a drag keeps the scene it began with, to go on from or to
+    /// record for undo.
+    pub(crate) fn holds_earlier_scene(&self) -> bool {
+        !matches!(
+            self.drag,
+            None | Some(DockDrag::Scrub | DockDrag::Marquee { .. })
+        )
+    }
+
     /// Drop selected keys that no longer exist.
     pub(crate) fn forget_missing_keys(&mut self, scene: &Scene) {
         self.selection.retain(|key| {
@@ -218,7 +238,7 @@ impl TimelineDockState {
 
 /// The stem of a component path (`transform.translation` of
 /// `transform.translation.x`) and the component's index.
-fn component_stem(path: &str) -> Option<(&str, usize)> {
+pub(crate) fn component_stem(path: &str) -> Option<(&str, usize)> {
     let (stem, last) = path.rsplit_once('.')?;
     let index = match last {
         "x" | "r" => 0,
@@ -2327,6 +2347,10 @@ impl Studio {
     fn click_dock_row(&mut self, kind: &RowKind, cx: &mut Context<Self>) {
         match kind {
             RowKind::Object(id) => {
+                // The value being typed belongs to what is selected now.
+                if !self.settle_field(cx) {
+                    return;
+                }
                 self.select_objects([*id].into_iter().collect(), Some(*id));
                 self.invalidate(false, cx);
             }
@@ -2378,6 +2402,11 @@ impl Studio {
     ) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        // The value being typed belongs to the frame shown now.
+        if !self.settle_field(cx) {
+            return;
+        }
+        self.end_live_tool(cx);
         self.anim.dock.menu = false;
         let (map, bounds) = self.track_map();
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
@@ -2672,6 +2701,11 @@ impl Studio {
     }
 
     fn dock_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_dock_drag(cx);
+    }
+
+    /// End the drag in the timeline where it is, as one undo step.
+    pub(crate) fn finish_dock_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.anim.dock.drag.take() else {
             return;
         };
@@ -2687,7 +2721,7 @@ impl Studio {
             } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let kind = self
                         .scene
                         .animation
@@ -2710,7 +2744,7 @@ impl Studio {
             } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let shift = i64::from(frames) * 1000;
                     self.anim.dock.selection = std::mem::take(&mut self.anim.dock.selection)
                         .into_iter()
@@ -2746,7 +2780,7 @@ impl Studio {
             DockDrag::Range { before, .. } => {
                 if before.animation != self.scene.animation {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let animation = &self.scene.animation;
                     self.status = format!(
                         "Playback range {} to {}",
@@ -2757,7 +2791,7 @@ impl Studio {
             DockDrag::Keys { delta, before, .. } => {
                 if delta != 0 {
                     self.history.checkpoint(&before);
-                    self.dirty = true;
+                    self.mark_edited();
                     let shift = i64::from(delta) * 1000;
                     self.anim.dock.selection = std::mem::take(&mut self.anim.dock.selection)
                         .into_iter()
@@ -2850,6 +2884,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let mut removed = 0;
         for key in std::mem::take(&mut self.anim.dock.selection) {
@@ -2866,7 +2901,7 @@ impl Studio {
         self.scene.animation.prune();
         if removed > 0 {
             self.history.checkpoint(&before);
-            self.dirty = true;
+            self.mark_edited();
         }
         self.status = format!(
             "Deleted {removed} key{}",
@@ -2921,6 +2956,7 @@ impl Studio {
         // Keys copied from one object paste onto the selected object.
         let target = (sources.len() == 1).then_some(self.selected).flatten();
         let frame = self.scene.animation.frame.round();
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let mut pasted = BTreeSet::new();
         for (object, path, offset, key) in clipboard {
@@ -2942,7 +2978,7 @@ impl Studio {
             return;
         }
         self.history.checkpoint(&before);
-        self.dirty = true;
+        self.mark_edited();
         self.status = format!(
             "Pasted {} key{} at frame {frame}",
             pasted.len(),
@@ -3038,17 +3074,109 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
     }
 }
 
+/// What a test takes hold of to start each drag that edits the animation.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Grip {
+    KeyRow,
+    CurveKey,
+    CurveHandle,
+    RangeEnd,
+}
+
+#[cfg(test)]
+impl Studio {
+    /// Where the strip, as last painted, shows `grip` of the active
+    /// channel's first key.
+    pub(crate) fn grip_position(&self, grip: Grip) -> Point<Pixels> {
+        let (object, paths, map, values) = self.curve_layout().unwrap();
+        let top = f32::from(self.anim.dock.track.get().top());
+        let animation = &self.scene.animation;
+        let key = animation.curve(object, paths.last().unwrap()).unwrap().keys[0];
+        let (x, y) = match grip {
+            Grip::KeyRow => (map.x(key.frame), top + RULER_H + ROW * 0.5),
+            Grip::CurveKey => (map.x(key.frame), values.y(key.value)),
+            Grip::CurveHandle => (map.x(key.right.frame), values.y(key.right.value)),
+            Grip::RangeEnd => (map.x(animation.frame_end as f32), top + RULER_H - 6.),
+        };
+        point(px(x), px(y))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
     use super::{
-        KeyRef, RowKind, TimelineDockState, dock_rows, drag_handle, frame_id, grid_number,
-        live_handles, move_keys, row_curves, row_keys_at, row_marks, shown_paths, tick_step,
-        value_range, value_step,
+        KeyRef, NAMES_W, ROW, RULER_H, RowKind, TimelineDockState, dock_rows, drag_handle,
+        frame_id, grid_number, live_handles, move_keys, row_curves, row_keys_at, row_marks,
+        shown_paths, tick_step, value_range, value_step,
     };
+    use crate::app::Field;
+    use crate::testing::TestStudio;
+    use glam::Vec2;
     use std::collections::BTreeSet;
     use supersolid_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use supersolid_core::{Primitive, Scene};
+
+    /// A row selects another object and the ruler shows another frame. What
+    /// was being typed belongs to the ones shown before the press.
+    #[test]
+    fn a_typed_value_is_applied_before_the_timeline_moves_on() {
+        const Y: &str = "transform.translation.y";
+        let mut scene = Scene::empty();
+        let [a, b] = [(); 2].map(|()| scene.add(Primitive::Cube));
+        for id in [a, b] {
+            for frame in [1., 48.] {
+                animation::insert_key(&mut scene, id, Y, frame, 1., KeyOptions::default()).unwrap();
+            }
+        }
+        let mut test = TestStudio::open(scene);
+        let type_height = |test: &mut TestStudio, text: &str| {
+            test.update(|s, w, cx| {
+                s.select_objects([a].into(), Some(a));
+                s.begin_field(Field::Translation(1), w, cx);
+            });
+            test.keys(text);
+        };
+        let heights = |test: &mut TestStudio| {
+            test.update(|s, _, _| {
+                [a, b].map(|id| s.scene.object(id).unwrap().transform.translation.y)
+            })
+        };
+        test.update(|s, _, cx| s.go_to_frame(11., cx));
+        let (row, ruler) = test.update(|s, _, _| {
+            let index = dock_rows(&s.scene, &s.anim.dock)
+                .iter()
+                .position(|row| *row == RowKind::Object(b))
+                .unwrap();
+            let (map, track) = s.track_map();
+            let (left, top) = (f32::from(track.left()), f32::from(track.top()));
+            let row = Vec2::new(
+                left - NAMES_W * 0.5,
+                top + RULER_H + ROW * (index as f32 + 0.5),
+            );
+            (row, Vec2::new(map.x(20.), top + 4.))
+        });
+
+        type_height(&mut test, "5");
+        test.click(row);
+        test.update(|s, _, _| assert_eq!(s.selected, Some(b), "the row was clicked"));
+        assert_eq!(heights(&mut test), [5., 1.]);
+
+        test.update(|s, _, _| s.anim.autokey = true);
+        type_height(&mut test, "7");
+        test.click(ruler);
+        test.update(|s, _, _| {
+            assert_eq!(s.scene.animation.frame, 20., "the ruler was pressed");
+            assert!(s.active_field.is_none());
+            let curve = s.scene.animation.curve(a, Y).unwrap();
+            assert_eq!(
+                curve.key_at(11.).map(|index| curve.keys[index].value),
+                Some(7.)
+            );
+            assert!(curve.key_at(20.).is_none());
+        });
+    }
 
     fn keyed() -> (Scene, u64) {
         let mut scene = Scene::empty();

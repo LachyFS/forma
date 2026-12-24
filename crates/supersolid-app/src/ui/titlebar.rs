@@ -12,6 +12,8 @@ use gpui::{prelude::*, *};
 
 /// macOS draws its window controls over the left of the title bar.
 const TRAFFIC_LIGHT_RESERVE: f32 = 76.;
+/// The width Windows gives each window button.
+const WINDOW_BUTTON: f32 = 46.;
 
 /// Whether the title bar leaves room for the macOS window controls. The
 /// browser has none, but on a Mac it keeps the same space so the page lines
@@ -38,6 +40,86 @@ fn drag_region(id: &'static str) -> Stateful<Div> {
                 window.titlebar_double_click();
             }
         })
+}
+
+/// Whether the title bar draws the window's own buttons: on Windows, where
+/// a transparent title bar hides the system's, and under Linux compositors
+/// that leave them to the application.
+fn draws_window_buttons(window: &Window) -> bool {
+    cfg!(target_os = "windows")
+        || cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+/// Minimise, maximise or restore, and close, at the right edge.
+fn window_buttons(t: Colors, window: &Window) -> Div {
+    let line = |d: Div| d.border_1().border_color(rgb(t.text));
+    let restore = div()
+        .relative()
+        .size(px(10.))
+        .child(line(div()).absolute().top_0().right_0().size(px(8.)))
+        .child(
+            line(div())
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .size(px(8.))
+                .bg(rgb(t.surface)),
+        );
+    let button = |id: &'static str, area, glyph: AnyElement, act: fn(&mut Window, &mut App)| {
+        let hover = if area == WindowControlArea::Close {
+            t.danger
+        } else {
+            t.control_hover
+        };
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .w(px(WINDOW_BUTTON))
+            .h_full()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .window_control_area(area)
+            .hover(move |d| d.bg(rgb(hover)))
+            .child(glyph)
+            // Windows acts on the areas itself.
+            .when(cfg!(not(target_os = "windows")), |d| {
+                d.on_click(move |_, window, cx| act(window, cx))
+            })
+    };
+    row()
+        .h_full()
+        .flex_shrink_0()
+        .ml(px(SP_2))
+        .child(button(
+            "window-minimize",
+            WindowControlArea::Min,
+            div()
+                .w(px(10.))
+                .h(px(1.))
+                .bg(rgb(t.text))
+                .into_any_element(),
+            |window, _| window.minimize_window(),
+        ))
+        .child(button(
+            "window-maximize",
+            WindowControlArea::Max,
+            if window.is_maximized() {
+                restore.into_any_element()
+            } else {
+                line(div()).size(px(10.)).into_any_element()
+            },
+            |window, _| window.zoom_window(),
+        ))
+        .child(button(
+            "window-close",
+            WindowControlArea::Close,
+            icon(Icon::Close, ICON_SM, t.text).into_any_element(),
+            |window, cx| window.dispatch_action(Box::new(crate::actions::Quit), cx),
+        ))
 }
 
 fn mode_switcher(t: Colors, s: &Studio, cx: &mut Context<Studio>) -> impl IntoElement {
@@ -190,12 +272,15 @@ pub(super) fn titlebar(
     window: &Window,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
-    let width = f32::from(window.viewport_size().width);
-    let compact = width < 1240.;
+    let buttons = draws_window_buttons(window);
+    let taken = if buttons { 3. * WINDOW_BUTTON } else { 0. };
+    let compact = f32::from(window.viewport_size().width) - taken < 1240.;
     row()
         .h(px(TITLEBAR_HEIGHT))
         .flex_shrink_0()
         .px(px(SP_2))
+        // The close button reaches the corner, where it is easiest to hit.
+        .when(buttons, |d| d.pr(px(0.)))
         .bg(rgb(t.surface))
         .border_b_1()
         .border_color(rgb(t.hairline))
@@ -231,12 +316,23 @@ pub(super) fn titlebar(
                                 .child(s.project_name.clone()),
                         )
                         .when(s.dirty, |d| d.child(dot(t.text_muted, 6.)))
+                        .when(s.autosave_problem.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(t.warning))
+                                    .child("Not saved in this browser"),
+                            )
+                        })
                         .tooltip(tip(
                             t,
-                            if s.dirty {
-                                "Unsaved changes"
+                            if let Some(problem) = &s.autosave_problem {
+                                problem.clone()
+                            } else if s.dirty {
+                                "Unsaved changes".into()
                             } else {
-                                "All changes saved"
+                                "All changes saved".into()
                             },
                             Some(platform_shortcut("⌘ S", "Ctrl+S")),
                         )),
@@ -284,5 +380,7 @@ pub(super) fn titlebar(
                 .child(div().w(px(SP_1)))
                 .child(export_controls(t, compact, s, cx)),
         )
+        // Beside the flexible sides, which may overflow in a narrow window.
+        .when(buttons, |d| d.child(window_buttons(t, window)))
         .into_any_element()
 }

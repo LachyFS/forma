@@ -1,0 +1,157 @@
+//! An agent's tools and a restored session, in a whole Studio that the user
+//! is working in.
+use super::agent::{InteractionMode, NamedView, StudioHandle};
+use super::{Command, EditMode};
+use crate::sculpt::SculptCommand;
+use crate::testing::{NONE, TestStudio};
+use anyhow::Result;
+use glam::{Vec2, Vec3};
+use gpui::{App, MouseButton};
+use supersolid_core::{Primitive, Scene};
+
+const LEFT: MouseButton = MouseButton::Left;
+
+/// A Studio with one selected sphere in view, and where its middle is drawn.
+fn studio() -> (TestStudio, u64, Vec2) {
+    let mut scene = Scene::empty();
+    let id = scene.add(Primitive::Sphere);
+    let mut studio = TestStudio::open(scene);
+    let middle = studio.update(|s, w, cx| {
+        s.select_objects([id].into_iter().collect(), Some(id));
+        s.execute(Command::FrameSelected, w, cx);
+        let transform = s.scene.world_transform(id).unwrap();
+        transform.transform_point3(Vec3::ZERO)
+    });
+    let middle = studio.at(middle);
+    (studio, id, middle)
+}
+
+fn toggle_sculpt(studio: &mut TestStudio) {
+    studio.update(|s, w, cx| s.execute(Command::Sculpt(SculptCommand::Toggle), w, cx));
+}
+
+fn positions(studio: &mut TestStudio, id: u64) -> Vec<Vec3> {
+    studio.update(|s, _, _| s.scene.object_mesh(id).unwrap().positions.clone())
+}
+
+/// Press at `at` and draw to the right, keeping the button down.
+fn press_and_drag(studio: &mut TestStudio, at: Vec2) {
+    studio.press(at, LEFT, NONE);
+    for step in 1..=8 {
+        studio.drag(at + Vec2::X * 5. * step as f32, Some(LEFT), NONE);
+    }
+}
+
+/// Call an agent's tool as the page does, between two updates of the Studio.
+fn agent<R: 'static>(
+    studio: &mut TestStudio,
+    call: impl FnOnce(StudioHandle, &mut App) -> R + 'static,
+) -> R {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    studio.update(|_, window, cx| {
+        let handle = StudioHandle::new(window.window_handle().downcast().unwrap());
+        cx.defer(move |cx| sender.send(call(handle, cx)).unwrap());
+    });
+    receiver.recv().unwrap()
+}
+
+/// Try everything an agent can do that ends a gesture, and see each refused.
+fn refuses_all(studio: &mut TestStudio, doing: &str) {
+    type Tool = fn(StudioHandle, &mut App) -> Result<()>;
+    let tools: [(&str, Tool); 5] = [
+        ("undo", |s, cx| s.undo(cx).map(drop)),
+        ("redo", |s, cx| s.redo(cx).map(drop)),
+        ("set_mode", |s, cx| {
+            s.set_mode(cx, InteractionMode::Object).map(drop)
+        }),
+        ("frame_all", |s, cx| s.frame_all(cx)),
+        ("set_view", |s, cx| {
+            s.set_view(cx, Some(NamedView::Top), None, None)
+        }),
+    ];
+    for (name, tool) in tools {
+        let error = agent(studio, tool).err().map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some(format!("The user is {doing}; try again when they finish").as_str()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_agents_undo_leaves_the_stroke_in_progress_alone() {
+    let (mut studio, id, middle) = studio();
+    toggle_sculpt(&mut studio);
+    let round = positions(&mut studio, id);
+    press_and_drag(&mut studio, middle);
+    studio.release(middle, LEFT, NONE);
+    let first = positions(&mut studio, id);
+    assert_ne!(first, round);
+
+    press_and_drag(&mut studio, middle);
+    refuses_all(&mut studio, "sculpting");
+    studio.release(middle, LEFT, NONE);
+    assert_ne!(
+        positions(&mut studio, id),
+        first,
+        "the second stroke is gone"
+    );
+
+    assert!(agent(&mut studio, |s, cx| s.undo(cx)).unwrap());
+    assert!(positions(&mut studio, id) == first);
+}
+
+#[test]
+fn an_agents_undo_leaves_a_move_in_progress_alone() {
+    let (mut studio, id, middle) = studio();
+    let at = |studio: &mut TestStudio| {
+        studio.update(|s, _, _| s.scene.object(id).unwrap().transform.translation)
+    };
+    let start = at(&mut studio);
+    studio.drag(middle, None, NONE);
+    studio.keys("g");
+    studio.drag(middle + Vec2::X * 80., None, NONE);
+    refuses_all(&mut studio, "transforming objects");
+    studio.click(middle + Vec2::X * 80.);
+    studio.update(|s, _, _| assert!(s.transform_drag.is_none()));
+    assert_ne!(at(&mut studio), start);
+    assert!(agent(&mut studio, |s, cx| s.undo(cx)).unwrap());
+    assert_eq!(at(&mut studio), start);
+}
+
+#[test]
+fn a_restored_session_ends_the_open_mode() {
+    for mode in ["sculpt", "d", "tab"] {
+        let (mut studio, id, middle) = studio();
+        match mode {
+            "sculpt" => toggle_sculpt(&mut studio),
+            key => studio.keys(key),
+        }
+        studio.update(|s, _, cx| {
+            let open = s.is_sculpting() || s.is_drawing() || s.edit_mode.is_component();
+            assert!(open, "{mode} opened nothing: {}", s.status);
+            // Looking around in a mode is not work that a restore would lose.
+            assert!(s.is_untouched());
+            // The same id is another object here.
+            let mut stored = Scene::empty();
+            assert_eq!(stored.add(Primitive::Cube), id);
+            stored.camera = s.scene.camera;
+            s.adopt_restored_scene(stored, "bracket", &[], true, cx);
+            assert!(!s.is_sculpting() && !s.is_drawing(), "{mode} is still open");
+            assert_eq!(s.edit_mode, EditMode::Object);
+        });
+        let cube = positions(&mut studio, id);
+        press_and_drag(&mut studio, middle);
+        studio.release(middle, LEFT, NONE);
+        assert!(positions(&mut studio, id) == cube, "{mode}");
+    }
+}
+
+#[test]
+fn a_session_is_not_restored_over_what_the_user_has_begun() {
+    let (mut studio, _, middle) = studio();
+    toggle_sculpt(&mut studio);
+    press_and_drag(&mut studio, middle);
+    assert!(!studio.update(|s, _, _| s.is_untouched()));
+}
