@@ -15,10 +15,11 @@ use std::path::PathBuf;
 use supersolid_cad::CadBackend;
 use supersolid_cad::host::{HostEvent, Job};
 use supersolid_cad::{FaceInfo, RegenStats, StepPart};
+use supersolid_core::units::show_lengths;
 use supersolid_core::{
     CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation,
     HoleExtent, Mesh, ObjectData, PartData, Placement, PlaneDef, PrimitiveFeature, PrimitiveShape,
-    Scene, ToolBody,
+    Scene, ToolBody, Units,
 };
 
 /// Parametric primitives offered as new parts.
@@ -840,7 +841,10 @@ impl Studio {
                             })
                             .detach();
                         }
-                        Err(error) => self.status = format!("STEP export failed: {error}"),
+                        Err(error) => {
+                            self.status =
+                                kernel_failure("STEP export failed", &error, self.scene.units);
+                        }
                     }
                 }
             }
@@ -865,7 +869,9 @@ impl Studio {
                                 Err(error) => self.status = format!("STEP import: {error:#}"),
                             }
                         }
-                        Err(error) => self.status = format!("STEP import: {error}"),
+                        Err(error) => {
+                            self.status = kernel_failure("STEP import", &error, self.scene.units);
+                        }
                     }
                 }
             }
@@ -888,7 +894,7 @@ impl Studio {
         let mesh = match result {
             Ok(mesh) => mesh,
             Err(error) => {
-                self.status = format!("Convert to mesh: {error}");
+                self.status = kernel_failure("Convert to mesh", &error, self.scene.units);
                 return;
             }
         };
@@ -923,6 +929,12 @@ impl Studio {
         self.status = format!("{name} is now an editable mesh · Tab to edit polygons");
         self.invalidate(true, cx);
     }
+}
+
+/// What went wrong in the kernel, with the lengths it names in the document's
+/// unit. Issues of a part have [`supersolid_core::FeatureIssue::shown`].
+fn kernel_failure(what: &str, error: &str, units: Units) -> String {
+    format!("{what}: {}", show_lengths(error, units))
 }
 
 /// Install a regeneration result. A tessellation the scene rejects (over
@@ -1213,6 +1225,16 @@ impl Studio {
 mod tests {
     use super::*;
     use supersolid_core::{PatternAxis, PatternFeature, PatternLayout, RepeatTarget};
+
+    #[test]
+    fn kernel_failures_name_lengths_in_the_document_unit() {
+        let error = "Rounding by {len:0.0123} closes a face · Try a smaller radius";
+        let units = Units::new(supersolid_core::LengthUnit::Millimetre);
+        assert_eq!(
+            kernel_failure("STEP export failed", error, units),
+            "STEP export failed: Rounding by 12.3 mm closes a face · Try a smaller radius"
+        );
+    }
 
     #[test]
     fn the_demo_scene_is_valid_and_regenerates_without_issues() {

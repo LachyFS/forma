@@ -8,7 +8,8 @@ use serde::Serialize;
 use std::cell::RefCell;
 use supersolid_cad::RegenCache;
 use supersolid_cad::protocol::{RegenRequest, Request, Response, StepPart};
-use supersolid_core::{PartData, Scene};
+use supersolid_core::units::show_lengths;
+use supersolid_core::{PartData, Scene, Units};
 
 thread_local! {
     static CACHE: RefCell<RegenCache> = RefCell::new(RegenCache::default());
@@ -80,7 +81,7 @@ pub fn regenerate_pending(scene: &mut Scene) -> Result<Vec<PartReport>> {
                     name,
                     triangles: 0,
                     milliseconds: 0.0,
-                    issues: vec![error.to_string()],
+                    issues: vec![show_lengths(&error.to_string(), scene.units)],
                     failed: true,
                 });
                 continue;
@@ -129,13 +130,16 @@ pub fn import_step(name: &str, text: String) -> Result<PartData> {
     }
 }
 
-pub fn export_step(parts: Vec<StepPart>) -> Result<String> {
+/// The parts as a STEP file. Lengths in an error are in `units`.
+pub fn export_step(parts: Vec<StepPart>, units: Units) -> Result<String> {
     match request(Request::ExportStep {
         id: 1,
         parts,
         skips: Vec::new(),
     })? {
-        Response::Step { result, .. } => result.map_err(|error| anyhow!(error)),
+        Response::Step { result, .. } => {
+            result.map_err(|error| anyhow!(show_lengths(&error, units)))
+        }
         _ => bail!("Unexpected CAD kernel reply to a STEP export"),
     }
 }

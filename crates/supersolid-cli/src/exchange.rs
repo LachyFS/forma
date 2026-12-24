@@ -291,7 +291,7 @@ pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Re
                 !parts.is_empty(),
                 "Nothing to export as STEP · it needs parts or closed meshes"
             );
-            let text = crate::cad::export_step(parts)?;
+            let text = crate::cad::export_step(parts, scene.units)?;
             write_atomic(path, text.as_bytes())?;
         }
         Format::ThreeMf => {
