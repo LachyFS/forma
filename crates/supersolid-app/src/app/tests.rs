@@ -1000,6 +1000,27 @@ fn an_agent_replacing_the_scene_ends_draw_and_late_dialogs(cx: &mut TestAppConte
     assert!(get(window, cx, |s| !s.scene.objects.is_empty()));
 }
 
+#[gpui::test]
+fn an_agent_cannot_replace_a_scene_with_unsaved_code_or_a_running_save(cx: &mut TestAppContext) {
+    let folder = Folder::new("agent-refused");
+    let window = studio(cx);
+    type_shader_code(window, cx, "fifty lines of mine");
+    let handle = crate::agent::StudioHandle::new(window);
+    let before = get(window, cx, |s| s.scene.clone());
+    let error = cx.update(|cx| handle.new_scene(cx, false)).unwrap_err();
+    assert!(error.to_string().contains("shader code"), "{error}");
+    assert_eq!(editor_text(window, cx), "fifty lines of mine");
+    assert!(get(window, cx, |s| s.scene == before));
+    let window = studio(cx);
+    let path = folder.file("running.supersolid");
+    window.update(cx, |s, _, cx| s.save_to(path, cx)).unwrap();
+    let handle = crate::agent::StudioHandle::new(window);
+    let error = cx.update(|cx| handle.new_scene(cx, false)).unwrap_err();
+    assert!(error.to_string().contains("being saved"), "{error}");
+    cx.run_until_parked();
+    cx.update(|cx| handle.new_scene(cx, false)).unwrap();
+}
+
 /// Open `field` and type `text` into it, without Return.
 fn type_value(window: Window, cx: &mut TestAppContext, field: Field, text: &str) {
     window
@@ -1233,6 +1254,54 @@ fn undo_leaves_the_view_where_it_is(cx: &mut TestAppContext) {
     assert_ne!(get(window, cx, |s| s.scene.camera), view);
     run(window, cx, Command::Undo);
     assert_eq!(get(window, cx, |s| s.scene.camera), view);
+}
+
+#[gpui::test]
+fn undoing_a_rename_leaves_the_view_where_it_is(cx: &mut TestAppContext) {
+    let folder = Folder::new("undo-rename");
+    let path = folder.project("plate");
+    let window = studio(cx);
+    window
+        .update(cx, |s, _, cx| s.open_from(path, false, cx))
+        .unwrap();
+    cx.run_until_parked();
+    type_value(window, cx, Field::Name, "bracket");
+    press(window, cx, "enter");
+    run(window, cx, Command::ViewTop);
+    let view = get(window, cx, |s| s.scene.camera);
+    run(window, cx, Command::Undo);
+    get(window, cx, |s| {
+        assert_eq!(names(&s.scene), ["plate"]);
+        assert_eq!(s.scene.camera, view);
+    });
+}
+
+#[gpui::test]
+fn undoing_an_agents_new_scene_brings_the_view_back(cx: &mut TestAppContext) {
+    let folder = Folder::new("undo-agent-scene");
+    let path = folder.obj();
+    let window = studio(cx);
+    let camera = |cx: &mut TestAppContext| get(window, cx, |s| s.scene.camera);
+    run(window, cx, Command::ViewTop);
+    let top = camera(cx);
+    window
+        .update(cx, |s, _, cx| s.open_from(path, true, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let framed = camera(cx);
+    let handle = crate::agent::StudioHandle::new(window);
+    // Its starter objects are the ones the project began with.
+    cx.update(|cx| handle.new_scene(cx, false)).unwrap();
+    let theirs = camera(cx);
+    assert!(top != framed && framed != theirs);
+    run(window, cx, Command::Undo);
+    assert_eq!(camera(cx), framed);
+    // The steps before it still know the views they set.
+    run(window, cx, Command::Undo);
+    assert_eq!(camera(cx), top);
+    run(window, cx, Command::Redo);
+    run(window, cx, Command::Redo);
+    assert_eq!(camera(cx), theirs);
 }
 
 #[gpui::test]

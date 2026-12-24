@@ -323,11 +323,9 @@ impl Studio {
 
     /// Move one step through the undo history. The view stays where the user
     /// has it, though it is saved with the scene. A step that set the view
-    /// itself takes it back unless the user has moved it since, and so does
-    /// one that brings another document.
+    /// itself takes it back unless the user has moved it since.
     pub(crate) fn step_history(&mut self, redo: bool) -> Option<supersolid_core::Restored> {
         let view = self.scene.camera;
-        let before: BTreeSet<(u64, String)> = named_objects(&self.scene);
         let restored = if redo {
             self.history.redo_step(&mut self.scene)
         } else {
@@ -338,10 +336,7 @@ impl Studio {
             let (from, to) = if redo { (from, to) } else { (to, from) };
             *from == view && *to == restored_view
         });
-        let same_document = before.is_empty()
-            || self.scene.objects.is_empty()
-            || !before.is_disjoint(&named_objects(&self.scene));
-        if same_document && !set_view {
+        if !set_view {
             self.scene.camera = view;
         }
         Some(restored)
@@ -461,15 +456,6 @@ impl Studio {
         self.invalidate(true, cx);
         Some(Ok(()))
     }
-}
-
-/// What tells two documents apart: ids alone repeat between them.
-fn named_objects(scene: &Scene) -> BTreeSet<(u64, String)> {
-    scene
-        .objects
-        .iter()
-        .map(|object| (object.id, object.name.clone()))
-        .collect()
 }
 
 /// Move what an import appended to its copy of the scene into `scene`. New
