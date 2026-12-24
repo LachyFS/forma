@@ -349,7 +349,7 @@ fn object_row(
                 if s.transform_drag.is_some() {
                     return;
                 }
-                s.end_field_edit(cx);
+                s.close_field(cx);
                 let mut ids = s.listed_ids();
                 if !ids.insert(id) {
                     ids.remove(&id);

@@ -75,7 +75,7 @@ impl Studio {
             return false;
         }
         // A typed value is work too: it becomes an edit, which then asks.
-        self.end_field_edit(cx);
+        self.close_field(cx);
         if self.saving && self.after_save.is_none() {
             self.after_save = Some(AfterSave::Close);
             self.status = "Closing when the project is saved…".into();
@@ -203,7 +203,7 @@ impl Studio {
     /// Finish what is being dragged or typed, so a file never holds a state
     /// between two edits. What cannot be finished is put back.
     pub(super) fn settle_live_edits(&mut self, cx: &mut Context<Self>) {
-        self.end_field_edit(cx);
+        self.close_field(cx);
         self.finish_transform(false, cx);
         self.finish_transform(true, cx);
         self.finish_panel_drag(cx);
@@ -262,8 +262,8 @@ impl Studio {
     /// Open a project dropped on the window. Unlike a command, a drop has not
     /// ended the running tool, and an unsaved project is not asked about.
     pub(super) fn open_dropped_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.end_field_edit(cx);
-        if !self.holds_unsaved_work(cx) {
+        self.close_field(cx);
+        if !self.dirty && !self.saving && !self.has_unapplied_code(cx) {
             // Leaving Draw removes a sketch that is still empty: an edit.
             self.finish_draw(cx);
             self.leave_all_modes(cx);

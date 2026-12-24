@@ -1053,7 +1053,7 @@ impl Studio {
         if let Command::Dock(command) = command {
             // The dock's tabs take the keyboard, so nothing may stay open
             // that looks as if it were still being typed into.
-            self.end_field_edit(cx);
+            self.close_field(cx);
             self.stl_dialog = None;
             self.theme_picker = None;
             self.palette_open = false;
@@ -1127,6 +1127,12 @@ impl Studio {
                 Command::Model(crate::edit_tools::ModelCommand::ToolCancel) => {
                     self.active_field = None;
                 }
+                // Not without the value being typed for it.
+                Command::Model(crate::edit_tools::ModelCommand::ToolDone) if typed => {
+                    if !self.settle_field(cx) {
+                        return;
+                    }
+                }
                 // These read the document or leave it: the value belongs in
                 // it, and one that is wrong is put right first.
                 Command::New
@@ -1146,7 +1152,11 @@ impl Studio {
                         return;
                     }
                 }
-                _ => dropped = self.end_field_edit(cx),
+                _ => {
+                    self.close_field(cx);
+                    dropped = Some(self.status.clone())
+                        .filter(|status| typed && status.starts_with("Value not applied"));
+                }
             }
         }
         self.run_command(command, window, cx);
@@ -1881,7 +1891,7 @@ impl Studio {
                         {
                             // The user agreed to lose what there was when
                             // the dialog opened, not what came after.
-                            s.end_field_edit(cx);
+                            s.close_field(cx);
                             if import || s.edits == edits {
                                 s.open_from(path.clone(), import, cx);
                             } else {
@@ -2064,7 +2074,7 @@ impl Studio {
                     }
                     Ok((scene, None)) => {
                         // What was typed or dragged meanwhile is an edit too.
-                        s.end_field_edit(cx);
+                        s.close_field(cx);
                         if s.edits != edits || s.holds_earlier_scene() {
                             s.status = OPEN_SKIPPED.into();
                             cx.notify();
@@ -2757,21 +2767,41 @@ impl Studio {
         self.panels.scroll_to_active_field(next, window, cx);
     }
 
-    /// Leave the open value field with what was typed applied, as Return
-    /// does. Text that is no value is dropped: the status then says so, and
-    /// is returned for callers whose own status would hide it.
-    pub(crate) fn end_field_edit(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let (field, text) = self.active_field.as_ref()?;
+    /// Apply the value being typed before a press, a command or a menu moves
+    /// on from it; Esc is the way to drop one. Text that is not a value is
+    /// dropped, leaving the message that says what would be one. A running
+    /// tool's own value is the exception: applying the tool without it would
+    /// commit another size, so the field stays open and this returns false.
+    pub(crate) fn settle_field(&mut self, cx: &mut Context<Self>) -> bool {
+        use crate::edit_tools::ModelField;
+        let Some((field, text)) = &self.active_field else {
+            return true;
+        };
         if *text == self.field_edit_text(*field) {
             // Opened and left alone: nothing to report.
             self.active_field = None;
             cx.notify();
-            return None;
+            return true;
         }
         self.commit_field(cx);
-        self.active_field.take()?;
-        self.status = format!("Value not applied · {}", self.status);
-        Some(self.status.clone())
+        let held = match self.active_field {
+            Some((Field::Model(ModelField::Tool(_)), _)) => self.model.tool.is_some(),
+            Some((Field::Model(ModelField::Modifier(..)), _)) => {
+                self.model.modifiers.width_drag.is_some()
+            }
+            _ => false,
+        };
+        if !held && self.active_field.take().is_some() {
+            self.status = format!("Value not applied · {}", self.status);
+        }
+        !held
+    }
+
+    /// [`settle_field`](Self::settle_field) where the field cannot stay open.
+    pub(crate) fn close_field(&mut self, cx: &mut Context<Self>) {
+        if !self.settle_field(cx) {
+            self.active_field = None;
+        }
     }
 
     /// Give the keyboard back to what had it before an overlay opened.
