@@ -375,9 +375,10 @@ fn a_redraw_or_playback_during_a_save_is_no_edit(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_save_asked_for_during_a_save_follows_it(cx: &mut TestAppContext) {
     let folder = Folder::new("save-twice");
-    let (first, second) = (
+    let (first, second, third) = (
         folder.file("first.supersolid"),
         folder.file("second.supersolid"),
+        folder.file("third.supersolid"),
     );
     let window = studio(cx);
     window
@@ -385,9 +386,12 @@ fn a_save_asked_for_during_a_save_follows_it(cx: &mut TestAppContext) {
             s.save_to(first.clone(), cx);
             s.execute(Command::Add(Primitive::Plane), w, cx);
             s.save_to(second.clone(), cx);
+            s.save_to(third.clone(), cx);
         })
         .unwrap();
     cx.run_until_parked();
+    // Every file that was chosen is written, the last one included.
+    assert_eq!(saved_names(&third), saved_names(&second));
     assert_eq!(
         saved_names(&second).len(),
         saved_names(&first).len() + 1,
@@ -395,7 +399,64 @@ fn a_save_asked_for_during_a_save_follows_it(cx: &mut TestAppContext) {
     );
     get(window, cx, |s| {
         assert!(!s.dirty);
-        assert_eq!(s.path.as_deref(), Some(second.as_path()));
+        assert_eq!(s.path.as_deref(), Some(third.as_path()));
+    });
+}
+
+#[gpui::test]
+fn saving_during_a_save_as_leaves_the_old_file_alone(cx: &mut TestAppContext) {
+    let folder = Folder::new("save-as-save");
+    let old = folder.project("old");
+    let new = folder.file("new.supersolid");
+    let window = studio(cx);
+    window
+        .update(cx, |s, _, cx| s.open_from(old.clone(), false, cx))
+        .unwrap();
+    cx.run_until_parked();
+    run(window, cx, Command::Add(Primitive::Torus));
+    let save_as = |cx: &mut TestAppContext, path: PathBuf| {
+        window
+            .update(cx, |s, w, cx| {
+                s.save_to(path, cx);
+                s.execute(Command::Add(Primitive::Plane), w, cx);
+                s.execute(Command::Save, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    save_as(cx, new.clone());
+    assert_eq!(saved_names(&old), ["old"]);
+    assert_eq!(saved_names(&new), ["old", "Torus", "Plane"]);
+    get(window, cx, |s| {
+        assert_eq!(s.path.as_deref(), Some(new.as_path()));
+        assert!(!s.dirty);
+    });
+    // When the new file cannot be written, neither save falls back to the
+    // file the project came from.
+    save_as(cx, folder.file("missing/new.supersolid"));
+    assert_eq!(saved_names(&new).len(), 3);
+    assert!(get(window, cx, |s| s.dirty
+        && s.status.starts_with("Save failed")));
+}
+
+#[gpui::test]
+fn saving_during_the_first_save_does_not_ask_for_a_file_again(cx: &mut TestAppContext) {
+    let folder = Folder::new("save-first");
+    let path = folder.file("first.supersolid");
+    let window = studio(cx);
+    window
+        .update(cx, |s, w, cx| {
+            s.save_to(path.clone(), cx);
+            s.execute(Command::Add(Primitive::Torus), w, cx);
+            s.execute(Command::Save, w, cx);
+        })
+        .unwrap();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    get(window, cx, |s| {
+        assert!(!s.dirty);
+        assert_eq!(saved_names(&path), names(&s.scene));
     });
 }
 

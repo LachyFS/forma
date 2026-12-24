@@ -19,7 +19,7 @@ use crate::theme::{Colors, Theme, ThemePicker};
 use crate::{command_modifier, platform_shortcut};
 use glam::{Vec2, Vec3};
 use gpui::{prelude::*, *};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::{
     cell::{Cell, OnceCell},
     path::PathBuf,
@@ -325,8 +325,8 @@ pub struct Studio {
     needs_snapshot: bool,
     pub(crate) project_epoch: u64,
     saving: bool,
-    /// Another save asked for while one runs.
-    save_next: Option<PathBuf>,
+    /// The saves asked for while one runs, in order.
+    save_next: VecDeque<document::NextSave>,
     /// Closing, New or Open, waiting for the running save.
     after_save: Option<document::AfterSave>,
     pub(crate) window_handle: AnyWindowHandle,
@@ -573,7 +573,7 @@ impl Studio {
             needs_snapshot: false,
             project_epoch: 0,
             saving: false,
-            save_next: None,
+            save_next: VecDeque::new(),
             after_save: None,
             window_handle: window.window_handle(),
             overlay_return: None,
@@ -1219,7 +1219,9 @@ impl Studio {
                 });
             }
             Command::Save => {
-                if let Some(path) = self.path.clone() {
+                if self.saving {
+                    self.save_again();
+                } else if let Some(path) = self.path.clone() {
                     self.save_to(path, cx);
                 } else {
                     self.choose_save(Command::SaveAs, cx);
@@ -2431,7 +2433,7 @@ impl Studio {
         if self.saving {
             // The running save may miss the newest edit, or write another
             // file: this one follows it.
-            self.save_next = Some(path);
+            self.save_next.push_back(document::NextSave::To(path));
             cx.notify();
             return;
         }
@@ -2455,19 +2457,21 @@ impl Studio {
             let result = save.await;
             let next = this.update(cx, |s, cx| {
                 s.saving = false;
-                let queued = s.save_next.take();
                 let waiting = s.after_save.take();
                 if s.project_epoch != epoch {
                     if restart_after_save {
                         s.updates.restart_pending = false;
                     }
+                    // Any save that waits is for the project open now.
+                    let current = s.path.clone();
+                    s.run_next_save(current, cx);
                     return None;
                 }
                 let saved = result.is_ok();
                 match result {
                     Ok(()) => {
                         s.project_name = file_stem(&path);
-                        s.path = Some(path);
+                        s.path = Some(path.clone());
                         if s.edits != edits {
                             s.status = "Project saved · Newer changes remain unsaved".into();
                         } else {
@@ -2487,9 +2491,8 @@ impl Studio {
                     s.finish_update_save(saved, (epoch, edits), cx);
                     return None;
                 }
-                if let Some(path) = queued {
+                if s.run_next_save(Some(path), cx) {
                     s.after_save = waiting;
-                    s.save_to(path, cx);
                     return None;
                 }
                 waiting.filter(|_| saved)
