@@ -267,8 +267,7 @@ async fn take_last_session(
                 scene.camera = view.camera;
             }
             let restored = this.update(cx, |s, cx| {
-                let untouched = !s.dirty && s.project_epoch == 0 && s.history.version() == 0;
-                untouched.then(|| {
+                s.is_untouched().then(|| {
                     let stored = scene.clone();
                     s.adopt_restored_scene(scene, &name, session.unsaved, cx);
                     s.autosave_problem = None;

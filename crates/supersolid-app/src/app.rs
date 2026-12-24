@@ -1,5 +1,7 @@
 use crate::code_editor::CodeEditor;
 pub(crate) mod agent;
+#[cfg(test)]
+mod agent_tests;
 #[cfg(any(test, target_family = "wasm"))]
 mod autosave;
 mod update_flow;
