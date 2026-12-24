@@ -15,7 +15,9 @@ use crate::protocol::{RegenStats, StepPart};
 use crate::tessellate::editable_mesh;
 use crate::units::{self, KERNEL_PER_METRE};
 use supersolid_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
-use truck_modeling::{Solid, Transformed, builder};
+use truck_modeling::{Curve, Point3, Solid, Surface, Transformed, builder};
+use truck_stepio::out;
+use truck_topology::compress::{CompressedFace, CompressedShell, CompressedSolid};
 
 /// Header timestamp for every export, so output is reproducible.
 const STEP_TIMESTAMP: &str = "2000-01-01T00:00:00";
@@ -359,8 +361,7 @@ pub(crate) fn export_step_cached(
         solids.push(solid);
     }
     guard(|| {
-        use truck_stepio::out;
-        let compressed: Vec<_> = solids.iter().map(|solid| solid.compress()).collect();
+        let compressed: Vec<_> = solids.iter().map(with_step_sense).collect();
         let models: out::StepModels<_, _, _> = compressed.iter().collect();
         let name = parts
             .iter()
@@ -380,6 +381,55 @@ pub(crate) fn export_step_cached(
         )
         .to_string())
     })
+}
+
+/// A surface written to STEP with its real sense.
+///
+/// A STEP surface of revolution faces the opposite way from truck's, which
+/// `truck-stepio` accounts for on the revolved curve itself but not on the
+/// surface enum of `truck-modeling`: spheres, cones and tori came out inside
+/// out.
+#[derive(Clone, Debug)]
+struct StepSense(Surface);
+
+impl out::DisplayByStep for StepSense {
+    fn fmt(&self, idx: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(idx, f)
+    }
+}
+
+impl out::StepLength for StepSense {
+    fn step_length(&self) -> usize {
+        self.0.step_length()
+    }
+}
+
+impl out::StepSurface for StepSense {
+    fn same_sense(&self) -> bool {
+        match &self.0 {
+            Surface::RevolutedCurve(surface) => surface.same_sense(),
+            Surface::Plane(_) | Surface::BSplineSurface(_) | Surface::NurbsSurface(_) => true,
+        }
+    }
+}
+
+fn with_step_sense(solid: &Solid) -> CompressedSolid<Point3, Curve, StepSense> {
+    let shell = |shell: CompressedShell<Point3, Curve, Surface>| CompressedShell {
+        vertices: shell.vertices,
+        edges: shell.edges,
+        faces: shell
+            .faces
+            .into_iter()
+            .map(|face| CompressedFace {
+                boundaries: face.boundaries,
+                orientation: face.orientation,
+                surface: StepSense(face.surface),
+            })
+            .collect(),
+    };
+    CompressedSolid {
+        boundaries: solid.compress().boundaries.into_iter().map(shell).collect(),
+    }
 }
 
 /// Bake a part into an editable polygon mesh in part space.
@@ -513,6 +563,116 @@ mod tests {
             "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.) )",
         );
         assert!((height(&centimetres) - 20.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn revolved_surfaces_read_back_facing_outward() {
+        use std::f64::consts::{PI, TAU};
+        use supersolid_core::{RevolveFeature, Sketch, SketchCurve, SketchPlane};
+        let primitive = |shape, operation, origin: Vec3| {
+            FeatureKind::Primitive(PrimitiveFeature {
+                shape,
+                placement: Placement {
+                    origin,
+                    rotation: Vec3::new(0.4, 0.2, -0.7),
+                },
+                operation,
+            })
+        };
+        let join = |shape| vec![primitive(shape, FeatureOperation::Join, Vec3::ZERO)];
+        let mm = 0.001;
+        // A ring with a round and a sloped side, a third of a turn.
+        let at = |x: f32, y: f32| glam::Vec2::new(x, y) * mm;
+        let mut profile = Sketch::new(SketchPlane::front());
+        profile.entities = vec![
+            SketchCurve::Line {
+                start: at(10.0, 0.0),
+                end: at(16.0, 0.0),
+            }
+            .into(),
+            SketchCurve::Line {
+                start: at(16.0, 0.0),
+                end: at(14.0, 6.0),
+            }
+            .into(),
+            SketchCurve::Arc {
+                center: at(12.0, 6.0),
+                radius: 2.0 * mm,
+                start_angle: 0.0,
+                sweep: PI as f32,
+            }
+            .into(),
+            SketchCurve::Line {
+                start: at(10.0, 6.0),
+                end: at(10.0, 0.0),
+            }
+            .into(),
+        ];
+        // Pappus, part by part: area times the travel of its centroid.
+        let sector = 4.0 * 6.0 * 12.0 + 0.5 * 2.0 * 6.0 * (14.0 + 2.0 / 3.0) + PI * 2.0 * 12.0;
+        let revolve = |angle: f64| {
+            vec![FeatureKind::Revolve(RevolveFeature {
+                sketch: profile.clone(),
+                profiles: Vec::new(),
+                axis_origin: glam::Vec2::ZERO,
+                axis_direction: glam::Vec2::Y,
+                angle: angle as f32,
+                operation: FeatureOperation::Join,
+            })]
+        };
+        let cases = [
+            (
+                "Sphere",
+                join(PrimitiveShape::Sphere { radius: 10.0 * mm }),
+                4000.0 / 3.0 * PI,
+            ),
+            (
+                "Cone",
+                join(PrimitiveShape::Cone {
+                    bottom_radius: 10.0 * mm,
+                    top_radius: 5.0 * mm,
+                    height: 12.0 * mm,
+                }),
+                PI * 4.0 * 175.0,
+            ),
+            (
+                "Pointed cone",
+                join(PrimitiveShape::Cone {
+                    bottom_radius: 10.0 * mm,
+                    top_radius: 0.0,
+                    height: 12.0 * mm,
+                }),
+                PI * 400.0,
+            ),
+            (
+                "Torus",
+                join(PrimitiveShape::Torus {
+                    major_radius: 20.0 * mm,
+                    minor_radius: 5.0 * mm,
+                }),
+                2.0 * PI * PI * 20.0 * 25.0,
+            ),
+            ("Ring", revolve(TAU), sector * TAU),
+            ("Part ring", revolve(TAU / 3.0), sector * TAU / 3.0),
+        ];
+        for (name, features, expected) in cases {
+            let mut part = PartData::new(1, name);
+            for feature in features {
+                part.push_feature(name, feature);
+            }
+            let text = export_step(&[StepPart {
+                name: name.into(),
+                part,
+                transform: Mat4::from_translation(Vec3::new(0.03, -0.01, 0.02)),
+            }])
+            .unwrap();
+            let body = step_body(&text).unwrap();
+            let volume = body.volume(0.01).unwrap();
+            assert!(
+                (volume - expected).abs() < expected * 0.01,
+                "{name}: {volume} mm³ read back, {expected} expected"
+            );
+        }
     }
 
     #[test]
