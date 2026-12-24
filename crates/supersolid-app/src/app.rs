@@ -26,7 +26,7 @@ use crate::theme::{Colors, Theme, ThemePicker};
 use crate::{command_modifier, platform_shortcut};
 use glam::{Vec2, Vec3};
 use gpui::{prelude::*, *};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::{
     cell::{Cell, OnceCell},
     path::PathBuf,
@@ -364,8 +364,8 @@ pub struct Studio {
     needs_snapshot: bool,
     pub(crate) project_epoch: u64,
     saving: bool,
-    /// Another save asked for while one runs.
-    save_next: Option<PathBuf>,
+    /// The saves asked for while one runs, in order.
+    save_next: VecDeque<document::NextSave>,
     /// Closing, New or Open, waiting for the running save.
     after_save: Option<document::AfterSave>,
     pub(crate) window_handle: AnyWindowHandle,
@@ -618,7 +618,7 @@ impl Studio {
             needs_snapshot: false,
             project_epoch: 0,
             saving: false,
-            save_next: None,
+            save_next: VecDeque::new(),
             after_save: None,
             window_handle: window.window_handle(),
             overlay_return: None,
@@ -1079,6 +1079,7 @@ impl Studio {
                 | Command::ToggleUpdateChecks
                 | Command::ToggleUpdateDownloads
         ) {
+            self.overlay_return = None;
             self.execute_update(command, window, cx);
             return;
         }
@@ -1089,6 +1090,7 @@ impl Studio {
             // The dock's tabs take the keyboard, so nothing may stay open
             // that looks as if it were still being typed into.
             self.close_field(cx);
+            self.overlay_return = None;
             self.stl_dialog = None;
             self.theme_picker = None;
             self.palette_open = false;
@@ -1104,21 +1106,25 @@ impl Studio {
             editor.update(cx, |editor, cx| editor.undo(command == Command::Redo, cx));
             return;
         }
-        // An overlay borrows the keyboard and gives it back when it closes.
-        // A command that runs from one leaves it with the viewport.
-        if matches!(
+        // An overlay borrows the keyboard and gives it back when it closes;
+        // one that opens from another takes that over. Saving leaves the
+        // keyboard where it was before the overlay, and any other command
+        // leaves it with the viewport. With no overlay open, what an earlier
+        // one borrowed no longer counts: its owner may be hidden by now.
+        let saves = matches!(command, Command::Save | Command::SaveAs);
+        let borrows = matches!(
             command,
             Command::TogglePalette | Command::ToggleTheme | Command::ToggleHelp
-        ) {
-            if let Some(focused) = window.focused(cx).filter(|focused| *focused != self.focus) {
-                self.overlay_return = Some(focused);
-            }
-        } else {
+        );
+        if borrows
+            && let Some(focused) = window.focused(cx).filter(|focused| *focused != self.focus)
+        {
+            self.overlay_return = Some(focused);
+        } else if !(self.overlay_open() && (borrows || saves)) {
             self.overlay_return = None;
         }
-        // Undo from the node canvas keeps the canvas focused, and saving
-        // leaves the keyboard where it is.
-        if !(matches!(command, Command::Save | Command::SaveAs)
+        // Undo from the node canvas keeps the canvas focused.
+        if !(saves
             || matches!(command, Command::Undo | Command::Redo)
                 && self.material_editor.nodes.focus.is_focused(window))
         {
@@ -1244,7 +1250,9 @@ impl Studio {
                 });
             }
             Command::Save => {
-                if let Some(path) = self.path.clone() {
+                if self.saving {
+                    self.save_again();
+                } else if let Some(path) = self.path.clone() {
                     self.save_to(path, cx);
                 } else {
                     self.choose_save(Command::SaveAs, cx);
@@ -2441,7 +2449,7 @@ impl Studio {
         if self.saving {
             // The running save may miss the newest edit, or write another
             // file: this one follows it.
-            self.save_next = Some(path);
+            self.save_next.push_back(document::NextSave::To(path));
             cx.notify();
             return;
         }
@@ -2465,19 +2473,21 @@ impl Studio {
             let result = save.await;
             let next = this.update(cx, |s, cx| {
                 s.saving = false;
-                let queued = s.save_next.take();
                 let waiting = s.after_save.take();
                 if s.project_epoch != epoch {
                     if restart_after_save {
                         s.updates.restart_pending = false;
                     }
+                    // Any save that waits is for the project open now.
+                    let current = s.path.clone();
+                    s.run_next_save(current, cx);
                     return None;
                 }
                 let saved = result.is_ok();
                 match result {
                     Ok(()) => {
                         s.project_name = file_stem(&path);
-                        s.path = Some(path);
+                        s.path = Some(path.clone());
                         if s.edits != edits {
                             s.status = "Project saved · Newer changes remain unsaved".into();
                         } else {
@@ -2497,9 +2507,8 @@ impl Studio {
                     s.finish_update_save(saved, (epoch, edits), cx);
                     return None;
                 }
-                if let Some(path) = queued {
+                if s.run_next_save(Some(path), cx) {
                     s.after_save = waiting;
-                    s.save_to(path, cx);
                     return None;
                 }
                 waiting.filter(|_| saved)
@@ -2841,9 +2850,14 @@ impl Studio {
         }
     }
 
+    /// Whether something that borrows the keyboard is open.
+    fn overlay_open(&self) -> bool {
+        self.palette_open || self.help_open || self.theme_picker.is_some()
+    }
+
     /// Give the keyboard back to what had it before an overlay opened.
     pub(crate) fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette_open || self.help_open || self.theme_picker.is_some() {
+        if self.overlay_open() {
             return;
         }
         if let Some(focus) = self.overlay_return.take() {
@@ -3303,9 +3317,11 @@ impl Studio {
                             cx.stop_propagation();
                             return;
                         }
-                        self.palette_open = false;
                         self.panels.remember_command(*command);
+                        // Closed last: the command has to know it came from
+                        // here, to return the keyboard.
                         self.execute(*command, window, cx);
+                        self.palette_open = false;
                     }
                 }
                 "backspace" => {

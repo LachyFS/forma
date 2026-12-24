@@ -643,7 +643,8 @@ clears `dirty` only if nothing changed while it ran. The render generation is no
 measure of that, because camera moves, playback and finished parts bump it too.
 The project epoch changes with the document, and dialogs, saves and imports check
 it before they use their result. An import merges into the scene as it is when the
-file has been read, after any running transform or tool has ended.
+file has been read, after any running drag or tool has ended (`holds_earlier_scene`).
+It takes the selection only if nobody is working on it (`selection_in_use`).
 
 History stores up to 64 whole-scene checkpoints and trims older snapshots using
 an estimated 256 MiB geometry budget. Shared mesh data is counted once per scene

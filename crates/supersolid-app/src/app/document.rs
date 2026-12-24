@@ -10,6 +10,15 @@ pub(super) enum AfterSave {
     Run(Command),
 }
 
+/// A save asked for while another one runs.
+pub(super) enum NextSave {
+    /// Save: into the file of the save before it. A running Save As makes
+    /// that the project's file, so the one before must not be written again.
+    SameFile,
+    /// Save As.
+    To(PathBuf),
+}
+
 /// What an import's copy of the scene held before the import.
 pub(super) struct ImportBase {
     next_id: u64,
@@ -108,8 +117,14 @@ impl Studio {
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let discard = answer.await.ok() == Some(1);
-            let _ = this.update(cx, |s, _| {
+            let _ = this.update(cx, |s, cx| {
                 s.prompt_open = false;
+                if !discard && s.after_save == Some(AfterSave::Close) {
+                    // The window would still close once the save is done.
+                    s.after_save = None;
+                    s.status = "Saving project…".into();
+                    cx.notify();
+                }
             });
             if discard {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -163,6 +178,28 @@ impl Studio {
         false
     }
 
+    /// Save while a save runs. The last save that waits writes the scene as
+    /// it is by then, so one is enough.
+    pub(super) fn save_again(&mut self) {
+        if self.save_next.is_empty() {
+            self.save_next.push_back(NextSave::SameFile);
+        }
+    }
+
+    /// Start the save that waited for the one that wrote `file`, if any.
+    pub(super) fn run_next_save(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) -> bool {
+        let path = match self.save_next.pop_front() {
+            None => return false,
+            Some(NextSave::SameFile) => file,
+            Some(NextSave::To(path)) => Some(path),
+        };
+        match path {
+            Some(path) => self.save_to(path, cx),
+            None => self.choose_save(Command::SaveAs, cx),
+        }
+        true
+    }
+
     /// Carry out what waited for a save that has succeeded. Edits made while
     /// it ran are asked about as always.
     pub(super) fn resume_after_save(
@@ -208,6 +245,7 @@ impl Studio {
         self.finish_transform(false, cx);
         self.finish_transform(true, cx);
         self.finish_panel_drag(cx);
+        self.finish_dock_drag(cx);
         self.finish_width_drag(false, cx);
         self.cancel_model_tool(cx);
         self.feature_drag_cancel(cx);
@@ -256,6 +294,7 @@ impl Studio {
         self.anim.forget_document();
         self.forget_material_drafts(cx);
         self.scene = scene;
+        self.save_next.clear();
         self.edit_views.clear();
         self.restore_render_preferences();
         self.objects_selected.clear();
@@ -285,11 +324,9 @@ impl Studio {
 
     /// Move one step through the undo history. The view stays where the user
     /// has it, though it is saved with the scene. A step that set the view
-    /// itself takes it back unless the user has moved it since, and so does
-    /// one that brings another document.
+    /// itself takes it back unless the user has moved it since.
     pub(crate) fn step_history(&mut self, redo: bool) -> Option<supersolid_core::Restored> {
         let view = self.scene.camera;
-        let before: BTreeSet<(u64, String)> = named_objects(&self.scene);
         let restored = if redo {
             self.history.redo_step(&mut self.scene)
         } else {
@@ -300,10 +337,7 @@ impl Studio {
             let (from, to) = if redo { (from, to) } else { (to, from) };
             *from == view && *to == restored_view
         });
-        let same_document = before.is_empty()
-            || self.scene.objects.is_empty()
-            || !before.is_disjoint(&named_objects(&self.scene));
-        if same_document && !set_view {
+        if !set_view {
             self.scene.camera = view;
         }
         Some(restored)
@@ -368,6 +402,17 @@ impl Studio {
         self.unfinished_edit().is_some()
     }
 
+    /// Whether the user is working on what is selected: typing a value for
+    /// it, or in a mode or tool that edits it. Objects that arrive meanwhile
+    /// must not take the selection, or the work would go into them.
+    pub(crate) fn selection_in_use(&self) -> bool {
+        self.active_field.is_some()
+            || self.edit_mode.is_component()
+            || self.is_sculpting()
+            || self.is_drawing()
+            || self.cad_tool_active()
+    }
+
     /// Add what an import brought in to the scene, as one undo step. `None`
     /// when the scene handed out ids meanwhile: the import's would collide,
     /// so it has to run again on the scene as it is now.
@@ -391,12 +436,8 @@ impl Studio {
         }
         self.history.checkpoint_owned(before);
         self.mark_edited();
-        // Someone modelling meanwhile keeps their selection and their view.
-        let working = self.edit_mode.is_component()
-            || self.is_sculpting()
-            || self.is_drawing()
-            || self.cad_tool_active();
-        if !working {
+        // Someone working meanwhile keeps their selection and their view.
+        if !self.selection_in_use() {
             self.reset_cad_tools();
             self.navigation = None;
             let active = selected.first().copied();
@@ -409,15 +450,6 @@ impl Studio {
         self.invalidate(true, cx);
         Some(Ok(()))
     }
-}
-
-/// What tells two documents apart: ids alone repeat between them.
-fn named_objects(scene: &Scene) -> BTreeSet<(u64, String)> {
-    scene
-        .objects
-        .iter()
-        .map(|object| (object.id, object.name.clone()))
-        .collect()
 }
 
 /// Move what an import appended to its copy of the scene into `scene`. New

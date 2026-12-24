@@ -584,7 +584,10 @@ impl Studio {
             ),
             (self.panels.holds_scrub(), "changing a value"),
             (self.panels.props.color.dragging(), "choosing a color"),
-            (self.anim.dock.dragging(), "dragging in the timeline"),
+            (
+                self.anim.dock.holds_earlier_scene(),
+                "dragging in the timeline",
+            ),
             (
                 self.material_editor.nodes.drag.is_some(),
                 "dragging in the node editor",
@@ -635,7 +638,9 @@ impl Studio {
             .zip(ops)
             .filter(|(_, op)| matches!(op, Op::Add(_) | Op::Duplicate(_)))
             .filter_map(|(outcome, _)| outcome.id)
-            .next_back();
+            .next_back()
+            // A value being typed goes to the object it was typed for.
+            .filter(|_| self.active_field.is_none());
         if let Some(id) = created {
             self.select_objects([id].into_iter().collect(), Some(id));
         } else {
@@ -673,6 +678,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
+        if self.active_field.is_some() {
+            bail!("The user is typing a value for the selection; try again when they finish");
+        }
         for id in ids.iter().chain(active.iter()) {
             let object = self
                 .scene
@@ -712,13 +720,26 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_idle_for_agent()?;
+        if self.saving {
+            bail!("The project is being saved; try again in a moment");
+        }
+        if self.has_unapplied_code(cx) {
+            // Undo would not bring it back.
+            bail!(
+                "The Code tab has shader code that is not applied; try again when the user has applied or undone it"
+            );
+        }
         scene.validate()?;
         // Ending the tools first leaves the undo step as they leave the scene.
         // Finishing Draw also takes out a sketch that is still empty.
         self.finish_draw(cx);
         self.leave_all_modes(cx);
         self.history.checkpoint(&self.scene);
+        // The history goes on, and so do the views its steps set.
+        let mut views = std::mem::take(&mut self.edit_views);
+        views.push([self.scene.camera, scene.camera]);
         self.replace_document(scene, cx);
+        self.edit_views = views;
         self.selected = crate::startup::hero(&self.scene)
             .or_else(|| self.scene.objects.first().map(|object| object.id));
         self.path = None;
@@ -758,10 +779,14 @@ impl Studio {
             .copied()
             .filter(|id| self.scene.object(*id).is_some())
             .collect();
-        self.select_objects(
-            selected.iter().copied().collect(),
-            selected.first().copied(),
-        );
+        if self.active_field.is_some() {
+            self.drop_missing_selection();
+        } else {
+            self.select_objects(
+                selected.iter().copied().collect(),
+                selected.first().copied(),
+            );
+        }
         self.mark_edited();
         self.status = status.into();
         self.invalidate(true, cx);

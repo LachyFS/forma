@@ -874,7 +874,10 @@ impl Studio {
                             match self.scene.add_part(name.clone(), part) {
                                 Ok(id) => {
                                     self.history.checkpoint(&before);
-                                    self.select_objects([id].into_iter().collect(), Some(id));
+                                    if !self.selection_in_use() {
+                                        let ids = [id].into_iter().collect();
+                                        self.select_objects(ids, Some(id));
+                                    }
                                     self.mark_edited();
                                     self.cad.announce = true;
                                     self.status = format!("Imported STEP {name}");

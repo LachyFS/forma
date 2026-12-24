@@ -149,8 +149,13 @@ impl TimelineDockState {
         self.drag = None;
     }
 
-    pub(crate) fn dragging(&self) -> bool {
-        self.drag.is_some()
+    /// Whether a drag keeps the scene it began with, to go on from or to
+    /// record for undo.
+    pub(crate) fn holds_earlier_scene(&self) -> bool {
+        !matches!(
+            self.drag,
+            None | Some(DockDrag::Scrub | DockDrag::Marquee { .. })
+        )
     }
 
     /// Drop selected keys that no longer exist.
@@ -2696,6 +2701,11 @@ impl Studio {
     }
 
     fn dock_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_dock_drag(cx);
+    }
+
+    /// End the drag in the timeline where it is, as one undo step.
+    pub(crate) fn finish_dock_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.anim.dock.drag.take() else {
             return;
         };
@@ -3064,6 +3074,35 @@ fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32
     }
 }
 
+/// What a test takes hold of to start each drag that edits the animation.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Grip {
+    KeyRow,
+    CurveKey,
+    CurveHandle,
+    RangeEnd,
+}
+
+#[cfg(test)]
+impl Studio {
+    /// Where the strip, as last painted, shows `grip` of the active
+    /// channel's first key.
+    pub(crate) fn grip_position(&self, grip: Grip) -> Point<Pixels> {
+        let (object, paths, map, values) = self.curve_layout().unwrap();
+        let top = f32::from(self.anim.dock.track.get().top());
+        let animation = &self.scene.animation;
+        let key = animation.curve(object, paths.last().unwrap()).unwrap().keys[0];
+        let (x, y) = match grip {
+            Grip::KeyRow => (map.x(key.frame), top + RULER_H + ROW * 0.5),
+            Grip::CurveKey => (map.x(key.frame), values.y(key.value)),
+            Grip::CurveHandle => (map.x(key.right.frame), values.y(key.right.value)),
+            Grip::RangeEnd => (map.x(animation.frame_end as f32), top + RULER_H - 6.),
+        };
+        point(px(x), px(y))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not a glob import: `gpui::*` brings its own `test` attribute.
@@ -3073,9 +3112,8 @@ mod tests {
         shown_paths, tick_step, value_range, value_step,
     };
     use crate::app::Field;
-    use crate::testing::{NONE, TestStudio};
+    use crate::testing::TestStudio;
     use glam::Vec2;
-    use gpui::MouseButton;
     use std::collections::BTreeSet;
     use supersolid_core::animation::{self, HandleType, Interpolation, KeyOptions};
     use supersolid_core::{Primitive, Scene};
@@ -3138,24 +3176,6 @@ mod tests {
             );
             assert!(curve.key_at(20.).is_none());
         });
-    }
-
-    /// The undo step of a drag here is the scene from before it, so an import
-    /// that landed meanwhile would be missing after an undo.
-    #[test]
-    fn an_import_waits_for_a_drag_in_the_timeline() {
-        let mut test = TestStudio::open(keyed().0);
-        let range_end = test.update(|s, _, _| {
-            let (map, track) = s.track_map();
-            let end = map.x(s.scene.animation.frame_end as f32);
-            Vec2::new(end, f32::from(track.top()) + RULER_H - 4.)
-        });
-        let waits = |test: &mut TestStudio| test.update(|s, _, _| s.holds_earlier_scene());
-        assert!(!waits(&mut test));
-        test.press(range_end, MouseButton::Left, NONE);
-        assert!(waits(&mut test));
-        test.release(range_end, MouseButton::Left, NONE);
-        assert!(!waits(&mut test));
     }
 
     fn keyed() -> (Scene, u64) {
