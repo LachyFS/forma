@@ -18,10 +18,11 @@ use crate::boolean::{BoolOp, bake_intersection_curves, boolean, transform_body};
 use crate::chamfer::{chamfer, share_a_corner};
 use crate::facets::{Detail, Facets};
 use crate::geom::{TriMesh, closest_on_triangle, dvec, point, vector};
+use crate::imported::Imported;
 use crate::polyhedron;
 use crate::protocol::{RegenRequest, RegenResult, RegenStats};
 use crate::slide::slide_face;
-use crate::tessellate::tessellate;
+use crate::tessellate::{Tessellation, tessellate};
 use crate::units::{self, Frame, length_token, mm, mm2, mm3};
 use glam::DVec3;
 use std::collections::{HashMap, VecDeque};
@@ -257,17 +258,7 @@ pub fn regenerate(
         stats.brep_faces = body.face_count();
         match guard(|| tessellate(body, request.part.quality)) {
             Ok(result) => {
-                if result.missing_faces > 0 {
-                    issues.push(FeatureIssue {
-                        feature: 0,
-                        message: format!(
-                            "{} faces could not be tessellated and are not shown",
-                            result.missing_faces
-                        ),
-                        suggestion: "Try another tessellation quality".into(),
-                        warning: false,
-                    });
-                }
+                issues.extend(gaps(&body.geometry, &result));
                 stats.triangles = result.mesh.faces.len();
                 mesh = Some(result.mesh);
                 faces = result.faces;
@@ -290,6 +281,32 @@ pub fn regenerate(
         issues,
         stats,
     }
+}
+
+/// What to say about a mesh that does not close. Its volume means little and
+/// it cannot be printed as it is.
+fn gaps(geometry: &Geometry, result: &Tessellation) -> Option<FeatureIssue> {
+    let message = match (result.missing_faces, result.open_edges) {
+        (0, 0) => return None,
+        (0, _) => "The surface of this part has gaps".into(),
+        (1, _) => "One face of this part could not be shown".into(),
+        (count, _) => format!("{count} faces of this part could not be shown"),
+    };
+    let suggestion = match geometry {
+        Geometry::Step(_) => {
+            "Export it again as a closed solid from the program it came from, \
+             or convert it to a mesh and repair that"
+        }
+        Geometry::Solid(_) => {
+            "Try another tessellation quality, or change the last feature a little"
+        }
+    };
+    Some(FeatureIssue {
+        feature: 0,
+        message,
+        suggestion: suggestion.into(),
+        warning: result.missing_faces == 0,
+    })
 }
 
 /// The body of a history evaluated from scratch, for nested tools.
@@ -495,7 +512,10 @@ fn apply(
                 body.min_radius.min(tool.min_radius),
             )),
             (Geometry::Step(a), Geometry::Step(b)) => Ok(Body::step(
-                a.iter().cloned().chain(b).collect(),
+                Imported {
+                    shells: a.shells.iter().chain(&b.shells).cloned().collect(),
+                    missing: a.missing + b.missing,
+                },
                 body.min_radius.min(tool.min_radius),
             )),
             _ => Err(KernelError::new(
@@ -725,7 +745,8 @@ fn prism_push_pull(
         // Swept approximations of intersection curves occasionally defeat
         // truck's tessellator; prefer the general path over a hole in the part.
         let detail = Detail::within(rebuilt.tolerance(4.0e-3, 0.4));
-        if Facets::new(&rebuilt, detail)?.missing > 0 {
+        let facets = Facets::new(&rebuilt, detail)?;
+        if facets.missing > 0 || facets.open > 0 {
             return Err(KernelError::new(
                 "the re-extruded body did not tessellate",
                 "",

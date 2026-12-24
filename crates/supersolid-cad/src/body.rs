@@ -13,6 +13,7 @@ use crate::KernelError;
 use crate::brep;
 use crate::facets::{Detail, Facets};
 use crate::geom::{Bounds, TriMesh, dvec, point, vector};
+use crate::imported::Imported;
 use crate::units::{Frame, mm, mm2, mm3};
 use glam::{DVec2, DVec3, Vec2};
 use std::f64::consts::{PI, TAU};
@@ -23,19 +24,12 @@ use truck_modeling::{
     Solid, Surface, Vector3, Vertex, Wire, builder,
 };
 
-/// Shells read from STEP files use truck-stepio's own curve and surface types.
-pub(crate) type StepShell = truck_topology::Shell<
-    Point3,
-    truck_stepio::r#in::alias::Curve3D,
-    truck_stepio::r#in::alias::Surface,
->;
-
 #[derive(Clone, Debug)]
 pub(crate) enum Geometry {
     Solid(Solid),
-    /// Imported STEP shells: they tessellate and export, but truck 0.4 cannot
-    /// run booleans on them.
-    Step(Vec<StepShell>),
+    /// Imported STEP shells. They are for display and measuring; no feature
+    /// changes them yet.
+    Step(Arc<Imported>),
 }
 
 /// A tolerance and the mesh made with it.
@@ -63,9 +57,9 @@ impl Body {
         }
     }
 
-    pub fn step(shells: Vec<StepShell>, min_radius: f64) -> Self {
+    pub fn step(imported: Imported, min_radius: f64) -> Self {
         Self {
-            geometry: Geometry::Step(shells),
+            geometry: Geometry::Step(Arc::new(imported)),
             min_radius,
             mesh: Arc::default(),
         }
@@ -81,7 +75,10 @@ impl Body {
     pub fn face_count(&self) -> usize {
         match &self.geometry {
             Geometry::Solid(solid) => solid.face_iter().count(),
-            Geometry::Step(shells) => shells.iter().map(|shell| shell.len()).sum(),
+            Geometry::Step(imported) => {
+                let shells = imported.shells.iter();
+                shells.map(|shell| shell.faces.len()).sum()
+            }
         }
     }
 
@@ -94,11 +91,9 @@ impl Body {
                     bounds.add(dvec(vertex.point()));
                 }
             }
-            Geometry::Step(shells) => {
-                for shell in shells {
-                    for vertex in shell.vertex_iter() {
-                        bounds.add(dvec(vertex.point()));
-                    }
+            Geometry::Step(imported) => {
+                for p in imported.shells.iter().flat_map(|shell| &shell.vertices) {
+                    bounds.add(dvec(*p));
                 }
             }
         }

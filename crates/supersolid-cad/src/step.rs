@@ -8,15 +8,16 @@
 //! so identical parts give identical files.
 use crate::KernelError;
 use crate::analytic::{evenly_scaled, turned_spline};
-use crate::body::{Body, Geometry, StepShell, guard};
+use crate::body::{Body, Geometry, guard};
 use crate::boolean::bake_intersection_curves;
 use crate::features::{RegenCache, evaluate_part};
 use crate::geom::matrix_d;
+use crate::imported::Imported;
 use crate::protocol::{RegenStats, StepPart};
 use crate::tessellate::editable_mesh;
 use crate::units::{self, KERNEL_PER_METRE};
 use supersolid_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
-use truck_modeling::{Curve, Point3, Solid, SquareMatrix, Surface, Transformed, builder};
+use truck_modeling::{Curve, Point3, Solid, SquareMatrix, Surface, builder};
 use truck_stepio::out;
 use truck_topology::compress::{CompressedFace, CompressedShell, CompressedSolid};
 
@@ -222,7 +223,8 @@ fn step_error(detail: String) -> KernelError {
     )
 }
 
-fn parse_shells(data: &DataSection) -> Result<Vec<StepShell>, KernelError> {
+/// The shells of a file in millimetres, `scale` times as large as in it.
+fn parse_shells(data: &DataSection, scale: f64) -> Result<Imported, KernelError> {
     use truck_stepio::r#in::Table;
     let table = Table::from_data_section(data);
     let mut ids: Vec<_> = table.shell.keys().copied().collect();
@@ -230,15 +232,17 @@ fn parse_shells(data: &DataSection) -> Result<Vec<StepShell>, KernelError> {
     if ids.is_empty() {
         return Err(step_error("it contains no shells".into()));
     }
-    ids.into_iter()
-        .map(|id| {
-            let compressed = table
-                .to_compressed_shell(&table.shell[&id])
-                .map_err(|error| step_error(format!("shell #{id}: {error}")))?;
-            truck_topology::Shell::extract(compressed)
-                .map_err(|error| step_error(format!("shell #{id}: {error:?}")))
-        })
-        .collect()
+    let mut imported = Imported::default();
+    for id in ids {
+        let file = &table.shell[&id];
+        let shell = table
+            .to_compressed_shell(file)
+            .map_err(|error| step_error(format!("shell #{id}: {error}")))?;
+        // truck leaves out what it does not know without a word.
+        imported.missing += file.cfs_faces.len().saturating_sub(shell.faces.len());
+        imported.add(&shell, scale);
+    }
+    Ok(imported)
 }
 
 /// The body of an embedded STEP document.
@@ -246,21 +250,7 @@ pub(crate) fn step_body(text: &str) -> Result<Body, KernelError> {
     guard(|| {
         let data = parse_data(text)?;
         let scale = declared_metres_per_unit(&data) * KERNEL_PER_METRE;
-        let shells = parse_shells(&data)?;
-        let matrix = truck_modeling::Matrix4::from_scale(scale);
-        let shells = shells
-            .into_iter()
-            .map(|shell| {
-                shell.mapped(
-                    move |p: &truck_modeling::Point3| {
-                        truck_modeling::Point3::new(p.x * scale, p.y * scale, p.z * scale)
-                    },
-                    move |curve: &truck_stepio::r#in::alias::Curve3D| curve.transformed(matrix),
-                    move |surface: &truck_stepio::r#in::alias::Surface| surface.transformed(matrix),
-                )
-            })
-            .collect();
-        Ok(Body::step(shells, f64::INFINITY))
+        Ok(Body::step(parse_shells(&data, scale)?, f64::INFINITY))
     })
 }
 
@@ -674,23 +664,48 @@ mod tests {
             ("Ring", revolve(TAU), sector * TAU),
             ("Part ring", revolve(TAU / 3.0), sector * TAU / 3.0),
         ];
+        let beside = Mat4::from_translation(Vec3::new(0.03, -0.01, 0.02));
+        let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        let turned = Mat4::from_rotation_y(0.6) * Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
         for (name, features, expected) in cases {
-            let mut part = PartData::new(1, name);
-            for feature in features {
-                part.push_feature(name, feature);
+            let mut plain = PartData::new(1, name);
+            for feature in &features {
+                plain.push_feature(name, feature.clone());
             }
-            let text = export_step(&[StepPart {
+            // The same shape as the mirrored tool of another part.
+            let tool = supersolid_core::ToolBody {
                 name: name.into(),
-                part,
-                transform: Mat4::from_translation(Vec3::new(0.03, -0.01, 0.02)),
-            }])
-            .unwrap();
-            let body = step_body(&text).unwrap();
-            let volume = body.volume(0.01).unwrap();
-            assert!(
-                (volume - expected).abs() < expected * 0.01,
-                "{name}: {volume} mm³ read back, {expected} expected"
+                transform: turned,
+                features: plain.features.clone(),
+            };
+            let mut combined = PartData::new(1, name);
+            combined.push_feature(
+                name,
+                FeatureKind::Combine(supersolid_core::CombineFeature {
+                    operation: FeatureOperation::Join,
+                    tools: vec![tool],
+                }),
             );
+            for (part, transform) in [
+                (&plain, beside),
+                (&plain, mirror),
+                (&plain, beside * turned),
+                (&combined, beside),
+                (&combined, mirror),
+            ] {
+                let text = export_step(&[StepPart {
+                    name: name.into(),
+                    part: part.clone(),
+                    transform,
+                }])
+                .unwrap();
+                let body = step_body(&text).unwrap();
+                let volume = body.volume(0.01).unwrap();
+                assert!(
+                    (volume - expected).abs() < expected * 0.01,
+                    "{name}, {transform}: {volume} mm³ read back, {expected} expected"
+                );
+            }
         }
     }
 
