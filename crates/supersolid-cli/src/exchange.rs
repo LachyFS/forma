@@ -243,10 +243,11 @@ fn plan(scene: &Scene, path: &Path, selected: &[String]) -> Result<Plan> {
 
 /// Check everything about an export that shows before the file is written:
 /// its format, folder and selection, and that there is something to write.
+/// What STEP can hold is only known once the kernel has built it.
 pub fn check(scene: &Scene, path: &Path, selected: &[String]) -> Result<()> {
     let plan = plan(scene, path, selected)?;
     if plan.format == Format::Step {
-        step_parts(scene, &plan.included, &mut Vec::new())?;
+        step_file(scene, &plan.included, &mut Vec::new())?;
     }
     Ok(())
 }
@@ -276,21 +277,27 @@ fn mesh_solids(mesh: &Mesh) -> std::result::Result<Vec<Mesh>, String> {
     Ok(pieces)
 }
 
-/// The parts of a STEP file: CAD parts as they are, and closed meshes with
-/// their modifiers applied. Also returns the names of the objects they come
-/// from; meshes that cannot be solid go to `notes`.
-fn step_parts(
-    scene: &Scene,
+/// What one object adds to a STEP file.
+struct StepObject<'a> {
+    name: &'a str,
+    mesh: bool,
+    solids: Vec<StepPart>,
+}
+
+/// The objects of a STEP file: CAD parts as they are, and closed meshes with
+/// their modifiers applied. Meshes that cannot be solid go to `notes`.
+fn step_objects<'a>(
+    scene: &'a Scene,
     included: &BTreeSet<u64>,
     notes: &mut Vec<String>,
-) -> Result<(Vec<StepPart>, Vec<String>)> {
-    let mut parts = Vec::new();
+) -> Result<Vec<StepObject<'a>>> {
     let mut objects = Vec::new();
     for object in &scene.objects {
         if !included.contains(&object.id) {
             continue;
         }
-        let solids = if let Some(part) = scene.object_part(object.id) {
+        let part = scene.object_part(object.id);
+        let solids = if let Some(part) = part {
             vec![part.clone()]
         } else if object.data.is_editable_mesh()
             && let Some(mesh) = scene.evaluated_mesh(object.id, EvalMode::Viewport)
@@ -311,23 +318,76 @@ fn step_parts(
         let transform = scene
             .world_transform(object.id)
             .context("Invalid object hierarchy")?;
-        for (index, part) in solids.into_iter().enumerate() {
-            parts.push(StepPart {
-                name: match index {
-                    0 => object.name.clone(),
-                    _ => format!("{}.{index:03}", object.name),
-                },
-                part,
-                transform,
-            });
-        }
-        objects.push(object.name.clone());
+        let solids = solids.into_iter().enumerate();
+        objects.push(StepObject {
+            name: &object.name,
+            mesh: part.is_none(),
+            solids: solids
+                .map(|(index, part)| StepPart {
+                    name: match index {
+                        0 => object.name.clone(),
+                        _ => format!("{}.{index:03}", object.name),
+                    },
+                    part,
+                    transform,
+                })
+                .collect(),
+        });
     }
-    ensure!(
-        !parts.is_empty(),
-        "Nothing to export as STEP · it needs parts or closed meshes"
-    );
-    Ok((parts, objects))
+    Ok(objects)
+}
+
+/// The text of a STEP file, and the names of the objects in it. The kernel
+/// refuses some closed meshes, such as one whose pieces touch at a corner.
+/// Those go to `notes`, so that they do not cost the file.
+fn step_file(
+    scene: &Scene,
+    included: &BTreeSet<u64>,
+    notes: &mut Vec<String>,
+) -> Result<(String, Vec<String>)> {
+    let mut objects = step_objects(scene, included, notes)?;
+    let write = |objects: &[StepObject]| {
+        let solids = objects.iter().flat_map(|object| &object.solids);
+        crate::cad::export_step(solids.cloned().collect())
+    };
+    let mut text = None;
+    if !objects.is_empty() {
+        text = write(&objects).ok();
+    }
+    if text.is_none() {
+        // The kernel does not say which object it refused.
+        let mut accepted = Vec::new();
+        for object in objects {
+            match write(std::slice::from_ref(&object)) {
+                Ok(_) => accepted.push(object),
+                Err(error) if object.mesh => {
+                    // The reason starts with the feature `part_from_mesh`
+                    // made, which nobody has seen.
+                    let reason = format!("{error:#}");
+                    let reason = reason.trim_start_matches("Mesh body: ");
+                    notes.push(format!("Skipped mesh `{}`: {reason}", object.name));
+                }
+                Err(error) => {
+                    return Err(error.context(format!("Could not export part `{}`", object.name)));
+                }
+            }
+        }
+        objects = accepted;
+    }
+    if objects.is_empty() {
+        let reasons: String = notes.iter().take(3).map(|n| format!(" · {n}")).collect();
+        let more = match notes.len().saturating_sub(3) {
+            0 => String::new(),
+            more => format!(" · and {more} more"),
+        };
+        bail!("Nothing to export as STEP · it needs parts or closed meshes{reasons}{more}");
+    }
+    let text = match text {
+        Some(text) => text,
+        None => write(&objects)?,
+    };
+    let names = objects.iter().map(|object| object.name.to_owned());
+    Ok((text, names.collect()))
 }
 
 /// Export effectively visible geometry, optionally only `selected` objects.
@@ -361,8 +421,7 @@ pub fn export(scene: &Scene, path: &Path, selected: &[String], unit: Unit) -> Re
                 .collect()
         }
         Format::Step => {
-            let (parts, objects) = step_parts(scene, &included, &mut notes)?;
-            let text = crate::cad::export_step(parts)?;
+            let (text, objects) = step_file(scene, &included, &mut notes)?;
             write_atomic(path, text.as_bytes())?;
             objects
         }

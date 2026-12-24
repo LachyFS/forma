@@ -170,7 +170,7 @@ Exports effectively visible objects, or only `--selected`. Every format
 writes meshes with their modifiers applied (hidden Boolean cutters still
 cut), and a note names a modifier that failed. STEP contains
 parts and closed-manifold meshes, one solid for each separate piece; open
-meshes are skipped with a note.
+meshes, and closed ones the CAD kernel cannot build, are skipped with a note.
 glTF keeps the hierarchy, materials (one primitive per used slot), cameras,
 lights and keyframes; area lights become hemisphere spot
 lights with the original light kept in `extras`.
