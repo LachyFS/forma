@@ -8,6 +8,8 @@ shows **Update ready**; installation starts only when the user chooses
 be disabled independently, and a version can be skipped. A manual check overrides
 the skipped version. Checks go on while an update is on offer, so a release that
 supersedes it takes its place; one that finds nothing newer, or fails, leaves it.
+**Restart to update** installs the update that has been downloaded, also when a
+check that is still running finds a newer one.
 Preferences live in `updates.json` beside the theme setting.
 
 Save, Discard, and Cancel are offered for unsaved projects. A save must succeed

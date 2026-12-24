@@ -847,7 +847,10 @@ impl Studio {
                                 let _ = this.update(cx, |s, cx| {
                                     s.cad.writing -= 1;
                                     s.status = match result {
-                                        Ok(()) => format!("STEP exported · {}", path.display()),
+                                        Ok(()) => {
+                                            let file = crate::platform::shown_path(&path);
+                                            format!("STEP exported · {file}")
+                                        }
                                         Err(error) => format!("STEP export failed: {error:#}"),
                                     };
                                     cx.notify();

@@ -101,6 +101,8 @@ pub(crate) async fn check(window: WindowHandle<Studio>, cx: &mut AsyncApp) -> Re
         round
     })?;
     refused(cx.update(|cx| agent.apply(cx, &add())), "sculpting")?;
+    let undone = cx.update(|cx| agent.undo(cx));
+    refused(undone.map(|_| Vec::new()), "sculpting")?;
     window.update(cx, |s, _, cx| release(s, cx))?;
     ensure!(
         window.update(cx, |s, _, _| positions(s, clay))? != round,

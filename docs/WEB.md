@@ -233,7 +233,8 @@ downloads; `globalThis.supersolidFiles.written` lists what was written.
 
 The browser hides which folder a file is in. When a picked file has the name
 of another one from the same tab, its path gets a numbered folder
-(`2/part.supersolid`), so Save never writes to the wrong one.
+(`2/part.supersolid`), so Save never writes to the wrong one. Messages show
+only the name.
 
 A stored session can be the only copy of the user's work, so it is never
 written over unseen. One that this page cannot open, for example because a
@@ -241,6 +242,13 @@ newer page stored it, is copied to its own key (`unopened-` and the time it
 was saved) and offered as a download. While a session cannot be read,
 nothing is stored. Whenever the work on screen is not being kept, the title
 bar says "Not saved in this browser" with the reason in its tooltip.
+
+Two open tabs share the one stored session, and the last one edited holds it.
+Turning the view in a tab does not take it back. When an edit replaces the
+session of another tab, that tab's unsaved work moves to a key of its own
+(`tab-` and an id, one for each tab). Once the tab is closed, the next page to
+open offers that work as a download and moves it to an `unopened-` key. A Web
+Lock held by each page tells which tabs are open.
 
 ## CAD in the browser
 
@@ -330,4 +338,5 @@ What still differs:
 - Rendered-image export (PNG) and the Blender reference render are not
   available or not tested in the browser.
 - The CAD kernel runs on the main thread without isolation (above).
-- One autosave per origin: with two tabs open, the last one to change wins.
+- One autosave per origin: with two tabs open, only the last one edited is
+  restored. Unsaved work of the other is offered as a download.

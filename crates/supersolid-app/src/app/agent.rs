@@ -286,8 +286,7 @@ impl StudioHandle {
                     bail!("Edit modes need an editable mesh selected; select one first");
                 }
             }
-            studio.agent_command(Command::SetEditMode(mode.edit_mode()), window, cx);
-            Ok(())
+            studio.agent_command(Command::SetEditMode(mode.edit_mode()), window, cx)
         })??;
         self.selection(cx)
     }
@@ -334,7 +333,7 @@ impl StudioHandle {
             }
             studio.agent_select(&[object], Some(object), cx)?;
             if studio.edit_mode != EditMode::Face {
-                studio.agent_command(Command::SetEditMode(EditMode::Face), window, cx);
+                studio.agent_command(Command::SetEditMode(EditMode::Face), window, cx)?;
             }
             studio.set_components(
                 faces
@@ -367,16 +366,16 @@ impl StudioHandle {
             // Not the scene revision: undoing a sculpt stroke moves vertices
             // in place and leaves that alone.
             let before = studio.history_version();
-            studio.agent_command(command, window, cx);
-            studio.history_version() != before
-        })
+            studio.agent_command(command, window, cx)?;
+            Ok(studio.history_version() != before)
+        })?
     }
 
     /// Fit the view to every visible object.
     pub fn frame_all(&self, cx: &mut App) -> Result<()> {
         self.update(cx, |studio, window, cx| {
             studio.agent_command(Command::FrameAll, window, cx)
-        })
+        })?
     }
 
     /// Change the view: a fixed view, the projection and the viewport
@@ -390,17 +389,18 @@ impl StudioHandle {
     ) -> Result<()> {
         self.update(cx, |studio, window, cx| {
             if let Some(view) = view {
-                studio.agent_command(view.command(), window, cx);
+                studio.agent_command(view.command(), window, cx)?;
             }
             if let Some(orthographic) = orthographic
                 && studio.scene.camera.orthographic != orthographic
             {
-                studio.agent_command(Command::ToggleProjection, window, cx);
+                studio.agent_command(Command::ToggleProjection, window, cx)?;
             }
             if let Some(mode) = shading {
-                studio.agent_command(Command::SetMode(mode), window, cx);
+                studio.agent_command(Command::SetMode(mode), window, cx)?;
             }
-        })
+            Ok(())
+        })?
     }
 
     /// Replace the scene with the startup studio scene, or an empty one, as
@@ -536,10 +536,18 @@ impl StudioHandle {
 }
 
 impl Studio {
-    /// Run an editor command on behalf of an agent, without stealing focus
-    /// state the user is in the middle of.
-    fn agent_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    /// Run an editor command on behalf of an agent. Any command ends the
+    /// user's running gesture, even one that only changes the view or takes
+    /// an edit back, so it waits like the edits do.
+    fn agent_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.ensure_idle_for_agent()?;
         self.execute(command, window, cx);
+        Ok(())
     }
 
     fn ensure_idle_for_agent(&self) -> Result<()> {
@@ -761,6 +769,16 @@ impl Studio {
             self.restart_sculpt_session(cx);
         }
         Ok(())
+    }
+
+    /// Whether this is still the scene the page started with, so a restored
+    /// session may take its place.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn is_untouched(&self) -> bool {
+        !self.dirty
+            && self.project_epoch == 0
+            && self.history.version() == 0
+            && self.unfinished_edit().is_none()
     }
 
     /// Adopt a scene restored from storage as a fresh document: no undo

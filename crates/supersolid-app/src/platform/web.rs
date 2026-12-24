@@ -169,8 +169,15 @@ async function inStore(mode, work) {
 
 // "scene" holds the last whole session, "view" the camera, name and unsaved
 // mark it has had since. A view belongs to the session it was written after
-// (`of`): another tab can have replaced that one.
+// (`of`): another tab can have replaced that one. "tab-" and the id of a tab
+// hold the session of that tab which another one has replaced.
 let current = null;
+
+// This tab, until the page is reloaded. It holds a lock for as long as it is
+// open, which tells the others that its work is still on screen.
+const tab = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const lockOf = (tab) => `supersolid-tab-${tab}`;
+globalThis.navigator?.locks?.request(lockOf(tab), () => new Promise(() => {})).catch(() => {});
 
 export async function ss_session_load() {
   const [session, view] = await inStore("readonly", (store) => [store.get("scene"), store.get("view")]);
@@ -186,12 +193,30 @@ export async function ss_session_load() {
   };
 }
 
+// Replace the stored session. One that this page has not read or written is
+// the work of another tab, and is kept apart unless a file has it.
 export async function ss_session_store(memory, name, unsaved) {
-  const session = { bytes: new Uint8Array(memory), name, unsaved, saved: Date.now() };
-  await inStore("readwrite", (store) => [
-    store.put(session, "scene"),
-    store.put({ of: session.saved, name, unsaved }, "view"),
-  ]);
+  const session = { bytes: new Uint8Array(memory), name, unsaved, saved: Date.now(), tab };
+  await inStore("readwrite", (store) => {
+    const last = store.get("scene");
+    const view = store.get("view");
+    view.onsuccess = () => {
+      const other = last.result;
+      // The time also tells sessions apart, so no two may share it.
+      if (other) session.saved = Math.max(session.saved, other.saved + 1);
+      if (other && other.saved !== current) {
+        const latest = view.result?.of === other.saved ? view.result : other;
+        if (latest.unsaved ?? true) {
+          store.put({ ...other, name: latest.name }, `tab-${other.tab ?? other.saved}`);
+        }
+      }
+      store.put(session, "scene");
+      store.put({ of: session.saved, name, unsaved }, "view");
+      // What another tab kept of this one is out of date now.
+      store.delete(`tab-${tab}`);
+    };
+    return [];
+  });
   current = session.saved;
 }
 
@@ -210,6 +235,29 @@ export async function ss_session_store_view(memory, name, unsaved) {
     return [];
   });
   return written;
+}
+
+// The last work of a tab that is closed now, if another tab's session has
+// replaced it. It moves to the sessions set aside, so it comes up only once.
+export async function ss_session_take_replaced() {
+  const held = (await globalThis.navigator?.locks?.query())?.held ?? [];
+  const open = new Set(held.map((lock) => lock.name));
+  let session = null;
+  await inStore("readwrite", (store) => {
+    const keys = store.getAllKeys();
+    keys.onsuccess = () => {
+      const key = keys.result.findLast((key) => key.startsWith("tab-") && !open.has(lockOf(key.slice(4))));
+      if (!key) return;
+      const replaced = store.get(key);
+      replaced.onsuccess = () => {
+        session = replaced.result;
+        store.put(session, `unopened-${session.saved}`);
+        store.delete(key);
+      };
+    };
+    return [];
+  });
+  return session;
 }
 
 // Keep a copy of the stored session that later saves leave alone. Each
@@ -231,6 +279,7 @@ extern "C" {
     fn ss_session_load() -> Promise;
     fn ss_session_store(bytes: &[u8], name: &str, unsaved: bool) -> Promise;
     fn ss_session_store_view(bytes: &[u8], name: &str, unsaved: bool) -> Promise;
+    fn ss_session_take_replaced() -> Promise;
     fn ss_session_set_aside() -> Promise;
 }
 
@@ -386,7 +435,7 @@ fn not_found(path: &Path) -> std::io::Error {
         std::io::ErrorKind::NotFound,
         format!(
             "{} was not opened in this tab; choose it with a file picker",
-            path.display()
+            super::shown_path(path)
         ),
     )
 }
@@ -568,7 +617,16 @@ async fn settled(promise: Promise) -> Result<JsValue> {
 
 /// The autosaved session, if there is one.
 pub(crate) async fn autosave_load() -> Result<Option<StoredSession>> {
-    let value = settled(ss_session_load()).await?;
+    stored_session(settled(ss_session_load()).await?)
+}
+
+/// Unsaved work of a closed tab that another tab's autosave has replaced, if
+/// there is any. A copy stays in storage, but it is returned only once.
+pub(crate) async fn autosave_take_replaced() -> Result<Option<StoredSession>> {
+    stored_session(settled(ss_session_take_replaced()).await?)
+}
+
+fn stored_session(value: JsValue) -> Result<Option<StoredSession>> {
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
@@ -588,7 +646,8 @@ pub(crate) async fn autosave_load() -> Result<Option<StoredSession>> {
     }))
 }
 
-/// Replace the autosave. Resolves when IndexedDB has committed it.
+/// Replace the autosave, keeping unsaved work of another tab apart. Resolves
+/// when IndexedDB has committed it.
 pub(crate) async fn autosave_store(name: &str, bytes: &[u8], unsaved: bool) -> Result<()> {
     settled(ss_session_store(bytes, name, unsaved))
         .await

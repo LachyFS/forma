@@ -15,8 +15,16 @@ globalThis.setTimeout = (run, delay) => {
 };
 
 let pages = 0;
-/** A fresh copy of the module, as after opening the page. */
+/** A fresh copy of the module, as after opening the page in another tab. */
 const openPage = () => import(`data:text/javascript,${encodeURIComponent(`${source}\n// page ${++pages}`)}`);
+
+/** The Web Locks of the tabs that are open. */
+const held = new Set();
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: {
+  request: (name, run) => { held.add(name); return run(); },
+  query: async () => ({ held: [...held].map((name) => ({ name })), pending: [] }),
+} } });
+const closeTabs = () => held.clear();
 
 const text = (bytes) => new TextDecoder().decode(bytes);
 const bytes = (value) => new TextEncoder().encode(value);
@@ -37,6 +45,7 @@ function fakeIndexedDb(records) {
   };
   function transaction(database, mode) {
     const changes = new Map();
+    const read = (key) => (changes.has(key) ? changes.get(key) : records.get(key));
     const queue = [];
     const enqueue = (run) => {
       const request = {};
@@ -49,10 +58,16 @@ function fakeIndexedDb(records) {
     const self = {
       error: null,
       objectStore: () => ({
-        get: (key) => enqueue(() => structuredClone(changes.get(key) ?? records.get(key))),
+        get: (key) => enqueue(() => structuredClone(read(key))),
+        getAllKeys: () => enqueue(() =>
+          [...new Set([...records.keys(), ...changes.keys()])].filter((key) => read(key) !== undefined).sort()),
         put: (value, key) => {
           assert.equal(mode, "readwrite");
           return enqueue(() => { changes.set(key, structuredClone(value)); });
+        },
+        delete: (key) => {
+          assert.equal(mode, "readwrite");
+          return enqueue(() => { changes.set(key, undefined); });
         },
       }),
     };
@@ -66,7 +81,10 @@ function fakeIndexedDb(records) {
         self.error = new Error(database.failure);
         return self.onabort?.();
       }
-      for (const [key, value] of changes) records.set(key, value);
+      for (const [key, value] of changes) {
+        if (value === undefined) records.delete(key);
+        else records.set(key, value);
+      }
       self.oncomplete();
     };
     later(step);
@@ -101,6 +119,7 @@ let downloads;
 beforeEach(() => {
   records = new Map();
   downloads = [];
+  closeTabs();
   globalThis.indexedDB = fakeIndexedDb(records);
   delete globalThis.supersolidFiles;
   delete globalThis.showOpenFilePicker;
@@ -217,6 +236,62 @@ test("a view goes with the session it was stored after", async () => {
   assert.equal(await page.ss_session_store_view(bytes("first view"), "a", true), false);
   session = await (await openPage()).ss_session_load();
   assert.deepEqual([text(session.bytes), session.name, session.view], ["second", "b", null]);
+});
+
+const keptApart = () => [...records].filter(([key]) => key.startsWith("tab-")).map(([, session]) => text(session.bytes));
+
+test("an edit in one tab keeps the unsaved work of another one apart", async () => {
+  const first = await openPage();
+  await first.ss_session_store(bytes("both"), "a", true);
+  const second = await openPage();
+  await second.ss_session_load();
+  await second.ss_session_store(bytes("both, precious"), "b", true);
+  assert.deepEqual(keptApart(), [], "the second tab had read what it replaced");
+
+  // Turning the view in the first tab writes nothing. An edit does.
+  assert.equal(await first.ss_session_store_view(bytes("view"), "a", true), false);
+  assert.equal(text(records.get("scene").bytes), "both, precious");
+  await first.ss_session_store(bytes("both, edited"), "a", true);
+  assert.deepEqual(keptApart(), ["both, precious"]);
+
+  // One copy for each tab, however often they take turns.
+  for (const turn of ["one", "two", "three"]) {
+    await second.ss_session_store(bytes(`second, ${turn}`), "b", true);
+    assert.equal(keptApart().length, 1);
+    await first.ss_session_store(bytes(`first, ${turn}`), "a", true);
+    assert.deepEqual(keptApart(), [`second, ${turn}`]);
+  }
+
+  // It is offered once the tab is closed, to one page only.
+  assert.equal(await (await openPage()).ss_session_take_replaced(), null, "that tab is still open");
+  closeTabs();
+  const later = await openPage();
+  assert.equal(text((await later.ss_session_load()).bytes), "first, three");
+  const offered = await later.ss_session_take_replaced();
+  assert.deepEqual([offered.name, text(offered.bytes)], ["b", "second, three"]);
+  assert.equal(await later.ss_session_take_replaced(), null);
+  assert.equal(text(records.get(`unopened-${offered.saved}`).bytes), "second, three", "a copy stays");
+});
+
+test("a tab that opened before there was a session does not write over one", async () => {
+  const first = await openPage();
+  assert.equal(await first.ss_session_load(), null);
+  const second = await openPage();
+  await second.ss_session_store(bytes("precious"), "b", true);
+  await first.ss_session_store(bytes("edited"), "a", true);
+  assert.deepEqual(keptApart(), ["precious"]);
+});
+
+test("another tab's session that a file has is not kept apart", async () => {
+  const first = await openPage();
+  await first.ss_session_store(bytes("one"), "a", true);
+  const second = await openPage();
+  await second.ss_session_store(bytes("two"), "b", true);
+  assert.deepEqual(keptApart(), ["one"]);
+  // Saved to a file, which changes the mark and the name alone.
+  await second.ss_session_store_view(bytes("view"), "bracket", false);
+  await first.ss_session_store(bytes("three"), "a", true);
+  assert.deepEqual(keptApart(), []);
 });
 
 test("a session set aside survives later saves and later failures", async () => {

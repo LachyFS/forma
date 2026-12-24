@@ -180,6 +180,13 @@ impl Studio {
     }
 
     fn begin_update_install(&mut self, cx: &mut Context<Self>) {
+        // A background check that was already running can find a newer release
+        // while the user answers or the project is being saved.
+        if matches!(self.updates.state, State::Downloading(_)) {
+            self.updates.restart_pending = false;
+            self.status = "A newer update is downloading. Restart when it is ready.".into();
+            return;
+        }
         // Another copy may have opened while the project was being saved.
         if self.update_needs_other_copies_closed() {
             self.updates.restart_pending = false;
@@ -244,7 +251,105 @@ fn project_argument(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{is_project_extension, project_argument, project_path};
-    use std::path::Path;
+    use crate::app::{Command, Studio};
+    use crate::testing::TestStudio;
+    use crate::updater::State;
+    use gpui::{TestAppContext, WindowHandle, px, size};
+    use std::path::{Path, PathBuf};
+    use supersolid_core::Scene;
+
+    /// A Studio whose dialogs the test answers, and a folder with a file in
+    /// it that a project called "bracket v1.2" would be written to.
+    fn studio_beside_a_file(
+        name: &str,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Studio>, PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("supersolid-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let there = folder.join("bracket v1.2.supersolid");
+        std::fs::write(&there, "work").unwrap();
+        // The render thread reports from outside the test's event loop.
+        cx.executor().allow_parking();
+        let window = cx.open_window(size(px(1512.), px(960.)), |window, cx| {
+            // No native build has the browser's backend, so the render thread
+            // gives up before it touches a GPU.
+            Studio::new(supersolid_render::Backend::WebGpu, None, window, cx)
+        });
+        while window
+            .update(cx, |s, _, _| s.render_error.is_none())
+            .unwrap()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+        }
+        (window, folder.join("bracket v1.2"), there)
+    }
+
+    /// Choose `path` in the open save dialog, then answer the question about
+    /// the file that is there already.
+    fn save_as(path: &Path, answer: &str, cx: &mut TestAppContext) {
+        cx.simulate_new_path_selection(|_| Some(path.into()));
+        cx.run_until_parked();
+        let (question, _) = cx.pending_prompt().expect("replaced a file without asking");
+        assert_eq!(question, "Replace bracket v1.2.supersolid?");
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn save_as_asks_before_it_replaces_a_file_the_dialog_did_not_name(cx: &mut TestAppContext) {
+        let (window, chosen, there) = studio_beside_a_file("save-as", cx);
+        for (answer, replaced) in [("Cancel", false), ("Replace", true)] {
+            let _ = window.update(cx, |s, w, cx| s.execute(Command::SaveAs, w, cx));
+            save_as(&chosen, answer, cx);
+            assert_eq!(Scene::load(&there).is_ok(), replaced, "{answer}");
+            let path = window.update(cx, |s, _, _| s.path.clone()).unwrap();
+            assert_eq!(path, replaced.then(|| there.clone()));
+        }
+        assert!(!chosen.exists());
+        // The dialog itself has asked about a name it returns in full.
+        let _ = window.update(cx, |s, w, cx| s.execute(Command::SaveAs, w, cx));
+        cx.simulate_new_path_selection(|_| Some(there.clone()));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        std::fs::remove_dir_all(there.parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn save_and_restart_asks_before_it_replaces_a_file(cx: &mut TestAppContext) {
+        let (window, chosen, there) = studio_beside_a_file("save-restart", cx);
+        for (answer, replaced) in [("Cancel", false), ("Replace", true)] {
+            let _ = window.update(cx, |s, w, cx| {
+                s.mark_edited();
+                s.updates.state = State::Ready("9.0.0".into());
+                s.execute(Command::RestartUpdate, w, cx);
+            });
+            cx.simulate_prompt_answer("Save and restart");
+            cx.run_until_parked();
+            save_as(&chosen, answer, cx);
+            assert_eq!(Scene::load(&there).is_ok(), replaced, "{answer}");
+            let _ = window.update(cx, |s, _, _| {
+                assert_eq!(s.dirty, !replaced);
+                // The update was not installed: this copy has no installer.
+                assert_eq!(matches!(s.updates.state, State::Failed(_)), replaced);
+                assert!(!s.updates.restart_pending, "the editor stays locked");
+            });
+        }
+        std::fs::remove_dir_all(there.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_restart_does_not_wait_for_a_newer_update_to_download() {
+        let mut studio = TestStudio::open(Scene::empty());
+        studio.update(|s, _, cx| {
+            s.updates.state = State::Downloading(5);
+            s.updates.restart_pending = true;
+            s.finish_update_save(true, (s.project_epoch, s.edits), cx);
+            assert!(!s.updates.restart_pending, "the editor stays locked");
+            assert!(matches!(s.updates.state, State::Downloading(5)));
+            assert!(s.status.contains("downloading"), "{}", s.status);
+        });
+    }
 
     #[test]
     fn saved_projects_always_have_an_extension_the_app_opens() {
