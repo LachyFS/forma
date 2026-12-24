@@ -866,33 +866,46 @@ mod tests {
     /// been prepared from nothing.
     #[test]
     fn a_changed_mesh_is_prepared_the_same_from_its_last_version() {
-        let mut mesh = Mesh::primitive(supersolid_core::Primitive::Cylinder);
-        mesh.subdivide();
-        mesh.groups = (0..mesh.faces.len())
-            .map(|face| u32::from(mesh.face_normal(face).y > 0.5))
+        let mut quads = Mesh::primitive(supersolid_core::Primitive::Cylinder);
+        quads.subdivide();
+        quads.groups = (0..quads.faces.len())
+            .map(|face| u32::from(quads.face_normal(face).y > 0.5))
             .collect();
-        mesh.uv_maps.clear();
-        let same = |mesh: &SharedMesh, before: &MeshGeometry, kept: bool| {
-            let (after, new) = (
-                MeshGeometry::after(mesh, Some(before)),
-                MeshGeometry::new(mesh),
-            );
+        quads.attributes = Default::default();
+        let mut triangles = quads.clone();
+        let cut = quads.triangles_with_faces();
+        triangles.groups = cut.iter().map(|(_, face)| quads.groups[*face]).collect();
+        triangles.faces = cut.iter().map(|(corners, _)| corners.to_vec()).collect();
+        // Whether the topology was kept.
+        let same = |mesh: Mesh, before: &MeshGeometry| {
+            let mesh = SharedMesh::new(mesh);
+            let after = MeshGeometry::after(&mesh, Some(before));
+            let new = MeshGeometry::new(&mesh);
             assert!(!new.triangles.is_empty());
             assert_eq!(after.triangles, new.triangles);
             assert_eq!(after.generated, new.generated);
-            assert_eq!(Arc::ptr_eq(&after.topology, &before.topology), kept);
+            Arc::ptr_eq(&after.topology, &before.topology)
         };
-        let first = MeshGeometry::after(&SharedMesh::new(mesh.clone()), None);
-        for position in mesh.positions.iter_mut().filter(|p| p.y > 0.0) {
-            *position = Vec3::new(position.x * 0.3, position.y + 2.0, position.z);
-        }
-        same(&SharedMesh::new(mesh.clone()), &first, true);
-        let mut regrouped = mesh.clone();
-        regrouped.groups.iter_mut().for_each(|group| *group = 0);
-        same(&SharedMesh::new(regrouped), &first, false);
-        mesh.faces.pop();
-        mesh.groups.pop();
-        same(&SharedMesh::new(mesh), &first, false);
+        let bent = |mesh: &Mesh| {
+            let mut mesh = mesh.clone();
+            for position in mesh.positions.iter_mut().filter(|p| p.y > 0.0) {
+                *position = Vec3::new(position.x * 0.3, position.y + 2.0, position.z);
+            }
+            mesh
+        };
+        let first = MeshGeometry::after(&SharedMesh::new(triangles.clone()), None);
+        assert!(same(bent(&triangles), &first));
+        // Quads may be cut along the other diagonal now.
+        same(
+            bent(&quads),
+            &MeshGeometry::after(&SharedMesh::new(quads.clone()), None),
+        );
+        let mut regrouped = triangles.clone();
+        regrouped.groups.fill(0);
+        assert!(!same(regrouped, &first));
+        triangles.faces.pop();
+        triangles.groups.pop();
+        assert!(!same(triangles, &first));
     }
 
     #[test]

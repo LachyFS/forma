@@ -2,7 +2,7 @@
 //! Run: cargo test -p supersolid-render --release geometry_preparation_benchmark -- --ignored --nocapture
 //! SUPERSOLID_GEOMETRY_BENCH selects baseline, optimized, or both (the default).
 use super::*;
-use std::{hint::black_box, path::Path, time::Instant};
+use std::{collections::HashSet, hint::black_box, path::Path, time::Instant};
 use supersolid_core::{Material, Mesh, Primitive};
 
 fn linked_scene(count: usize) -> Scene {
@@ -55,6 +55,36 @@ fn dense_scene(size: u32) -> Scene {
     scene
 }
 
+/// A mesh as the kernel makes them: a group for every face of the solid, each
+/// with vertices of its own, meeting its neighbours only by position.
+fn solid_scene() -> Scene {
+    let mut scene = Scene::default();
+    scene.objects.clear();
+    let id = scene.add(Primitive::Cylinder);
+    let mesh = scene.object_mesh_mut(id).unwrap();
+    mesh.subdivide();
+    let sides = |n: Vec3| [n.x > 0.5, n.y > 0.5, n.y < -0.5, n.z > 0.5].map(u32::from);
+    mesh.groups = (0..mesh.faces.len())
+        .map(|face| {
+            sides(mesh.face_normal(face))
+                .iter()
+                .fold(0, |all, side| all * 2 + side)
+        })
+        .collect();
+    let mut own = HashMap::new();
+    let mut positions = Vec::new();
+    for (face, group) in mesh.faces.iter_mut().zip(&mesh.groups) {
+        for vertex in face {
+            *vertex = *own.entry((*group, *vertex)).or_insert_with(|| {
+                positions.push(mesh.positions[*vertex as usize]);
+                positions.len() as u32 - 1
+            });
+        }
+    }
+    mesh.positions = positions;
+    scene
+}
+
 fn bundled_v8() -> Scene {
     Scene::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/scenes/v8-engine.supersolid"),
@@ -91,6 +121,7 @@ fn mesh_preparation_matches_reference_scenes() {
         linked_scene(6),
         dense_scene(16),
         grouped,
+        solid_scene(),
     ] {
         assert_geometry_matches(&scene);
     }
@@ -363,7 +394,7 @@ fn reference_geometry(scene: &Scene) -> Geometry {
             .into_iter()
             .map(|[a, b]| edge_key(a, b))
             .collect();
-        let features = feature_edges(mesh, &edges);
+        let features = reference_features(mesh, &edges);
         // Corners on a feature line, so a triangle that touches a line only at
         // a vertex still inks the join and curved lines do not bead.
         let feature_vertices: HashSet<u32> = features.iter().flat_map(|&(a, b)| [a, b]).collect();
@@ -457,4 +488,93 @@ fn reference_geometry(scene: &Scene) -> Geometry {
         }
     }
     Geometry::build(triangles)
+}
+
+fn edge_key(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+fn reference_brep_features(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+    // Part tessellations keep each B-rep face's vertices apart (so edges
+    // shade sharp), so count edge uses by position, not by index: a real
+    // B-rep edge is met by two faces at an angle, a seam between coplanar
+    // faces by two at the same angle, and a T-junction inside a face (a
+    // dotted crack) by only one.
+    let (min, max) = mesh.positions.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let step = ((max - min).length() * 1.0e-5).max(1.0e-9);
+    let cell = |index: u32| {
+        let p = mesh.positions[index as usize] / step;
+        (p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)
+    };
+    let at = |(a, b): (u32, u32)| {
+        let (a, b) = (cell(a), cell(b));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    // position key -> (first side's normal, uses, bent)
+    type Cell = (i64, i64, i64);
+    let mut sides: HashMap<(Cell, Cell), (Vec3, u32, bool)> = HashMap::with_capacity(edges.len());
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let mut normal = None;
+        for (&a, &b) in face
+            .iter()
+            .zip(face.iter().cycle().skip(1))
+            .take(face.len())
+        {
+            let key = edge_key(a, b);
+            if a == b || !edges.contains(&key) {
+                continue;
+            }
+            let n = *normal.get_or_insert_with(|| mesh.face_normal(index));
+            sides
+                .entry(at(key))
+                .and_modify(|(first, uses, bent)| {
+                    *uses += 1;
+                    *bent |= first.dot(n) < COPLANAR_COS;
+                })
+                .or_insert((n, 1, false));
+        }
+    }
+    edges
+        .iter()
+        .copied()
+        .filter(|key| {
+            sides
+                .get(&at(*key))
+                .is_some_and(|(_, uses, bent)| *uses > 1 && *bent)
+        })
+        .collect()
+}
+
+fn reference_features(mesh: &Mesh, edges: &HashSet<(u32, u32)>) -> HashSet<(u32, u32)> {
+    if mesh.has_groups() {
+        return reference_brep_features(mesh, edges);
+    }
+    let mut normals: HashMap<(u32, u32), (Vec3, u32, bool)> = HashMap::with_capacity(edges.len());
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let normal = mesh.face_normal(index);
+        for (&a, &b) in face
+            .iter()
+            .zip(face.iter().cycle().skip(1))
+            .take(face.len())
+        {
+            if a == b {
+                continue;
+            }
+            normals
+                .entry(edge_key(a, b))
+                .and_modify(|(first, uses, crease)| {
+                    *uses += 1;
+                    *crease |= first.dot(normal) < FEATURE_CREASE_COS;
+                })
+                .or_insert((normal, 1, false));
+        }
+    }
+    normals
+        .into_iter()
+        .filter(|(_, (_, uses, crease))| *uses == 1 || *crease)
+        .map(|(key, _)| key)
+        .collect()
 }
