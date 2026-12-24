@@ -194,9 +194,15 @@ pub fn check(scene: &Scene, options: &PrintCheckOptions) -> Result<Vec<ObjectRep
     Ok(reports)
 }
 
+/// How far off a face a point is taken to lie on one side of it: over the
+/// rounding of a corner and under anything a printer can make.
+const OFF_SURFACE_MM: f64 = 1.0e-4;
+
 /// One object as the checks look at it. Lengths are millimetres here.
 struct Subject<'a> {
     mesh: &'a PrintMesh,
+    /// Finds triangles by the place they are in.
+    tree: Bvh,
     /// Position of the object, for showing findings in the scene.
     origin: DVec3,
     corners: Vec<[DVec3; 3]>,
@@ -223,9 +229,14 @@ fn check_object(instance: &MeshInstance, options: &PrintCheckOptions) -> Result<
         .iter()
         .map(|&[a, b, c]| (b - a).cross(c - a))
         .collect();
+    let boxes: Vec<(DVec3, DVec3)> = corners
+        .iter()
+        .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
+        .collect();
     let (low, high) = mesh.bounds();
     let subject = Subject {
         mesh: &mesh,
+        tree: Bvh::new(&boxes, (0..boxes.len() as u32).collect()),
         origin,
         corners,
         normals,
@@ -262,7 +273,7 @@ enum ShellKind {
     Piece,
     /// The wall of a hollow inside another shell.
     Hollow,
-    /// Its faces point inwards, but nothing is around it.
+    /// Its faces point inwards, but it does not lie in a solid.
     InsideOut,
 }
 
@@ -351,15 +362,74 @@ impl Subject<'_> {
             .collect();
         for i in 0..shells.len() {
             let (ref shell, low, high) = shells[i];
+            // Boxes are quick to compare and rule out most, but a peg standing
+            // in a bore has its box inside the ring's box too.
             let inside = shell.kind == ShellKind::InsideOut
                 && shells.iter().any(|(other, other_low, other_high)| {
                     other.volume > 0.0 && other_low.cmple(low).all() && other_high.cmpge(high).all()
-                });
+                })
+                && self.lies_in_solid(&shell.triangles);
             if inside {
                 shells[i].0.kind = ShellKind::Hollow;
             }
         }
         shells.into_iter().map(|(shell, ..)| shell).collect()
+    }
+
+    /// Whether an inside-out shell is the wall of a hollow, with material of
+    /// other shells all around it.
+    fn lies_in_solid(&self, shell: &[u32]) -> bool {
+        const SAMPLES: usize = 8;
+        let mut near = Vec::new();
+        let count = shell.len().min(SAMPLES);
+        (0..count).all(|i| {
+            let triangle = shell[i * shell.len() / count] as usize;
+            let [a, b, c] = self.corners[triangle];
+            // The faces of a hollow point into it, away from walls it touches.
+            let point =
+                (a + b + c) / 3.0 + self.normals[triangle].normalize_or_zero() * OFF_SURFACE_MM;
+            // Triangles of a shell are listed in order.
+            self.depth(point, |t| shell.binary_search(&t).is_ok(), &mut near) > 0
+        })
+    }
+
+    /// How many solids a point lies in: 1 in a plain one, 2 where two overlap,
+    /// and 0 outside or in a hollow. Counts the faces a ray from the point
+    /// leaves through, less those it enters by. Ignores triangles that `skip`
+    /// picks. `near` is scratch space.
+    fn depth(&self, point: DVec3, skip: impl Fn(u32) -> bool, near: &mut Vec<u32>) -> i32 {
+        /// Well off the axes and diagonals that edges of parts run along.
+        const DIRECTIONS: [DVec3; 4] = [
+            DVec3::new(0.310_6, 0.538_1, 0.783_6),
+            DVec3::new(-0.713_9, 0.261_7, 0.649_5),
+            DVec3::new(0.476_3, -0.827_9, 0.296_1),
+            DVec3::new(-0.187_3, -0.398_7, -0.897_8),
+        ];
+        let reach = 2.0 * (self.high - self.low).length();
+        let mut depth = 0;
+        for direction in DIRECTIONS {
+            self.tree
+                .query_segment(point, point + direction * reach, 0.0, near);
+            depth = 0;
+            let mut clean = true;
+            for &triangle in near.iter().filter(|&&t| !skip(t)) {
+                let hit = ray_hits(point, direction, self.corners[triangle as usize]);
+                if let Some(hit) = hit.filter(|hit| hit.distance > 0.0) {
+                    clean &= !hit.on_edge;
+                    depth += if direction.dot(self.normals[triangle as usize]) > 0.0 {
+                        1
+                    } else {
+                        -1
+                    };
+                }
+            }
+            // Through an edge a ray meets both faces beside it, or neither.
+            // Another direction settles it.
+            if clean {
+                break;
+            }
+        }
+        depth
     }
 
     fn closed_surface(&self, shells: &[Shell]) -> Option<Finding> {
@@ -463,33 +533,51 @@ impl Subject<'_> {
         const NEAR: f64 = 1.0e-3;
         let nozzle = mm(printer.nozzle);
         let limit = 2.0 * nozzle * (1.0 - ROUNDING);
-        let boxes: Vec<(DVec3, DVec3)> = self
-            .corners
-            .iter()
-            .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
-            .collect();
-        let tree = Bvh::new(&boxes, (0..boxes.len() as u32).collect());
+        let tree = &self.tree;
+        // What is inside is only known where the surface is whole.
+        let faults = &self.mesh.faults;
+        let whole = faults.open.is_empty() && faults.twisted.is_empty();
         let mut near = Vec::new();
+        let mut hits = Vec::new();
         let mut thinnest = f64::INFINITY;
         let mut thin = BTreeSet::new();
         for (triangle, point) in self.samples() {
             let inward = -self.normals[triangle as usize].normalize_or_zero();
             tree.query_segment(point, point + inward * limit, 0.0, &mut near);
-            let hit = near
-                .iter()
-                .filter(|&&other| other != triangle)
-                .filter_map(|&other| {
-                    let distance = ray_hits(point, inward, self.corners[other as usize])?;
-                    (distance > 0.0 && distance < limit).then_some((distance, other))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
+            hits.clear();
+            hits.extend(
+                near.iter()
+                    .filter(|&&other| other != triangle)
+                    .filter_map(|&other| {
+                        let hit = ray_hits(point, inward, self.corners[other as usize])?;
+                        (hit.distance > 0.0 && hit.distance < limit)
+                            .then_some((hit.distance, other))
+                    }),
+            );
+            if hits.is_empty() {
+                continue;
+            }
+            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            // Solids that overlap print as one, so the skin of one inside the
+            // other is neither side of a wall. That starts in the open and ends
+            // where all material does.
+            let mut depth_at =
+                |distance| self.depth(point + inward * distance, |_| false, &mut near);
+            if whole && depth_at(-OFF_SURFACE_MM) != 0 {
+                continue;
+            }
+            let hit = hits.iter().copied().find(|&(distance, other)| {
+                !whole
+                    || inward.dot(self.normals[other as usize]) > 0.0
+                        && depth_at(distance + OFF_SURFACE_MM) <= 0
+            });
             let Some((distance, other)) = hit else {
                 continue;
             };
             let across = self.normals[other as usize].normalize_or_zero();
             let facing = inward.dot(across);
-            // A face seen from outside is another piece reaching in, and one
-            // over 60 degrees off is the side of a corner, not a wall.
+            // A face seen from outside belongs to another piece, and one over
+            // 60 degrees off is the side of a corner, not a wall.
             if facing <= 0.5 + ROUNDING {
                 continue;
             }
@@ -507,7 +595,7 @@ impl Subject<'_> {
                 tree.query_box(tip - NEAR, tip + NEAR, &mut near);
                 if near.iter().any(|&t| {
                     ray_hits(tip, inward, self.corners[t as usize])
-                        .is_some_and(|distance| distance.abs() <= NEAR)
+                        .is_some_and(|hit| hit.distance.abs() <= NEAR)
                 }) {
                     continue;
                 }
@@ -674,9 +762,16 @@ impl Subject<'_> {
     }
 }
 
-/// Distance along a ray to a triangle seen from either side. Rays through a
-/// shared edge count for both faces, so none slips between them.
-fn ray_hits(origin: DVec3, direction: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64> {
+/// Where a ray meets a triangle.
+struct Hit {
+    distance: f64,
+    /// So close to the rim that the triangle next to it may be met as well.
+    on_edge: bool,
+}
+
+/// Where a ray meets a triangle, seen from either side. Rays through a shared
+/// edge count for both faces, so none slips between them.
+fn ray_hits(origin: DVec3, direction: DVec3, [a, b, c]: [DVec3; 3]) -> Option<Hit> {
     const EDGE: f64 = 1.0e-9;
     let (ab, ac) = (b - a, c - a);
     let p = direction.cross(ac);
@@ -688,10 +783,11 @@ fn ray_hits(origin: DVec3, direction: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f6
     let u = s.dot(p) / determinant;
     let q = s.cross(ab);
     let v = direction.dot(q) / determinant;
-    if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
-        return None;
-    }
-    Some(ac.dot(q) / determinant)
+    let inside = u.min(v).min(1.0 - u - v);
+    (inside >= -EDGE).then(|| Hit {
+        distance: ac.dot(q) / determinant,
+        on_edge: inside <= EDGE,
+    })
 }
 
 /// The share of a triangle's area above `height`, from its corner heights.
@@ -989,6 +1085,116 @@ mod tests {
         assert!(finding.message.starts_with("A piece is inside out."));
         assert_eq!(finding.spots.triangles.len(), 12);
         assert_eq!(found(&wrong, PrintCheck::HiddenVoid), None);
+    }
+
+    /// A block with a square hole through it, 40 mm across and 10 mm high.
+    fn frame(hole: f32) -> Mesh {
+        let mut cut = block(hole, 20.0, hole);
+        let inset = (40.0 - hole) / 2.0;
+        for p in &mut cut.positions {
+            *p += Vec3::new(inset, -5.0, inset) / 1000.0;
+        }
+        block(40.0, 10.0, 40.0)
+            .boolean(&cut, BooleanOperation::Difference, &Default::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_piece_in_an_open_hole_is_not_a_hollow() {
+        let peg = inside_out(block(5.0, 8.0, 5.0));
+        // Free in the middle, and flush with the wall on one side.
+        for x in [17.5, 8.0] {
+            let mut ring = frame(24.0);
+            join(&mut ring, &peg, Vec3::new(x, 0.0, 17.5));
+            let ring = report(ring);
+            let finding = found(&ring, PrintCheck::ClosedSurface).unwrap();
+            assert!(finding.message.starts_with("A piece is inside out."));
+            assert_eq!(finding.severity, Severity::Problem);
+            assert_eq!(found(&ring, PrintCheck::HiddenVoid), None);
+        }
+        // The same shape in the material beside the hole is one.
+        let mut ring = frame(20.0);
+        join(&mut ring, &peg, Vec3::new(2.5, 1.0, 17.5));
+        let ring = report(ring);
+        assert_eq!(found(&ring, PrintCheck::ClosedSurface), None);
+        assert!(found(&ring, PrintCheck::HiddenVoid).is_some());
+
+        // Inside out within a hollow, where there is no material around it.
+        let mut nested = block(30.0, 30.0, 30.0);
+        join(
+            &mut nested,
+            &inside_out(block(20.0, 20.0, 20.0)),
+            Vec3::splat(5.0),
+        );
+        let mut right = nested.clone();
+        join(&mut right, &block(4.0, 4.0, 4.0), Vec3::splat(13.0));
+        join(
+            &mut nested,
+            &inside_out(block(4.0, 4.0, 4.0)),
+            Vec3::splat(13.0),
+        );
+        let nested = report(nested);
+        assert!(found(&nested, PrintCheck::ClosedSurface).is_some());
+        let hollow =
+            "There is a sealed hollow of 8,000 mm³ inside. Supports in it cannot come out.";
+        assert_eq!(
+            found(&nested, PrintCheck::HiddenVoid).unwrap().message,
+            hollow
+        );
+        let right = report(right);
+        assert_eq!(found(&right, PrintCheck::ClosedSurface), None);
+        assert_eq!(
+            found(&right, PrintCheck::HiddenVoid).unwrap().message,
+            hollow
+        );
+    }
+
+    #[test]
+    fn overlapping_solids_are_as_thick_as_both() {
+        let pair = |a: Mesh, b: Mesh, at: Vec3| {
+            let mut pair = a;
+            join(&mut pair, &b, at);
+            report(pair)
+        };
+        let cube = || block(20.0, 20.0, 20.0);
+        for at in [
+            Vec3::new(19.5, 0.0, 0.0),
+            Vec3::new(19.5, 3.0, 4.0),
+            Vec3::new(0.0, 0.0, 19.5),
+            Vec3::new(19.7, 0.0, 19.7),
+        ] {
+            let pair = pair(cube(), cube(), at);
+            assert_eq!(found(&pair, PrintCheck::ThinWall), None, "{at}");
+            assert!(found(&pair, PrintCheck::SeparatePieces).is_some());
+        }
+        // Two sheets that are thin even together, and two that are not.
+        let sheet = || block(40.0, 20.0, 0.4);
+        let thin = pair(sheet(), sheet(), Vec3::new(0.0, 0.0, 0.2));
+        assert_eq!(
+            found(&thin, PrintCheck::ThinWall).unwrap().message,
+            "Wall is 0.6 mm at its thinnest. Make it at least 0.8 mm."
+        );
+        let sheet = || block(40.0, 20.0, 0.6);
+        let enough = pair(sheet(), sheet(), Vec3::new(0.0, 0.0, 0.5));
+        assert_eq!(found(&enough, PrintCheck::ThinWall), None);
+        // A sheet that sticks out of a block is thin where it is on its own.
+        let fin = pair(cube(), block(0.5, 40.0, 20.0), Vec3::new(10.0, 0.0, 0.0));
+        assert!(
+            found(&fin, PrintCheck::ThinWall)
+                .unwrap()
+                .message
+                .starts_with("Wall is 0.5 mm")
+        );
+        // The skin over a hollow is a wall between two shells.
+        let skin = pair(
+            cube(),
+            inside_out(block(10.0, 10.0, 10.0)),
+            Vec3::new(9.5, 5.0, 5.0),
+        );
+        assert_eq!(
+            found(&skin, PrintCheck::ThinWall).unwrap().message,
+            "Wall is 0.5 mm at its thinnest. Make it at least 0.8 mm."
+        );
     }
 
     #[test]

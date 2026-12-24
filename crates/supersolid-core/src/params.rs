@@ -550,6 +550,7 @@ mod tests {
         );
         assert_eq!(parameters.infer_kind("2°", MM), Ok(Quantity::Angle));
         assert_eq!(parameters.infer_kind("1in", MM), Ok(Quantity::Length));
+        assert_eq!(parameters.infer_kind("1/8in*2", MM), Ok(Quantity::Length));
         assert_eq!(parameters.infer_kind("2 * 3", MM), Ok(Quantity::Length));
         assert_eq!(parameters.infer_kind("slots * 2", MM), Ok(Quantity::Number));
         assert_eq!(
