@@ -1896,12 +1896,13 @@ impl Studio {
             "obj" => self.open_from(path, true, cx),
             "stl" => self.open_stl_from(path, self.stl_unit, cx),
             "step" | "stp" => self.import_step_from(path, cx),
-            // The other two are the app's earlier names; see `Scene::from_bytes`.
-            "supersolid" | "forma" | "mallow" if self.dirty => {
+            project if update_flow::is_project_extension(project) && self.dirty => {
                 self.status = "Save or discard your changes, then drop the project again".into();
                 cx.notify();
             }
-            "supersolid" | "forma" | "mallow" => self.open_from(path, false, cx),
+            project if update_flow::is_project_extension(project) => {
+                self.open_from(path, false, cx)
+            }
             _ => {
                 self.status =
                     "Drop a .supersolid project or a .gltf, .glb, .obj, .stl or .step file".into();
@@ -2057,7 +2058,7 @@ impl Studio {
             Command::ExportGltf => "glb",
             Command::ExportImage if cfg!(not(target_family = "wasm")) => output.format.extension(),
             Command::ExportImage => "png",
-            _ => "supersolid",
+            _ => update_flow::PROJECT_EXTENSION,
         };
         // Images start from the Render tab's output: its file name, and its
         // folder when that folder exists.
@@ -2087,7 +2088,9 @@ impl Studio {
                 }
                 match result {
                     Ok(Ok(Some(mut path))) => {
-                        if path.extension().is_none() {
+                        if kind == Command::SaveAs {
+                            path = update_flow::project_path(path);
+                        } else if path.extension().is_none() {
                             path.set_extension(extension);
                         }
                         match kind {

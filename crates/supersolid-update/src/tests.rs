@@ -175,3 +175,84 @@ fn preferences_persist_and_corruption_is_not_silently_ignored() {
     fs::write(path.clone(), b"broken").unwrap();
     assert!(Preferences::load(&path).is_err());
 }
+
+/// Installed copies compare these with their own values and refuse anything
+/// else, so a rename of the app must leave them alone.
+#[test]
+fn installed_copies_still_recognise_the_update_identity() {
+    assert_eq!(PACKAGE_ID, "Forma");
+    assert_eq!(REPOSITORY, "lachyfs/forma");
+    assert_eq!(
+        PUBLIC_KEY.trim(),
+        "XoxED+Lk5CE3NofHB9dmX0Y2I91c2jg6BXvg2NMKhw0="
+    );
+}
+
+#[test]
+fn slow_connections_have_time_for_the_whole_package() {
+    // The largest 0.2.3 package over 1 Mbit/s, and a small one that still
+    // gets time for a slow start.
+    let linux = 85_800_000;
+    assert!(download_timeout(linux) >= Duration::from_secs(linux * 8 / 1_000_000));
+    assert_eq!(download_timeout(1), Duration::from_secs(300));
+}
+
+/// Runs a copy of this test program from an AppImage's mounted layout, since
+/// Linux finds the installation from the executable and the environment.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_updates_wait_in_a_private_folder() {
+    if std::env::var_os("SUPERSOLID_TEST_INSTALLED").is_some() {
+        let manager = manager("http://127.0.0.1", Duration::from_secs(1)).unwrap();
+        assert_eq!(manager.get_app_id(), PACKAGE_ID);
+        assert_eq!(manager.get_current_version_as_string(), "1.0.0");
+        println!(
+            "packages: {}\nmanager: {}",
+            locator().unwrap().get_packages_dir().display(),
+            locator_config().unwrap().unwrap().PackagesDir.display()
+        );
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let binaries = root.path().join("mount/usr/bin");
+    fs::create_dir_all(&binaries).unwrap();
+    let app = binaries.join("supersolid");
+    fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+    fs::write(binaries.join("UpdateNix"), b"").unwrap();
+    fs::write(
+        binaries.join("sq.version"),
+        "<package><metadata><id>Forma</id><version>1.0.0</version></metadata></package>",
+    )
+    .unwrap();
+    let image = root.path().join("Supersolid.AppImage");
+    fs::write(&image, b"").unwrap();
+    let run = || {
+        let output = std::process::Command::new(&app)
+            .args(["--exact", "--nocapture"])
+            .arg("tests::linux_updates_wait_in_a_private_folder")
+            .env("SUPERSOLID_TEST_INSTALLED", "1")
+            .env("APPIMAGE", &image)
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), text)
+    };
+    let folder = root.path().join("cache/supersolid-updates");
+    let (passed, text) = run();
+    assert!(passed, "{text}");
+    for line in ["packages", "manager"] {
+        assert!(
+            text.contains(&format!("{line}: {}\n", folder.display())),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // Another account that could change the folder could swap the package.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(!run().0);
+}

@@ -1,4 +1,8 @@
 //! Authenticated full-package updates. No GUI or installation policy lives here.
+#[cfg(unix)]
+mod private_folder;
+mod running;
+
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -10,10 +14,12 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::mpsc::Sender,
+    sync::{OnceLock, mpsc::Sender},
     time::Duration,
 };
-use velopack::locator::{LocationContext, auto_locate_app_manifest};
+use velopack::locator::{
+    LocationContext, VelopackLocator, VelopackLocatorConfig, auto_locate_app_manifest,
+};
 use velopack::{UpdateInfo, UpdateManager, UpdateOptions, VelopackAsset, sources::HttpSource};
 
 // Both identities predate the rename from Forma and stay fixed: installed
@@ -43,20 +49,91 @@ pub fn channel(version: &Version) -> &'static str {
     }
 }
 
+/// This process's share of the lock every running copy holds.
+static RUNNING: OnceLock<running::RunningCopy> = OnceLock::new();
+
 /// Velopack's implicit startup installation would bypass our signed metadata and
 /// editor save flow. Every installation must instead pass through Candidate.
 pub fn startup() {
-    velopack::VelopackApp::build()
-        .set_auto_apply_on_startup(false)
-        .run();
+    // An error means there is no installation, or no safe folder for its
+    // packages (`installed_version` reports which): there is nothing to tidy.
+    if let Ok(paths) = locator_config() {
+        let mut app = velopack::VelopackApp::build().set_auto_apply_on_startup(false);
+        if let Some(paths) = paths {
+            app = app.set_locator(paths);
+        }
+        app.run();
+    }
+    // Only the Windows helper closes other copies, so only there does it
+    // matter whether any are open.
+    if cfg!(windows)
+        && let Ok(locator) = locator()
+        && let Ok(copy) = running::RunningCopy::register(&locator.get_packages_dir())
+    {
+        let _ = RUNNING.set(copy);
+    }
 }
 
-fn manager(base: &str) -> Result<UpdateManager> {
+/// Whether installing an update would close another open copy. On Windows the
+/// update helper ends every process started from the installation folder,
+/// without asking any of them to save.
+pub fn other_copies_running() -> bool {
+    RUNNING.get().is_some_and(|copy| !copy.is_only())
+}
+
+/// Where this installation and its downloaded packages are.
+///
+/// The helper installs a package some time after its hash was checked, so
+/// nobody else may be able to change the folder it waits in. Velopack's own
+/// folder on Linux is in `/var/tmp`, shared by every account.
+pub fn locator() -> Result<VelopackLocator> {
+    let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
+    #[cfg(target_os = "linux")]
+    let locator = {
+        drop(locator);
+        // Linux finds the installation from the executable; the empty root
+        // only carries the packages folder along.
+        auto_locate_app_manifest(LocationContext::FromSpecifiedRootDir(
+            PathBuf::new(),
+            Some(private_folder::packages()?),
+        ))?
+    };
+    Ok(locator)
+}
+
+/// [`locator`]'s paths for Velopack, where they differ from its defaults.
+pub fn locator_config() -> Result<Option<VelopackLocatorConfig>> {
+    #[cfg(target_os = "linux")]
+    {
+        let locator = locator()?;
+        let binaries = locator.get_current_bin_dir();
+        Ok(Some(VelopackLocatorConfig {
+            RootAppDir: locator.get_appimage_path(),
+            UpdateExePath: locator.get_update_path(),
+            PackagesDir: locator.get_packages_dir(),
+            ManifestPath: binaries.join("sq.version"),
+            CurrentBinaryDir: binaries,
+            IsPortable: locator.get_is_portable(),
+        }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(None)
+}
+
+/// How long a package of `size` bytes may take to download. Velopack limits
+/// the whole transfer and starts again from nothing after a failure, so a
+/// fixed limit would lock slow connections out of every update.
+fn download_timeout(size: u64) -> Duration {
+    const SLOWEST_BYTES_PER_SECOND: u64 = 32 * 1024;
+    Duration::from_secs((size / SLOWEST_BYTES_PER_SECOND).max(300))
+}
+
+fn manager(base: &str, timeout: Duration) -> Result<UpdateManager> {
     Ok(UpdateManager::new(
         HttpSource::new_with_options(
             base,
             velopack::HttpOptions {
-                TimeoutMilliseconds: 300_000,
+                TimeoutMilliseconds: timeout.as_millis() as u64,
                 ..Default::default()
             },
         ),
@@ -64,7 +141,7 @@ fn manager(base: &str) -> Result<UpdateManager> {
             MaximumDeltasBeforeFallback: -1,
             ..Default::default()
         }),
-        None,
+        locator_config()?,
     )?)
 }
 
@@ -80,12 +157,11 @@ pub fn installed_version() -> Result<Version> {
     let embedded = option_env!("SUPERSOLID_RELEASE_VERSION")
         .context("Install a packaged release to receive updates.")?;
     let version = Version::parse(embedded)?;
-    let manager = manager("https://github.com/lachyfs/forma/releases")?;
+    let locator = locator()?;
     ensure!(
-        manager.get_current_version() == version,
+        locator.get_manifest_version() == version,
         "Installed and application versions disagree."
     );
-    let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
     ensure!(
         locator.get_manifest_id() == PACKAGE_ID,
         "Unexpected installation identity."
@@ -249,7 +325,7 @@ impl Candidate {
             "Release and signed metadata disagree"
         );
         Ok(Some(Self {
-            manager: manager(&base)?,
+            manager: manager(&base, download_timeout(manifest.asset.Size))?,
             manifest,
         }))
     }
@@ -271,7 +347,7 @@ impl Candidate {
     }
 
     fn package_path(&self) -> Result<PathBuf> {
-        Ok(auto_locate_app_manifest(LocationContext::FromCurrentExe)?
+        Ok(locator()?
             .get_packages_dir()
             .join(&self.manifest.asset.FileName))
     }
