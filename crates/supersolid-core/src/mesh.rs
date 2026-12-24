@@ -324,7 +324,7 @@ impl Mesh {
             );
             let normal = polygon_normal(&self.positions, face);
             ensure!(
-                normal.length_squared() > 1.0e-20,
+                spans_area(&self.positions, face, normal),
                 "Face {index} has zero area"
             );
             self.project_face(face, normal, &mut scratch.points);
@@ -368,7 +368,7 @@ impl Mesh {
     /// triangulable. Its indices must be in range.
     pub(crate) fn face_shape_is_valid(&self, face: &[u32], scratch: &mut Triangulation) -> bool {
         let normal = polygon_normal(&self.positions, face);
-        if normal.length_squared() <= 1.0e-20 {
+        if !spans_area(&self.positions, face, normal) {
             return false;
         }
         self.project_face(face, normal, &mut scratch.points);
@@ -622,9 +622,12 @@ impl Triangulation {
             .take(points.len())
             .map(|(a, b)| a.x as f64 * b.y as f64 - a.y as f64 * b.x as f64)
             .sum();
-        if area.abs() < 1.0e-20 {
+        // Points are relative to the first, so this follows the face's size.
+        let unit = area_unit(points.iter().map(|p| p.as_dvec2().length_squared()));
+        if area.abs() < 1.0e-20 * unit {
             return;
         }
+        let flat = 1.0e-14 * unit;
         let sign = area.signum();
         let remaining = &mut self.remaining;
         remaining.clear();
@@ -635,14 +638,14 @@ impl Triangulation {
                 let a = remaining[(i + remaining.len() - 1) % remaining.len()];
                 let b = remaining[i];
                 let c = remaining[(i + 1) % remaining.len()];
-                if cross(points[a], points[b], points[c]) * sign <= 1.0e-14 {
+                if cross(points[a], points[b], points[c]) * sign <= flat {
                     continue;
                 }
                 if remaining.iter().any(|&p| {
                     p != a
                         && p != b
                         && p != c
-                        && in_triangle(points[p], points[a], points[b], points[c], sign)
+                        && in_triangle(points[p], points[a], points[b], points[c], sign, flat)
                 }) {
                     continue;
                 }
@@ -663,7 +666,7 @@ impl Triangulation {
             points[remaining[1]],
             points[remaining[2]],
         ) * sign
-            <= 1.0e-14
+            <= flat
         {
             self.triangles.clear();
             return;
@@ -699,15 +702,42 @@ pub(crate) fn polygon_normal(positions: &[Vec3], face: &[u32]) -> Vec3 {
     normal
 }
 
+/// The scale area thresholds are relative to: the square of a polygon's
+/// extent, but never more than a square metre, so that no face accepted by
+/// the fixed thresholds of earlier versions is refused.
+fn area_unit(squared_distances: impl Iterator<Item = f64>) -> f64 {
+    squared_distances.fold(0.0, f64::max).min(1.0)
+}
+
+/// Whether a polygon covers any area, given its [`polygon_normal`].
+///
+/// Doubled areas up to 1e-10 m² used to be refused. The facets of a 0.2 mm
+/// fillet are smaller than that although they are as well shaped as those of
+/// a building, so small faces are judged by their longest edge instead. The
+/// old limit still holds for large ones, because files may contain needles
+/// that a purely relative limit would refuse.
+pub(crate) fn spans_area(positions: &[Vec3], face: &[u32], normal: Vec3) -> bool {
+    let longest = face
+        .iter()
+        .zip(face.iter().cycle().skip(1))
+        .map(|(&a, &b)| {
+            positions[a as usize]
+                .as_dvec3()
+                .distance_squared(positions[b as usize].as_dvec3())
+        })
+        .fold(0.0, f64::max);
+    normal.as_dvec3().length_squared() > (1.0e-12 * longest * longest).min(1.0e-20)
+}
+
 fn cross(a: Vec2, b: Vec2, c: Vec2) -> f64 {
     (b.x as f64 - a.x as f64) * (c.y as f64 - a.y as f64)
         - (b.y as f64 - a.y as f64) * (c.x as f64 - a.x as f64)
 }
 
-fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2, sign: f64) -> bool {
-    cross(a, b, p) * sign >= -1.0e-14
-        && cross(b, c, p) * sign >= -1.0e-14
-        && cross(c, a, p) * sign >= -1.0e-14
+fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2, sign: f64, slack: f64) -> bool {
+    cross(a, b, p) * sign >= -slack
+        && cross(b, c, p) * sign >= -slack
+        && cross(c, a, p) * sign >= -slack
 }
 
 fn simple_polygon(points: &[Vec2]) -> bool {

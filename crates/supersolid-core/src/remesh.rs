@@ -580,7 +580,7 @@ fn push_quad(positions: &[Vec3], faces: &mut Vec<Vec<u32>>, quad: [u32; 4]) -> R
 /// accepts ordinary faces; anything else is checked by the validator itself.
 pub(crate) fn face_is_valid(positions: &[Vec3], face: &[u32]) -> bool {
     let normal = crate::mesh::polygon_normal(positions, face);
-    if normal.length_squared() <= 1.0e-20 {
+    if !crate::mesh::spans_area(positions, face, normal) {
         return false;
     }
     if face.len() == 3 {

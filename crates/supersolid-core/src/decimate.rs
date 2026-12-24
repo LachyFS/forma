@@ -61,10 +61,8 @@ const WEAK_WEIGHT: f64 = 1.0;
 const UV_MATCH: f32 = 1.0e-6;
 /// Smallest cosine between a triangle's normal before and after a collapse.
 const MIN_NORMAL_COS: f64 = 1.0e-3;
-/// Smallest squared doubled triangle area a collapse may produce. The
-/// validator rejects `1e-20`; this keeps a margin after rounding to `f32`.
-const MIN_AREA2: f64 = 1.0e-18;
-/// Smallest doubled triangle area relative to its longest squared edge.
+/// Smallest doubled triangle area relative to its longest squared edge, far
+/// above what the validator refuses so it survives rounding to `f32`.
 const MIN_SHAPE: f64 = 1.0e-6;
 const NO_MIRROR: u32 = u32::MAX;
 
@@ -958,7 +956,7 @@ impl Decimator {
             let before = (old[1] - old[0]).cross(old[2] - old[0]);
             let after = (new[1] - new[0]).cross(new[2] - new[0]);
             let area2 = after.length_squared();
-            if area2 <= MIN_AREA2 {
+            if area2 <= 0.0 {
                 return false;
             }
             let longest = (new[1] - new[0])

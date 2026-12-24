@@ -153,7 +153,11 @@ impl Mesh {
             for k in 0..face.len() {
                 let (a, b) = (points[k], points[(k + 1) % face.len()]);
                 ensure!(
-                    (b - a).cross(position - a).length_squared() > 1.0e-20,
+                    crate::mesh::spans_area(
+                        &[a, b, position],
+                        &[0, 1, 2],
+                        (b - a).cross(position - a)
+                    ),
                     "Poking face {f} would create a degenerate triangle; try another centre mode"
                 );
             }

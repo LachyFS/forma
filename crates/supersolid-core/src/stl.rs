@@ -191,7 +191,7 @@ impl MeshBuilder {
         );
         let [a, b, c] = points;
         ensure!(
-            (b - a).cross(c - a).length_squared() > 1.0e-20,
+            crate::mesh::spans_area(&points, &[0, 1, 2], (b - a).cross(c - a)),
             "STL triangle is degenerate or too small after unit conversion"
         );
         let mut face = Vec::with_capacity(3);
