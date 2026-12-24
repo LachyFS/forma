@@ -385,7 +385,9 @@ impl Mesh {
     /// **Individual mode**: each selected face is inset on its own.
     ///
     /// `depth` moves the inner faces along their (angle-weighted) normals.
-    /// `outset` grows the rim into the unselected faces instead (region mode).
+    /// `outset` grows the rim into the unselected faces instead (region mode);
+    /// `depth` then moves the selected faces themselves, never the rest of the
+    /// mesh.
     /// Inner and rim faces take UVs interpolated at their new positions inside
     /// the faces they came from, so planar input keeps its UV layout exactly.
     ///
@@ -488,6 +490,13 @@ impl Mesh {
             "Outset needs unselected faces around the selection"
         );
         let use_boundary = options.use_boundary && !options.outset;
+        let depth = if options.outset { 0.0 } else { options.depth };
+        // An outset only changes the unselected faces beside the selection, so
+        // a flaw elsewhere in the mesh is no reason to refuse it.
+        let selected_vertices: BTreeSet<u32> = selected
+            .iter()
+            .flat_map(|&f| self.faces[f].iter().copied())
+            .collect();
         let topology = MeshTopology::new(self);
         let mut kinds = vec![EdgeKind::Outside; topology.edge_count()];
         for (edge, kind) in kinds.iter_mut().enumerate() {
@@ -500,6 +509,18 @@ impl Mesh {
                 continue;
             }
             let [a, b] = topology.edge(edge);
+            let regular = corners.len() == 1
+                || corners.len() == 2
+                    && topology.corner_vertex(corners[0] as usize)
+                        != topology.corner_vertex(corners[1] as usize);
+            if options.outset
+                && !regular
+                && !selected_vertices.contains(&a)
+                && !selected_vertices.contains(&b)
+            {
+                *kind = EdgeKind::Free;
+                continue;
+            }
             ensure!(
                 corners.len() <= 2,
                 "Inset needs a manifold selection; edge {a}-{b} is shared by more than two faces"
@@ -594,7 +615,7 @@ impl Mesh {
         let corner_point = |corner: usize| self.positions[topology.corner_vertex(corner) as usize];
         let mut targets: Vec<Option<Vec3>> = Vec::with_capacity(sectors.len());
         for sector in &sectors {
-            if !sector.inset && options.depth == 0.0 {
+            if !sector.inset && depth == 0.0 {
                 targets.push(None);
                 continue;
             }
@@ -662,13 +683,13 @@ impl Mesh {
                     options.even_offset,
                 )?;
             }
-            if options.depth != 0.0 {
+            if depth != 0.0 {
                 let shell = if options.even_offset {
                     shell_factor(normal, &normals)
                 } else {
                     1.0
                 };
-                target += normal * (options.depth * shell * scale);
+                target += normal * (depth * shell * scale);
             }
             check_position(target)?;
             targets.push(Some(target));
@@ -737,7 +758,66 @@ impl Mesh {
                 builder.add_face_with_corners(rim, Some(face), &corners);
             }
         }
+        if options.outset && options.depth != 0.0 {
+            // Last, so the rims took their UVs where the faces really were.
+            self.move_faces_by_depth(&mut builder, selected, options)?;
+        }
         builder.finish()
+    }
+
+    /// Move the vertices of `faces` along the faces' angle-weighted normals by
+    /// the inset depth.
+    fn move_faces_by_depth(
+        &self,
+        builder: &mut MeshBuilder,
+        faces: &BTreeSet<usize>,
+        options: &InsetOptions,
+    ) -> Result<()> {
+        #[derive(Default)]
+        struct Around {
+            weighted: Vec3,
+            normals: Vec<(Vec3, f32)>,
+            lengths: Vec<f32>,
+        }
+        let mut around: FxHashMap<u32, Around> = FxHashMap::default();
+        for &face in faces {
+            let normal = self.face_normal(face);
+            let vertices = &self.faces[face];
+            for (k, (vertex, angle)) in face_corner_angles(&self.positions, vertices)
+                .into_iter()
+                .enumerate()
+            {
+                let next = vertices[(k + 1) % vertices.len()];
+                let entry = around.entry(vertex).or_default();
+                entry.weighted += normal * angle;
+                entry.normals.push((normal, angle));
+                entry
+                    .lengths
+                    .push(self.positions[vertex as usize].distance(self.positions[next as usize]));
+            }
+        }
+        for (vertex, around) in around {
+            let normal = around.weighted.normalize_or_zero();
+            ensure!(
+                normal != Vec3::ZERO,
+                "Inset cannot find a surface direction at vertex {vertex}"
+            );
+            let shell = if options.even_offset {
+                shell_factor(normal, &around.normals)
+            } else {
+                1.0
+            };
+            let scale = if options.relative_offset {
+                around.lengths.iter().sum::<f32>() / around.lengths.len() as f32
+            } else {
+                1.0
+            };
+            let position =
+                self.positions[vertex as usize] + normal * (options.depth * shell * scale);
+            check_position(position)?;
+            builder.set_position(vertex, position);
+        }
+        Ok(())
     }
 }
 

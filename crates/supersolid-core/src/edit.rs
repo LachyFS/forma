@@ -1,4 +1,5 @@
 //! Polygon component operations shared by interactive editing tools.
+use crate::merge_ops::compact_after_edit;
 use crate::{Mat4, Mesh, MeshBuilder, Vec3};
 use anyhow::{Result, ensure};
 
@@ -105,10 +106,9 @@ impl Mesh {
                 .collect();
         }
         edited.retain_face_attributes(&keep);
-        let keep_vertices: Vec<bool> = (0..self.positions.len() as u32)
-            .map(|i| !vertices.contains(&i))
-            .collect();
-        edited.compact_vertices(&keep_vertices);
+        // Vertices that lose their last face go with it: left behind, they
+        // would be invisible points that still count for size and picking.
+        compact_after_edit(&mut edited, self, |v| vertices.contains(&v));
         ensure!(
             !edited.faces.is_empty(),
             "Cannot delete the last face; use Object mode to delete the object"
@@ -262,10 +262,26 @@ impl Mesh {
                 && self.faces.len() + boundary.len() <= 2_000_000,
             "Mesh vertex/face limit exceeded"
         );
+        // Vertices the region shares with its walls or with other faces need
+        // a copy. The rest belong to the region alone and move with it; a copy
+        // would leave the old one behind, used by no face.
+        let mut shared: std::collections::BTreeSet<u32> =
+            boundary.iter().flat_map(|&(edge, _)| edge).collect();
+        for (index, face) in self.faces.iter().enumerate() {
+            if !faces.contains(&index) {
+                shared.extend(face);
+            }
+        }
         let mut builder = MeshBuilder::from_source(self);
         let mut remap = std::collections::BTreeMap::new();
         for (index, position) in positions {
-            remap.insert(index, builder.add_vertex(position, &[(index, 1.0)]));
+            let moved = if shared.contains(&index) {
+                builder.add_vertex(position, &[(index, 1.0)])
+            } else {
+                builder.set_position(index, position);
+                index
+            };
+            remap.insert(index, moved);
         }
         // An inset keeps the texture in place by interpolating at the new
         // positions; an extrusion carries the cap's UVs along with it.
@@ -353,6 +369,34 @@ mod tests {
             assert_eq!(mesh.positions.len(), vertices);
             mesh.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn deleting_half_a_sphere_leaves_nothing_of_it_behind() {
+        let mut mesh = Mesh::primitive(Primitive::Sphere);
+        // A vertex that was loose before the edit is the user's own.
+        mesh.positions.push(Vec3::new(0., -5., 0.));
+        for layer in &mut mesh.attributes.weights {
+            layer.weights.push(0.);
+        }
+        let upper: std::collections::BTreeSet<_> = mesh
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| {
+                face.iter()
+                    .map(|&v| mesh.positions[v as usize].y)
+                    .sum::<f32>()
+                    > 0.
+            })
+            .map(|(index, _)| MeshElement::Face(index))
+            .collect();
+        mesh.delete_elements(&upper).unwrap();
+        let top = mesh.positions.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(top < 1e-6, "{top}");
+        assert_eq!(mesh.positions.iter().filter(|p| p.y == -5.).count(), 1);
+        let used: std::collections::BTreeSet<u32> = mesh.faces.iter().flatten().copied().collect();
+        assert_eq!(used.len() + 1, mesh.positions.len());
     }
 
     #[test]
@@ -470,6 +514,44 @@ mod modelling_tests {
             2
         );
         mesh.validate().unwrap();
+    }
+    /// Every vertex belongs to a face.
+    fn assert_no_leftovers(mesh: &Mesh) {
+        mesh.validate().unwrap();
+        let used: BTreeSet<u32> = mesh.faces.iter().flatten().copied().collect();
+        assert_eq!(used.len(), mesh.positions.len());
+    }
+    #[test]
+    fn region_edits_leave_no_unused_vertices() {
+        // A 2 x 2 block: vertex 4, in the middle, belongs to the region only.
+        let mut grid = Mesh::new(
+            (0..9)
+                .map(|i| Vec3::new((i % 3) as f32, 0., (i / 3) as f32))
+                .collect(),
+            [0, 1, 3, 4]
+                .into_iter()
+                .map(|i| vec![i, i + 3, i + 4, i + 1])
+                .collect(),
+        );
+        let all: BTreeSet<_> = (0..4).collect();
+        let mut inset = grid.clone();
+        inset.inset_region(&all, 0.25).unwrap();
+        assert_eq!(inset.positions.len(), 9 + 8);
+        assert_eq!(inset.positions[4], Vec3::new(1., 0., 1.));
+        assert_no_leftovers(&inset);
+        grid.extrude_region(&all, Vec3::Y).unwrap();
+        assert_eq!(grid.positions[4], Vec3::ONE);
+        assert_no_leftovers(&grid);
+
+        // Extruding every face of a closed mesh has no walls: it moves.
+        let mut cube = Mesh::primitive(crate::Primitive::Cube);
+        let before = cube.clone();
+        cube.extrude_region(&(0..6).collect(), Vec3::Y * 2.)
+            .unwrap();
+        assert_eq!(cube.faces, before.faces);
+        for (p, q) in cube.positions.iter().zip(&before.positions) {
+            assert_eq!(*p, *q + Vec3::Y * 2.);
+        }
     }
     #[test]
     fn region_inset_has_even_thickness_and_preserves_internal_edges() {

@@ -1,6 +1,6 @@
 //! Grid fill, make face and fill holes: topology, winding, positions,
 //! attributes, options and atomic failure.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use supersolid_core::{
     FillHolesOptions, GridFillOptions, Mat4, Mesh, MeshElement, MeshSelection, Primitive,
     SelectNonManifoldOptions, Vec2, Vec3,
@@ -124,18 +124,19 @@ fn delete_faces(mesh: &mut Mesh, faces: &[usize]) {
         .unwrap();
 }
 
-/// A 4 x 4 grid without its centre 2 x 2 faces; vertex 12 is left unused.
+/// A 4 x 4 grid without its centre 2 x 2 faces. Their shared vertex 12 goes
+/// with them, so later vertices move down by one.
 fn holed_grid() -> (Mesh, MeshSelection) {
     let mut mesh = grid(4, 4);
     delete_faces(&mut mesh, &[5, 6, 9, 10]);
     let hole = MeshSelection::from_edges([
         [6, 7],
         [7, 8],
-        [8, 13],
-        [13, 18],
-        [17, 18],
+        [8, 12],
+        [12, 17],
         [16, 17],
-        [11, 16],
+        [15, 16],
+        [11, 15],
         [6, 11],
     ]);
     (mesh, hole)
@@ -147,9 +148,9 @@ fn grid_fill_restores_a_flat_grid_exactly() {
     let filled = mesh.grid_fill(&hole, &GridFillOptions::default()).unwrap();
     assert_eq!(filled.faces, (12..16).collect());
     assert_eq!(mesh.faces.len(), 16);
-    assert_eq!(mesh.positions.len(), 26);
+    assert_eq!(mesh.positions.len(), 25);
     // The one interior vertex lands where the removed centre vertex was.
-    assert!(mesh.positions[25].distance(Vec3::new(2.0, 0.0, -2.0)) < 1e-6);
+    assert!(mesh.positions[24].distance(Vec3::new(2.0, 0.0, -2.0)) < 1e-6);
     assert_consistent(&mesh);
     assert_linear_uvs(&mesh);
     assert_linear_weights(&mesh);
@@ -161,7 +162,8 @@ fn grid_fill_restores_a_flat_grid_exactly() {
 
 #[test]
 fn grid_fill_span_and_offset() {
-    // A 4 x 2 hole in a 6 x 4 grid: 12 boundary edges.
+    // A 4 x 2 hole in a 6 x 4 grid: 12 boundary edges. The three vertices
+    // inside it (16, 17 and 18) are gone.
     let mut base = grid(6, 4);
     delete_faces(&mut base, &[7, 8, 9, 10, 13, 14, 15, 16]);
     let hole = MeshSelection::from_edges([
@@ -169,21 +171,21 @@ fn grid_fill_span_and_offset() {
         [9, 10],
         [10, 11],
         [11, 12],
-        [12, 19],
-        [19, 26],
-        [25, 26],
-        [24, 25],
-        [23, 24],
+        [12, 16],
+        [16, 23],
         [22, 23],
-        [15, 22],
+        [21, 22],
+        [20, 21],
+        [19, 20],
+        [15, 19],
         [8, 15],
     ]);
     // Automatic span finds the rectangle's corners.
     let mut mesh = base.clone();
     let filled = mesh.grid_fill(&hole, &GridFillOptions::default()).unwrap();
     assert_eq!(filled.faces.len(), 8);
-    assert_eq!(mesh.positions.len(), 35 + 3);
-    for &p in &mesh.positions[35..38] {
+    assert_eq!(mesh.positions.len(), 32 + 3);
+    for &p in &mesh.positions[32..35] {
         assert!((p.z + 2.0).abs() < 1e-6 && (p.x - p.x.round()).abs() < 1e-6);
     }
     assert_consistent(&mesh);
@@ -201,14 +203,14 @@ fn grid_fill_span_and_offset() {
                 Ok(filled) => {
                     let (a, b) = (span as usize, 6 - span as usize);
                     assert_eq!(filled.faces.len(), a * b);
-                    assert_eq!(mesh.positions.len(), 35 + (a - 1) * (b - 1));
+                    assert_eq!(mesh.positions.len(), 32 + (a - 1) * (b - 1));
                     assert_consistent(&mesh);
                     assert_linear_uvs(&mesh);
                     assert_linear_weights(&mesh);
-                    let on_grid = mesh.positions[35..]
+                    let on_grid = mesh.positions[32..]
                         .iter()
                         .all(|p| (p.z + 2.0).abs() < 1e-5 && (p.x - p.x.round()).abs() < 1e-5);
-                    if mesh.positions.len() == 38 && on_grid {
+                    if mesh.positions.len() == 35 && on_grid {
                         exact += 1;
                     }
                     // A negative offset counts back from the same corner.
@@ -260,7 +262,7 @@ fn grid_fill_rejects_bad_loops_without_changing_the_mesh() {
         // Open chain.
         (
             base.clone(),
-            MeshSelection::from_edges([[6, 7], [7, 8], [8, 13]]),
+            MeshSelection::from_edges([[6, 7], [7, 8], [8, 12]]),
         ),
         // Interior edges.
         (
@@ -280,7 +282,7 @@ fn grid_fill_rejects_bad_loops_without_changing_the_mesh() {
             ])),
         ),
         // Missing edge.
-        (base.clone(), MeshSelection::from_edges([[0, 24]])),
+        (base.clone(), MeshSelection::from_edges([[0, 23]])),
     ];
     for (original, selection) in cases {
         let mut mesh = original.clone();
@@ -576,8 +578,6 @@ fn fill_holes_rejects_partial_selections_without_changing_the_mesh() {
             .is_err()
     );
     assert_eq!(cube, before);
-    let used: BTreeSet<u32> = base.faces.iter().flatten().copied().collect();
-    assert!(!used.contains(&12));
 }
 
 #[test]
