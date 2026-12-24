@@ -1331,14 +1331,16 @@ impl Kernels {
                 bind_group_layouts: &[Some(&bindings), Some(&preview_resources.bindings)],
                 immediate_size: 0,
             });
-            // Large kernels take seconds to compile the first time; the two
-            // compile side by side.
+            // Metal takes seconds for the expanded kernels the first time, so
+            // they compile side by side there.
+            let parallel = device.adapter_info().backend == wgpu::Backend::Metal;
             let compile = |layout, entry| {
                 checked_gpu(device, "Initialize Supersolid shaders", || {
                     Ok(pipeline(device, &module, layout, entry))
                 })
             };
-            let (render, preview) = side_by_side(
+            let (render, preview) = both(
+                parallel,
                 || compile(&render_layout, "render_main"),
                 || compile(&preview_layout, "preview_main"),
             );
@@ -1539,9 +1541,16 @@ pub(super) fn checked_gpu<T>(
     }
 }
 
-/// Runs both, each on its own thread.
+/// Runs both: `parallel` on two threads, else in turn.
 #[cfg(not(target_family = "wasm"))]
-fn side_by_side<T: Send>(first: impl FnOnce() -> T, second: impl FnOnce() -> T + Send) -> (T, T) {
+fn both<T: Send>(
+    parallel: bool,
+    first: impl FnOnce() -> T,
+    second: impl FnOnce() -> T + Send,
+) -> (T, T) {
+    if !parallel {
+        return (first(), second());
+    }
     std::thread::scope(|scope| {
         let second = scope.spawn(second);
         let first = first();
@@ -1553,7 +1562,7 @@ fn side_by_side<T: Send>(first: impl FnOnce() -> T, second: impl FnOnce() -> T +
 }
 /// Runs both in turn: browsers keep the device on one thread.
 #[cfg(target_family = "wasm")]
-fn side_by_side<T>(first: impl FnOnce() -> T, second: impl FnOnce() -> T) -> (T, T) {
+fn both<T>(_: bool, first: impl FnOnce() -> T, second: impl FnOnce() -> T) -> (T, T) {
     (first(), second())
 }
 
