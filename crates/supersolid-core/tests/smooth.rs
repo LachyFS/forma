@@ -414,3 +414,41 @@ fn smoothing_options_round_trip_through_serde() {
     );
     let _ = Vec2::ZERO;
 }
+
+#[test]
+fn too_much_smoothing_is_refused_at_once() {
+    // 321 x 321 vertices with rough heights, and settings the panel accepts.
+    let n = 321u32;
+    let mut state = 7u32;
+    let positions = (0..n * n)
+        .map(|i| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let height = (state >> 8) as f32 / (1 << 24) as f32;
+            Vec3::new((i % n) as f32, height, (i / n) as f32) * 0.01
+        })
+        .collect();
+    let faces = (0..(n - 1) * (n - 1))
+        .map(|i| {
+            let corner = i % (n - 1) + i / (n - 1) * n;
+            vec![corner, corner + n, corner + n + 1, corner + 1]
+        })
+        .collect();
+    let mesh = Mesh::new(positions, faces);
+    let options = |lambda: f32, iterations: u32| LaplacianSmoothOptions {
+        lambda,
+        iterations,
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    let error = mesh
+        .laplacian_smoothed(None, &options(1000.0, 200))
+        .unwrap_err()
+        .to_string();
+    let seconds = start.elapsed().as_secs_f64();
+    println!("refused after {seconds:.3} s");
+    assert!(error.contains("take too long"), "{error}");
+    // Working until the budget runs out took 12 s here.
+    assert!(seconds < 4.0, "{seconds} s");
+    // One pass at full strength is still fine.
+    mesh.laplacian_smoothed(None, &options(1000.0, 1)).unwrap();
+}

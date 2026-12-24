@@ -209,7 +209,7 @@ and removing an object clears references to it.
 | Wireframe | thickness, offset, even thickness, boundary, replace original | Closed square beams; a closed input gives a closed output. |
 | Bevel | edges or vertices, width and width mode, segments, profile, limit (none, angle, vertex group), clamp overlap, loop slide | Default limit is 30 degrees, as in Blender. |
 | Smooth | factor, repeat, axes, vertex group | Uniform Laplacian. Polygons that fold over themselves are split into triangles, here and in Laplacian Smooth. |
-| Laplacian Smooth | lambda, repeat, preserve volume, cotangent weights, boundary, axes, vertex group | Lambda is normalized, so it is not on Blender's scale. |
+| Laplacian Smooth | lambda, repeat, preserve volume, cotangent weights, boundary, axes, vertex group | Lambda is normalized, so it is not on Blender's scale. Settings that would take more than about two seconds on the mesh are refused with an issue. |
 | Screw | axis (or axis object), angle, screw offset, iterations, viewport and render steps, merge | Sweeps the open boundary of the input; closed inputs fail. |
 | Decimate | Collapse: ratio, symmetry, triangulate, preserve seams, vertex group and factor. Planar: angle limit and delimits | Quadric error collapse that keeps UVs and weights; planar mode is limited dissolve. Un-subdivide is not available. |
 | Remesh | voxel size, adaptivity, voxel budget, transfer weights | Voxel mode only. Output is a closed quad surface; UVs are dropped. Fails with a suggested voxel size when the grid exceeds the budget. |
