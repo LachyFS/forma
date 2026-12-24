@@ -42,6 +42,26 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Measurements", "⇧ M"),
                 ],
             ),
+            (
+                "Animation",
+                vec![
+                    ("Key location, rotation, scale", "I"),
+                    ("Key the value under the pointer", "I"),
+                    (
+                        "Delete keys on this frame",
+                        platform_shortcut("⌥ I", "Alt I"),
+                    ),
+                    ("Play / pause", "⇧ Space"),
+                    ("Previous / next frame", "← / →"),
+                    ("Previous / next key", "↓ / ↑"),
+                    ("Start / end of the range", "⇧ ← / →"),
+                    (
+                        "Show / hide the timeline",
+                        platform_shortcut("⌥ T", "Alt T"),
+                    ),
+                    ("Easing of picked keys", "T"),
+                ],
+            ),
         ],
         vec![
             (
@@ -79,12 +99,23 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Sketch on selected face", "D"),
                 ],
             ),
+            (
+                "Sculpt",
+                vec![
+                    ("Enter / leave Sculpt mode", "Ctrl Tab"),
+                    ("Brushes", "1–9"),
+                    ("Brush size / strength", "F / ⇧ F"),
+                    ("Smaller / larger brush", "[ / ]"),
+                    ("Invert mask", platform_shortcut("⌘ I", "Ctrl I")),
+                    ("Clear mask", platform_shortcut("⌥ A", "Alt A")),
+                ],
+            ),
         ],
         vec![
             (
                 "Model",
                 vec![
-                    ("Extrude / inset", "E / I"),
+                    ("Extrude / inset faces (Edit mode)", "E / I"),
                     (
                         "Bevel modifier, or bevel edges in Edit",
                         platform_shortcut("⌘ B", "Ctrl B"),
@@ -103,6 +134,14 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Exact value / next value", "0–9 / Tab"),
                     ("Place without snapping", "Ctrl"),
                     ("Cancel step, then finish", "Esc"),
+                ],
+            ),
+            (
+                "Bottom dock",
+                vec![
+                    ("Show / hide", platform_shortcut("⌘ J", "Ctrl J")),
+                    ("Node editor", platform_shortcut("⌘ ⌥ 1", "Ctrl Alt 1")),
+                    ("Shader code", platform_shortcut("⌘ ⌥ 2", "Ctrl Alt 2")),
                 ],
             ),
             (
@@ -203,4 +242,24 @@ pub(super) fn overlay(t: Colors, cx: &mut Context<Studio>) -> AnyElement {
         "help-enter",
     ))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob import: `gpui::*` brings its own `test` attribute.
+    use super::groups;
+
+    #[test]
+    fn the_sheet_says_what_i_does_in_each_mode() {
+        let rows: Vec<(&str, &str)> = groups()
+            .into_iter()
+            .flatten()
+            .flat_map(|(title, rows)| rows.into_iter().map(move |(label, _)| (title, label)))
+            .collect();
+        assert!(rows.contains(&("Animation", "Key location, rotation, scale")));
+        assert!(rows.contains(&("Model", "Extrude / inset faces (Edit mode)")));
+        for title in ["Animation", "Sculpt", "Bottom dock"] {
+            assert!(rows.iter().any(|(group, _)| *group == title), "{title}");
+        }
+    }
 }
