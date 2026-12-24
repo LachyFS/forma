@@ -1338,7 +1338,10 @@ impl Studio {
             self.status = "The output node stays: every graph needs one".into();
             return;
         }
-        K::edit(self, true, cx, |graph| graph.remove_nodes(&ids));
+        if !K::edit(self, true, cx, |graph| graph.remove_nodes(&ids)) {
+            // The edit was refused and has said why.
+            return;
+        }
         self.material_editor.nodes.selected.clear();
         self.status = format!(
             "Deleted {}{}",
@@ -1376,7 +1379,7 @@ impl Studio {
 
     fn toggle_collapse<K: EditorKind>(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
         let mut collapsed = false;
-        K::edit(self, true, cx, |graph| {
+        let changed = K::edit(self, true, cx, |graph| {
             let collapse = ids
                 .iter()
                 .any(|id| graph.node(*id).is_some_and(|n| !n.collapsed));
@@ -1387,6 +1390,9 @@ impl Studio {
             }
             collapsed = collapse;
         });
+        if !changed {
+            return;
+        }
         self.status = format!(
             "{} {}",
             if collapsed { "Collapsed" } else { "Expanded" },
@@ -1396,9 +1402,12 @@ impl Studio {
 
     /// Remove one link.
     fn cut_link<K: EditorKind>(&mut self, link: Link, cx: &mut Context<Self>) {
-        K::edit(self, true, cx, |graph| {
+        let cut = K::edit(self, true, cx, |graph| {
             graph.disconnect_link(&link);
         });
+        if !cut {
+            return;
+        }
         let view = &mut self.material_editor.nodes;
         view.selected_wire = None;
         view.hover_wire = None;
@@ -1429,9 +1438,12 @@ impl Studio {
             wires::insertion_index(&wire.route, segment),
             at.map(arrange::snap),
         );
-        K::edit(self, true, cx, |graph| {
+        let added = K::edit(self, true, cx, |graph| {
             graph.set_reroute_points(&link, points)
         });
+        if !added {
+            return;
+        }
         self.material_editor.nodes.selected_wire = Some(link);
         self.status =
             "Added a reroute point · drag it to route the wire, double-click removes it".into();
@@ -1446,10 +1458,12 @@ impl Studio {
             return;
         }
         points.remove(index);
-        K::edit(self, true, cx, |graph| {
+        let removed = K::edit(self, true, cx, |graph| {
             graph.set_reroute_points(&link, points)
         });
-        self.status = "Removed the reroute point".into();
+        if removed {
+            self.status = "Removed the reroute point".into();
+        }
     }
 
     fn toggle_preview<K: EditorKind>(&mut self, node: u32, cx: &mut Context<Self>) {
@@ -1552,13 +1566,14 @@ impl Studio {
             return;
         }
         let slot = self.active_slot();
-        self.history.checkpoint(&self.scene);
+        let before = self.scene.clone();
         let created = self
             .scene
             .create_material_data(name, material)
             .and_then(|id| self.scene.assign_material(object, slot, id).map(|_| id));
         match created {
             Ok(id) => {
+                self.history.checkpoint_owned(before);
                 let name = self
                     .scene
                     .material(id)
@@ -1571,7 +1586,10 @@ impl Studio {
                 };
                 self.dirty = true;
             }
-            Err(error) => self.status = format!("{error:#}"),
+            Err(error) => {
+                self.scene = before;
+                self.status = format!("{error:#}");
+            }
         }
         self.invalidate(true, cx);
     }
@@ -1768,7 +1786,7 @@ impl Studio {
             .copied()
             .unwrap_or(0);
         let mut select = None;
-        K::edit(self, true, cx, |graph| {
+        let changed = K::edit(self, true, cx, |graph| {
             let Some((stops, interpolation)) = graph.node_mut(node).and_then(|n| n.kind.ramp_mut())
             else {
                 return;
@@ -1791,7 +1809,7 @@ impl Studio {
                 select = Some(selected.saturating_sub(1));
             }
         });
-        if let Some(index) = select {
+        if changed && let Some(index) = select {
             self.material_editor.nodes.ramp_stop.insert(node, index);
         }
     }

@@ -918,6 +918,7 @@ impl Studio {
                 }
             }
             _ => {
+                self.refresh_graph_code();
                 self.restore_render_preferences();
                 self.restart_sculpt_session(cx);
             }
