@@ -1349,6 +1349,49 @@ mod tests {
     }
 
     #[test]
+    fn a_held_curve_is_held_as_the_trim_left_it() {
+        for (held, cutter, at) in [
+            // A circle becomes an arc.
+            (
+                circle((0.0, 0.0), 5.0),
+                line((-9.0, 0.0), (9.0, 0.0)),
+                Vec2::new(0.0, 5.0),
+            ),
+            // A line stays one, but shorter.
+            (
+                line((0.0, 0.0), (10.0, 0.0)),
+                line((4.0, -5.0), (4.0, 5.0)),
+                Vec2::new(8.0, 0.0),
+            ),
+        ] {
+            let mut sketch = Sketch::with_entities(SketchPlane::ground(), vec![held, cutter]);
+            sketch.adopt();
+            for id in [id(1), id(2)] {
+                let constraint = sketch.allocate_id();
+                let curve = sketch.entity(id).unwrap().curve;
+                sketch.constraints.push(SketchConstraint {
+                    id: constraint,
+                    kind: ConstraintKind::Fixed {
+                        target: FixedTarget::Curve { id, curve },
+                    },
+                    auto: false,
+                });
+            }
+            sketch.validate().unwrap();
+            assert!(sketch.trim(0, at * MM, SKETCH_TOLERANCE));
+            sketch.validate().unwrap();
+            assert_ne!(sketch.entities[0].curve, held.curve);
+            for (constraint, entity) in sketch.constraints.iter().zip(&sketch.entities) {
+                let target = FixedTarget::Curve {
+                    id: entity.id,
+                    curve: entity.curve,
+                };
+                assert_eq!(constraint.kind, ConstraintKind::Fixed { target });
+            }
+        }
+    }
+
+    #[test]
     fn adopting_names_curves_in_order_and_joins_only_shared_points() {
         // A slot: two lines and two arcs, with a hole around one arc centre
         // and a stray line that only comes close to a corner.

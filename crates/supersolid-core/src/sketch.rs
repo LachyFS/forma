@@ -12,7 +12,8 @@ use anyhow::{Result, ensure};
 mod arrangement;
 pub mod constraints;
 use constraints::{
-    FaceSupport, Projection, SketchConstraint, SketchDimension, SketchId, SketchPoint,
+    ConstraintKind, FaceSupport, FixedTarget, Projection, SketchConstraint, SketchDimension,
+    SketchId, SketchPoint,
 };
 use glam::{Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -812,7 +813,8 @@ impl Sketch {
 
     /// Removes the piece found by [`Sketch::trim_piece`]. The remaining
     /// parts keep the curve's construction flag; the first keeps its id and a
-    /// second is appended without one. Returns whether anything changed.
+    /// second is appended without one. A curve that was held in place is held
+    /// as the first part. Returns whether anything changed.
     pub fn trim(&mut self, entity: usize, at: Vec2, tolerance: f32) -> bool {
         let Some(trim) = self.trim_piece(entity, at, tolerance) else {
             return false;
@@ -820,7 +822,21 @@ impl Sketch {
         let construction = self.entities[entity].construction;
         let mut kept = trim.kept.into_iter();
         match kept.next() {
-            Some(first) => self.entities[entity].curve = first,
+            Some(first) => {
+                let id = self.entities[entity].id;
+                self.entities[entity].curve = first;
+                // Holding on to the old shape would undo the trim, and a
+                // circle's cannot hold the arc that is left of it.
+                for constraint in &mut self.constraints {
+                    if let ConstraintKind::Fixed {
+                        target: FixedTarget::Curve { id: held, curve },
+                    } = &mut constraint.kind
+                        && *held == id
+                    {
+                        *curve = first;
+                    }
+                }
+            }
             None => {
                 self.entities.remove(entity);
                 self.drop_dangling();
