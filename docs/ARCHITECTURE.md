@@ -696,6 +696,36 @@ destination. A same-directory temporary file and atomic rename protect existing
 exports. Import and export run on background executors with the document/snapshot
 guards used by the other exchange paths.
 
+3MF is the export for slicers (`threemf::encode`, `solid export part.3mf`). It
+always means millimetres with Z up, and holds each solid once with its name and
+material colours: linked copies become build items of one object, and objects
+parented to the same empty become components. Rotation and scale are applied to
+the corners and only the position is left to the build item. Coordinates are
+whole steps of 0.00001 mm, so corners of neighbouring part faces join exactly
+and the same scene always gives the same bytes. Open edges are reported, never
+refused. `print_check::check` reads that same mesh and looks for open edges,
+separate pieces, sealed hollows, thin walls, overhangs, a small footprint, a
+size the printer cannot take and a size that suggests the wrong unit. It
+returns a message and a place in the scene for each.
+
+## Units and formulas
+
+Geometry is metres and radians everywhere. Units exist where text comes in or
+goes out:
+
+- `units` formats lengths, angles, areas and volumes for a document unit. The
+  text a field opens with is the shortest that reads back as the identical
+  `f32`, so opening and closing a field changes nothing. `Step` picks round
+  drag steps and lands on them. Kernel messages carry lengths as
+  `{len:<metres>}`, which `show_lengths` writes out.
+- `expression` is the one parser: arithmetic in `f64` with units, functions and
+  names, checked for dimensions. A bare number in a length means the document
+  unit. A stored `Expression` keeps the unit it was typed in, so changing the
+  document unit never changes a model. `evaluate_all` orders a set by what it
+  uses and names the members of a loop.
+- `params` holds the named parameters of a document. A formula that stops
+  working keeps its last good value and reports why.
+
 ## Current performance boundaries
 
 Wireframe, Solid and Material Preview render at the window's backing pixel density,

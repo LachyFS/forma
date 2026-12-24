@@ -136,7 +136,7 @@ enum Command {
         #[arg(long, value_enum, default_value_t = exchange::Unit::Mm)]
         unit: exchange::Unit,
     },
-    /// Export visible geometry to .obj, .stl, .step, .gltf or .glb.
+    /// Export visible geometry to .3mf, .stl, .step, .obj, .gltf or .glb.
     Export {
         file: PathBuf,
         /// Output path; the extension picks the format.
@@ -144,7 +144,7 @@ enum Command {
         /// Comma-separated object names to export (default: all visible).
         #[arg(long, value_delimiter = ',')]
         selected: Vec<String>,
-        /// STL length unit.
+        /// STL length unit. 3MF is always millimetres.
         #[arg(long, value_enum, default_value_t = exchange::Unit::Mm)]
         unit: exchange::Unit,
     },

@@ -34,7 +34,7 @@
 //! UV maps and weight layers are merged by name like [`Mesh::append`], with
 //! values on new points interpolated barycentrically from their source
 //! triangle. Seam and sharp flags follow the pieces of their source edges.
-mod bvh;
+pub(crate) mod bvh;
 mod classify;
 mod intersect;
 mod output;

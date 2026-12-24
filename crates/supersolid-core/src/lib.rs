@@ -39,6 +39,8 @@ mod object_ops;
 pub mod ops;
 pub mod params;
 mod part;
+pub mod print_check;
+mod print_mesh;
 mod proportional;
 mod remesh;
 mod render_settings;
@@ -55,6 +57,7 @@ mod spin;
 mod stl;
 pub mod studio;
 mod surface_query;
+pub mod threemf;
 mod topology;
 pub mod units;
 mod uv;
@@ -97,6 +100,7 @@ pub use sketch::{
 pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOptions};
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
 pub use surface_query::SurfaceQuery;
+pub use threemf::{ThreeMfExport, ThreeMfOptions};
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
 pub use units::{LengthUnit, Units};
 pub use uv::{
