@@ -12,7 +12,7 @@ use crate::ui::dock::DockCommand;
 use crate::ui::tokens::*;
 use gpui::{prelude::*, *};
 use nodes::{Domain, GraphKey};
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 use supersolid_core::geometry_nodes::{GeometryGraph, GeometryPreset};
 use supersolid_core::shader_graph::{self as sg, NodeKind, ShaderGraph, Value};
 use supersolid_core::{EvalMode, Material, ModifierKind, Scene, ShaderKind, ShaderLanguage};
@@ -39,6 +39,9 @@ pub(crate) struct MaterialEditor {
     /// The material whose graph changed and whose code has not been generated
     /// yet.
     pub(crate) sync_pending: Option<u64>,
+    /// Every material whose code has waited like that. Only their undo steps
+    /// can hold code older than the graph; see `refresh_graph_code`.
+    synced_late: BTreeSet<u64>,
     /// The material whose last code generation failed, and why; it keeps its
     /// last code.
     pub(crate) sync_error: Option<(u64, String)>,
@@ -63,6 +66,7 @@ impl MaterialEditor {
             color: None,
             sync_request: 0,
             sync_pending: None,
+            synced_late: BTreeSet::new(),
             sync_error: None,
             shown: Shown::default(),
         }
@@ -340,6 +344,12 @@ impl Studio {
             self.status = no_room_for_shader();
             return false;
         }
+        // A graph that did not drive the material takes over at once. If it
+        // waited for the pause too, an undo step another tool records until
+        // then would hold the new graph with the old shader.
+        let taken_over = graph_changed
+            && surface_driver(&material) != Some(SurfaceDriver::Graph)
+            && material.sync_graph().is_ok();
         if record {
             self.history.checkpoint(&self.scene);
         }
@@ -347,7 +357,7 @@ impl Studio {
             data.material = material;
         }
         self.dirty = true;
-        if surface_changed {
+        if surface_changed || taken_over {
             self.invalidate(true, cx);
         }
         if graph_changed {
@@ -367,6 +377,7 @@ impl Studio {
         let editor = &mut self.material_editor;
         editor.sync_request += 1;
         editor.sync_pending = Some(id);
+        editor.synced_late.insert(id);
         let request = editor.sync_request;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
@@ -421,13 +432,13 @@ impl Studio {
     /// waiting holds the new graph with the old code. Generate it here, since
     /// no graph edit follows that would.
     pub(crate) fn refresh_graph_code(&mut self) {
-        for data in &mut self.scene.materials {
-            let material = &mut data.material;
-            if material.code_from_graph()
-                && let Some(graph) = &material.graph
+        for id in &self.material_editor.synced_late {
+            if let Some(data) = self.scene.material_mut(*id)
+                && data.material.code_from_graph()
+                && let Some(graph) = &data.material.graph
                 && let Ok(code) = graph.generate_wgsl()
             {
-                material.custom_code = code;
+                data.material.custom_code = code;
             }
         }
     }
@@ -435,6 +446,7 @@ impl Studio {
     /// Forget everything the tabs hold about the project's materials. Ids
     /// start over in every project, so a draft or a pending result would
     /// land on whichever material of the next one has the same id.
+    /// `synced_late` stays: undo can lead back from an agent's new scene.
     pub(crate) fn reset_material_editor(&mut self) {
         self.reset_code_tab();
         let editor = &mut self.material_editor;
@@ -712,14 +724,15 @@ fn surface_graph(graph: &ShaderGraph) -> ShaderGraph {
     graph
 }
 
-/// Whether material `id` can drive a shader of its own without the project
-/// passing the number of different shaders it can be saved with. `code` is
-/// that shader when it is known: one other materials use takes no room.
+/// Whether material `id`, or a new one, can drive a shader of its own without
+/// the project passing the number of different shaders it can be saved with.
+/// `code` is that shader when it is known: one other materials use takes no
+/// room.
 fn room_for_shader(scene: &Scene, id: Option<u64>, code: Option<&String>) -> bool {
-    if scene.materials.len() <= MAX_CUSTOM_SHADERS {
+    if scene.materials.len() + usize::from(id.is_none()) <= MAX_CUSTOM_SHADERS {
         return true;
     }
-    let others: std::collections::BTreeSet<_> = scene
+    let others: BTreeSet<_> = scene
         .materials
         .iter()
         .filter(|data| Some(data.id) != id && data.material.shader == ShaderKind::Custom)

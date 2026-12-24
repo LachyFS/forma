@@ -134,6 +134,55 @@ fn an_undo_step_another_tool_recorded_within_the_pause_gets_its_code(cx: &mut Te
 }
 
 #[gpui::test]
+fn undoing_another_tools_step_keeps_a_material_its_graph_took_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    let noise = f.add_graph(a);
+    let object = f.objects[1];
+    // Detached, and driven by typed code instead of its graph.
+    let other_shaders: [fn(&mut Material); 2] = [
+        |material| material.shader = ShaderKind::Pbr,
+        |material| material.custom_code = "surface.roughness = 0.2;".into(),
+    ];
+    for (round, set) in other_shaders.into_iter().enumerate() {
+        f.update(|s, _, _| set(&mut s.scene.material_mut(a).unwrap().material));
+        let scale = 12. + round as f32;
+        f.set_scale(a, noise, scale);
+        f.update(|s, _, _| {
+            s.history.checkpoint(&s.scene);
+            s.scene.object_mut(object).unwrap().transform.translation.x = 4.;
+        });
+        f.wait(300);
+        f.run(Command::Undo);
+        let after = f.material(a);
+        assert_eq!(after.shader, ShaderKind::Custom);
+        assert_eq!(scale_of(&after, noise), scale);
+        assert!(matches_graph(&after));
+    }
+}
+
+#[gpui::test]
+fn undo_generates_code_only_for_graphs_that_were_edited(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let [a, b] = f.materials;
+    let noise = f.add_graph(a);
+    f.add_graph(b);
+    // A mark that generating b's code again would wipe.
+    f.update(|s, _, _| {
+        let material = &mut s.scene.material_mut(b).unwrap().material;
+        material.custom_code.push_str("// not touched\n");
+    });
+    f.set_scale(a, noise, 12.);
+    f.set_scale(a, noise, 14.);
+    f.run(Command::Undo);
+    f.run(Command::Undo);
+    f.run(Command::Redo);
+    assert_eq!(scale_of(&f.material(a), noise), 12.);
+    assert!(matches_graph(&f.material(a)));
+    assert!(f.material(b).custom_code.ends_with("// not touched\n"));
+}
+
+#[gpui::test]
 fn moving_or_collapsing_a_node_leaves_a_detached_material_detached(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx);
     let a = f.materials[0];
@@ -467,11 +516,36 @@ fn a_shader_too_many_is_refused_before_it_blocks_saving(cx: &mut TestAppContext)
     f.set_scale(a, noise, 12.);
     f.wait(300);
     assert_eq!(scale_of(&f.material(a), noise), 5.);
-    f.read(|s| {
-        assert!(s.status.contains("at most 32 different shaders"));
-        assert!(!s.dirty && !s.history.can_undo());
-        s.scene.validate().unwrap();
+    let refused = |f: &Fixture| {
+        f.read(|s| {
+            assert!(
+                s.status.contains("at most 32 different shaders"),
+                "{}",
+                s.status
+            );
+            assert!(!s.dirty && !s.history.can_undo());
+            s.scene.validate().unwrap();
+        });
+    };
+    refused(&f);
+    // Nor does deleting or cutting say it is done when it is not.
+    let graph = f.material(a).graph.unwrap();
+    let link = graph.links[0].clone();
+    f.update(|s, _, cx| {
+        s.material_editor.nodes.selected = vec![noise];
+        s.status.clear();
+        s.delete_selected_nodes::<NodeKind>(cx);
     });
+    refused(&f);
+    f.update(|s, _, cx| {
+        assert_eq!(s.material_editor.nodes.selected, [noise]);
+        s.material_editor.nodes.selected_wire = Some(link.clone());
+        s.status.clear();
+        s.cut_link::<NodeKind>(link.clone(), cx);
+    });
+    refused(&f);
+    f.read(|s| assert_eq!(s.material_editor.nodes.selected_wire.as_ref(), Some(&link)));
+    assert_eq!(f.material(a).graph.unwrap(), graph);
     // Nodes still move, and a copy of a shader in use takes no room.
     f.show("nodes");
     f.update(|s, _, cx| {
@@ -489,6 +563,45 @@ fn a_shader_too_many_is_refused_before_it_blocks_saving(cx: &mut TestAppContext)
         assert!(s.status.contains("at most 32 different shaders"));
         assert_eq!(s.scene.materials.len(), materials);
     });
+}
+
+#[gpui::test]
+fn a_new_material_past_the_last_shader_is_refused_and_records_nothing(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    f.update(|s, _, _| {
+        for _ in 0..30 {
+            s.scene.add(Primitive::Cube);
+        }
+        assert_eq!(s.scene.materials.len(), 32);
+        for (index, data) in s.scene.materials.iter_mut().enumerate() {
+            data.material.shader = ShaderKind::Custom;
+            data.material.custom_language = supersolid_core::ShaderLanguage::Wgsl;
+            data.material.custom_code = format!("surface.roughness = {index}.0 / 32.0;");
+        }
+        s.scene.validate().unwrap();
+    });
+    // Something to redo, which a step that changes nothing would lose.
+    let object = f.objects[0];
+    f.run(Command::ToggleVisible(object));
+    f.run(Command::Undo);
+    f.update(|s, _, cx| s.new_slot_material(false, cx));
+    f.read(|s| {
+        assert!(
+            s.status.contains("at most 32 different shaders"),
+            "{}",
+            s.status
+        );
+        assert_eq!(s.scene.materials.len(), 32);
+        assert!(!s.history.can_undo() && s.history.can_redo());
+    });
+    // A copy shares its shader, so there is room for that.
+    f.update(|s, _, cx| s.new_slot_material(true, cx));
+    f.read(|s| {
+        assert_eq!(s.scene.materials.len(), 33);
+        s.scene.validate().unwrap();
+    });
+    f.run(Command::Undo);
+    f.read(|s| assert!(s.scene.materials.len() == 32 && !s.history.can_undo()));
 }
 
 #[gpui::test]
