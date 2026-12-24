@@ -1086,6 +1086,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.anim_before_command(command);
         match command {
             Command::CheckForUpdates
             | Command::ToggleUpdates
@@ -1285,6 +1286,7 @@ impl Studio {
                 }
             }
             Command::Undo | Command::Redo => {
+                let keys = self.scene.animation.clone();
                 let changed = if command == Command::Undo {
                     self.history.undo(&mut self.scene)
                 } else {
@@ -1300,6 +1302,8 @@ impl Studio {
                     }
                     self.clear_components();
                     self.objects_selected.clear();
+                    let restored = &self.scene.animation;
+                    self.anim.dock.forget_changed_keys(&keys, restored);
                     self.dirty = true;
                     self.status = if command == Command::Undo {
                         "Undone"
@@ -1716,6 +1720,7 @@ impl Studio {
         self.preview_loading = false;
         self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_animation_state();
         self.scene = crate::startup::studio_scene();
         self.history = History::default();
         self.restore_render_preferences();
@@ -1941,6 +1946,8 @@ impl Studio {
             return;
         }
         self.loading = true;
+        // A dropped file gets here without a command.
+        self.stop_playback();
         let import = format.is_some();
         self.status = match format {
             Some(MeshImport::Obj) => "Importing OBJ…",
@@ -2019,6 +2026,7 @@ impl Studio {
                         s.leave_mesh_tools(cx);
                         s.project_epoch += 1;
                         s.reset_cad_tools();
+                        s.reset_animation_state();
                         s.scene = scene;
                         s.restore_render_preferences();
                         s.history = History::default();
@@ -2888,8 +2896,9 @@ impl Studio {
                             self.scene.object_mut(id).unwrap().transform.translation[axis] = value
                         }
                         Field::Rotation(axis) => {
-                            self.scene.object_mut(id).unwrap().transform.rotation[axis] =
-                                value.rem_euclid(std::f32::consts::TAU)
+                            // As typed: 360 is a turn to animate, and 270 is
+                            // not a quarter turn the other way.
+                            self.scene.object_mut(id).unwrap().transform.rotation[axis] = value
                         }
                         Field::Scale(axis) => {
                             self.scene.object_mut(id).unwrap().transform.scale[axis] = value

@@ -497,6 +497,42 @@ fn channels_list_in_blender_order() {
     );
 }
 
+#[test]
+fn changed_keys_leave_unkeyed_edits_alone() {
+    let mut scene = bench_scene(2);
+    let (first, second) = (scene.objects[0].id, scene.objects[1].id);
+    set_frame(&mut scene, 24.0);
+    // Pose both objects without keying anything.
+    scene.object_mut(first).unwrap().transform.rotation.y = 9.0;
+    scene.object_mut(second).unwrap().transform.translation.x = 9.0;
+    let before = scene.animation.clone();
+    insert_key(
+        &mut scene,
+        first,
+        "transform.translation.x",
+        20.0,
+        5.0,
+        KeyOptions::default(),
+    )
+    .unwrap();
+    let report = apply_changed(&mut scene, &before);
+    assert_eq!(report.channels, 1);
+    let curve = scene
+        .animation
+        .curve(first, "transform.translation.x")
+        .unwrap();
+    assert_eq!(
+        scene.object(first).unwrap().transform.translation.x,
+        curve.evaluate(24.0)
+    );
+    assert_eq!(scene.object(first).unwrap().transform.rotation.y, 9.0);
+    assert_eq!(scene.object(second).unwrap().transform.translation.x, 9.0);
+    // A frame change drops them, as documented.
+    set_frame(&mut scene, 25.0);
+    assert_ne!(scene.object(first).unwrap().transform.rotation.y, 9.0);
+    assert_ne!(scene.object(second).unwrap().transform.translation.x, 9.0);
+}
+
 /// 1000 cubes with location, rotation and scale keys: one evaluation must
 /// stay well inside a frame. Debug builds of core are optimized (see the
 /// workspace manifest), so the bound holds in `cargo test` too; the bench

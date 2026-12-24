@@ -646,6 +646,7 @@ impl Studio {
         self.ensure_idle_for_agent()?;
         scene.validate()?;
         self.reset_cad_tools();
+        self.reset_animation_state();
         self.history.checkpoint(&self.scene);
         self.scene = scene;
         self.restore_render_preferences();
@@ -712,6 +713,7 @@ impl Studio {
     ) {
         self.project_epoch += 1;
         self.reset_cad_tools();
+        self.reset_animation_state();
         self.scene = scene;
         self.restore_render_preferences();
         self.history = History::default();

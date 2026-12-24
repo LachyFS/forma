@@ -7,14 +7,22 @@
 //! so the viewport, picking and every inspector read the scene at the
 //! playhead with no extra plumbing. Moving the playhead re-evaluates and is
 //! not an undo step; keys and the frame range are part of the document.
-use crate::app::{Command, EditMode, Field, Studio};
+#[cfg(test)]
+mod studio_tests;
+
+use crate::app::{Command, EditMode, Field, Studio, Tool, TransformDrag};
+use crate::cad::CadCommand;
 use crate::platform::Instant;
+use crate::props::Prop;
 use crate::ui::timeline_dock::TimelineDockState;
-use gpui::{Context, KeyDownEvent, Window};
-use std::f32::consts::{PI, TAU};
+use gpui::{Bounds, Context, KeyDownEvent, Pixels, Point, Window};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
 use supersolid_core::Scene;
-use supersolid_core::animation::{self, EasePreset, HandleType, KeyOptions};
+use supersolid_core::Transform;
+use supersolid_core::animation::{self, Animation, EasePreset, HandleType, KeyOptions};
 
 /// Editor commands for animation (palette, buttons and shortcuts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,9 +121,12 @@ pub(crate) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
 }
 
 struct Playback {
-    started: Instant,
+    /// When `from` was shown: the first display frame after Play.
+    started: Option<Instant>,
     from: f32,
 }
+
+type FieldBounds = Rc<RefCell<Vec<(Field, Bounds<Pixels>)>>>;
 
 /// Animation state of the editor window.
 #[derive(Default)]
@@ -126,17 +137,102 @@ pub(crate) struct AnimState {
     pub autokey: bool,
     playback: Option<Playback>,
     playback_id: u64,
-    /// The inspector field under the pointer, for `I`.
-    hovered_field: Option<Field>,
+    /// Where the last paint put each value field, to find the one under the
+    /// pointer when `I` is pressed. Hover callbacks cannot tell: GPUI ends a
+    /// hover at the first key press, and a field that goes away never
+    /// reports its end.
+    pub fields: FieldBounds,
     pub dock: TimelineDockState,
 }
 
 impl AnimState {
-    pub(crate) fn hover_field(&mut self, field: Field, hovered: bool) {
-        if hovered {
-            self.hovered_field = Some(field);
-        } else if self.hovered_field == Some(field) {
-            self.hovered_field = None;
+    /// Keep the timeline up from now on, unless the user hid it.
+    pub(crate) fn keep_timeline(&mut self) {
+        self.shown.get_or_insert(true);
+    }
+
+    fn field_at(&self, position: Point<Pixels>) -> Option<Field> {
+        self.fields
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, bounds)| bounds.contains(&position))
+            .map(|(field, _)| *field)
+    }
+}
+
+/// The playback range as typed in the timeline's header. Its handles on the
+/// ruler reach only the frames in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeProp {
+    Start,
+    End,
+}
+
+impl RangeProp {
+    pub(crate) fn value(self, s: &Studio) -> Option<f32> {
+        let animation = &s.scene.animation;
+        Some(match self {
+            Self::Start => animation.frame_start,
+            Self::End => animation.frame_end,
+        } as f32)
+    }
+
+    pub(crate) fn format(self, value: f32) -> String {
+        crate::props::with_unit(value.round(), 0, "")
+    }
+
+    pub(crate) fn parse(self, text: &str) -> Option<f32> {
+        crate::transform::numeric_value(text)
+    }
+
+    pub(crate) fn apply(self, s: &mut Studio, value: f32) -> Result<(), String> {
+        self.set(&mut s.scene.animation, value)
+    }
+
+    fn set(self, animation: &mut Animation, value: f32) -> Result<(), String> {
+        let frame = value
+            .round()
+            .clamp(-animation::MAX_FRAME, animation::MAX_FRAME) as i32;
+        match self {
+            Self::Start if frame > animation.frame_end => Err(format!(
+                "The start must not come after the end, frame {}",
+                animation.frame_end
+            )),
+            Self::End if frame < animation.frame_start => Err(format!(
+                "The end must not come before the start, frame {}",
+                animation.frame_start
+            )),
+            Self::Start => {
+                animation.frame_start = frame;
+                Ok(())
+            }
+            Self::End => {
+                animation.frame_end = frame;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn scrub_step(self) -> (f32, usize) {
+        (0.25, 0)
+    }
+
+    pub(crate) fn available(self, s: &Studio) -> bool {
+        s.timeline_visible()
+    }
+
+    pub(crate) fn group(self) -> &'static [Field] {
+        &[
+            Field::Prop(Prop::Range(RangeProp::Start)),
+            Field::Prop(Prop::Range(RangeProp::End)),
+        ]
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Start => "First frame of playback · Enter apply · Esc cancel",
+            Self::End => "Last frame of playback · Enter apply · Esc cancel",
         }
     }
 }
@@ -224,23 +320,61 @@ pub(crate) fn channel_label(path: &str) -> String {
     }
 }
 
-fn is_rotation(path: &str) -> bool {
-    path.starts_with("transform.rotation.")
+/// Whether a value was edited away from its curve. Whole turns count: a
+/// rotation of 360 degrees over a curve at 0 is a turn still to key.
+fn differs(value: f32, expected: f32) -> bool {
+    (value - expected).abs() > 1.0e-4 * expected.abs().max(1.0)
 }
 
-/// `value` moved by whole turns to lie within half a turn of `near`, so a
-/// key never spins the long way round.
-fn unwrap_angle(value: f32, near: f32) -> f32 {
-    value + ((near - value) / TAU).round() * TAU
+/// The transform groups a finished drag changed. The group the tool edits
+/// counts at any difference. The others are recomputed through matrices, and
+/// count only beyond the rounding that leaves, so that recording a turn does
+/// not key a location that never moved.
+fn changed_groups(tool: Tool, now: Transform, then: Transform) -> Vec<&'static str> {
+    [
+        (
+            Tool::Move,
+            now.translation,
+            then.translation,
+            "transform.translation",
+        ),
+        (
+            Tool::Rotate,
+            now.rotation,
+            then.rotation,
+            "transform.rotation",
+        ),
+        (Tool::Scale, now.scale, then.scale, "transform.scale"),
+    ]
+    .into_iter()
+    .filter(|(edits, now, then, _)| {
+        let rounding = if *edits == tool {
+            0.
+        } else {
+            1.0e-5 * then.abs().max_element().max(1.)
+        };
+        (*now - *then).abs().max_element() > rounding
+    })
+    .map(|(_, _, _, group)| group)
+    .collect()
 }
 
-fn differs(path: &str, value: f32, expected: f32) -> bool {
-    let delta = if is_rotation(path) {
-        (value - expected + PI).rem_euclid(TAU) - PI
-    } else {
-        value - expected
-    };
-    delta.abs() > 1.0e-4 * expected.abs().max(1.0)
+/// The frame to show `elapsed` after `from`, looping over the range. Half a
+/// display refresh is added before rounding down: a clip at the display's
+/// own rate changes frame just as the display does, where the least jitter
+/// would show one frame twice and skip the next.
+fn playback_frame(
+    animation: &Animation,
+    from: f32,
+    elapsed: Duration,
+    refresh: Option<Duration>,
+) -> f32 {
+    let refresh = refresh.unwrap_or(Duration::from_secs(1) / 60);
+    let seconds = (elapsed + refresh / 2).as_secs_f64();
+    let start = animation.frame_start as f32;
+    let length = (animation.frame_end - animation.frame_start + 1).max(1) as f32;
+    let passed = (seconds * f64::from(animation.fps)).floor() as f32;
+    start + (from - start + passed).rem_euclid(length)
 }
 
 impl Studio {
@@ -274,9 +408,9 @@ impl Studio {
         self.invalidate(true, cx);
     }
 
-    /// Re-evaluate at the playhead after keys changed.
-    pub(crate) fn reevaluate(&mut self, cx: &mut Context<Self>) {
-        animation::apply(&mut self.scene);
+    /// Evaluate the curves that changed since `before` at the playhead.
+    pub(crate) fn reevaluate(&mut self, before: &Animation, cx: &mut Context<Self>) {
+        animation::apply_changed(&mut self.scene, before);
         self.invalidate(true, cx);
     }
 
@@ -285,7 +419,38 @@ impl Studio {
         self.anim.playback_id += 1;
     }
 
-    fn toggle_play(&mut self, cx: &mut Context<Self>) {
+    /// Forget what belonged to the document being replaced: playback would
+    /// carry on in the new one, and recording would key its first edits.
+    pub(crate) fn reset_animation_state(&mut self) {
+        self.stop_playback();
+        self.anim.autokey = false;
+        self.anim.dock.forget_document();
+    }
+
+    /// Pause for a file command. Every frame of playback counts as a change
+    /// to the scene, and a file dialog's answer or a loaded project is
+    /// refused once the scene has changed since the command.
+    pub(crate) fn anim_before_command(&mut self, command: Command) {
+        if matches!(
+            command,
+            Command::New
+                | Command::Open
+                | Command::Save
+                | Command::SaveAs
+                | Command::ImportObj
+                | Command::ImportStl
+                | Command::ImportGltf
+                | Command::ExportObj
+                | Command::ExportStl
+                | Command::ExportGltf
+                | Command::ExportImage
+                | Command::Cad(CadCommand::ImportStep | CadCommand::ExportStep)
+        ) {
+            self.stop_playback();
+        }
+    }
+
+    fn toggle_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.anim.playback.take().is_some() {
             self.anim.playback_id += 1;
             self.status = format!("Paused at frame {}", self.scene.animation.frame);
@@ -300,43 +465,43 @@ impl Studio {
         }
         self.anim.playback_id += 1;
         self.anim.playback = Some(Playback {
-            started: Instant::now(),
+            started: None,
             from,
         });
         self.go_to_frame(from, cx);
         self.status = "Playing · Space to pause".into();
-        let id = self.anim.playback_id;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(5))
-                    .await;
-                let playing = this
-                    .update(cx, |s, cx| s.playback_tick(id, cx))
-                    .unwrap_or(false);
-                if !playing {
-                    break;
-                }
-            }
-        })
-        .detach();
+        self.schedule_playback(self.anim.playback_id, window, cx);
         cx.notify();
+    }
+
+    /// Advance playback at the next display frame, and at every one after it
+    /// while it runs. Display frames without a new animation frame repaint
+    /// nothing.
+    fn schedule_playback(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, move |s, window, cx| {
+            if s.playback_tick(id, window.refresh_interval(cx), cx) {
+                s.schedule_playback(id, window, cx);
+            }
+        });
     }
 
     /// Advance playback to the frame the clock has reached, looping over the
     /// range. Frames the viewport cannot keep up with are skipped.
-    fn playback_tick(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+    fn playback_tick(
+        &mut self,
+        id: u64,
+        refresh: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.anim.playback_id != id {
             return false;
         }
-        let Some(playback) = &self.anim.playback else {
+        let Some(playback) = &mut self.anim.playback else {
             return false;
         };
-        let animation = &self.scene.animation;
-        let start = animation.frame_start as f32;
-        let length = (animation.frame_end - animation.frame_start + 1).max(1) as f32;
-        let elapsed = playback.started.elapsed().as_secs_f32() * animation.fps;
-        let frame = start + (playback.from - start + elapsed.floor()).rem_euclid(length);
+        let now = Instant::now();
+        let started = *playback.started.get_or_insert(now);
+        let frame = playback_frame(&self.scene.animation, playback.from, now - started, refresh);
         self.go_to_frame(frame, cx);
         true
     }
@@ -379,12 +544,12 @@ impl Studio {
     pub(crate) fn execute_anim(
         &mut self,
         command: AnimCommand,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let frame = self.scene.animation.frame;
         match command {
-            AnimCommand::TogglePlay => self.toggle_play(cx),
+            AnimCommand::TogglePlay => self.toggle_play(window, cx),
             AnimCommand::Step(step) => self.step_to(frame.round() + step as f32, cx),
             AnimCommand::JumpStart => {
                 self.step_to(self.scene.animation.frame_start as f32, cx);
@@ -421,8 +586,8 @@ impl Studio {
                 cx.notify();
             }
             AnimCommand::InsertKey => self.key_selection(cx),
-            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), cx),
-            AnimCommand::ClearKeys => self.delete_selection_keys(None, cx),
+            AnimCommand::DeleteKey => self.delete_selection_keys(Some(frame), None, cx),
+            AnimCommand::ClearKeys => self.delete_selection_keys(None, None, cx),
             AnimCommand::Ease(preset) => {
                 let (interpolation, easing) = preset.interpolation();
                 self.retime_keys(
@@ -447,32 +612,15 @@ impl Studio {
     }
 
     /// Key `paths` (canonical channels) of `id` at the playhead with their
-    /// current values. Rotations are unwrapped toward their curves.
+    /// current values. Rotations keep the turns they were given: a typed 270
+    /// is not a quarter turn back, and a drag has already followed its turn.
     fn key_channels(&mut self, id: u64, paths: &[String]) -> usize {
         let frame = self.scene.animation.frame;
         let mut keyed = 0;
         for path in paths {
-            let Ok(mut value) = animation::channel_value(&self.scene, id, path) else {
+            let Ok(value) = animation::channel_value(&self.scene, id, path) else {
                 continue;
             };
-            if is_rotation(path)
-                && let Some(curve) = self.scene.animation.curve(id, path)
-                && !curve.keys.is_empty()
-            {
-                let near = curve.evaluate(frame);
-                let unwrapped = unwrap_angle(value, near);
-                if unwrapped != value {
-                    value = unwrapped;
-                    let axis = match path.as_str() {
-                        "transform.rotation.x" => 0,
-                        "transform.rotation.y" => 1,
-                        _ => 2,
-                    };
-                    if let Some(object) = self.scene.object_mut(id) {
-                        object.transform.rotation[axis] = value;
-                    }
-                }
-            }
             if animation::insert_key(
                 &mut self.scene,
                 id,
@@ -514,8 +662,8 @@ impl Studio {
             channel_label(group),
             self.scene.animation.frame
         );
-        self.anim.shown.get_or_insert(true);
-        self.reevaluate(cx);
+        self.anim.keep_timeline();
+        self.reevaluate(&before.animation, cx);
         true
     }
 
@@ -535,7 +683,7 @@ impl Studio {
         self.dirty = true;
         self.anim.dock.forget_missing_keys(&self.scene);
         self.status = format!("Deleted the {} key on frame {frame}", channel_label(group));
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
         true
     }
 
@@ -566,18 +714,20 @@ impl Studio {
             if ids.len() == 1 { "" } else { "s" },
             self.scene.animation.frame
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
-    /// Delete the selection's keys at `frame` (all keys with `None`), or the
-    /// hovered field's.
-    fn delete_selection_keys(&mut self, frame: Option<f32>, cx: &mut Context<Self>) {
-        let hovered = frame.and(self.anim.hovered_field).and_then(field_group);
+    /// Delete the selection's keys at `frame` (all keys with `None`), of the
+    /// channels in `group` or of every channel.
+    fn delete_selection_keys(
+        &mut self,
+        frame: Option<f32>,
+        group: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         let ids = self.selected_ids();
         let before = self.scene.clone();
-        let keys: Vec<String> = hovered
-            .map(|group| vec![group.to_owned()])
-            .unwrap_or_default();
+        let keys: Vec<String> = group.into_iter().map(str::to_owned).collect();
         let removed: usize = ids
             .iter()
             .map(|id| animation::delete_keys(&mut self.scene, *id, &keys, frame))
@@ -597,7 +747,7 @@ impl Studio {
             "Deleted {removed} key{}",
             if removed == 1 { "" } else { "s" }
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     /// Apply interpolation or handle types to the timeline's selected keys,
@@ -623,7 +773,7 @@ impl Studio {
             "{what} on {changed} key{}",
             if changed == 1 { "" } else { "s" }
         );
-        self.reevaluate(cx);
+        self.reevaluate(&before.animation, cx);
     }
 
     /// After an inspector edit: while recording, key the edited field's
@@ -648,25 +798,42 @@ impl Studio {
         }
     }
 
+    /// A click on a field's key toggle: key the field at the playhead, or
+    /// remove the key it has there. A value still being typed in the row is
+    /// what the click means to key, so it goes in first and is never unkeyed.
+    pub(crate) fn toggle_field_key(&mut self, field: Field, cx: &mut Context<Self>) {
+        let typed = self
+            .active_field
+            .as_ref()
+            .filter(|(active, text)| *text != self.field_edit_text(*active))
+            .is_some_and(|(active, _)| field_group(*active) == field_group(field));
+        if self.active_field.is_some() {
+            self.commit_field(cx);
+            if self.active_field.is_some() {
+                return;
+            }
+        }
+        // While recording, the commit has keyed the value already.
+        let keyed = self.field_key_state(field) == Some(KeyState::Keyed);
+        if !keyed {
+            self.key_field(field, cx);
+        } else if !typed {
+            self.unkey_field(field, cx);
+        }
+    }
+
     /// After a move, rotate or scale: while recording, key each transform
-    /// group that changed on each object; otherwise warn when an animated
-    /// object moved unkeyed.
-    pub(crate) fn after_transform(&mut self, before: &Scene) {
-        let changed: Vec<(u64, &'static str)> = self
-            .scene
+    /// group that changed on each dragged object; otherwise warn when an
+    /// animated object moved unkeyed.
+    pub(crate) fn after_transform(&mut self, drag: &TransformDrag) {
+        let changed: Vec<(u64, &'static str)> = drag
             .objects
             .iter()
-            .filter_map(|object| Some((object, before.object(object.id)?)))
+            .filter_map(|then| Some((self.scene.object(then.id)?, then)))
             .flat_map(|(now, then)| {
-                let (a, b) = (now.transform, then.transform);
-                [
-                    (a.translation != b.translation, "transform.translation"),
-                    (a.rotation != b.rotation, "transform.rotation"),
-                    (a.scale != b.scale, "transform.scale"),
-                ]
-                .into_iter()
-                .filter(|(changed, _)| *changed)
-                .map(move |(_, group)| (now.id, group))
+                changed_groups(drag.tool, now.transform, then.transform)
+                    .into_iter()
+                    .map(|group| (now.id, group))
             })
             .collect();
         if !self.anim.autokey {
@@ -716,7 +883,7 @@ impl Studio {
         }
         let frame = self.scene.animation.frame;
         let value = animation::channel_value(&self.scene, id, &path).ok()?;
-        Some(if differs(&path, value, curve.evaluate(frame)) {
+        Some(if differs(value, curve.evaluate(frame)) {
             KeyState::Changed
         } else if curve.key_at(frame).is_some() {
             KeyState::Keyed
@@ -739,22 +906,36 @@ impl Studio {
         if self.panels.timeline.menu.is_some() {
             return false;
         }
+        let visible = self.timeline_visible();
+        let pointer = window.mouse_position();
+        let over_strip = visible && self.anim.dock.strip.get().contains(&pointer);
         if mods.platform || mods.control || self.is_drawing() {
-            if self.anim.dock.hovered && self.timeline_visible() && crate::command_modifier(mods) {
+            if over_strip && crate::command_modifier(mods) {
                 return self.dock_clipboard_key(key, cx);
             }
             return false;
         }
-        let visible = self.timeline_visible();
+        // Over the viewport, I keys the selection's transform.
+        let field = self
+            .anim
+            .field_at(pointer)
+            .filter(|_| !self.bounds.get().contains(&pointer));
         // While a feature of the part timeline is selected, its arrows win.
         let feature_keys = self.selected_feature().is_some();
         let command = match key {
             "t" if mods.alt => Some(AnimCommand::ToggleTimeline),
-            "i" if mods.alt && self.edit_mode == EditMode::Object => Some(AnimCommand::DeleteKey),
+            "i" if mods.alt && self.edit_mode == EditMode::Object => {
+                if let Some(group) = field.and_then(field_group) {
+                    if !event.is_held {
+                        let frame = self.scene.animation.frame;
+                        self.delete_selection_keys(Some(frame), Some(group), cx);
+                    }
+                    return true;
+                }
+                Some(AnimCommand::DeleteKey)
+            }
             "i" if !mods.shift && self.edit_mode == EditMode::Object => {
-                // Over the viewport, I keys the selection's transform.
-                let in_viewport = self.bounds.get().contains(&window.mouse_position());
-                if let Some(field) = self.anim.hovered_field.filter(|_| !in_viewport) {
+                if let Some(field) = field {
                     if !self.key_field(field, cx) {
                         self.status = "That value cannot be keyed".into();
                         cx.notify();
@@ -766,7 +947,7 @@ impl Studio {
             // ⇧Space plays from anywhere. Space stays the command palette,
             // except over the timeline or while playing.
             "space" if mods.shift && !mods.alt => Some(AnimCommand::TogglePlay),
-            "space" if !mods.alt && (self.is_playing() || (visible && self.anim.dock.hovered)) => {
+            "space" if !mods.alt && (self.is_playing() || over_strip) => {
                 Some(AnimCommand::TogglePlay)
             }
             "escape" if self.is_playing() => Some(AnimCommand::TogglePlay),
@@ -781,7 +962,7 @@ impl Studio {
             }
             "up" if visible && !mods.alt && !mods.shift => Some(AnimCommand::NextKey),
             "down" if visible && !mods.alt && !mods.shift => Some(AnimCommand::PreviousKey),
-            _ if visible && self.anim.dock.hovered => return self.dock_key(key, mods, cx),
+            _ if over_strip => return self.dock_key(key, mods, cx),
             _ => None,
         };
         let Some(command) = command else {
@@ -961,14 +1142,107 @@ mod tests {
     }
 
     #[test]
-    fn rotations_unwrap_toward_their_curve() {
-        let value = unwrap_angle(350f32.to_radians(), 0.0);
-        assert!((value.to_degrees() + 10.0).abs() < 1e-3);
-        assert!(!differs(
-            "transform.rotation.z",
-            350f32.to_radians(),
-            -10f32.to_radians()
-        ));
-        assert!(differs("transform.translation.x", 1.0, 1.1));
+    fn the_typed_range_stays_in_order_and_in_bounds() {
+        let mut animation = Animation::default();
+        assert_eq!(RangeProp::End.set(&mut animation, 240.), Ok(()));
+        assert_eq!(RangeProp::Start.set(&mut animation, 23.6), Ok(()));
+        assert!(RangeProp::Start.set(&mut animation, 241.).is_err());
+        assert!(RangeProp::End.set(&mut animation, 23.).is_err());
+        assert_eq!((animation.frame_start, animation.frame_end), (24, 240));
+        assert_eq!(RangeProp::End.set(&mut animation, 1.0e9), Ok(()));
+        assert_eq!(RangeProp::Start.set(&mut animation, -1.0e9), Ok(()));
+        assert!(animation.validate().is_ok());
+    }
+
+    #[test]
+    fn a_whole_turn_is_a_change_to_key() {
+        assert!(differs(360f32.to_radians(), 0.));
+        assert!(differs(1.0, 1.1));
+        assert!(!differs(1.0, 1.00001));
+    }
+
+    #[test]
+    fn a_drag_changes_what_its_tool_edits_and_ignores_rounding() {
+        let then = Transform {
+            translation: glam::Vec3::new(3., 0., -2.),
+            rotation: glam::Vec3::new(0., 2., 0.),
+            scale: glam::Vec3::new(1.1, 0.7, 1.3),
+        };
+        let rounding = Transform {
+            translation: then.translation + 2.0e-6,
+            rotation: then.rotation + 2.0e-6,
+            scale: then.scale + 2.0e-6,
+        };
+        for (tool, group) in [
+            (Tool::Move, "transform.translation"),
+            (Tool::Rotate, "transform.rotation"),
+            (Tool::Scale, "transform.scale"),
+        ] {
+            assert_eq!(changed_groups(tool, rounding, then), [group]);
+            assert!(changed_groups(tool, then, then).is_empty());
+        }
+        // Turning about another pivot moves the object too.
+        let orbited = Transform {
+            translation: then.translation + 0.5,
+            rotation: then.rotation + 0.5,
+            ..then
+        };
+        assert_eq!(
+            changed_groups(Tool::Rotate, orbited, then),
+            ["transform.translation", "transform.rotation"]
+        );
+    }
+
+    /// Frames shown over ten seconds of display refreshes, each callback up
+    /// to 2 ms early or late.
+    fn shown(fps: f32, refresh_hz: f64) -> Vec<f32> {
+        let animation = Animation {
+            fps,
+            frame_start: 1,
+            frame_end: 100_000,
+            ..Default::default()
+        };
+        let refresh = Duration::from_secs_f64(1. / refresh_hz);
+        (0..(refresh_hz * 10.) as u32)
+            .map(|tick| {
+                let jitter = f64::from(tick * 7 % 5) * 0.001;
+                let elapsed = Duration::from_secs_f64(f64::from(tick) / refresh_hz + jitter);
+                let late = Duration::from_millis(2);
+                playback_frame(&animation, 1., elapsed.saturating_sub(late), Some(refresh))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn playback_shows_every_frame_once_at_the_displays_own_rate() {
+        for (tick, frame) in shown(60., 60.).into_iter().enumerate() {
+            assert_eq!(frame, tick as f32 + 1.);
+        }
+        // Half the rate holds each frame for two refreshes, none skipped.
+        for (tick, frame) in shown(30., 60.).into_iter().enumerate() {
+            assert_eq!(frame, (tick / 2) as f32 + 1.);
+        }
+    }
+
+    #[test]
+    fn playback_loops_over_the_range() {
+        let animation = Animation {
+            fps: 24.,
+            frame_start: 10,
+            frame_end: 19,
+            ..Default::default()
+        };
+        let at = |seconds| {
+            playback_frame(
+                &animation,
+                15.,
+                Duration::from_secs_f64(seconds),
+                Some(Duration::from_secs_f64(1. / 120.)),
+            )
+        };
+        assert_eq!(at(0.), 15.);
+        assert_eq!(at(4.1 / 24.), 19.);
+        assert_eq!(at(5.1 / 24.), 10.);
+        assert_eq!(at(25.1 / 24.), 10.);
     }
 }

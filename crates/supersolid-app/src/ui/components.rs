@@ -1061,7 +1061,7 @@ pub(crate) fn numeric_field_showing(
             .size_full(),
         );
     }
-    field = super::timeline_dock::decorate_field(field, t, s, f, active, cx);
+    field = super::timeline_dock::decorate_field(field, t, s, f, active);
     if active {
         field.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     } else if name {

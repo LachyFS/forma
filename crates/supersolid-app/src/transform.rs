@@ -1,5 +1,6 @@
 //! Pure input math for modal modelling tools, independent of window dispatch.
-use glam::{Vec2, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
+use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
@@ -85,6 +86,42 @@ impl PointerMotion {
 
 pub fn snap(value: f32, increment: f32) -> f32 {
     (value / increment).round() * increment
+}
+
+/// The XYZ angles of `rotation` closest to the angles `near`. A quaternion
+/// decomposes into Y within a quarter turn only, so 120 degrees about Y comes
+/// back as (180, 60, 180): the same pose, but keys on it would tumble through
+/// all three axes.
+pub(crate) fn nearest_euler(rotation: Quat, near: Vec3) -> Vec3 {
+    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    // With Y at a quarter turn X and Z turn about one axis and only their
+    // combination is defined: leave Z where it was.
+    let (x, z) = if y.cos().abs() < 1.0e-4 {
+        (x + y.signum() * (z - near.z), near.z)
+    } else {
+        (x, z)
+    };
+    let unwrap = |angles: Vec3| angles + ((near - angles) / TAU).round() * TAU;
+    let direct = unwrap(Vec3::new(x, y, z));
+    let flipped = unwrap(Vec3::new(x + PI, PI - y, z + PI));
+    if flipped.distance_squared(near) < direct.distance_squared(near) {
+        flipped
+    } else {
+        direct
+    }
+}
+
+/// The XYZ angles reached by turning through `angle` from the angles `from`,
+/// where `at` gives the rotation part of the way through. Following the turn
+/// in steps keeps its direction and its whole turns, which the final rotation
+/// alone cannot tell.
+pub(crate) fn turned_euler(from: Vec3, angle: f32, at: impl Fn(f32) -> Quat) -> Vec3 {
+    // Under a quarter turn a step, so the nearest angles are never ambiguous.
+    // The limit bounds the work of a typed angle of many turns.
+    let steps = (angle.abs() / (PI / 5.)).ceil().clamp(1., 1024.) as u32;
+    (1..=steps).fold(from, |near, step| {
+        nearest_euler(at(angle * (step as f32 / steps as f32)), near)
+    })
 }
 
 /// Numeric input accepts unit suffixes without treating them as tool shortcuts.
@@ -443,6 +480,67 @@ pub fn scale_for_dimension(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        a.abs_diff_eq(b, 2.0e-3)
+    }
+
+    fn degrees(x: f32, y: f32, z: f32) -> Vec3 {
+        Vec3::new(x.to_radians(), y.to_radians(), z.to_radians())
+    }
+
+    fn quat(angles: Vec3) -> Quat {
+        Quat::from_euler(EulerRot::XYZ, angles.x, angles.y, angles.z)
+    }
+
+    #[test]
+    fn rotations_decompose_to_the_angles_nearest_the_old_ones() {
+        // Past a quarter turn about Y, where the decomposition flips.
+        let turned = quat(degrees(0., 120., 0.));
+        assert!(close(
+            nearest_euler(turned, degrees(0., 100., 0.)),
+            degrees(0., 120., 0.)
+        ));
+        // Whole turns stay with the angles they are near.
+        assert!(close(
+            nearest_euler(quat(degrees(0., 0., 350.)), degrees(0., 0., 0.)),
+            degrees(0., 0., -10.)
+        ));
+        assert!(close(
+            nearest_euler(quat(degrees(0., 0., 10.)), degrees(0., 0., 700.)),
+            degrees(0., 0., 730.)
+        ));
+        // Any angles come back as themselves, a quarter turn about Y included.
+        for x in [-170., -60., 0., 35., 200.] {
+            for y in [-135., -90., -20., 0., 45., 90., 160., 300.] {
+                for z in [-90., 0., 15., 180., 400.] {
+                    let angles = degrees(x, y, z);
+                    let found = nearest_euler(quat(angles), angles);
+                    assert!(close(found, angles), "{angles} came back as {found}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turns_keep_their_direction_and_whole_turns() {
+        for (from, typed) in [
+            (Vec3::ZERO, 120.),
+            (Vec3::ZERO, 180.),
+            (Vec3::ZERO, 270.),
+            (Vec3::ZERO, -270.),
+            (Vec3::ZERO, 720.),
+            (degrees(0., 40., 0.), 360.),
+            (degrees(0., 0., 25.), 90.),
+        ] {
+            let angle = f32::to_radians(typed);
+            let at = |part: f32| Quat::from_rotation_y(part) * quat(from);
+            let turned = turned_euler(from, angle, at);
+            let expected = from + Vec3::Y * angle;
+            assert!(close(turned, expected), "{from} by {typed}: {turned}");
+        }
+    }
+
     #[test]
     fn axis_cycles_global_local_free_and_plane_restarts_cycle() {
         let mut c = Constraint::default();
