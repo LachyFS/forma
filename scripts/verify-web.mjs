@@ -21,9 +21,9 @@
 //   7. what the autosave protects: a restored session is not replaced without
 //      asking, an orbit stores only the view, and curves drawn in Draw mode
 //      are stored;
-//   8. a session that does not open is kept and offered as a download, and
-//      one that cannot be read is not written over;
-//   9. an agent and the user at once: a stroke in Sculpt mode holds off an
+//   8. a session that does not open is kept and offered as a download;
+//   9. a session that cannot be read is not written over;
+//  10. an agent and the user at once: a stroke in Sculpt mode holds off an
 //      agent's edit, and the undo tool reports the stroke it takes back.
 //
 // No npm dependencies: it serves web/dist itself and drives Chrome over the
@@ -146,7 +146,8 @@ async function cleanup() {
 const report = { url, size: { width, height, scale }, steps: [] };
 const check = (step, ok, detail) => {
   report.steps.push({ step, ok: !!ok, ...(detail === undefined ? {} : { detail }) });
-  console.error(`${ok ? "PASS" : "FAIL"} ${step}${detail === undefined ? "" : ` ${JSON.stringify(detail).slice(0, 300)}`}`);
+  const at = (performance.now() / 1000).toFixed(1);
+  console.error(`${ok ? "PASS" : "FAIL"} ${at} s ${step}${detail === undefined ? "" : ` ${JSON.stringify(detail).slice(0, 300)}`}`);
   return ok;
 };
 const stats = (values) => {
@@ -906,9 +907,8 @@ try {
       check("New replaces the project once that is confirmed", !!renewed, renewed ?? await names());
     });
 
-    // 8. Sessions this page cannot open or read.
-    await step(8, "recovery", async () => {
-      // A session from a newer page.
+    // 8. A stored session this page cannot open: one from a newer page.
+    await step(8, "unopened", async () => {
       const put = (key, value) => evaluate(`new Promise((done, fail) => {
         const open = indexedDB.open("supersolid", 1);
         open.onsuccess = () => {
@@ -937,8 +937,11 @@ try {
       });
       check("a session this page cannot open is kept",
         !!unopened && replaced?.["unopened-12345"]?.name === "From tomorrow", { unopened, keys: Object.keys(replaced ?? {}) });
+    });
 
-      // A session that cannot be read at first.
+    // 9. A stored session that cannot be read at first.
+    await step(9, "unread", async () => {
+      await direct("add", { kind: "cube", name: "Before the trouble" });
       await sleep(2500);
       const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: `
         globalThis.verifyBroken = true;
@@ -954,7 +957,7 @@ try {
       const untouched = await stored();
       await screenshot("not-saved");
       check("a session that cannot be read is not written over",
-        !!unread && untouched.scene.objects.some((object) => object.name === "Started afresh"), { unread });
+        !!unread && untouched.scene.objects.some((object) => object.name === "Before the trouble"), { unread });
       await evaluate("globalThis.verifyBroken = false");
       await direct("add", { kind: "cube", name: "Tries again" });
       const both = await waitFor(async () => {
@@ -962,23 +965,26 @@ try {
         return now.scene.objects.some((object) => object.name === "Tries again") && now;
       });
       const setAside = Object.entries(both ?? {}).find(([key, value]) =>
-        key.startsWith("unopened-") && value.objects?.some((object) => object.name === "Started afresh"));
+        key.startsWith("unopened-") && value.objects?.some((object) => object.name === "Before the trouble"));
       check("once it can be read it is set aside and saving goes on", !!setAside, Object.keys(both ?? {}));
       await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     });
 
-    // 9. An agent and the user at once.
-    await step(9, "together", async () => {
+    // 10. An agent and the user at once.
+    await step(10, "together", async () => {
       await reload();
       await focusPage();
       await direct("new_scene", {});
-      await direct("add", { kind: "sphere", name: "Clay", at: [0, 0.5, 0], size: 1.5 });
-      await direct("select", { targets: ["Clay"] });
+      await direct("select", { targets: ["Sphere"] });
       await key("f", "KeyF", 70);
       await key("Tab", "Tab", 9, 2);
       await settle();
       const [x, y] = [width * 0.5, height * 0.5];
-      const mesh = async () => JSON.stringify((await direct("save_scene_json")).scene.scene.meshes.at(-1).mesh.positions);
+      const mesh = async () => {
+        const { objects, meshes } = (await direct("save_scene_json")).scene.scene;
+        const id = objects.find((object) => object.name === "Sphere").data.mesh;
+        return JSON.stringify(meshes.find((mesh) => mesh.id === id).mesh.positions);
+      };
       const round = await mesh();
       await mouse("mouseMoved", x, y, false);
       await mouse("mousePressed", x, y);
@@ -988,11 +994,10 @@ try {
       }
       const during = await direct("add", { kind: "cube", name: "Too early" }).then(() => null, (error) => String(error.message ?? error));
       await mouse("mouseReleased", x + 48, y + 24, false);
-      await sleep(500);
-      const clay = await mesh();
+      const sculpted = await waitFor(async () => (await mesh()) !== round, 5000);
       await screenshot("sculpted");
       check("an agent's edit waits for the stroke in progress",
-        /The user is sculpting/.test(during ?? "") && clay !== round && !(await names()).includes("Too early"), during);
+        /The user is sculpting/.test(during ?? "") && sculpted && !(await names()).includes("Too early"), during);
       const undone = await direct("undo");
       check("undo reports the sculpt stroke it takes back", undone.changed === true && (await mesh()) === round, undone);
       const nothing = await direct("get_selection");

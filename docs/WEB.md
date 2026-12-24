@@ -63,10 +63,10 @@ It checks, with a screenshot at each step and a JSON report:
 7. what the autosave protects: New asks before it replaces a restored
    session, an orbit stores only the view, and curves are stored while Draw
    mode is open;
-8. a session that does not open is kept and offered as a download, and one
-   that cannot be read is not written over;
-9. an agent and the user at once: a sculpt stroke holds off an agent's
-   edit, and the undo tool reports the stroke it takes back.
+8. a session that does not open is kept and offered as a download;
+9. a session that cannot be read is not written over;
+10. an agent and the user at once: a sculpt stroke holds off an agent's
+    edit, and the undo tool reports the stroke it takes back.
 
 `--steps 7,8` runs only those after startup.
 
