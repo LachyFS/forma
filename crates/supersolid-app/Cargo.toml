@@ -37,6 +37,10 @@ futures = "0.3"
 # compositor, so captures still work while the screen is locked or asleep.
 offscreen-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
+# `src/testing.rs` runs the real Studio in GPUI's test window.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+
 # Signed package updates replace an installed executable; browsers have none.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 supersolid-update = { path = "../supersolid-update" }
