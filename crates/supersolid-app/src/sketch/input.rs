@@ -1382,6 +1382,8 @@ impl Studio {
     }
 
     /// Re-evaluate the drawing pointer where it is, with the modifiers held.
+    /// The pointer did not travel, so what lies under it now was not hovered
+    /// and must not draw later points into line with it.
     pub(crate) fn place_draw_pointer(&mut self) {
         let Some(session) = self.sketch.session.as_ref() else {
             return;
@@ -1393,7 +1395,11 @@ impl Studio {
         if session.drag.as_ref().is_some_and(|drag| drag.started) {
             self.apply_sketch_drag(self.last_mouse, suppress);
         } else {
+            let memory = session.memory.clone();
             self.update_draw_pointer(self.last_mouse, suppress);
+            if let Some(session) = self.session_mut() {
+                session.memory = memory;
+            }
         }
     }
 

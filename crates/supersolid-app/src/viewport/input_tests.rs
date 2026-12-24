@@ -509,6 +509,43 @@ fn the_sketch_preview_stays_under_the_pointer_while_zooming() {
     assert!(after.distance(pointer) < 0.1, "{after} not {pointer}");
 }
 
+/// Points the pointer hovers draw later ones into line with them. One the
+/// moving view carries under a still pointer was not hovered.
+#[test]
+fn a_moving_view_does_not_count_as_hovering() {
+    use crate::sketch::DrawCommand;
+    let (mut test, _) = cube();
+    test.update(|s, w, cx| {
+        s.execute(Command::Draw(DrawCommand::NewGroundSketch), w, cx);
+        s.complete_camera_animation(cx);
+    });
+    let corner = test.update(|s, _, _| super::mouse_point(s.bounds.get().center())) + 60.;
+    test.click(corner);
+    test.click(corner + Vec2::new(150., 40.));
+    test.keys("escape");
+    let end = test.update(|s, _, _| {
+        let sketch = s.session_object().and_then(|id| s.scene.object_sketch(id));
+        let start = sketch.unwrap().entities[0].curve.start();
+        s.plane_to_screen(&s.sketch_frame().unwrap(), start)
+            .unwrap()
+    });
+    test.drag(end, None, NONE);
+    fn tracked(s: &mut Studio) -> &mut Vec<Vec2> {
+        &mut s.sketch.session.as_mut().unwrap().memory.tracked
+    }
+    test.update(|s, _, cx| {
+        assert!(!tracked(s).is_empty(), "the pointer rests on a line's end");
+        tracked(s).clear();
+        s.scene.camera.distance *= 1.001;
+        cx.notify();
+    });
+    test.update(|s, _, _| {
+        let session = s.sketch.session.as_ref().unwrap();
+        assert!(session.pointer.as_ref().unwrap().snap.kind.is_point());
+        assert!(tracked(s).is_empty());
+    });
+}
+
 /// Dragging a value repaints every frame. Working out what the camera sees
 /// again for a colour or a roughness can take a dense mesh far longer.
 #[test]
