@@ -36,12 +36,13 @@ impl Studio {
         cx.notify();
     }
 
-    fn update_busy(&self) -> bool {
+    pub(crate) fn update_busy(&self) -> bool {
         self.saving
             || self.loading
             || self.exporting
             || self.exporting_obj
             || self.exporting_stl
+            || self.exporting_gltf
             || self.texture_loading
             || self.preview_loading
             || self.shader_compiling
@@ -108,7 +109,8 @@ impl Studio {
         let directory = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let receiver = cx.prompt_for_new_path(
+        let receiver = crate::platform::prompt_for_new_path(
+            cx,
             &directory,
             Some(&format!("{}.supersolid", self.project_name)),
         );

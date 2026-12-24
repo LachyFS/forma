@@ -19,6 +19,8 @@ mod capture;
 #[cfg(not(target_family = "wasm"))]
 mod capture_shots;
 mod code_editor;
+#[cfg(target_os = "macos")]
+mod drive;
 mod edit_tools;
 mod exchange;
 mod frame_pacing;
@@ -51,6 +53,8 @@ mod updater;
 mod viewport;
 mod viewport_lights;
 
+#[cfg(target_os = "macos")]
+pub use drive::DriveOptions;
 pub use supersolid_render::Backend;
 pub use ui::assets::Assets;
 
@@ -137,6 +141,9 @@ pub enum Harness {
         output: PathBuf,
         filter: Vec<String>,
     },
+    /// A script works the window, which is never shown (`--drive`).
+    #[cfg(target_os = "macos")]
+    Drive(DriveOptions),
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -148,6 +155,8 @@ impl Harness {
                 Some(output.join("preferences/color-theme"))
             }
             Self::Latency { .. } => None,
+            #[cfg(target_os = "macos")]
+            Self::Drive(options) => Some(options.theme_path()),
         }
     }
 }
@@ -218,12 +227,19 @@ pub fn run_studio_with(
     };
     #[cfg(target_family = "wasm")]
     let unattended = false;
-    // The latency bench draws the window itself, on its own clock.
+    // The latency bench and a driven run draw the window themselves, on
+    // their own clock.
     #[cfg(not(target_family = "wasm"))]
-    let hidden = matches!(harness, Some(Harness::Latency { .. }));
+    let mut hidden = matches!(harness, Some(Harness::Latency { .. }));
     #[cfg(target_family = "wasm")]
     let hidden = false;
-    let bounds = Bounds::centered(None, size(px(1512.), px(960.)), cx);
+    let mut opening_size = size(px(1512.), px(960.));
+    #[cfg(target_os = "macos")]
+    if let Some(Harness::Drive(options)) = &harness {
+        hidden = true;
+        opening_size = size(px(options.size.0), px(options.size.1));
+    }
+    let bounds = Bounds::centered(None, opening_size, cx);
     let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -256,6 +272,13 @@ pub fn run_studio_with(
                 }
                 Some(Harness::Latency { output, filter }) => {
                     return latency::start(window, output, filter, cx);
+                }
+                #[cfg(target_os = "macos")]
+                Some(Harness::Drive(options)) => {
+                    if let Some(path) = project {
+                        let _ = window.update(cx, |s, _, cx| s.open_from(path, false, cx));
+                    }
+                    return drive::start(window, options, cx);
                 }
                 None => {}
             }

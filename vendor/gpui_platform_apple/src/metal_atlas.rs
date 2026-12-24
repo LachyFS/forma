@@ -1,3 +1,4 @@
+use crate::metal_renderer::driven;
 use anyhow::{Context as _, Result, ensure};
 use etagere::AtlasAllocator;
 use gpui::{
@@ -121,6 +122,17 @@ impl PlatformAtlas for MetalAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
+        if driven::is_on() {
+            let mut built = false;
+            let tile = self.state.lock().get_or_insert_with(key.clone(), &mut || {
+                built = true;
+                build()
+            })?;
+            if let Some(tile) = tile.as_ref().filter(|_| built) {
+                driven::tile_added(key, tile);
+            }
+            return Ok(tile);
+        }
         self.state.lock().get_or_insert_with(key, build)
     }
 

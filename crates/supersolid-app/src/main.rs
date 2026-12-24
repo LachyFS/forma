@@ -112,10 +112,21 @@ fn main() -> Result<()> {
     }
     supersolid_update::startup();
     let environment = std::env::var("SUPERSOLID_RENDERER").ok();
-    let options = LaunchOptions::parse(std::env::args().skip(1), environment.as_deref())?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    // A developer tool, left out of --help; see docs/DRIVING.md.
+    #[cfg(target_os = "macos")]
+    let drive = supersolid::DriveOptions::take(&mut arguments)?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut options = LaunchOptions::parse(arguments, environment.as_deref())?;
     if options.help {
         print!("{USAGE}");
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(drive) = drive {
+        drive.prepare()?;
+        options.harness = Some(Harness::Drive(drive));
     }
     let options = StudioOptions {
         backend: options.backend,
