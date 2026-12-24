@@ -55,7 +55,8 @@ impl Studio {
             }
         }
         self.status = format!(
-            "{tool:?} · Move pointer or type a distance · Ctrl snap · Enter confirm · Esc cancel"
+            "{tool:?} · Move pointer or type a distance · {} snap · Enter confirm · Esc cancel",
+            crate::platform_shortcut("⌘", "Ctrl")
         );
         cx.notify();
     }

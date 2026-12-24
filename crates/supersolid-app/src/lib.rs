@@ -437,6 +437,14 @@ pub(crate) fn command_modifier(modifiers: gpui::Modifiers) -> bool {
     }
 }
 
+/// Whether the key for the second meaning of a pointer gesture is held: to
+/// snap a transform, subtract from a box selection or carve with a brush. On
+/// macOS that is ⌘, because GPUI turns a click with Ctrl held into a right
+/// click there. Ctrl counts everywhere, as it does while drawing.
+pub(crate) fn gesture_modifier(modifiers: gpui::Modifiers) -> bool {
+    modifiers.control || modifiers.platform
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

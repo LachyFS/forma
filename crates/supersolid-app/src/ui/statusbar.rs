@@ -32,7 +32,7 @@ pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
                 ("Return", "Apply"),
                 ("Esc", "Cancel"),
                 ("0–9", "Exact value"),
-                ("Ctrl", "Snap"),
+                (platform_shortcut("⌘", "Ctrl"), "Snap"),
             ];
         }
         return vec![
@@ -40,7 +40,7 @@ pub(crate) fn input_hints(s: &Studio) -> Vec<(&'static str, &'static str)> {
             ("Esc", "Cancel"),
             ("X Y Z", "Axis"),
             ("⇧ Z", "Plane"),
-            ("Ctrl", "Snap"),
+            (platform_shortcut("⌘", "Ctrl"), "Snap"),
             ("⇧", "Precision"),
         ];
     }
@@ -454,8 +454,50 @@ pub(super) fn statusbar(
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameChange, FrameClock};
+    use super::{FrameChange, FrameClock, input_hints};
+    use crate::testing::{COMMAND, CTRL, NONE, TestStudio};
+    use glam::Vec2;
+    use gpui::MouseButton;
+    use supersolid_core::{Primitive, Scene, Vec3};
     use supersolid_render::RenderMode;
+
+    #[test]
+    fn the_key_the_hints_name_snaps_a_move_and_its_click_applies_it() {
+        let mut scene = Scene::empty();
+        let id = scene.add(Primitive::Cube);
+        scene.object_mut(id).unwrap().transform.translation = Vec3::ZERO;
+        let mut studio = TestStudio::open(scene);
+        studio.update(|s, _, _| s.select_objects([id].into(), Some(id)));
+        let start = studio.at(Vec3::ZERO);
+        let to = start + Vec2::new(83., 11.);
+        // Ctrl snaps on every platform, as the first versions did.
+        for key in [COMMAND, CTRL] {
+            studio.drag(start, None, NONE);
+            studio.keys("g");
+            let named = crate::platform_shortcut("⌘", "Ctrl");
+            let hints = studio.update(|s, _, _| input_hints(s));
+            assert!(hints.contains(&(named, "Snap")), "{hints:?}");
+            studio.hold(key);
+            studio.drag(to, None, key);
+            studio.press(to, MouseButton::Left, key);
+            studio.release(to, MouseButton::Left, key);
+            studio.hold(NONE);
+            assert_eq!(studio.status(), "Move applied", "{key:?}");
+            let place = studio.update(|s, _, _| s.scene.object(id).unwrap().transform.translation);
+            assert_eq!(place, place.round(), "{key:?} did not snap");
+            assert_ne!(place, Vec3::ZERO, "{key:?} did not move it");
+            studio.keys("secondary-z");
+        }
+        // Bevel has hints of its own, and its status names the key too.
+        let named = crate::platform_shortcut("⌘", "Ctrl");
+        let hints = studio.update(|s, _, cx| {
+            s.start_mesh_tool(crate::modelling::MeshTool::Bevel, cx);
+            input_hints(s)
+        });
+        assert!(hints.contains(&(named, "Snap")), "{hints:?}");
+        let status = studio.status();
+        assert!(status.contains(&format!("{named} snap")), "{status}");
+    }
 
     #[test]
     fn a_slow_frame_after_an_edit_does_not_become_the_readout() {

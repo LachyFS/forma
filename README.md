@@ -407,7 +407,7 @@ with its x or y. Dashed guides show each inference, and two inferences meeting
 (for example the corner that closes a rectangle) snap to their crossing.
 Otherwise points snap to the grid, whose spacing adapts to the zoom
 (1–2–5 steps, with stronger lines every decade) and fades with distance. Hold
-`Ctrl` (or `⌘`) to place a point freely.
+`⌘` (`Ctrl` on Windows and Linux) to place a point freely.
 
 **Numeric entry.** Once a tool has its first point, type a value to lock it:
 length then angle for lines, width then height for rectangles, radius for
@@ -469,10 +469,10 @@ of the viewport with the operation, options, the value and **Done**.
 Distances follow the pointer along the arrow (the closest point between the
 pointer's ray and the axis, so it never jumps), snap to clean steps that adapt
 to the zoom, and snap to the heights of the target's parallel faces (“up to
-face”, “through”); hold `Ctrl` (or `⌘`) to move freely, as in Draw. Type at any
-time to enter an exact value with the same expressions as everywhere else
-(`25mm`, `(2+3)*10cm`, `90`); a typed value follows the side you were dragging
-toward, and a leading `-` reverses it.
+face”, “through”); hold `⌘` (`Ctrl` on Windows and Linux) to move freely, as in
+Draw. Type at any time to enter an exact value with the same expressions as
+everywhere else (`25mm`, `(2+3)*10cm`, `90`); a typed value follows the side you
+were dragging toward, and a leading `-` reverses it.
 
 **Extrude** (`E`, or **Extrude** in the Draw toolbar). Point at a region of a
 sketch (regions highlight as you hover) and press `E`, or select a sketch and
@@ -811,7 +811,7 @@ The in-app command panel opens with
 | Move / rotate / scale | `G` / `R` / `S` |
 | Constrain transform | `X`, `Y` or `Z`; repeat the same key for global → local → free |
 | Plane constraint | `Shift+X`, `Shift+Y` or `Shift+Z` excludes that axis |
-| Snap transform | Hold `Ctrl`; combine with `Shift` for finer increments |
+| Snap transform | Hold `⌘`; combine with `Shift` for finer increments |
 | Enter an exact transform | Arithmetic such as `(2+3)/4`; distances accept `m`, `cm`, `mm`, `in`, `ft`; angles accept `deg` or `rad`; scale is unitless |
 | Select / copy / paste numeric text | `⌘A` / `⌘C` / `⌘V` while editing an inspector field or transform expression |
 | Next / previous inspector field | `Tab` / `Shift+Tab`; commits valid input and stays within the current inspector section |
