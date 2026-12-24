@@ -546,6 +546,46 @@ fn names_are_text_even_when_they_look_like_numbers() {
 }
 
 #[test]
+fn text_fields_keep_what_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = path(dir.path(), "scene.supersolid");
+    json(&["new", &scene]);
+    let set = |target: &str, values: &[&str]| {
+        let mut args = vec!["set", &scene, target];
+        args.extend_from_slice(values);
+        json(&args);
+    };
+    let info = || json(&["info", &scene]);
+    for typed in ["2024.10", "1e3", "007", "1.0", "0x1F", "-0", "true"] {
+        set(
+            "@scene",
+            &[
+                &format!("render.output.file_name={typed}"),
+                "render.exposure=1e0",
+            ],
+        );
+        assert_eq!(info()["render"]["output"]["file_name"], typed);
+        assert_eq!(info()["render"]["exposure"], 1.0);
+    }
+    set("@scene", &["render.output.file_name=\"2024.10\""]);
+    assert_eq!(info()["render"]["output"]["file_name"], "2024.10");
+
+    // The same goes for the values of a new object.
+    json(&[
+        "add",
+        &scene,
+        "part-box",
+        "--name",
+        "Box",
+        "part.features.0.name=2.50",
+        "material.roughness=2.50e-1",
+    ]);
+    let info = info();
+    assert_eq!(info["objects"][0]["part"]["features"][0]["name"], "2.50");
+    assert_eq!(info["materials"][0]["material"]["specular_roughness"], 0.25);
+}
+
+#[test]
 fn import_names_the_object_it_made() {
     let dir = tempfile::tempdir().unwrap();
     let scene = path(dir.path(), "scene.supersolid");

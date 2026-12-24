@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use supersolid_core::ops::{
     self, AddKind, AddOp, DuplicateOp, Extent, LightType, MaterialOp, Op, ParentOp, RemoveOp,
-    RenameOp, SetOp, Values, ViewOp,
+    RenameOp, SetOp, Typed, Values, ViewOp,
 };
 
 #[derive(Parser)]
@@ -315,10 +315,15 @@ fn parse_numbers(value: &str) -> Result<Vec<f32>, String> {
 }
 
 /// `key=value` pairs. Values are JSON when they parse as JSON (numbers,
-/// arrays, booleans, quoted strings) and plain text otherwise. An object's
-/// name is text as typed: as a number, `2024.10` would lose its last digit.
+/// arrays, booleans, quoted strings) and plain text otherwise.
 pub(crate) fn parse_assignments(pairs: &[String]) -> Result<Values> {
+    Ok(parse_typed(pairs)?.0)
+}
+
+/// [`parse_assignments`], with the text of the values that were not text.
+fn parse_typed(pairs: &[String]) -> Result<(Values, Typed)> {
     let mut values = Values::new();
+    let mut typed = Typed::new();
     for pair in pairs {
         let (key, value) = pair
             .split_once('=')
@@ -327,13 +332,16 @@ pub(crate) fn parse_assignments(pairs: &[String]) -> Result<Values> {
         if key.is_empty() {
             bail!("Missing key in `{pair}`");
         }
-        let value = serde_json::from_str::<Value>(value.trim())
-            .ok()
-            .filter(|parsed| key != "name" || parsed.is_string())
-            .unwrap_or_else(|| Value::String(value.to_owned()));
-        values.insert(key.to_owned(), value);
+        let parsed = serde_json::from_str::<Value>(value.trim())
+            .unwrap_or_else(|_| Value::String(value.to_owned()));
+        if parsed.is_string() {
+            typed.remove(key);
+        } else {
+            typed.insert(key.to_owned(), value.to_owned());
+        }
+        values.insert(key.to_owned(), parsed);
     }
-    Ok(values)
+    Ok((values, typed))
 }
 
 fn main() -> ExitCode {
@@ -373,8 +381,13 @@ fn main() -> ExitCode {
 
 /// Load, apply one op, regenerate parts if needed, and save.
 fn edit(file: &PathBuf, op: Op, out: &mut Output) -> Result<()> {
+    edit_typed(file, op, &Typed::new(), out)
+}
+
+/// [`edit`] for an op with typed `values` (see [`parse_typed`]).
+fn edit_typed(file: &PathBuf, op: Op, typed: &Typed, out: &mut Output) -> Result<()> {
     let mut scene = document::load(file)?;
-    let outcome = ops::apply(&mut scene, &op)?;
+    let outcome = ops::apply_typed(&mut scene, &op, typed)?;
     let parts = cad::regenerate_pending(&mut scene)?;
     document::save(&scene, file)?;
     out.outcome(&outcome);
@@ -422,6 +435,7 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             Ok(())
         }
         Command::Add(args) => {
+            let (values, typed) = parse_typed(&args.values)?;
             let op = Op::Add(AddOp {
                 kind: args.kind,
                 name: args.name,
@@ -438,22 +452,18 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
                     LightArg::Sun => LightType::Sun,
                 }),
                 preset: args.preset,
-                values: parse_assignments(&args.values)?,
+                values,
             });
-            edit(&args.file, op, out)
+            edit_typed(&args.file, op, &typed, out)
         }
         Command::Set {
             file,
             target,
             values,
-        } => edit(
-            &file,
-            Op::Set(SetOp {
-                target,
-                values: parse_assignments(&values)?,
-            }),
-            out,
-        ),
+        } => {
+            let (values, typed) = parse_typed(&values)?;
+            edit_typed(&file, Op::Set(SetOp { target, values }), &typed, out)
+        }
         Command::Remove {
             file,
             target,
@@ -505,17 +515,17 @@ fn run(command: Command, out: &mut Output) -> Result<()> {
             single_user,
             slot,
             values,
-        } => edit(
-            &file,
-            Op::Material(MaterialOp {
+        } => {
+            let (values, typed) = parse_typed(&values)?;
+            let op = Op::Material(MaterialOp {
                 target,
                 preset,
-                values: parse_assignments(&values)?,
+                values,
                 single_user,
                 slot,
-            }),
-            out,
-        ),
+            });
+            edit_typed(&file, op, &typed, out)
+        }
         Command::Presets => {
             let presets = ops::material_presets();
             for preset in &presets {

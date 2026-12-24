@@ -25,8 +25,8 @@ command. Run `solid <command> --help` for the same information.
   files written elsewhere) you must use the id.
 - `@scene` targets scene settings: `world.*`, `render.*`, `view.*`.
 - `key=value`: the value is parsed as JSON when it can be (`0.5`, `true`,
-  `[1,0.5,0]`), otherwise taken as text. Text fields take numbers as text
-  (`name=2024`). Text forms: `#rrggbb` (sRGB,
+  `[1,0.5,0]`), otherwise taken as text. Text fields take numbers as typed
+  (`name=2024.10`). Text forms: `#rrggbb` (sRGB,
   converted to linear), `x,y,z` for vectors, one number fills a vector.
 - Keys are dotted paths. Vector components: `.x .y .z`, `.r .g .b` or
   `.0 .1 .2`. Example: `transform.translation.y=2`.
