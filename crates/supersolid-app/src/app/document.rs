@@ -246,6 +246,7 @@ impl Studio {
     /// selection and the project's name.
     pub(super) fn replace_document(&mut self, scene: Scene, cx: &mut Context<Self>) {
         self.leave_all_modes(cx);
+        self.cancel_unwrap(cx);
         self.project_epoch += 1;
         self.reset_cad_tools();
         self.cad.forget_document();

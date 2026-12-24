@@ -183,7 +183,7 @@ impl ColorProp {
     }
 
     pub(crate) fn hint(self) -> &'static str {
-        "Hex color, e.g. #E8A33D or E8A33D · Enter apply · Esc cancel"
+        crate::apply_hint!("Hex color, e.g. #E8A33D or E8A33D")
     }
 
     pub(crate) fn is_text(self) -> bool {
@@ -387,6 +387,7 @@ impl Studio {
         if target.get(self).is_none() {
             return;
         }
+        self.end_live_tool(cx);
         self.panels.props.color.drag = Some(PickerDrag {
             target,
             part,

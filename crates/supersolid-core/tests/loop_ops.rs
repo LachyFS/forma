@@ -386,8 +386,123 @@ fn loop_cut_smoothness_follows_curvature() {
     assert!(mesh.positions.iter().all(|p| p.y.abs() < 1e-6));
 }
 
+/// A strip of two quads whose three ring edges are 1, 2 and 4 long, all
+/// starting on the X axis.
+fn tapered_strip() -> Mesh {
+    let mut positions = Vec::new();
+    for (x, length) in [(0.0, 1.0), (1.0, 2.0), (2.0, 4.0)] {
+        positions.push(Vec3::new(x, 0.0, 0.0));
+        positions.push(Vec3::new(x, 0.0, -length));
+    }
+    let mut mesh = Mesh::new(positions, vec![vec![0, 2, 3, 1], vec![2, 4, 5, 3]]);
+    add_linear_attributes(&mut mesh);
+    mesh
+}
+
 #[test]
-fn loop_cut_joins_up_a_moebius_ring() {
+fn an_even_loop_keeps_its_distance_from_one_side() {
+    let lengths = [1.0_f32, 2.0, 4.0];
+    for flipped in [false, true] {
+        for slide in [-0.5_f32, 0.0, 0.5, 0.9] {
+            let mut mesh = tapered_strip();
+            let options = LoopCutOptions {
+                slide,
+                even: true,
+                flipped,
+                ..LoopCutOptions::default()
+            };
+            mesh.loop_cut([0, 1], &options).unwrap();
+            let expected = 0.5 * if flipped { 1.0 + slide } else { 1.0 - slide };
+            let mut new = mesh.positions[6..].to_vec();
+            new.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for (p, length) in new.iter().zip(lengths) {
+                let gap = if flipped { -p.z } else { length + p.z };
+                assert!((gap - expected).abs() < 1e-5, "{flipped} {slide} {gap}");
+            }
+            // The corners get the UVs and weights of where they really are.
+            assert_linear_uvs(&mesh);
+            assert_linear_weights(&mesh);
+        }
+    }
+}
+
+#[test]
+fn an_even_loop_on_equal_edges_is_the_plain_slide() {
+    let cut_with = |even, flipped| {
+        let mut mesh = grid(3, 3);
+        let options = LoopCutOptions {
+            slide: 0.4,
+            even,
+            flipped,
+            ..LoopCutOptions::default()
+        };
+        mesh.loop_cut([5, 6], &options).unwrap();
+        mesh.positions
+    };
+    for flipped in [false, true] {
+        for (p, q) in cut_with(true, flipped).iter().zip(cut_with(false, false)) {
+            assert!(p.distance(q) < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn a_loop_cut_preview_shows_the_cut() {
+    let round = |p: Vec3| (p * 1.0e4).round().as_ivec3().to_array();
+    let sorted = |a: Vec3, b: Vec3| {
+        let (a, b) = (round(a), round(b));
+        if a <= b { [a, b] } else { [b, a] }
+    };
+    let options = LoopCutOptions {
+        cuts: 3,
+        slide: 0.3,
+        smoothness: 0.5,
+        ..LoopCutOptions::default()
+    };
+    for mesh in [
+        Mesh::primitive(Primitive::Torus),
+        Mesh::primitive(Primitive::Cube),
+        Mesh::primitive(Primitive::Sphere),
+        grid(4, 3),
+        moebius_strip(),
+    ] {
+        let topology = MeshTopology::new(&mesh);
+        for &edge in topology.edges().iter().step_by(7) {
+            let mut cut = mesh.clone();
+            let done = cut.loop_cut(edge, &options);
+            let preview = mesh.loop_cut_preview(&topology, edge, &options);
+            let Ok(done) = done else {
+                continue;
+            };
+            let preview = preview.unwrap();
+            let expected: BTreeSet<_> = done
+                .edges
+                .iter()
+                .map(|&[a, b]| sorted(cut.positions[a as usize], cut.positions[b as usize]))
+                .collect();
+            let shown: BTreeSet<_> = preview.loops.iter().map(|&[a, b]| sorted(a, b)).collect();
+            assert_eq!(shown, expected);
+            let ring: BTreeSet<_> = preview.ring.iter().copied().collect();
+            assert_eq!(ring, mesh.select_edge_ring(edge).unwrap().edges);
+        }
+    }
+    // The ring stops at the triangles around a pole.
+    let options = LoopCutOptions::default();
+    let sphere = Mesh::primitive(Primitive::Sphere);
+    let topology = MeshTopology::new(&sphere);
+    let triangle = sphere.faces.iter().position(|f| f.len() == 3).unwrap();
+    let stop = topology
+        .face_edges(triangle)
+        .iter()
+        .map(|&e| topology.edge(e as usize))
+        .find(|&e| sphere.clone().loop_cut(e, &options).is_ok())
+        .unwrap();
+    let preview = sphere.loop_cut_preview(&topology, stop, &options).unwrap();
+    assert!(preview.stops.contains(&(stop, 3)));
+}
+
+/// A band of eight quads that turns over once.
+fn moebius_strip() -> Mesh {
     let n = 8;
     let point = |u: f32, v: f32| {
         let r = 2.0 + 0.5 * v * (u / 2.0).cos();
@@ -405,8 +520,14 @@ fn loop_cut_joins_up_a_moebius_ring() {
         faces.push(vec![t, b, b + 2, t + 2]);
     }
     faces.push(vec![2 * n - 2, 2 * n - 1, 0, 1]);
-    let mut strip = Mesh::new(positions, faces);
+    let strip = Mesh::new(positions, faces);
     strip.validate().unwrap();
+    strip
+}
+
+#[test]
+fn loop_cut_joins_up_a_moebius_ring() {
+    let mut strip = moebius_strip();
     let loops = strip.loop_cut([0, 1], &LoopCutOptions::default()).unwrap();
     assert_eq!(strip.positions.len(), 24);
     assert_eq!(strip.faces.len(), 16);
@@ -819,6 +940,8 @@ fn loop_options_round_trip_through_serde() {
         cuts: 4,
         slide: -0.25,
         smoothness: 0.5,
+        even: true,
+        flipped: true,
     };
     let text = serde_json::to_string(&cut).unwrap();
     assert_eq!(serde_json::from_str::<LoopCutOptions>(&text).unwrap(), cut);

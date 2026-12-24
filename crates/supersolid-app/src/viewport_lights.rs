@@ -153,7 +153,7 @@ fn nearest(points: impl Iterator<Item = (u64, Vec2)>, mouse: Vec2, radius: f32) 
         .map(|(id, _)| id)
 }
 
-/// Where Frame selected looks for a light: its position, and a radius
+/// Where Frame selection looks for a light: its position, and a radius
 /// that frames its outline or a small region around it.
 pub(crate) fn frame(scene: &Scene, id: u64) -> Option<(Vec3, f32)> {
     let object = scene.object(id)?;

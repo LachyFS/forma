@@ -656,7 +656,17 @@ pub(crate) struct WidthDrag {
     /// World metres per pixel at the object's depth.
     pub pixel: f32,
     pub width: f32,
+    /// The width with the pointer at `start`.
     pub start_width: f32,
+    /// The view `start`, `center` and `pixel` belong to. Unset after a typed
+    /// width, or no longer the current one after an orbit, the next pointer
+    /// move measures again from where it is.
+    pub anchor: Option<supersolid_core::Camera>,
+    /// The pointer is still coming in from where the drag or a typed width
+    /// left it (see [`arrive`]).
+    ///
+    /// [`arrive`]: crate::transform::arrive
+    pub arriving: bool,
     /// The scene before the modifier was added: the one undo step.
     pub before: Box<Scene>,
 }
@@ -1232,6 +1242,7 @@ impl Studio {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Scene, u64) -> anyhow::Result<()>,
     ) -> bool {
+        self.end_live_tool(cx);
         let Some(id) = self.modifier_target() else {
             self.status = "Select a mesh object to edit its modifiers".into();
             cx.notify();
@@ -1371,6 +1382,12 @@ impl Studio {
         self.model.modifiers.expanded.insert((id, index));
         self.reveal_modifier(index, window, cx);
         let pointer = window.mouse_position();
+        // Started from a panel, the way back to the viewport does not count.
+        let anchor = self
+            .bounds
+            .get()
+            .contains(&pointer)
+            .then_some(self.scene.camera);
         let pointer = Vec2::new(pointer.x.into(), pointer.y.into());
         let (center, pixel) = self.object_screen_scale(id);
         let center = center.unwrap_or(pointer);
@@ -1383,9 +1400,12 @@ impl Studio {
             pixel,
             width,
             start_width: width,
+            anchor,
+            arriving: true,
             before,
         });
-        self.status = "Bevel modifier · move to set the width · wheel for segments".into();
+        self.status =
+            "Bevel modifier · move away from the object to widen it · wheel for segments".into();
         self.invalidate(true, cx);
     }
 
@@ -1410,9 +1430,28 @@ impl Studio {
 
     /// Pointer motion during the ⌘B width drag.
     pub(crate) fn width_drag_moved(&mut self, pointer: Vec2, cx: &mut Context<Self>) {
+        let camera = self.scene.camera;
+        let Some(drag) = self.model.modifiers.width_drag.as_ref() else {
+            return;
+        };
+        if self.active_field.is_some() {
+            // A width is being typed.
+            return;
+        }
+        let moved_view =
+            (drag.anchor != Some(camera)).then(|| self.object_screen_scale(drag.object));
         let Some(drag) = self.model.modifiers.width_drag.as_mut() else {
             return;
         };
+        if let Some((center, pixel)) = moved_view {
+            drag.start = pointer;
+            drag.center = center.unwrap_or(pointer);
+            drag.pixel = pixel;
+            drag.start_width = drag.width;
+            drag.anchor = Some(camera);
+        }
+        drag.arriving =
+            crate::transform::arrive(drag.arriving, &mut drag.start, drag.center, pointer);
         let start = drag.start.distance(drag.center);
         let now = pointer.distance(drag.center);
         let width = (drag.start_width + (now - start) * drag.pixel).clamp(0.0005, 1.0e3);
@@ -1424,8 +1463,9 @@ impl Studio {
             bevel.width = width;
         }
         self.status = format!(
-            "Bevel width {} · wheel for segments · click or Return to apply",
-            crate::sketch::overlay::format_length(width)
+            "Bevel width {} · wheel for segments · click or {} applies",
+            crate::sketch::overlay::format_length(width),
+            crate::return_key()
         );
         self.invalidate(true, cx);
     }
@@ -1443,6 +1483,16 @@ impl Studio {
             self.status = format!("Bevel · {} segments", bevel.segments);
         }
         self.invalidate(true, cx);
+    }
+
+    /// Whether modifier `index` of the selected object is the one whose width
+    /// follows the pointer.
+    pub(crate) fn drags_width_of(&self, index: usize) -> bool {
+        self.model
+            .modifiers
+            .width_drag
+            .as_ref()
+            .is_some_and(|drag| (Some(drag.object), drag.index) == (self.modifier_target(), index))
     }
 
     /// End the width drag, keeping the modifier (one undo step) or removing
@@ -1747,6 +1797,24 @@ impl Studio {
             return;
         };
         if !set_param(&mut modifier.kind, param, param.clamp(value)) {
+            return;
+        }
+        if self.drags_width_of(index)
+            && let ModifierKind::Bevel(bevel) = &modifier.kind
+        {
+            // Part of adding the modifier, which is one undo step.
+            let width = bevel.width;
+            if let Err(error) = self.scene.set_modifier(id, index, modifier) {
+                self.status = format!("{error:#}");
+                cx.notify();
+                return;
+            }
+            if let Some(drag) = self.model.modifiers.width_drag.as_mut() {
+                drag.width = width;
+                drag.anchor = None;
+                drag.arriving = true;
+            }
+            self.invalidate(true, cx);
             return;
         }
         let status = format!("{} · {}", modifier.name, summary(&modifier, &self.scene));

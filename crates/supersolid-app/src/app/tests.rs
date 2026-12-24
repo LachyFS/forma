@@ -904,7 +904,7 @@ fn hidden_and_locked_objects_say_why_they_cannot_be_edited(cx: &mut TestAppConte
     press(window, cx, "g");
     get(window, cx, |s| {
         assert!(s.transform_drag.is_none());
-        assert_eq!(s.status, "Show or unlock the object to move it");
+        assert_eq!(s.status, "Show or unlock the object first");
         // The outliner still shows it as selected, so it can be deselected.
         assert!(s.listed_ids().contains(&id));
     });

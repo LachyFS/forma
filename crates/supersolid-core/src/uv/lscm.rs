@@ -10,6 +10,7 @@
 //! similarity; the rest is a sparse least squares problem solved by CGLS.
 use super::sparse::{SolveStats, SparseMatrix, cgls, pcg};
 use glam::{DVec2, DVec3};
+use std::sync::atomic::AtomicBool;
 
 /// Smallest angle used by the solvers, radians (Blender clamps to 1 degree
 /// for ABF; LSCM tolerates far thinner triangles).
@@ -122,6 +123,7 @@ pub(crate) fn solve_from_angles(
     angles: &[[f64; 3]],
     pins: [u32; 2],
     initial: &[DVec2],
+    cancel: &AtomicBool,
 ) -> (Vec<DVec2>, SolveStats) {
     let vertex_count = initial.len();
     let mut column = vec![u32::MAX; vertex_count];
@@ -182,7 +184,7 @@ pub(crate) fn solve_from_angles(
             x[2 * slot as usize + 1] = initial[vertex].y;
         }
     }
-    let stats = cgls(&matrix, &rhs, &mut x, iteration_cap(cols), 1.0e-10);
+    let stats = cgls(&matrix, &rhs, &mut x, iteration_cap(cols), 1.0e-10, cancel);
     let uv = (0..vertex_count)
         .map(|vertex| match column[vertex] {
             u32::MAX => initial[vertex],
@@ -202,6 +204,7 @@ pub(crate) fn convex_layout(
     angles: &[[f64; 3]],
     positions: &[DVec3],
     outer: &[u32],
+    cancel: &AtomicBool,
 ) -> Option<(Vec<DVec2>, SolveStats)> {
     let vertex_count = positions.len();
     if outer.len() < 3 {
@@ -309,7 +312,7 @@ pub(crate) fn convex_layout(
     };
     for (axis, rhs) in rhs.iter().enumerate() {
         let mut x = vec![0.0; count];
-        let solved = pcg(apply, &diagonal, rhs, &mut x, cap, 1.0e-12);
+        let solved = pcg(apply, &diagonal, rhs, &mut x, cap, 1.0e-12, cancel);
         stats.iterations += solved.iterations;
         stats.converged &= solved.converged;
         for vertex in 0..vertex_count {

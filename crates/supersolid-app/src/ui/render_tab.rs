@@ -240,17 +240,19 @@ impl RenderProp {
             RenderProp::IndirectClamp => {
                 "Largest bounced-light value per sample · 0 or Off disables clamping"
             }
-            RenderProp::WorldRotation => "Angle · Degrees by default · Enter apply · Esc cancel",
+            RenderProp::WorldRotation => crate::apply_hint!("Angle · Degrees by default"),
             RenderProp::OutputFolder => {
-                "Folder for images · A relative folder sits beside the scene file · Empty saves beside it · Enter apply · Esc cancel"
+                crate::apply_hint!(
+                    "Folder for images · A relative folder sits beside the scene file · Empty saves beside it"
+                )
             }
             RenderProp::OutputName => {
-                "File name without extension · The format adds .png or .jpg · Enter apply · Esc cancel"
+                crate::apply_hint!("File name without extension · The format adds .png or .jpg")
             }
             RenderProp::JpegQuality => {
-                "1 to 100 · Higher keeps more detail in a larger file · Enter apply · Esc cancel"
+                crate::apply_hint!("1 to 100 · Higher keeps more detail in a larger file")
             }
-            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
+            _ => crate::apply_hint!("Arithmetic supported: (2+3)/4"),
         }
     }
 }

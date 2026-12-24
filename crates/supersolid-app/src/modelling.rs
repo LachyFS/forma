@@ -4,6 +4,7 @@ use crate::app::{EditMode, Studio, Tool, TransformDrag};
 use crate::viewport::{mouse_point, project};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use gpui::Context;
+use supersolid_core::Mesh;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MeshTool {
@@ -55,7 +56,8 @@ impl Studio {
             }
         }
         self.status = format!(
-            "{tool:?} · Move pointer or type a distance · Ctrl snap · Enter confirm · Esc cancel"
+            "{tool:?} · Move pointer or type a distance · Ctrl snap · {} applies · Esc cancels",
+            crate::return_key()
         );
         cx.notify();
     }
@@ -67,6 +69,10 @@ impl Studio {
         snapping: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(pivot) = self.transform_drag.as_ref().map(|drag| drag.pivot) else {
+            return;
+        };
+        let pixel_scale = self.world_per_pixel(pivot);
         let Some(drag) = self.transform_drag.as_mut() else {
             return;
         };
@@ -87,8 +93,6 @@ impl Studio {
         let source = drag.before.object_mesh(drag.original.id).unwrap();
         let world = drag.before.world_transform(drag.original.id).unwrap();
         let inverse_view = self.scene.camera.view_matrix().inverse();
-        let pixel_scale = self.scene.camera.distance * (self.scene.camera.fov_y * 0.5).tan() * 2.
-            / f32::from(self.bounds.get().size.height).max(1.);
         let normal = faces
             .iter()
             .map(|&i| {
@@ -131,26 +135,7 @@ impl Studio {
         let result = if amount.abs() < 1e-6 {
             Ok(())
         } else if tool == MeshTool::Bevel {
-            // Chamfer width is a world-space distance even with nonuniform
-            // object/parent scale; bevel replaces the original vertices.
-            for position in &mut mesh.positions {
-                *position = world.transform_point3(*position);
-            }
-            let result = mesh.bevel_edges(amount);
-            if result.is_ok() {
-                let inverse = world.inverse();
-                for position in &mut mesh.positions {
-                    *position = inverse.transform_point3(*position);
-                }
-                // Bevel repairs outward winding in world space. Convert that
-                // orientation as well as positions back through a reflection.
-                if world.as_dmat4().determinant() < 0. {
-                    for face in &mut mesh.faces {
-                        face.reverse();
-                    }
-                }
-            }
-            result
+            bevel_in_world(&mut mesh, world, amount)
         } else if tool == MeshTool::Inset {
             // Offset in world space so non-uniform object scale does not make
             // inset thickness vary from one side of the face to another.
@@ -189,7 +174,7 @@ impl Studio {
                 *self.scene.object_mesh_mut(drag.original.id).unwrap() = mesh;
                 drag.changed = amount.abs() >= 1e-6;
                 self.status = format!(
-                    "{tool:?} · {amount:.3} m · {} · Enter confirm · Esc cancel",
+                    "{tool:?} · {amount:.3} m · {} · {enter} applies · Esc cancels",
                     if tool == MeshTool::Bevel {
                         "All edges".into()
                     } else if tool == MeshTool::Inset {
@@ -198,7 +183,8 @@ impl Studio {
                         "Normal".into()
                     } else {
                         drag.constraint.label()
-                    }
+                    },
+                    enter = crate::return_key()
                 );
                 self.invalidate(true, cx);
             }
@@ -237,10 +223,15 @@ impl Studio {
         // A hidden or locked object stays selected but has no centre to turn
         // about, and must not move.
         let Some(pivot) = self.selection_center() else {
-            self.status = "Show or unlock the object to move it".into();
+            self.status = self.nothing_to_edit().unwrap_or_default().into();
             cx.notify();
             return;
         };
+        let pointer = self.last_mouse;
+        let over_viewport = self
+            .bounds
+            .get()
+            .contains(&gpui::point(gpui::px(pointer.x), gpui::px(pointer.y)));
         self.tool = tool;
         self.transform_drag = Some(TransformDrag {
             tool,
@@ -248,14 +239,20 @@ impl Studio {
                 axis,
                 ..Default::default()
             },
-            motion: crate::transform::PointerMotion::new(self.last_mouse),
+            motion: if modal && !over_viewport {
+                crate::transform::PointerMotion::unplaced(pointer)
+            } else {
+                crate::transform::PointerMotion::new(pointer)
+            },
             pivot,
             basis: glam::Mat3::from_quat(
                 self.scene
                     .world_transform(original.id)
                     .unwrap()
                     .to_scale_rotation_translation()
-                    .1,
+                    .1
+                    // Not quite a rotation under a sheared parent.
+                    .normalize(),
             ),
             objects: self
                 .selected_ids()
@@ -278,7 +275,10 @@ impl Studio {
             history_before: None,
             error: None,
         });
-        self.status = format!("{tool:?} · X / Y / Z to constrain · Type a value · Return to apply");
+        self.status = format!(
+            "{tool:?} · X / Y / Z to constrain · Type a value · {} applies",
+            crate::return_key()
+        );
         cx.notify();
     }
 
@@ -466,41 +466,55 @@ impl Studio {
                 .object_mesh(original.id)
                 .filter(|_| !proportional);
             if let Some(mesh) = original_mesh.filter(|_| !drag.vertices.is_empty()) {
-                let face = &drag.vertices;
                 let matrix = drag.before.world_transform(original.id).unwrap();
                 if let Some(edited) = self.scene.object_mesh_mut(original.id) {
-                    for index in face {
-                        edited.positions[*index as usize] = mesh.positions[*index as usize];
-                    }
-                    edited.transform_vertices(face, matrix, operation);
+                    // Every vertex, not only the selection: proportional
+                    // editing may have moved the others earlier in this drag.
+                    edited.positions.clone_from(&mesh.positions);
+                    edited.transform_vertices(&drag.vertices, matrix, operation);
                 }
             }
         } else {
+            // A whole turn ends where it began but is still a turn to key.
+            let unmoved = match drag.tool {
+                Tool::Rotate => angle.abs() < 1e-7,
+                _ => operation.abs_diff_eq(Mat4::IDENTITY, 1e-7),
+            };
             let ids: std::collections::BTreeSet<_> = drag.objects.iter().map(|o| o.id).collect();
             for object in &drag.objects {
-                let world = drag.before.world_transform(object.id).unwrap();
-                let mut parent = world * object.transform.matrix().inverse();
-                let mut ancestor = object.parent;
-                while let Some(id) = ancestor {
-                    if ids.contains(&id) {
-                        parent = operation * parent;
-                        break;
-                    }
-                    ancestor = drag.before.object(id).and_then(|o| o.parent);
-                }
-                let local = parent.inverse() * operation * world;
-                let (scale, rotation, translation) = local.to_scale_rotation_translation();
-                let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
-                if let Some(edited) = self.scene.object_mut(object.id) {
-                    edited.transform = if operation.abs_diff_eq(Mat4::IDENTITY, 1e-7) {
-                        object.transform
-                    } else {
-                        supersolid_core::Transform {
-                            translation,
-                            rotation: Vec3::new(x, y, z),
-                            scale,
+                // A selected ancestor already carries this object along.
+                let mut ancestors = std::iter::successors(object.parent, |id| {
+                    drag.before.object(*id).and_then(|o| o.parent)
+                });
+                let transform = if unmoved || ancestors.any(|id| ids.contains(&id)) {
+                    object.transform
+                } else {
+                    let parent = object
+                        .parent
+                        .and_then(|id| drag.before.world_transform(id))
+                        .unwrap_or_default();
+                    match drag.tool {
+                        Tool::Rotate => crate::transform::turned_transform(
+                            object.transform,
+                            parent,
+                            operation,
+                            rotation_axis,
+                            angle,
+                        ),
+                        Tool::Scale => crate::transform::scaled_transform(
+                            object.transform,
+                            parent,
+                            operation,
+                            basis,
+                            scaling,
+                        ),
+                        Tool::Move | Tool::Select => {
+                            crate::transform::moved_transform(object.transform, parent, operation)
                         }
-                    };
+                    }
+                };
+                if let Some(edited) = self.scene.object_mut(object.id) {
+                    edited.transform = transform;
                 }
             }
         }
@@ -512,7 +526,7 @@ impl Studio {
             Tool::Select => String::new(),
         };
         self.status = format!(
-            "{:?} · {} · {}{} · Enter confirm · Esc cancel",
+            "{:?} · {} · {}{} · {enter} applies · Esc cancels",
             drag.tool,
             drag.constraint.label(),
             if drag.numeric.is_empty() {
@@ -520,7 +534,8 @@ impl Studio {
             } else {
                 drag.numeric.clone()
             },
-            if snapping { " · Snap" } else { "" }
+            if snapping { " · Snap" } else { "" },
+            enter = crate::return_key()
         );
         self.invalidate(true, cx);
     }
@@ -589,6 +604,27 @@ impl Studio {
     }
 }
 
+/// Bevel every edge of `mesh` by `width` in world space, so the width holds
+/// even under a non-uniform object or parent scale.
+fn bevel_in_world(mesh: &mut Mesh, world: Mat4, width: f32) -> anyhow::Result<()> {
+    for position in &mut mesh.positions {
+        *position = world.transform_point3(*position);
+    }
+    mesh.bevel_edges(width)?;
+    let inverse = world.inverse();
+    for position in &mut mesh.positions {
+        *position = inverse.transform_point3(*position);
+    }
+    // Bevel repairs outward winding in world space. Turn the faces, with
+    // their UVs, back through a reflection.
+    if world.as_dmat4().determinant() < 0. {
+        for face in 0..mesh.faces.len() {
+            mesh.reverse_face(face);
+        }
+    }
+    Ok(())
+}
+
 fn transform_numeric_value(drag: &TransformDrag) -> Option<f32> {
     if drag.mesh_tool.is_some() || drag.tool == Tool::Move {
         crate::transform::distance_value(&drag.numeric)
@@ -596,5 +632,52 @@ fn transform_numeric_value(drag: &TransformDrag) -> Option<f32> {
         crate::transform::angle_value(&drag.numeric)
     } else {
         crate::transform::numeric_value(&drag.numeric)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bevel_in_world;
+    use glam::{Mat4, Vec3};
+    use supersolid_core::{Mesh, Primitive};
+
+    #[test]
+    fn bevelling_a_mirrored_object_keeps_its_uvs() {
+        let mirror = Mat4::from_scale(Vec3::new(-1., 1., 1.));
+        let mut plain = Mesh::primitive(Primitive::Cube);
+        let mut mirrored = plain.clone();
+        bevel_in_world(&mut plain, Mat4::IDENTITY, 0.2).unwrap();
+        bevel_in_world(&mut mirrored, mirror, 0.2).unwrap();
+        mirrored.validate().unwrap();
+        // Where each UV sits on the surface, whatever order the faces and
+        // corners come in. The cube is symmetric, so compare against the
+        // source face each corner lies nearest to.
+        let source = Mesh::primitive(Primitive::Cube);
+        let uv_error = |mesh: &Mesh| {
+            let map = mesh.active_uv_map().unwrap();
+            let original = source.active_uv_map().unwrap();
+            let mut worst = 0_f32;
+            for (face, corners) in mesh.faces.iter().enumerate() {
+                let normal = mesh.face_normal(face);
+                let Some(side) = (0..6).find(|&f| source.face_normal(f).dot(normal) > 0.999) else {
+                    continue;
+                };
+                for (corner, &vertex) in corners.iter().enumerate() {
+                    let position = mesh.positions[vertex as usize];
+                    let nearest = (0..4)
+                        .min_by(|&a, &b| {
+                            let at = |k: usize| {
+                                source.positions[source.faces[side][k] as usize].distance(position)
+                            };
+                            at(a).total_cmp(&at(b))
+                        })
+                        .unwrap();
+                    worst = worst.max(map.uvs[face][corner].distance(original.uvs[side][nearest]));
+                }
+            }
+            worst
+        };
+        assert!((uv_error(&plain) - uv_error(&mirrored)).abs() < 1e-5);
+        assert!(uv_error(&mirrored) < 0.3, "{}", uv_error(&mirrored));
     }
 }

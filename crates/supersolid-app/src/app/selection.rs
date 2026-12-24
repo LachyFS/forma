@@ -28,8 +28,8 @@ impl PartialEq for ShownComponents {
 impl Eq for ShownComponents {}
 
 impl ShownComponents {
-    /// The selected faces; in the edge and vertex modes those whose corners
-    /// are all selected.
+    /// The selected faces; in the edge and vertex modes those the selection
+    /// covers.
     pub(crate) fn faces(&self, studio: &Studio) -> &BTreeSet<usize> {
         self.faces.get_or_init(|| studio.selected_faces())
     }

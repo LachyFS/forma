@@ -747,6 +747,18 @@ fn unwrap_failures_leave_the_mesh_unchanged() {
     };
     assert!(many.unwrap(&all(), &options).is_err());
     assert_eq!(many, many_before);
+    // Called off from another thread: an error, and nothing changes. The
+    // solvers' own tests check that they stop.
+    for method in [UnwrapMethod::AngleBased, UnwrapMethod::Conformal] {
+        let options = UnwrapOptions {
+            method,
+            ..UnwrapOptions::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let result = many.unwrap_cancellable(&all(), &options, &cancel);
+        assert_eq!(result.unwrap_err().to_string(), "Unwrap cancelled");
+        assert_eq!(many, many_before);
+    }
     // An invalid mesh is rejected, and no UV map is created.
     let mut broken = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Z], vec![vec![0, 1, 5]]);
     let broken_before = broken.clone();

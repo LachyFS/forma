@@ -553,6 +553,7 @@ impl Studio {
     /// viewport's Solid and Material Preview draw it either way. One undo
     /// step.
     pub(crate) fn toggle_render_visible(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         let Some(object) = self.scene.object_mut(id) else {
             return;
@@ -574,6 +575,7 @@ impl Studio {
     /// Lock or unlock an object: a locked object stays visible but clicks in
     /// the viewport pass through it. One undo step.
     pub(crate) fn toggle_selectable(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.end_live_tool(cx);
         self.history.checkpoint(&self.scene);
         let Some(object) = self.scene.object_mut(id) else {
             return;

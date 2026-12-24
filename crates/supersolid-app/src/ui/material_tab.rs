@@ -354,14 +354,16 @@ impl MaterialProp {
 
     pub(crate) fn hint(self) -> &'static str {
         match self.kind() {
-            Kind::Distance => "Distance · m / cm / mm / in · Enter apply · Esc cancel",
-            Kind::Nanometres => "Film thickness in nanometres, or µm · Enter apply · Esc cancel",
-            Kind::Percent => "Percent · Enter apply · Esc cancel",
-            Kind::Degrees => "Angle · Degrees by default · Enter apply · Esc cancel",
+            Kind::Distance => crate::apply_hint!("Distance · m / cm / mm / in"),
+            Kind::Nanometres => crate::apply_hint!("Film thickness in nanometres, or µm"),
+            Kind::Percent => crate::apply_hint!("Percent"),
+            Kind::Degrees => crate::apply_hint!("Angle · Degrees by default"),
             Kind::Amount if self == P::EmissionLuminance => {
-                "Emission strength · 1 glows at the emission color's own brightness · Enter apply"
+                crate::apply_hint!(
+                    "Emission strength · 1 glows at the emission color's own brightness"
+                )
             }
-            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
+            _ => crate::apply_hint!("Arithmetic supported: (2+3)/4"),
         }
     }
 }

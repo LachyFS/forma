@@ -336,6 +336,8 @@ impl Studio {
     }
 
     pub(crate) fn enter_sculpt(&mut self, cx: &mut Context<Self>) {
+        // An edit tool left running would write its preview over the strokes.
+        self.end_live_tool(cx);
         let id = match self.sculpt_target() {
             Ok(id) => id,
             Err(reason) => {
@@ -649,7 +651,7 @@ impl Studio {
             minimum.distance(maximum) * 0.5,
             aspect,
         );
-        self.status = "Sculpt object focused".into();
+        self.status = "Selection framed".into();
         self.invalidate(false, cx);
     }
 
@@ -702,6 +704,7 @@ impl Studio {
                     .map(|brush| SculptCommand::Brush(*brush))
             }
             "f" if !mods.alt => {
+                self.find_pointer(window);
                 self.begin_sculpt_adjust(mods.shift, cx);
                 return true;
             }

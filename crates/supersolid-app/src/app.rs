@@ -680,6 +680,7 @@ impl Studio {
     pub(crate) fn clear_components(&mut self) {
         self.selection_version += 1;
         self.components.clear();
+        self.model.clicks.clear();
         self.selected_face = None;
         self.selected_edge = None;
         self.selected_vertex = None;
@@ -746,32 +747,11 @@ impl Studio {
     }
 
     pub(crate) fn selected_faces(&self) -> std::collections::BTreeSet<usize> {
-        let vertices: std::collections::BTreeSet<_> =
-            self.component_vertices().into_iter().collect();
-        if self.edit_mode == EditMode::Face {
-            self.component_elements()
-                .into_iter()
-                .filter_map(|e| {
-                    if let supersolid_core::MeshElement::Face(i) = e {
-                        Some(i)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            self.selected_object()
-                .map(|o| {
-                    o.mesh
-                        .faces
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.iter().all(|i| vertices.contains(i)))
-                        .map(|(i, _)| i)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
+        let Some(object) = self.selected_object() else {
+            return Default::default();
+        };
+        supersolid_core::MeshSelection::from_elements(&self.component_elements())
+            .implied_faces(object.mesh, self.select_mode())
     }
 
     pub(crate) fn component_vertices(&self) -> Vec<u32> {
@@ -1359,8 +1339,7 @@ impl Studio {
                         drag.selection_object_before = Some(id);
                         drag.objects_before = objects_before;
                         drag.changed = true;
-                        self.status =
-                            "Duplicate · Move the copy · Enter confirm · Esc cancel".into();
+                        self.status = crate::apply_hint!("Duplicate · Move the copy").into();
                         self.invalidate(true, cx);
                     } else if self.scene != before {
                         // Objects without a mesh (sketches) duplicate in place.
@@ -1377,10 +1356,10 @@ impl Studio {
                     let size = self.bounds.get().size;
                     let aspect = f32::from(size.width) / f32::from(size.height).max(1.);
                     self.scene.camera.frame_in_viewport(center, radius, aspect);
-                    self.status = "Selection focused".into();
+                    self.status = "Selection framed".into();
                     self.invalidate(false, cx);
                 } else {
-                    self.status = "Select an object or face to focus".into();
+                    self.status = "Select an object or face to frame".into();
                 }
             }
             Command::FrameAll => {
@@ -1405,7 +1384,7 @@ impl Studio {
                         minimum.distance(maximum) * 0.5,
                         aspect,
                     );
-                    self.status = "All visible geometry focused".into();
+                    self.status = "All visible geometry framed".into();
                     self.invalidate(false, cx);
                 } else {
                     self.status = "No visible geometry to frame".into();
@@ -1486,15 +1465,10 @@ impl Studio {
                     self.selected_vertex
                         .map(supersolid_core::MeshElement::Vertex),
                 );
-                let vertices: std::collections::BTreeSet<_> = self
-                    .selected_object()
-                    .map(|o| {
-                        stored
-                            .iter()
-                            .flat_map(|e| e.vertex_indices(o.mesh))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let covered = self.selected_cage().map(|cage| {
+                    supersolid_core::MeshSelection::from_elements(&stored)
+                        .flush(cage.mesh, previous_mode.select_mode())
+                });
                 self.edit_mode = match command {
                     Command::SetEditMode(mode) => mode,
                     _ if self.edit_mode.is_component() => EditMode::Object,
@@ -1507,19 +1481,7 @@ impl Studio {
                     && self.edit_mode.is_component()
                     && previous_mode != self.edit_mode
                 {
-                    let object = self.selected_object();
-                    let elements = self
-                        .all_components()
-                        .into_iter()
-                        .filter(|e| {
-                            object.is_some_and(|o| {
-                                e.vertex_indices(o.mesh)
-                                    .iter()
-                                    .all(|i| vertices.contains(i))
-                            })
-                        })
-                        .collect();
-                    self.set_components(elements);
+                    self.set_mesh_selection(&covered.unwrap_or_default());
                 }
                 self.box_select = None;
                 self.status = format!(
@@ -2663,15 +2625,20 @@ impl Studio {
         self.field_marked = None;
         self.panels.reveal_field(field);
         self.status = match field {
-            Field::Translation(_) => "Local position · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
-            Field::Name => "Object name · Enter apply · Esc cancel",
+            Field::Translation(_) => crate::apply_hint!("Local position · m / cm / mm / in / ft"),
+            Field::Dimensions(_) => crate::apply_hint!(
+                "Local dimensions · Parent transform excluded · m / cm / mm / in / ft"
+            ),
+            Field::Rotation(_) | Field::PreviewRotation => {
+                crate::apply_hint!("Angle · Degrees by default, or use deg / rad")
+            }
+            Field::Name => crate::apply_hint!("Object name"),
             Field::Feature(field) => field.entry_hint(),
             Field::Prop(prop) => prop.hint(),
             Field::Sculpt(field) => field.hint(),
-            _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",
-        }.into();
+            _ => crate::apply_hint!("Arithmetic supported: (2+3)/4"),
+        }
+        .into();
         cx.notify();
     }
 
@@ -2828,6 +2795,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_live_tool_for(field, cx);
         if let Field::CadAdjust(param) = field {
             // Amends the last operation within its own undo step.
             self.commit_adjust(param, &text, cx);
@@ -3487,6 +3455,7 @@ impl Studio {
                     None
                 }
                 "g" | "r" | "s" => {
+                    self.find_pointer(window);
                     self.start_transform(
                         match key {
                             "g" => Tool::Move,
@@ -3899,11 +3868,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
         // Mesh
         ("Extrude face region", "E", Command::Extrude),
         ("Inset face region", "I", Command::Inset),
-        (
-            "Bevel convex mesh edges",
-            platform_shortcut("⌘ B", "Ctrl+B"),
-            Command::Bevel,
-        ),
+        ("Bevel convex mesh edges", "", Command::Bevel),
         ("Subdivide mesh", "", Command::Subdivide),
         ("Triangulate faces", "", Command::Triangulate),
         ("Flip face normals", "", Command::FlipNormals),
@@ -4010,7 +3975,7 @@ pub(crate) fn palette_commands(query: &str) -> Vec<(&'static str, &'static str, 
             Command::ToggleFastDenoise,
         ),
         // View
-        ("Frame selected", "F", Command::FrameSelected),
+        ("Frame selection", "F", Command::FrameSelected),
         ("Frame all visible geometry", "Home", Command::FrameAll),
         ("Perspective view", "0", Command::ViewPerspective),
         (
@@ -4185,6 +4150,7 @@ impl Studio {
                 }
                 match result {
                     Some(Ok(image)) => {
+                        s.end_live_tool(cx);
                         let name = image.name.clone();
                         let mut candidate = s.scene.clone();
                         candidate.material_mut(id).unwrap().material.textures[slot as usize] =

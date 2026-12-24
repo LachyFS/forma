@@ -219,7 +219,7 @@ impl Studio {
                 ring: None,
                 echoes: Vec::new(),
                 flat: None,
-                adjust: Some((adjust.center, ring, inner, text)),
+                adjust: adjust.center.map(|center| (center, ring, inner, text)),
             });
         }
         let Some(hover) = session.hover else {

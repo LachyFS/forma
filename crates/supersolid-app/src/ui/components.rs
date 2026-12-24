@@ -113,8 +113,13 @@ pub(crate) fn group_label(t: Colors, text: impl Into<SharedString>) -> Div {
 // ---------------------------------------------------------------------------
 // Keycaps and tooltips.
 
-/// One physical key.
+/// One physical key. Return is named as the keyboard names it.
 pub(crate) fn keycap(t: Colors, key: &str) -> Div {
+    let key = if key == "Return" {
+        crate::return_key()
+    } else {
+        key
+    };
     div()
         .flex()
         .items_center()

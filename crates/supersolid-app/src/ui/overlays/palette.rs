@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn overlapping_word_matches_merge() {
         let (_, ranges) = match_command(
-            "Frame selected",
+            "Frame selection",
             Command::FrameSelected,
             &words("fra frame"),
         )

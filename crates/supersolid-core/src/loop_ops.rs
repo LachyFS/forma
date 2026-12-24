@@ -19,7 +19,7 @@ use crate::{
     topology::FxHashMap,
 };
 use anyhow::{Context, Result, ensure};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -43,6 +43,14 @@ pub struct LoopCutOptions {
     /// curvature (Blender's Smoothness); 0 keeps them on the edges. Between
     /// -4 and 4.
     pub smoothness: f32,
+    /// Keep a single loop the same distance from one side of the ring all the
+    /// way around, however long the ring edges are (Blender's Even). `slide`
+    /// then moves it across the length of the shortest ring edge. Ignored
+    /// for several cuts.
+    pub even: bool,
+    /// With `even`, measure from the side of the picked edge's first vertex
+    /// instead of its second (Blender's Flipped).
+    pub flipped: bool,
 }
 
 impl Default for LoopCutOptions {
@@ -51,7 +59,129 @@ impl Default for LoopCutOptions {
             cuts: 1,
             slide: 0.0,
             smoothness: 0.0,
+            even: false,
+            flipped: false,
         }
+    }
+}
+
+/// What [`Mesh::loop_cut`] would do, from [`Mesh::loop_cut_preview`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoopCutPreview {
+    /// The edges of the new loops, object space.
+    pub loops: Vec<[Vec3; 2]>,
+    /// The ring edges the loops cross.
+    pub ring: Vec<[u32; 2]>,
+    /// Ring edges where a loop stops at a face that is not a quad, with that
+    /// face's number of corners.
+    pub stops: Vec<([u32; 2], usize)>,
+}
+
+/// The ring a loop cut follows and where it puts its vertices.
+struct LoopPlan {
+    ring: EdgeRing,
+    /// Each ring edge, all pointing the same way across the ring.
+    orient: Vec<[u32; 2]>,
+    /// Whether the ring turns over between a face's two ring edges.
+    flipped: Vec<bool>,
+    /// The new vertices on each ring edge, in the direction of `orient`: the
+    /// position and how far along the edge it is.
+    rows: Vec<Vec<(DVec3, f64)>>,
+}
+
+impl LoopPlan {
+    fn new(
+        mesh: &Mesh,
+        topology: &MeshTopology,
+        edge: [u32; 2],
+        options: &LoopCutOptions,
+    ) -> Result<Self> {
+        ensure!(
+            (1..=MAX_CUTS).contains(&options.cuts),
+            "Number of cuts must be between 1 and {MAX_CUTS}"
+        );
+        ensure!(
+            options.slide.is_finite() && options.slide.abs() < 1.0,
+            "Slide must be between -1 and 1"
+        );
+        ensure!(
+            options.smoothness.is_finite() && options.smoothness.abs() <= 4.0,
+            "Smoothness must be between -4 and 4"
+        );
+        let start = find_edge(topology, edge)?;
+        let ring = edge_ring(topology, start);
+        ensure!(
+            !ring.faces.is_empty(),
+            "Loop cut needs a quad next to the picked edge"
+        );
+        let orient = ring_orientation(mesh, &ring, start, edge)?;
+        let n = ring.edges.len();
+        let flipped = (0..ring.faces.len())
+            .map(|k| {
+                let derived = propagate(&mesh.faces[ring.faces[k]], orient[k]);
+                derived.is_some_and(|d| d != orient[(k + 1) % n])
+            })
+            .collect();
+        let ends = |[a, b]: [u32; 2]| {
+            (
+                mesh.positions[a as usize].as_dvec3(),
+                mesh.positions[b as usize].as_dvec3(),
+            )
+        };
+        let cuts = options.cuts as usize;
+        let slide = f64::from(options.slide);
+        // How far an even loop stays from its side, of the shortest edge.
+        let even = (options.even && cuts == 1).then(|| {
+            let shortest = orient
+                .iter()
+                .map(|&edge| {
+                    let (a, b) = ends(edge);
+                    a.distance(b)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let towards = if options.flipped { 1.0 } else { -1.0 };
+            shortest * (1.0 + towards * slide) * 0.5
+        });
+        let smooth = options.smoothness != 0.0;
+        let mut normals: FxHashMap<u32, DVec3> = FxHashMap::default();
+        if smooth {
+            for &[a, b] in &orient {
+                for v in [a, b] {
+                    normals
+                        .entry(v)
+                        .or_insert_with(|| vertex_normal(mesh, topology, v));
+                }
+            }
+        }
+        let rows = orient
+            .iter()
+            .map(|&[a, b]| {
+                let (pa, pb) = ends([a, b]);
+                (1..=cuts)
+                    .map(|j| {
+                        let t = match even {
+                            Some(distance) => {
+                                let t = distance / pa.distance(pb);
+                                if options.flipped { t } else { 1.0 - t }
+                            }
+                            None => (j as f64 + slide) / (cuts as f64 + 1.0),
+                        };
+                        let mut position = pa.lerp(pb, t);
+                        if smooth {
+                            let curve = hermite(pa, pb, normals[&a], normals[&b], t);
+                            position += (curve - position) * f64::from(options.smoothness);
+                        }
+                        (position, t)
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(Self {
+            ring,
+            orient,
+            flipped,
+            rows,
+        })
     }
 }
 
@@ -134,26 +264,14 @@ impl Mesh {
     /// mode. Fails, leaving the mesh unchanged, when the edge has no quad
     /// neighbour or the ring passes through one quad twice.
     pub fn loop_cut(&mut self, edge: [u32; 2], options: &LoopCutOptions) -> Result<MeshSelection> {
-        ensure!(
-            (1..=MAX_CUTS).contains(&options.cuts),
-            "Number of cuts must be between 1 and {MAX_CUTS}"
-        );
-        ensure!(
-            options.slide.is_finite() && options.slide.abs() < 1.0,
-            "Slide must be between -1 and 1"
-        );
-        ensure!(
-            options.smoothness.is_finite() && options.smoothness.abs() <= 4.0,
-            "Smoothness must be between -4 and 4"
-        );
         self.validate()?;
         let topology = MeshTopology::new(self);
-        let start = find_edge(&topology, edge)?;
-        let ring = edge_ring(&topology, start);
-        ensure!(
-            !ring.faces.is_empty(),
-            "Loop cut needs a quad next to the picked edge"
-        );
+        let LoopPlan {
+            ring,
+            orient,
+            flipped,
+            rows,
+        } = LoopPlan::new(self, &topology, edge, options)?;
         let cuts = options.cuts as usize;
         let n = ring.edges.len();
         let ring_faces: BTreeSet<usize> = ring.faces.iter().copied().collect();
@@ -183,46 +301,19 @@ impl Mesh {
                 && self.faces.len() + cuts * ring.faces.len() <= GEOMETRY_LIMIT,
             "Loop cut would exceed the two million vertex/face limit"
         );
-        let orient = ring_orientation(self, &ring, start, edge)?;
-        let flipped: Vec<bool> = (0..ring.faces.len())
-            .map(|k| {
-                let derived = propagate(&self.faces[ring.faces[k]], orient[k]);
-                derived.is_some_and(|d| d != orient[(k + 1) % n])
+        let mut builder = MeshBuilder::from_source(self);
+        let cut_vertices: Vec<Vec<u32>> = orient
+            .iter()
+            .zip(&rows)
+            .map(|(&[a, b], row)| {
+                row.iter()
+                    .map(|&(position, t)| {
+                        builder
+                            .add_vertex(position.as_vec3(), &[(a, (1.0 - t) as f32), (b, t as f32)])
+                    })
+                    .collect()
             })
             .collect();
-
-        let mut builder = MeshBuilder::from_source(self);
-        let smooth = options.smoothness != 0.0;
-        let mut normals: FxHashMap<u32, DVec3> = FxHashMap::default();
-        if smooth {
-            for &[a, b] in &orient {
-                for v in [a, b] {
-                    normals
-                        .entry(v)
-                        .or_insert_with(|| vertex_normal(self, &topology, v));
-                }
-            }
-        }
-        let mut cut_vertices: Vec<Vec<u32>> = Vec::with_capacity(n);
-        for &[a, b] in &orient {
-            let (pa, pb) = (
-                self.positions[a as usize].as_dvec3(),
-                self.positions[b as usize].as_dvec3(),
-            );
-            let mut row = Vec::with_capacity(cuts);
-            for j in 1..=cuts {
-                let t = (j as f64 + f64::from(options.slide)) / (cuts as f64 + 1.0);
-                let mut position = pa.lerp(pb, t);
-                if smooth {
-                    let curve = hermite(pa, pb, normals[&a], normals[&b], t);
-                    position += (curve - position) * f64::from(options.smoothness);
-                }
-                row.push(
-                    builder.add_vertex(position.as_vec3(), &[(a, (1.0 - t) as f32), (b, t as f32)]),
-                );
-            }
-            cut_vertices.push(row);
-        }
         let point = |i: usize, m: usize| -> u32 {
             if m == 0 {
                 orient[i][0]
@@ -296,6 +387,47 @@ impl Mesh {
             .context("Loop cut would create invalid faces; try a smaller slide or smoothness")?;
         *self = edited;
         Ok(MeshSelection::from_edges(loops).flush(self, SelectMode::Edge))
+    }
+
+    /// Where [`Mesh::loop_cut`] would cut, without cutting: cheap enough for
+    /// every pointer move over a dense mesh. `topology` must be this mesh's.
+    /// The cut itself can still fail where it would create invalid faces.
+    pub fn loop_cut_preview(
+        &self,
+        topology: &MeshTopology,
+        edge: [u32; 2],
+        options: &LoopCutOptions,
+    ) -> Result<LoopCutPreview> {
+        let LoopPlan {
+            ring,
+            flipped,
+            rows,
+            ..
+        } = LoopPlan::new(self, topology, edge, options)?;
+        let n = ring.edges.len();
+        let cuts = options.cuts as usize;
+        let mut loops = Vec::with_capacity(ring.faces.len() * cuts);
+        for (k, &flipped) in flipped.iter().enumerate() {
+            let next = &rows[(k + 1) % n];
+            for (m, (position, _)) in rows[k].iter().enumerate() {
+                let (across, _) = next[if flipped { cuts - 1 - m } else { m }];
+                loops.push([position.as_vec3(), across.as_vec3()]);
+            }
+        }
+        let mut stops = Vec::new();
+        for &e in &ring.edges {
+            for face in topology.edge_faces(e) {
+                let corners = self.faces[face].len();
+                if corners != 4 {
+                    stops.push((topology.edge(e), corners));
+                }
+            }
+        }
+        Ok(LoopCutPreview {
+            loops,
+            ring: ring.edges.iter().map(|&e| topology.edge(e)).collect(),
+            stops,
+        })
     }
 
     /// Connect selected edge loops with faces (Blender's Bridge Edge Loops).

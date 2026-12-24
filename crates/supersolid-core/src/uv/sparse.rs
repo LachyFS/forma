@@ -4,7 +4,9 @@
 //! preconditioned conjugate gradient for symmetric positive definite systems.
 //!
 //! Everything runs in f64, single threaded, in a fixed order, so results are
-//! deterministic. Every solve has an iteration cap.
+//! deterministic. Every solve has an iteration cap, and stops early once its
+//! `cancel` flag is set.
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Outcome of an iterative solve.
 #[derive(Clone, Copy, Debug, Default)]
@@ -122,6 +124,7 @@ pub(crate) fn cgls(
     x: &mut [f64],
     max_iterations: usize,
     tolerance: f64,
+    cancel: &AtomicBool,
 ) -> SolveStats {
     let (rows, cols) = (a.rows(), a.cols());
     debug_assert_eq!(b.len(), rows);
@@ -157,7 +160,7 @@ pub(crate) fn cgls(
     let mut stats = SolveStats::default();
     let mut z = vec![0.0; cols];
     let mut q = vec![0.0; rows];
-    while stats.iterations < max_iterations {
+    while stats.iterations < max_iterations && !cancel.load(Relaxed) {
         if gamma.sqrt() <= tolerance * reference_norm {
             stats.converged = true;
             break;
@@ -207,6 +210,7 @@ pub(crate) fn pcg(
     x: &mut [f64],
     max_iterations: usize,
     tolerance: f64,
+    cancel: &AtomicBool,
 ) -> SolveStats {
     let n = b.len();
     let inverse: Vec<f64> = diagonal
@@ -224,7 +228,7 @@ pub(crate) fn pcg(
     let mut rz = dot(&residual, &z);
     let mut q = vec![0.0; n];
     let mut stats = SolveStats::default();
-    while stats.iterations < max_iterations {
+    while stats.iterations < max_iterations && !cancel.load(Relaxed) {
         if dot(&residual, &residual).sqrt() <= tolerance * reference {
             stats.converged = true;
             break;
@@ -272,9 +276,31 @@ mod tests {
             b.push(2.0 * x as f64 + 1.0);
         }
         let mut x = vec![0.0; 2];
-        let stats = cgls(&a, &b, &mut x, 100, 1.0e-12);
+        let stats = cgls(&a, &b, &mut x, 100, 1.0e-12, &AtomicBool::new(false));
         assert!(stats.converged);
         assert!((x[0] - 2.0).abs() < 1.0e-9 && (x[1] - 1.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn a_set_flag_stops_both_solvers_before_they_start() {
+        let mut a = SparseMatrix::new(1);
+        a.push_row(&[(0, 2.0)]);
+        let cancel = AtomicBool::new(true);
+        let (mut x, mut y) = (vec![0.0], vec![0.0]);
+        let least_squares = cgls(&a, &[6.0], &mut x, 100, 1.0e-12, &cancel);
+        let gradient = pcg(
+            |v, out| out[0] = 2.0 * v[0],
+            &[2.0],
+            &[6.0],
+            &mut y,
+            100,
+            1.0e-12,
+            &cancel,
+        );
+        for stats in [least_squares, gradient] {
+            assert_eq!((stats.iterations, stats.converged), (0, false));
+        }
+        assert_eq!((x[0], y[0]), (0.0, 0.0));
     }
 
     #[test]
@@ -294,7 +320,15 @@ mod tests {
         };
         let b = vec![1.0; n];
         let mut x = vec![0.0; n];
-        let stats = pcg(apply, &vec![4.0; n], &b, &mut x, 200, 1.0e-12);
+        let stats = pcg(
+            apply,
+            &vec![4.0; n],
+            &b,
+            &mut x,
+            200,
+            1.0e-12,
+            &AtomicBool::new(false),
+        );
         assert!(stats.converged);
         let mut check = vec![0.0; n];
         apply(&x, &mut check);

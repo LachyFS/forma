@@ -542,6 +542,7 @@ impl Studio {
         match key {
             "e" | "p" if !shift => {
                 self.cad_tool.last = None;
+                self.find_pointer(window);
                 if self.selected_edit_faces(id).is_empty() {
                     self.start_push_pull(cx);
                 } else {
@@ -921,14 +922,8 @@ impl Studio {
         // best from here, like the arrow it shows.
         let first = &edges[0];
         let side = clearest_side(self, first);
-        let mut drag = AxisDrag::new(
-            self,
-            (first.start + first.end) * 0.5,
-            first.across(side),
-            0.0,
-            self.last_mouse,
-        );
-        drag.started = true;
+        let drag =
+            AxisDrag::from_pointer(self, (first.start + first.end) * 0.5, first.across(side));
         let count = edges.len();
         if self.cad_tool.active() {
             self.cancel_cad_tool(cx);
@@ -947,8 +942,9 @@ impl Studio {
             error: None,
         })));
         self.status = format!(
-            "Chamfer {count} edge{} · Move the pointer or type a distance · Click or Return when done · Esc cancel",
-            if count == 1 { "" } else { "s" }
+            "Chamfer {count} edge{} · Move the pointer or type a distance · Click or {} when done · Esc cancels",
+            if count == 1 { "" } else { "s" },
+            crate::return_key()
         );
         cx.notify();
     }
@@ -987,8 +983,9 @@ impl Studio {
                 if let Some(distance) = distance {
                     tool.distance = distance;
                     self.status = format!(
-                        "Chamfer {} · Release to keep · Return or Done to apply",
-                        crate::sketch::overlay::format_length(distance)
+                        "Chamfer {} · Release to keep · {} or Done applies",
+                        crate::sketch::overlay::format_length(distance),
+                        crate::return_key()
                     );
                 }
             }
@@ -1010,14 +1007,18 @@ impl Studio {
         if !tool.numeric.is_empty() {
             return;
         }
-        let Some(distance) = self.chamfer_drag_distance(&tool.drag, position, free) else {
+        let mut drag = tool.drag;
+        drag.start_at(self, position);
+        let Some(distance) = self.chamfer_drag_distance(&drag, position, free) else {
             return;
         };
         if let Some(Tool::Chamfer(tool)) = self.cad_tool.tool.as_mut() {
+            tool.drag = drag;
             tool.distance = distance;
             self.status = format!(
-                "Chamfer {} · Click or Return when done · Type an exact value",
-                crate::sketch::overlay::format_length(distance)
+                "Chamfer {} · Click or {} when done · Type an exact value",
+                crate::sketch::overlay::format_length(distance),
+                crate::return_key()
             );
         }
         cx.notify();
@@ -1090,8 +1091,9 @@ impl Studio {
         }
         let distance = tool.distance;
         self.status = format!(
-            "Chamfer {} · Drag the arrow or type a distance · Return or Done to apply",
-            crate::sketch::overlay::format_length(distance)
+            "Chamfer {} · Drag the arrow or type a distance · {} or Done applies",
+            crate::sketch::overlay::format_length(distance),
+            crate::return_key()
         );
         cx.notify();
     }

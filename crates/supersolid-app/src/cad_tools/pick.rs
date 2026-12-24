@@ -6,7 +6,7 @@
 //! when only that object matters) and query it per move.
 use glam::DVec3;
 use std::ops::Range;
-use supersolid_core::{Ray, Scene, Vec3};
+use supersolid_core::{MeshInstance, Ray, Scene, Vec3};
 
 /// A pick result: the object, its polygon index and the world hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,12 +45,32 @@ impl PickIndex {
     /// Selectable, visible meshes of `scene` (only `object`, when given), as
     /// `Scene::pick` sees them.
     pub(crate) fn new(scene: &Scene, object: Option<u64>) -> Self {
+        Self::from_instances(
+            scene,
+            scene
+                .mesh_instances()
+                .filter(|i| object.is_none_or(|object| object == i.id)),
+        )
+    }
+
+    /// The same meshes before their modifiers, as `Scene::pick_cage` sees
+    /// them.
+    pub(crate) fn cages(scene: &Scene) -> Self {
+        Self::from_instances(
+            scene,
+            scene
+                .objects
+                .iter()
+                .filter_map(|object| scene.cage_instance(object.id)),
+        )
+    }
+
+    fn from_instances<'a>(
+        scene: &'a Scene,
+        instances: impl Iterator<Item = MeshInstance<'a>>,
+    ) -> Self {
         let mut triangles = Vec::new();
-        for instance in scene.mesh_instances().filter(|i| {
-            i.selectable
-                && scene.is_effectively_visible(i.id)
-                && object.is_none_or(|object| object == i.id)
-        }) {
+        for instance in instances.filter(|i| i.selectable && scene.is_effectively_visible(i.id)) {
             let matrix = instance.world_transform;
             if !matrix.is_finite() || matrix.determinant() == 0.0 {
                 continue;
@@ -233,6 +253,7 @@ mod tests {
             object.transform.scale = Vec3::new(1.0, 0.8 + 0.1 * k as f32, 1.2);
         }
         let index = PickIndex::new(&scene, None);
+        let cages = PickIndex::cages(&scene);
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         let mut random = || {
             state ^= state << 13;
@@ -250,6 +271,8 @@ mod tests {
             };
             let expected = scene.pick(ray);
             let actual = index.pick(ray);
+            // No modifiers here, so the cages are the same meshes.
+            assert_eq!(cages.pick(ray), actual);
             match (expected, actual) {
                 (None, None) => {}
                 (Some(e), Some(a)) => {
