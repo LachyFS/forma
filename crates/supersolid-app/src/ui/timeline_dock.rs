@@ -3082,6 +3082,27 @@ impl Studio {
     }
 }
 
+/// Where frames and keys draw, for tests to point at.
+#[cfg(test)]
+impl Studio {
+    /// The middle of dope sheet row `row` (0 is All keys) at `frame`.
+    pub(crate) fn dock_point(&self, frame: f32, row: usize) -> Point<Pixels> {
+        let (map, bounds) = self.track_map();
+        point(
+            px(map.x(frame)),
+            bounds.top() + px(RULER_H + ROW * (row as f32 + 0.5)),
+        )
+    }
+
+    /// The key of channel `path` at `frame` in the curve view.
+    pub(crate) fn curve_point(&self, path: &str, frame: f32) -> Option<Point<Pixels>> {
+        let (object, _, map, values) = self.curve_layout()?;
+        let curve = self.scene.animation.curve(object, path)?;
+        let key = curve.keys[curve.key_at(frame)?];
+        Some(point(px(map.x(key.frame)), px(values.y(key.value))))
+    }
+}
+
 /// Move the `selection`'s keys by `delta` frames and `value`. A moved key
 /// replaces an unselected key it lands on.
 fn move_keys(animation: &mut Animation, selection: &BTreeSet<KeyRef>, delta: f32, value: f32) {

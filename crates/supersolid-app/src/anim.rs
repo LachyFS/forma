@@ -7,6 +7,9 @@
 //! so the viewport, picking and every inspector read the scene at the
 //! playhead with no extra plumbing. Moving the playhead re-evaluates and is
 //! not an undo step; keys and the frame range are part of the document.
+#[cfg(test)]
+mod studio_tests;
+
 use crate::app::{Command, EditMode, Field, Studio, Tool, TransformDrag};
 use crate::cad::CadCommand;
 use crate::platform::Instant;
