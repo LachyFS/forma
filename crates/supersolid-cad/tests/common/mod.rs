@@ -138,6 +138,7 @@ pub fn extrude(
         extent: ExtrudeExtent::OneSide,
         flip: operation == FeatureOperation::Cut,
         operation,
+        on: None,
     })
 }
 
