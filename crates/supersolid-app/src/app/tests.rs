@@ -1177,10 +1177,78 @@ fn overlays_give_the_keyboard_back_to_the_node_canvas(cx: &mut TestAppContext) {
         press(window, cx, shut);
         assert!(on_canvas(window, cx), "{open}, {shut}");
     }
-    // A command run from the palette leaves the keyboard with the viewport.
+    // Saving closes the palette, and leaves the keyboard where it was.
+    let folder = Folder::new("palette-save");
+    let path = folder.file("saved.supersolid");
+    window
+        .update(cx, |s, _, _| s.path = Some(path.clone()))
+        .unwrap();
     press(window, cx, "cmd-k");
-    run(window, cx, Command::FrameAll);
+    press(window, cx, "cmd-s");
+    assert!(path.exists() && !get(window, cx, |s| s.palette_open));
+    assert!(on_canvas(window, cx), "saving took the keyboard");
+    choose_in_palette(window, cx, "Save project");
+    assert!(on_canvas(window, cx), "saving took the keyboard");
+    // So does an overlay that opens from the palette, once it closes.
+    choose_in_palette(window, cx, "Color theme…");
     assert!(!on_canvas(window, cx));
+    press(window, cx, "escape");
+    assert!(on_canvas(window, cx), "the themes took the keyboard");
+    // Any other command leaves the keyboard with the viewport, also after
+    // the next overlay.
+    choose_in_palette(window, cx, "Frame all visible geometry");
+    assert!(!on_canvas(window, cx));
+    press(window, cx, "cmd-k");
+    press(window, cx, "escape");
+    assert!(!on_canvas(window, cx));
+}
+
+/// Open the palette, search for `label` and run it.
+fn choose_in_palette(window: Window, cx: &mut TestAppContext, label: &str) {
+    press(window, cx, "cmd-k");
+    window
+        .update(cx, |s, _, _| {
+            s.palette_query = label.into();
+            assert_eq!(s.palette_items()[0].0, label);
+        })
+        .unwrap();
+    press(window, cx, "enter");
+    assert!(!get(window, cx, |s| s.palette_open));
+}
+
+#[gpui::test]
+fn overlays_never_give_the_keyboard_to_an_editor_that_is_gone(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    let check = |cx: &mut TestAppContext, what: &str| {
+        press(window, cx, "cmd-k");
+        press(window, cx, "escape");
+        window
+            .update(cx, |s, w, cx| {
+                assert!(s.focus.is_focused(w), "after {what}");
+                assert!(!s.code_editor_focused(w, cx), "after {what}");
+            })
+            .unwrap();
+    };
+    run(window, cx, Command::EditShader);
+    press(window, cx, "cmd-k");
+    press(window, cx, "cmd-j");
+    assert!(!get(window, cx, |s| s.panels.dock.open));
+    check(cx, "hiding the dock");
+    run(window, cx, Command::EditShader);
+    choose_in_palette(window, cx, "Show or hide the bottom dock");
+    assert!(!get(window, cx, |s| s.panels.dock.open));
+    window
+        .update(cx, |s, w, _| assert!(s.focus.is_focused(w)))
+        .unwrap();
+    run(window, cx, Command::EditShader);
+    press(window, cx, "cmd-k");
+    window
+        .update(cx, |s, _, cx| {
+            s.open_menu(crate::ui::MenuKind::Add, crate::ui::Anchor::ToolRail, cx)
+        })
+        .unwrap();
+    press(window, cx, "escape");
+    check(cx, "a menu");
 }
 
 #[gpui::test]
