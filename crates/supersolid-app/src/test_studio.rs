@@ -55,9 +55,18 @@ impl<'a> Fixture<'a> {
         &mut self,
         update: impl FnOnce(&mut Studio, &mut gpui::Window, &mut gpui::Context<Studio>) -> R,
     ) -> R {
-        let result = self.studio.update_in(self.cx, update);
+        let result = self.start(update);
         self.cx.run_until_parked();
         result
+    }
+
+    /// Like `update`, but work it starts, such as a compile, is still running
+    /// afterwards.
+    pub(crate) fn start<R>(
+        &mut self,
+        update: impl FnOnce(&mut Studio, &mut gpui::Window, &mut gpui::Context<Studio>) -> R,
+    ) -> R {
+        self.studio.update_in(self.cx, update)
     }
 
     pub(crate) fn read<R>(&self, read: impl FnOnce(&Studio) -> R) -> R {

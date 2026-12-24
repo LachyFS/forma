@@ -3,9 +3,11 @@
 use crate::app::Command;
 use crate::material_editor::ColorTarget;
 use crate::test_studio::{Fixture, two_cubes};
+use crate::ui::dock::DockCommand;
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, point, px};
 use supersolid_core::ShaderKind;
 use supersolid_core::shader_code::PRESETS;
+use supersolid_core::shader_graph::Value;
 
 const GLOSS: &str = "// @ui float gloss 0..1 = 0.5\nsurface.roughness = gloss;\n";
 const COATED: &str =
@@ -30,6 +32,34 @@ fn param(f: &Fixture, material: u64, name: &str) -> Option<Vec<f32>> {
     f.material(material).custom_params.get(name).cloned()
 }
 
+fn pending(f: &mut Fixture) -> bool {
+    f.update(|s, _, cx| s.code_draft_pending(cx))
+}
+
+/// GLOSS applied live, `after` milliseconds ago, and COATED compiling over it
+/// with no check left to run.
+fn compile_over_gloss(f: &mut Fixture, after: u64) {
+    f.show("code");
+    write(f, GLOSS);
+    f.wait(PAUSE);
+    assert_eq!(f.material(f.materials[0]).custom_code, GLOSS);
+    f.wait(after);
+    write(f, COATED);
+    f.start(|s, _, cx| {
+        s.material_editor.code.check_request += 1;
+        s.apply_code(true, cx);
+        assert!(s.shader_compiling);
+    });
+}
+
+/// A command from the viewport, while what runs in the background still does.
+fn run_from_viewport(f: &mut Fixture, command: Command) {
+    f.start(|s, window, cx| {
+        window.focus(&s.focus, cx);
+        s.execute(command, window, cx);
+    });
+}
+
 #[gpui::test]
 fn a_draft_never_reaches_another_projects_material(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx);
@@ -52,6 +82,18 @@ fn a_draft_never_reaches_another_projects_material(cx: &mut TestAppContext) {
         f.wait(PAUSE);
     }
     assert_eq!([a, b].map(|id| f.material(id)), expected);
+}
+
+#[gpui::test]
+fn a_new_project_has_no_draft_while_the_code_tab_is_closed(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    f.show("code");
+    f.wait(PAUSE);
+    f.run(Command::Dock(DockCommand::Toggle));
+    assert!(!pending(&mut f));
+    f.run(Command::New);
+    f.wait(PAUSE);
+    assert!(!pending(&mut f));
 }
 
 #[gpui::test]
@@ -96,23 +138,148 @@ fn live_apply_keeps_a_value_changed_while_it_compiled(cx: &mut TestAppContext) {
     assert_eq!(after.custom_params["gloss"], [0.9]);
     assert_eq!(after.coat_roughness, 0.25);
     // The code came after the value, so it is undone first.
-    f.run(Command::Dock(crate::ui::dock::DockCommand::Toggle));
+    f.run(Command::Dock(DockCommand::Toggle));
     f.run(Command::Undo);
     assert_eq!(f.material(a).custom_code, GLOSS);
     assert_eq!(f.material(a).custom_params["gloss"], [0.9]);
 }
 
 #[gpui::test]
-fn live_apply_tries_again_when_the_shader_changed_under_it(cx: &mut TestAppContext) {
+fn undo_while_live_apply_compiles_is_not_taken_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    // Within the time live applies share a step, and after it.
+    for after in [0, 3000] {
+        compile_over_gloss(&mut f, after);
+        run_from_viewport(&mut f, Command::Undo);
+        f.wait(PAUSE);
+        assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+        f.read(|s| assert!(!s.history.can_undo() && s.history.can_redo()));
+        // The code is still there, for Apply or the next edit.
+        assert_eq!(text(&mut f), COATED);
+        assert!(pending(&mut f));
+        f.run(Command::Redo);
+        assert_eq!(f.material(a).custom_code, GLOSS);
+        f.run(Command::ApplyShader);
+        assert_eq!(f.material(a).custom_code, COATED);
+        run_from_viewport(&mut f, Command::Undo);
+        assert_eq!(f.material(a).custom_code, GLOSS);
+        run_from_viewport(&mut f, Command::Undo);
+        assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+        f.update(|s, _, _| s.history = Default::default());
+    }
+}
+
+#[gpui::test]
+fn undo_right_after_typing_is_not_taken_back(cx: &mut TestAppContext) {
     let mut f = Fixture::new(cx);
     let a = f.materials[0];
     f.show("code");
     write(&mut f, GLOSS);
-    f.update(|s, _, cx| {
+    f.wait(PAUSE);
+    write(&mut f, COATED);
+    run_from_viewport(&mut f, Command::Undo);
+    f.wait(PAUSE);
+    assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+    // Coming back to the tab or to the object is no reason to apply it.
+    f.show("code");
+    f.wait(PAUSE);
+    let [first, second] = f.objects;
+    f.select(second);
+    f.wait(PAUSE);
+    f.select(first);
+    f.wait(PAUSE);
+    assert_eq!(text(&mut f), COATED);
+    assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+    // Typing on is, and it is a step of its own.
+    write(&mut f, &format!("{COATED}// note\n"));
+    f.wait(PAUSE);
+    assert!(f.material(a).custom_code.ends_with("// note\n"));
+    run_from_viewport(&mut f, Command::Undo);
+    assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+}
+
+#[gpui::test]
+fn undo_holds_back_code_that_waits_for_the_compile_before_it(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    compile_over_gloss(&mut f, 0);
+    f.start(|s, _, cx| {
+        let editor = s.shader_editor.clone().unwrap();
+        editor.update(cx, |editor, cx| editor.set_text(BANDS, cx));
+    });
+    f.start(|s, _, cx| s.apply_code(true, cx));
+    assert!(f.read(|s| s.shader_compiling && s.material_editor.code.reapply));
+    run_from_viewport(&mut f, Command::Undo);
+    f.wait(PAUSE);
+    assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+    assert_eq!(text(&mut f), BANDS);
+}
+
+#[gpui::test]
+fn detaching_while_live_apply_compiles_is_not_taken_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    compile_over_gloss(&mut f, 0);
+    run_from_viewport(&mut f, Command::SetShader(ShaderKind::Pbr));
+    f.wait(PAUSE);
+    assert_eq!(f.material(a).shader, ShaderKind::Pbr);
+    assert_eq!(f.material(a).custom_code, GLOSS);
+    assert!(pending(&mut f));
+}
+
+#[gpui::test]
+fn a_graph_edit_while_live_apply_compiles_keeps_its_graph(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    let noise = f.add_graph(a);
+    f.show("code");
+    write(&mut f, GLOSS);
+    f.start(|s, _, cx| {
         s.apply_code(true, cx);
-        let material = &mut s.scene.material_mut(a).unwrap().material;
-        material.custom_code = "surface.roughness = 0.25;".into();
-        material.shader = ShaderKind::Custom;
+        assert!(s.shader_compiling);
+        s.edit_graph(a, true, cx, |graph, _| {
+            graph.set_value(noise, "scale", Value::Float(12.));
+        });
+    });
+    f.wait(PAUSE);
+    assert!(crate::test_studio::matches_graph(&f.material(a)));
+
+    // Only moving a node is no other shader: the code applies.
+    write(&mut f, COATED);
+    f.start(|s, _, cx| {
+        s.apply_code(true, cx);
+        assert!(s.shader_compiling);
+        s.edit_graph(a, true, cx, |graph, _| {
+            graph.node_mut(noise).unwrap().position = [40., 40.];
+        });
+    });
+    f.wait(PAUSE);
+    assert_eq!(f.material(a).custom_code, COATED);
+    run_from_viewport(&mut f, Command::Undo);
+    let graph = f.material(a).graph.unwrap();
+    assert_eq!(graph.node(noise).unwrap().position, [40., 40.]);
+}
+
+#[gpui::test]
+fn a_live_apply_never_joins_another_tools_step(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    let a = f.materials[0];
+    f.show("code");
+    write(&mut f, GLOSS);
+    f.wait(PAUSE);
+    let object = f.objects[1];
+    f.update(|s, _, _| {
+        s.history.checkpoint(&s.scene);
+        s.scene.object_mut(object).unwrap().transform.translation.x = 4.;
+    });
+    write(&mut f, COATED);
+    f.wait(PAUSE);
+    assert_eq!(f.material(a).custom_code, COATED);
+    run_from_viewport(&mut f, Command::Undo);
+    f.read(|s| {
+        let object = s.scene.object(object).unwrap();
+        assert_eq!(object.transform.translation.x, 4.);
     });
     assert_eq!(f.material(a).custom_code, GLOSS);
 }

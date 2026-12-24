@@ -7,7 +7,7 @@
 //! undo step. ⌘Return applies explicitly, Escape returns to the viewport.
 //! Sliders write `Material::custom_params`, which reach the GPU as a
 //! parameter block, so moving one never recompiles a shader.
-use super::{ColorTarget, DEBOUNCE, swatch};
+use super::{ColorTarget, DEBOUNCE, surface_graph, swatch};
 use crate::app::Studio;
 use crate::code_editor::{CodeEditor, EditorEvent};
 use crate::theme::Colors;
@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 use supersolid_core::shader_code::{self, ParamKind, UiParam};
+use supersolid_core::shader_graph::ShaderGraph;
 use supersolid_core::{Material, ShaderKind, ShaderLanguage};
 use supersolid_render::{ShaderDiagnostic, check_custom_wgsl};
 
@@ -36,8 +37,15 @@ pub(crate) struct CodeState {
     pub(crate) live: bool,
     /// The text last loaded from or applied to the material.
     pub(crate) loaded: String,
-    /// Unapplied text of materials the tab showed earlier.
-    drafts: HashMap<u64, String>,
+    /// The editor's text when `over` was taken.
+    written: String,
+    /// The shader the material had when that text was written. Live apply
+    /// leaves a material alone that has another one by now: whoever undid,
+    /// detached or edited it since had the last word. Apply still works.
+    over: Option<Shader>,
+    /// Unapplied text of materials the tab showed earlier, and the shader
+    /// each was written over.
+    drafts: HashMap<u64, (String, Option<Shader>)>,
     check_request: u64,
     pub(crate) checking: bool,
     /// The text the last finished check saw.
@@ -53,7 +61,9 @@ pub(crate) struct CodeState {
     drag: Option<(usize, bool)>,
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     burst: u64,
-    burst_open: bool,
+    /// The undo step the last live apply is in, while the burst lasts. Any
+    /// step, undo or redo since then ends it.
+    burst_step: Option<u64>,
     /// Apply again when the compile in flight finishes (live edits).
     reapply: bool,
     /// The preset picked last, until it is applied. Applying it resets the
@@ -66,6 +76,8 @@ impl Default for CodeState {
         Self {
             live: true,
             loaded: String::new(),
+            written: String::new(),
+            over: None,
             drafts: HashMap::new(),
             check_request: 0,
             checking: false,
@@ -77,7 +89,7 @@ impl Default for CodeState {
             drag: None,
             sliders: Rc::new(RefCell::new(HashMap::new())),
             burst: 0,
-            burst_open: false,
+            burst_step: None,
             reapply: false,
             preset: None,
         }
@@ -111,13 +123,35 @@ fn detach_stale_graph(material: &mut Material) {
     }
 }
 
-/// Whether two states of a material have the same shader, whatever their
-/// values.
-fn same_shader(a: &Material, b: &Material) -> bool {
-    a.shader == b.shader
-        && a.custom_language == b.custom_language
-        && a.custom_code == b.custom_code
-        && a.graph == b.graph
+/// What shades a material, whatever its values.
+#[derive(Clone)]
+struct Shader {
+    kind: ShaderKind,
+    language: ShaderLanguage,
+    code: String,
+    graph: Option<ShaderGraph>,
+}
+
+impl Shader {
+    fn of(material: &Material) -> Self {
+        Self {
+            kind: material.shader,
+            language: material.custom_language,
+            code: material.custom_code.clone(),
+            graph: material.graph.clone(),
+        }
+    }
+
+    /// Whether `material` still has this shader. Where the nodes of its
+    /// graph sit does not count.
+    fn is_in(&self, material: &Material) -> bool {
+        self.kind == material.shader
+            && self.language == material.custom_language
+            && self.code == material.custom_code
+            && (self.graph == material.graph
+                || self.graph.as_ref().map(surface_graph)
+                    == material.graph.as_ref().map(surface_graph))
+    }
 }
 
 /// The code the tab shows for `material` under `language`.
@@ -197,22 +231,27 @@ impl Studio {
         });
         let text = editor.read(cx).text.clone();
         if self.shader_target != Some(target) {
-            if let Some(previous) = self.shader_target
-                && text != self.material_editor.code.loaded
-            {
-                self.material_editor.code.drafts.insert(previous, text);
-            }
-            let draft = self.material_editor.code.drafts.remove(&target);
+            let shader = Shader::of(material);
             let code = &mut self.material_editor.code;
-            code.loaded = current.clone();
-            code.burst_open = false;
+            if let Some(previous) = self.shader_target
+                && text != code.loaded
+            {
+                code.drafts.insert(previous, (text, code.over.take()));
+            }
+            let (text, over) = code
+                .drafts
+                .remove(&target)
+                .unwrap_or_else(|| (current.clone(), Some(shader)));
+            code.written = text.clone();
+            code.over = over;
+            code.loaded = current;
+            code.burst_step = None;
             code.reapply = false;
             code.preset = None;
             self.shader_target = Some(target);
             self.shader_compiling = false;
             self.shader_request_id += 1;
             self.shader_message = mismatch;
-            let text = draft.unwrap_or(current);
             editor.update(cx, |editor, cx| editor.load(text, cx));
         } else if text == self.material_editor.code.loaded && current != text {
             // Undo, the graph or another panel changed the applied code.
@@ -231,12 +270,24 @@ impl Studio {
         self.shader_message = None;
     }
 
-    /// The editor's text changed: refresh parameters and check it shortly.
+    /// What the editor holds was written over the shader the material has
+    /// now, so live apply may put it there.
+    fn write_over_current(&mut self) {
+        let target = self.shader_target.and_then(|id| self.scene.material(id));
+        self.material_editor.code.over = target.map(|data| Shader::of(&data.material));
+    }
+
+    /// The editor's text changed, or the tab opened: refresh parameters and
+    /// check it shortly.
     fn code_changed(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.shader_editor.clone() else {
             return;
         };
         let text = editor.read(cx).text.clone();
+        if self.material_editor.code.written != text {
+            self.material_editor.code.written = text.clone();
+            self.write_over_current();
+        }
         let wgsl = self.code_language() == ShaderLanguage::Wgsl;
         // Parameters go by their place in the code, which may have moved.
         self.material_editor
@@ -305,12 +356,14 @@ impl Studio {
         })
     }
 
-    /// The text in the editor differs from the material's code.
+    /// The text in the editor differs from the material's code. Without a
+    /// target the text is left over from the last project.
     pub(crate) fn code_draft_pending(&self, cx: &App) -> bool {
-        self.shader_editor.as_ref().is_some_and(|editor| {
-            let text = &editor.read(cx).text;
-            *text != self.material_editor.code.loaded
-        })
+        self.shader_target.is_some()
+            && self.shader_editor.as_ref().is_some_and(|editor| {
+                let text = &editor.read(cx).text;
+                *text != self.material_editor.code.loaded
+            })
     }
 
     pub(crate) fn code_editor_focused(&self, window: &Window, cx: &App) -> bool {
@@ -337,27 +390,41 @@ impl Studio {
         cx.notify();
     }
 
+    /// Whether the text in the editor is newer than the shader of material
+    /// `id`; see `CodeState::over`.
+    fn code_is_newest(&self, id: u64) -> bool {
+        let over = self.material_editor.code.over.as_ref();
+        over.zip(self.scene.material(id))
+            .is_some_and(|(over, data)| over.is_in(&data.material))
+    }
+
     /// Compile the editor's code for every backend in the background and
     /// apply it to the material when it builds. `live` applies share an undo
-    /// step with the live applies just before them.
+    /// step with the live applies just before them, and never replace a
+    /// shader that is newer than the code.
     pub(crate) fn apply_code(&mut self, live: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.shader_target else {
+            return;
+        };
+        if self.authoring_material() != Some(id) {
+            return;
+        }
+        if !live {
+            self.write_over_current();
+        }
         if self.shader_compiling {
             if live {
                 self.material_editor.code.reapply = true;
             }
             return;
         }
-        let (Some(editor), Some(id)) = (&self.shader_editor, self.shader_target) else {
+        let Some(editor) = self.shader_editor.as_ref() else {
             return;
         };
-        if self.authoring_material() != Some(id) {
+        if !self.code_is_newest(id) {
             return;
         }
         let code = editor.read(cx).text.clone();
-        let Some(data) = self.scene.material(id) else {
-            return;
-        };
-        let original = data.material.clone();
         let mut scene = self.scene.clone();
         let backend = self.renderer_backend;
         let language = backend.shader_language();
@@ -413,12 +480,10 @@ impl Studio {
                     return;
                 }
                 // Values set while it compiled, such as a dragged slider's,
-                // stay. Only another shader gets in the way of this one.
-                let current = s.scene.material(id).map(|data| &data.material);
-                if current.is_none_or(|current| !same_shader(current, &original)) {
-                    if live && s.code_needs_apply(&code) {
-                        s.apply_code(true, cx);
-                    } else if !live {
+                // stay. Only another shader gets in the way of this one: the
+                // code stays a draft then, for Apply or the next edit.
+                if !s.code_is_newest(id) {
+                    if !live {
                         s.shader_message =
                             Some("The material changed during compilation. Apply again.".into());
                     }
@@ -427,6 +492,7 @@ impl Studio {
                 }
                 match result {
                     Ok(()) => {
+                        let current = s.scene.material(id).map(|data| &data.material);
                         let changed = current.is_some_and(|current| {
                             current.shader != ShaderKind::Custom
                                 || current.custom_code != code
@@ -434,7 +500,8 @@ impl Studio {
                                 || (reset_params && !current.custom_params.is_empty())
                         });
                         if changed {
-                            let record = !(live && s.material_editor.code.burst_open);
+                            let step = s.material_editor.code.burst_step;
+                            let record = !live || step != Some(s.history.version());
                             if record {
                                 s.history.checkpoint(&s.scene);
                             }
@@ -455,7 +522,7 @@ impl Studio {
                         if live {
                             s.open_burst(cx);
                         } else {
-                            s.material_editor.code.burst_open = false;
+                            s.material_editor.code.burst_step = None;
                         }
                         s.shader_message =
                             Some("Compiled and applied · Save the project to keep changes".into());
@@ -477,14 +544,14 @@ impl Studio {
     /// Keep live applies within [`BURST`] of each other in one undo step.
     fn open_burst(&mut self, cx: &mut Context<Self>) {
         let code = &mut self.material_editor.code;
-        code.burst_open = true;
+        code.burst_step = Some(self.history.version());
         code.burst += 1;
         let burst = code.burst;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(BURST).await;
             let _ = this.update(cx, |s, _| {
                 if s.material_editor.code.burst == burst {
-                    s.material_editor.code.burst_open = false;
+                    s.material_editor.code.burst_step = None;
                 }
             });
         })
@@ -518,9 +585,6 @@ impl Studio {
         }
         if record {
             self.history.checkpoint(&self.scene);
-            // The next live apply is a step after this one, not part of the
-            // applies before it.
-            self.material_editor.code.burst_open = false;
         }
         let Some(data) = self.scene.material_mut(id) else {
             return false;
@@ -548,7 +612,6 @@ impl Studio {
         if let Some(data) = self.scene.material_mut(id) {
             data.material.custom_params.clear();
         }
-        self.material_editor.code.burst_open = false;
         self.dirty = true;
         self.status = "Shader parameters reset".into();
         self.invalidate(true, cx);
@@ -702,6 +765,10 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
     let live = s.material_editor.code.live;
     let wgsl = s.code_language() == ShaderLanguage::Wgsl;
     let errors = s.material_editor.code.problems.iter().any(|p| p.error);
+    let waiting = s.code_draft_pending(cx)
+        && !errors
+        && !s.material_editor.code.checking
+        && !s.shader_compiling;
     let first = s
         .material_editor
         .code
@@ -802,6 +869,7 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                                 .is_some_and(|e| e.read(cx).text == text)
                             && s.code_needs_apply(&text)
                         {
+                            s.write_over_current();
                             s.apply_code(true, cx);
                         }
                         cx.notify();
@@ -830,10 +898,11 @@ fn toolbar(t: Colors, s: &Studio, _: &Window, cx: &mut Context<Studio>) -> AnyEl
                 }),
             ),
         )
-        // Live applies by itself, so Apply shows only when it is off: then
-        // it is the tab's one commit, filled, unless the code has an error
-        // and Apply could only report it again.
-        .when(!live || !wgsl, |d| {
+        // Live applies by itself, so Apply shows only when it is off, or
+        // when live apply left the code waiting: then it is the tab's one
+        // commit, filled, unless the code has an error and Apply could only
+        // report it again.
+        .when(!live || !wgsl || waiting, |d| {
             let tone = if errors { Tone::Secondary } else { Tone::Primary };
             let apply = button(t, "code-apply", "Apply", Some(Icon::Check), tone).child(
                 div()
