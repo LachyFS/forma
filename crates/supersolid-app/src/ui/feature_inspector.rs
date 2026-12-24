@@ -13,7 +13,10 @@ use crate::cad::CadCommand;
 use crate::theme::Colors;
 use crate::timeline::{self, ExtentMode, FeatureField, TimelineCommand};
 use gpui::{prelude::*, *};
-use supersolid_core::{BaseBody, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape};
+use supersolid_core::{
+    BaseBody, Feature, FeatureKind, FeatureOperation, HoleExtent, HoleFeature, HolePositions,
+    HoleStyle, HoleTip, PartData, PatternLayout, PlaneDef, PrimitiveShape, RepeatTarget,
+};
 
 /// A tinted callout for feature issues and cautions.
 fn notice(t: Colors, glyph: Icon, ink: u32, title: String, detail: Option<String>) -> Div {
@@ -164,7 +167,14 @@ fn operations(feature: &Feature) -> Option<(FeatureOperation, &'static [FeatureO
         FeatureKind::Revolve(f) => Some((f.operation, SOLID)),
         FeatureKind::BaseBody(f) => Some((f.operation, SOLID)),
         FeatureKind::Combine(f) => Some((f.operation, BOOLEAN)),
-        FeatureKind::PushPull(_) | FeatureKind::Chamfer(_) => None,
+        FeatureKind::PushPull(_)
+        | FeatureKind::Chamfer(_)
+        | FeatureKind::Fillet(_)
+        | FeatureKind::Shell(_)
+        | FeatureKind::Hole(_)
+        | FeatureKind::Pattern(_)
+        | FeatureKind::Mirror(_)
+        | FeatureKind::Plane(_) => None,
     }
 }
 
@@ -320,23 +330,28 @@ fn parameters(
                 ));
         }
         FeatureKind::Extrude(extrude) => {
-            rows = rows.child(numeric_row(
-                t,
-                s,
-                "feature-distance",
-                "Distance",
-                "m",
-                field(FeatureField::Distance),
-                cx,
-            ));
             let mode = ExtentMode::of(extrude.extent);
-            let choices = ExtentMode::ALL
+            // What the others reach decides how long they are.
+            if !matches!(mode, ExtentMode::ThroughAll | ExtentMode::ToPlane) {
+                rows = rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-distance",
+                    "Distance",
+                    "m",
+                    field(FeatureField::Distance),
+                    cx,
+                ));
+            }
+            let choices = ExtentMode::choices(extrude.extent)
                 .into_iter()
                 .map(|choice| Choice {
                     id: SharedString::from(format!("feature-extent-{choice:?}")),
                     label: choice.label(),
                     glyph: match choice {
-                        ExtentMode::OneSide => Icon::ExtentOneSide,
+                        ExtentMode::OneSide | ExtentMode::ThroughAll | ExtentMode::ToPlane => {
+                            Icon::ExtentOneSide
+                        }
                         ExtentMode::Symmetric => Icon::ExtentSymmetric,
                         ExtentMode::TwoSides => Icon::ExtentTwoSides,
                     },
@@ -412,6 +427,17 @@ fn parameters(
                     field(FeatureField::Distance),
                     cx,
                 ))
+                .when(chamfer.second_distance.is_some(), |rows| {
+                    rows.child(numeric_row(
+                        t,
+                        s,
+                        "feature-second-distance",
+                        "Second",
+                        "m",
+                        field(FeatureField::SecondDistance),
+                        cx,
+                    ))
+                })
                 .child(readonly_row(
                     t,
                     "Edges",
@@ -419,6 +445,222 @@ fn parameters(
                     chamfer.edges.len().to_string(),
                     "Straight edges between planar faces, picked in the viewport",
                 ));
+        }
+        FeatureKind::Fillet(fillet) => {
+            rows = rows
+                .child(numeric_row(
+                    t,
+                    s,
+                    "feature-radius",
+                    "Radius",
+                    "m",
+                    field(FeatureField::Radius),
+                    cx,
+                ))
+                .child(readonly_row(
+                    t,
+                    "Edges",
+                    "",
+                    fillet.edges.len().to_string(),
+                    "Edges picked in the viewport",
+                ));
+        }
+        FeatureKind::Shell(shell) => {
+            rows = rows
+                .child(numeric_row(
+                    t,
+                    s,
+                    "feature-thickness",
+                    "Thickness",
+                    "m",
+                    field(FeatureField::Thickness),
+                    cx,
+                ))
+                .child(readonly_row(
+                    t,
+                    "Open faces",
+                    "",
+                    shell.open.len().to_string(),
+                    "Faces taken away to open the shell",
+                ))
+                .child(readonly_row(
+                    t,
+                    "Walls",
+                    "",
+                    if shell.outward { "Outside" } else { "Inside" }.into(),
+                    "Which side of the original surface the walls are on",
+                ));
+        }
+        FeatureKind::Hole(hole) => {
+            rows = rows.child(numeric_row(
+                t,
+                s,
+                "feature-diameter",
+                "Diameter",
+                "m",
+                field(FeatureField::Diameter),
+                cx,
+            ));
+            rows = match hole.extent {
+                HoleExtent::Through => rows.child(readonly_row(
+                    t,
+                    "Depth",
+                    "",
+                    "Through".into(),
+                    "The hole goes through the body",
+                )),
+                HoleExtent::Depth { tip, .. } => rows
+                    .child(numeric_row(
+                        t,
+                        s,
+                        "feature-depth",
+                        "Depth",
+                        "m",
+                        field(FeatureField::Depth),
+                        cx,
+                    ))
+                    .when(matches!(tip, HoleTip::Drill { .. }), |rows| {
+                        rows.child(numeric_row(
+                            t,
+                            s,
+                            "feature-tip-angle",
+                            "Drill point",
+                            "°",
+                            field(FeatureField::TipAngle),
+                            cx,
+                        ))
+                    }),
+            };
+            if hole.head_diameter().is_some() {
+                rows = rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-head-diameter",
+                    "Head",
+                    "m",
+                    field(FeatureField::HeadDiameter),
+                    cx,
+                ));
+            }
+            rows = match hole.style {
+                HoleStyle::Simple => rows,
+                HoleStyle::Counterbore { .. } => rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-head-depth",
+                    "Head depth",
+                    "m",
+                    field(FeatureField::HeadDepth),
+                    cx,
+                )),
+                HoleStyle::Countersink { .. } => rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-head-angle",
+                    "Head angle",
+                    "°",
+                    field(FeatureField::HeadAngle),
+                    cx,
+                )),
+            };
+            if let HolePositions::Face { centers, .. } = &hole.positions {
+                rows = rows.child(readonly_row(
+                    t,
+                    "Holes",
+                    "",
+                    centers.len().to_string(),
+                    "Places on the face, picked in the viewport",
+                ));
+            }
+        }
+        FeatureKind::Pattern(pattern) => {
+            rows = rows.child(numeric_row(
+                t,
+                s,
+                "feature-count",
+                "Count",
+                "",
+                field(FeatureField::Count(0)),
+                cx,
+            ));
+            rows = match pattern.layout {
+                PatternLayout::Linear { second, .. } => rows
+                    .child(numeric_row(
+                        t,
+                        s,
+                        "feature-spacing",
+                        "Spacing",
+                        "m",
+                        field(FeatureField::Spacing(0)),
+                        cx,
+                    ))
+                    .when(second.is_some(), |rows| {
+                        rows.child(numeric_row(
+                            t,
+                            s,
+                            "feature-second-count",
+                            "Rows",
+                            "",
+                            field(FeatureField::Count(1)),
+                            cx,
+                        ))
+                        .child(numeric_row(
+                            t,
+                            s,
+                            "feature-second-spacing",
+                            "Row spacing",
+                            "m",
+                            field(FeatureField::Spacing(1)),
+                            cx,
+                        ))
+                    }),
+                PatternLayout::Circular { .. } => rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-angle",
+                    "Angle",
+                    "°",
+                    field(FeatureField::Angle),
+                    cx,
+                )),
+            };
+            rows = rows.child(repeats_row(t, &pattern.target));
+        }
+        FeatureKind::Mirror(mirror) => {
+            rows = rows
+                .child(repeats_row(t, &mirror.target))
+                .child(readonly_row(
+                    t,
+                    "Original",
+                    "",
+                    if mirror.keep_original {
+                        "Kept"
+                    } else {
+                        "Removed"
+                    }
+                    .into(),
+                    "Whether the side that is mirrored stays",
+                ));
+        }
+        FeatureKind::Plane(plane) => {
+            rows = match plane.def {
+                PlaneDef::Offset { .. } => rows.child(numeric_row(
+                    t,
+                    s,
+                    "feature-distance",
+                    "Offset",
+                    "m",
+                    field(FeatureField::Distance),
+                    cx,
+                )),
+                PlaneDef::Midplane { .. } => rows.child(readonly_row(
+                    t,
+                    "Placed",
+                    "",
+                    "Halfway".into(),
+                    "Halfway between the two faces it was made from",
+                )),
+            };
         }
         FeatureKind::Combine(combine) => {
             rows = rows.children(combine.tools.iter().enumerate().map(|(index, tool)| {
@@ -475,6 +717,21 @@ fn parameters(
     rows
 }
 
+/// What a pattern or mirror copies.
+fn repeats_row(t: Colors, target: &RepeatTarget) -> Stateful<Div> {
+    let mut hint = super::timeline::repeat_hint(target);
+    if let Some(first) = hint.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    readonly_row(
+        t,
+        "Repeats",
+        "",
+        hint,
+        "The features that are copied, or everything built before this one",
+    )
+}
+
 fn short(value: f32) -> String {
     compact_number(crate::transform::format_precision_value(value), 6)
 }
@@ -486,15 +743,19 @@ fn sketch_link(t: Colors, s: &Studio, feature: &Feature, cx: &mut Context<Studio
         .source
         .filter(|id| s.scene.object_sketch(*id).is_some())
         .and_then(|id| s.scene.object(id));
-    let picks = match &feature.kind {
-        FeatureKind::Extrude(extrude) => extrude.profiles.len(),
-        FeatureKind::Revolve(revolve) => revolve.profiles.len(),
-        _ => 0,
+    let (picks, one, many, all) = match &feature.kind {
+        FeatureKind::Extrude(f) => (f.profiles.len(), "region", "regions", "Outer regions"),
+        FeatureKind::Revolve(f) => (f.profiles.len(), "region", "regions", "Outer regions"),
+        FeatureKind::Hole(HoleFeature {
+            positions: HolePositions::Sketch { points, .. },
+            ..
+        }) => (points.len(), "place", "places", "Every circle and point"),
+        _ => return None,
     };
     let regions = if picks == 0 {
-        "Outer regions".to_owned()
+        all.to_owned()
     } else {
-        format!("{picks} region{}", if picks == 1 { "" } else { "s" })
+        crate::ui::format::plural(picks, one, many)
     };
     let (name, detail) = match source {
         Some(object) => (
@@ -1062,14 +1323,14 @@ fn part_summary(
             ))
         });
     let mut summary = col().gap(px(SP_1)).child(meta);
-    for issue in issues {
+    for issue in issues.iter().map(|issue| issue.shown(s.scene.units)) {
         let target = part
             .features
             .iter()
             .find(|feature| feature.id == issue.feature);
         let title = match target {
-            Some(feature) => format!("{}: {}", feature.name, timeline::issue_text(issue)),
-            None => timeline::issue_text(issue),
+            Some(feature) => format!("{}: {}", feature.name, timeline::issue_text(&issue)),
+            None => timeline::issue_text(&issue),
         };
         let detail = (!issue.suggestion.is_empty()).then(|| issue.suggestion.clone());
         let card = notice(t, Icon::Error, t.danger, title, detail).mt(px(SP_1));

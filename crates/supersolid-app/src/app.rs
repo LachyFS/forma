@@ -2576,7 +2576,7 @@ impl Studio {
             Field::Dimensions(_) => "Local dimensions · Parent transform excluded · m / cm / mm / in / ft · Enter apply · Esc cancel",
             Field::Rotation(_) | Field::PreviewRotation => "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel",
             Field::Name => "Object name · Enter apply · Esc cancel",
-            Field::Feature(field) => field.entry_hint(),
+            Field::Feature(field) => crate::timeline::params::entry_hint(field),
             Field::Prop(prop) => prop.hint(),
             Field::Sculpt(field) => field.hint(),
             _ => "Arithmetic supported: (2+3)/4 · Enter apply · Esc cancel",

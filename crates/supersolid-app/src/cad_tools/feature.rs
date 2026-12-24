@@ -129,6 +129,8 @@ fn build_ghost(object: u64, feature: &Feature, matrix: Mat4) -> FeatureGhost {
                     (-extrude.distance.abs() * 0.5, extrude.distance.abs() * 0.5)
                 }
                 ExtrudeExtent::TwoSides { back_distance } => (-back_distance * sign, distance),
+                // How far these go is for the kernel to find out.
+                ExtrudeExtent::ThroughAll | ExtrudeExtent::ToPlane { .. } => return ghost,
             };
             let (start, end) = (start.min(end) * scale, start.max(end) * scale);
             // The arrow rides the cap the distance moves: the far one, or
@@ -532,7 +534,7 @@ impl Studio {
         };
         let (object, feature, handle) = (drag.object, drag.feature, drag.handle);
         // Keep the value's precision to what the inspector shows.
-        let (_, decimals) = handle.field.scrub_step();
+        let (_, decimals) = crate::timeline::params::scrub_step(handle.field);
         let factor = 10f32.powi(decimals as i32);
         let value = (handle.value_at(offset) * factor).round() / factor;
         if let Some(drag) = self.cad_tool.feature.drag.as_mut() {

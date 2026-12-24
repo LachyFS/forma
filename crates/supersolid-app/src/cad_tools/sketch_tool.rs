@@ -611,6 +611,7 @@ impl SketchTool {
                     extent,
                     flip: false,
                     operation: op,
+                    on: None,
                 }),
                 SketchToolKind::Revolve => {
                     let axis = self.axis.unwrap();
@@ -623,6 +624,8 @@ impl SketchTool {
                             .angle
                             .clamp(-std::f32::consts::TAU, std::f32::consts::TAU),
                         operation: op,
+                        on: None,
+                        axis_entity: None,
                     })
                 }
             }

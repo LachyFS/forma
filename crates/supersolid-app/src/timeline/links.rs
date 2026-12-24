@@ -20,12 +20,15 @@
 //! that overlaps the old one most (a circle drawn inside a picked plate makes
 //! the plate a ring rather than stealing the pick).
 //!
+//! A revolve that knows which line its axis was picked from takes the axis
+//! from that line again when the line moves.
+//!
 //! Propagation is part of the sketch edit that caused it — no separate undo
 //! step — so undo and redo always restore a sketch together with the parts
 //! that follow it.
 use supersolid_core::{
-    Feature, FeatureKind, Mat4, PartData, Profile, SKETCH_TOLERANCE, Scene, Sketch, SketchPlane,
-    Vec2,
+    Feature, FeatureKind, Mat4, PartData, Profile, RevolveFeature, SKETCH_TOLERANCE, Scene, Sketch,
+    SketchCurve, SketchPlane, Vec2,
 };
 
 /// How a linked copy followed its source.
@@ -202,18 +205,54 @@ pub fn sketch_to_part(scene: &Scene, sketch_object: u64, part_object: u64) -> Op
 pub fn follow_source(feature: &mut Feature, source: &Sketch, mapping: Mat4) -> bool {
     // The embedded copy, its picks and a revolve axis are all in feature
     // coordinates already; only the source needs mapping.
-    let (sketch, profiles) = match &mut feature.kind {
-        FeatureKind::Extrude(extrude) => (&mut extrude.sketch, &mut extrude.profiles),
-        FeatureKind::Revolve(revolve) => (&mut revolve.sketch, &mut revolve.profiles),
-        _ => return false,
+    let Some(embedded) = feature.kind.sketch() else {
+        return false;
     };
-    let (copy, _) = relinked(sketch, source, mapping);
-    if copy == *sketch {
+    let (copy, _) = relinked(embedded, source, mapping);
+    if copy == *embedded {
         return false;
     }
-    *profiles = remap_picks(sketch, &copy, profiles);
-    *sketch = copy;
+    match &mut feature.kind {
+        FeatureKind::Extrude(extrude) => {
+            extrude.profiles = remap_picks(&extrude.sketch, &copy, &extrude.profiles);
+        }
+        FeatureKind::Revolve(revolve) => {
+            revolve.profiles = remap_picks(&revolve.sketch, &copy, &revolve.profiles);
+            follow_axis(revolve, &copy);
+        }
+        // A hole's picks are places, and every feature here has a sketch.
+        _ => {}
+    }
+    if let Some(sketch) = feature.kind.sketch_mut() {
+        *sketch = copy;
+    }
     true
+}
+
+/// Moves a revolve's axis with the line it was picked from. A line that did
+/// not move leaves the axis alone to the last digit, and so does one that is
+/// gone: the axis stays where it was last seen.
+fn follow_axis(revolve: &mut RevolveFeature, copy: &Sketch) {
+    let line = |sketch: &Sketch| match sketch.entity(revolve.axis_entity?)?.curve {
+        SketchCurve::Line { start, end } => Some((start, end)),
+        _ => None,
+    };
+    let Some((start, end)) = line(copy) else {
+        return;
+    };
+    if line(&revolve.sketch) == Some((start, end)) {
+        return;
+    }
+    if let Some(direction) = (end - start).try_normalize() {
+        // The way the axis points decides which way a partial turn goes, and
+        // that was chosen when the feature was made.
+        revolve.axis_direction = if direction.dot(revolve.axis_direction) < 0.0 {
+            -direction
+        } else {
+            direction
+        };
+        revolve.axis_origin = start;
+    }
 }
 
 /// Apply `follow` to every sketch feature linked to `sketch_id` in
@@ -364,8 +403,8 @@ mod tests {
     use super::*;
     use glam::Quat;
     use supersolid_core::{
-        DimensionKind, ExtrudeExtent, ExtrudeFeature, FeatureOperation, RevolveFeature,
-        SketchCurve, SketchDimension, SketchEntity, Vec3,
+        DimensionKind, ExtrudeExtent, ExtrudeFeature, FeatureOperation, HoleExtent, HoleFeature,
+        HolePositions, HoleStyle, SketchDimension, SketchEntity, SketchId, Vec3,
     };
 
     fn line(a: (f32, f32), b: (f32, f32)) -> SketchEntity {
@@ -404,6 +443,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         feature.source = Some(source);
@@ -641,6 +681,8 @@ mod tests {
                 axis_direction: Vec2::Y,
                 angle: 1.0,
                 operation: FeatureOperation::Join,
+                on: None,
+                axis_entity: None,
             }),
         );
         feature.source = Some(1);
@@ -654,6 +696,99 @@ mod tests {
         // scaled by the part/sketch scale difference.
         assert_eq!(revolve.axis_origin, Vec2::new(-2.0, 0.0));
         assert_eq!(revolve.sketch.entities[1].curve.end(), Vec2::new(2.0, 4.0));
+    }
+
+    #[test]
+    fn a_revolve_axis_moves_with_its_line() {
+        let mut source = Sketch::new(SketchPlane::front());
+        source.entities = rectangle(1.0, 0.0, 2.0, 1.0);
+        source.entities.push(line((0.0, 3.0), (0.0, -3.0)));
+        source.adopt();
+        let axis_line = source.entities[4].id;
+        let revolve = |axis_entity| {
+            Feature::new(
+                5,
+                "Revolve",
+                FeatureKind::Revolve(RevolveFeature {
+                    sketch: source.clone(),
+                    profiles: Vec::new(),
+                    axis_origin: Vec2::new(0.0, 0.5),
+                    axis_direction: Vec2::Y,
+                    angle: 1.0,
+                    operation: FeatureOperation::Join,
+                    on: None,
+                    axis_entity,
+                }),
+            )
+        };
+        let axis_after = |source: &Sketch, axis_entity: Option<SketchId>| {
+            let mut feature = revolve(axis_entity);
+            assert!(follow_source(&mut feature, source, Mat4::IDENTITY));
+            let FeatureKind::Revolve(revolve) = feature.kind else {
+                unreachable!()
+            };
+            (revolve.axis_origin, revolve.axis_direction)
+        };
+        let untouched = (Vec2::new(0.0, 0.5), Vec2::Y);
+
+        // Another curve moved.
+        let mut taller = source.clone();
+        taller.entities[2] = SketchEntity {
+            curve: SketchCurve::Line {
+                start: Vec2::new(2.0, 1.5),
+                end: Vec2::new(1.0, 1.5),
+            },
+            ..taller.entities[2]
+        };
+        assert_eq!(axis_after(&taller, Some(axis_line)), untouched);
+
+        // The line moved. It was drawn downwards and the axis points up.
+        let mut moved = source.clone();
+        moved.entities[4].curve = SketchCurve::Line {
+            start: Vec2::new(-0.5, 3.0),
+            end: Vec2::new(-0.5, -3.0),
+        };
+        assert_eq!(
+            axis_after(&moved, Some(axis_line)),
+            (Vec2::new(-0.5, 3.0), Vec2::Y)
+        );
+        assert_eq!(axis_after(&moved, None), untouched);
+
+        // The line was deleted.
+        let mut gone = source.clone();
+        gone.entities.pop();
+        gone.drop_dangling();
+        assert_eq!(axis_after(&gone, Some(axis_line)), untouched);
+    }
+
+    #[test]
+    fn holes_follow_the_points_of_their_sketch() {
+        let mut source = Sketch::new(SketchPlane::ground());
+        source.entities = vec![circle(0.0, 0.0, 0.1)];
+        source.adopt();
+        let mut hole = Feature::new(
+            6,
+            "Hole",
+            FeatureKind::Hole(HoleFeature {
+                on: None,
+                positions: HolePositions::Sketch {
+                    sketch: source.clone(),
+                    points: Vec::new(),
+                },
+                diameter: 0.05,
+                style: HoleStyle::Simple,
+                extent: HoleExtent::Through,
+                flip: false,
+            }),
+        );
+        assert!(!follow_source(&mut hole, &source, Mat4::IDENTITY));
+        let id = source.allocate_id();
+        source.points.push(supersolid_core::SketchPoint {
+            id,
+            at: Vec2::new(0.3, 0.0),
+        });
+        assert!(follow_source(&mut hole, &source, Mat4::IDENTITY));
+        assert_eq!(hole.kind.sketch(), Some(&source));
     }
 
     #[test]

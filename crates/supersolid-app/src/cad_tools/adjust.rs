@@ -659,6 +659,8 @@ mod tests {
         let mut chamfer = FeatureKind::Chamfer(ChamferFeature {
             edges: vec![EdgeRef::line(Vec3::ZERO, Vec3::X)],
             distance: 0.02,
+            second_distance: None,
+            tangent_chain: false,
         });
         let mut op = last(LastKind::Chamfer { edges: Vec::new() }, 0.5);
         amend_value(&mut op, &mut chamfer, AdjustParam::Distance, 0.1).unwrap();
@@ -674,6 +676,8 @@ mod tests {
             axis_direction: Vec2::Y,
             angle: 1.0,
             operation: supersolid_core::FeatureOperation::Join,
+            on: None,
+            axis_entity: None,
         });
         let mut op = last(
             LastKind::Revolve {
@@ -710,6 +714,7 @@ mod tests {
             extent: supersolid_core::ExtrudeExtent::OneSide,
             flip: false,
             operation: supersolid_core::FeatureOperation::Join,
+            on: None,
         });
         let mut op = last(
             LastKind::Extrude {

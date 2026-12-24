@@ -86,11 +86,11 @@ pub(crate) fn erase(text: &mut String, selected: &mut bool, how: Erase) -> bool 
 }
 
 /// The feature section's fields in Tab order.
-const FEATURE_FIELDS: [Field; crate::timeline::FeatureField::ORDER.len()] = {
-    let mut fields = [Field::Name; crate::timeline::FeatureField::ORDER.len()];
+const FEATURE_FIELDS: [Field; crate::timeline::params::ORDER.len()] = {
+    let mut fields = [Field::Name; crate::timeline::params::ORDER.len()];
     let mut index = 0;
     while index < fields.len() {
-        fields[index] = Field::Feature(crate::timeline::FeatureField::ORDER[index]);
+        fields[index] = Field::Feature(crate::timeline::params::ORDER[index]);
         index += 1;
     }
     fields

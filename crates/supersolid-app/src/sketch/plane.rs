@@ -569,6 +569,7 @@ mod tests {
             point,
             normal,
             area: 1.0,
+            shape: None,
         };
         let matrix = supersolid_core::Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
         let fitted = Vec3::new(0.0, 1.0, 1.0e-8).normalize();

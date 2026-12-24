@@ -543,7 +543,7 @@ fn scrub_step(field: Field) -> (f32, usize) {
         Field::Samples => (4., 0),
         Field::Bounces => (0.1, 0),
         Field::DenoiseStart => (1., 0),
-        Field::Feature(field) => field.scrub_step(),
+        Field::Feature(field) => crate::timeline::params::scrub_step(field),
         Field::Name => (0., 0),
         Field::CadAdjust(param) => param.scrub_step(),
         Field::Prop(prop) => prop.scrub_step(),

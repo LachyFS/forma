@@ -7,6 +7,7 @@
 //! `Scene::set_part_tessellation`, which ignores stamps that no longer match.
 //! Nothing here blocks the UI thread: the kernel runs in `supersolid --cad-worker`.
 use crate::app::{Command, EditMode, Studio};
+use crate::ui::format::plural;
 use glam::{Mat4, Vec3};
 use gpui::{Context, PathPromptOptions};
 use std::collections::HashMap;
@@ -15,8 +16,9 @@ use supersolid_cad::CadBackend;
 use supersolid_cad::host::{HostEvent, Job};
 use supersolid_cad::{FaceInfo, RegenStats, StepPart};
 use supersolid_core::{
-    CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation, Mesh,
-    ObjectData, PartData, Placement, PrimitiveFeature, PrimitiveShape, Scene, ToolBody,
+    CombineFeature, ExtrudeExtent, ExtrudeFeature, Feature, FeatureKind, FeatureOperation,
+    HoleExtent, Mesh, ObjectData, PartData, Placement, PlaneDef, PrimitiveFeature, PrimitiveShape,
+    Scene, ToolBody,
 };
 
 /// Parametric primitives offered as new parts.
@@ -188,11 +190,16 @@ pub(crate) fn feature_summary(feature: &Feature) -> String {
                 length(minor_radius)
             ),
         },
-        FeatureKind::Extrude(extrude) => format!(
-            "Extrude {} m · {}",
-            length(extrude.distance),
-            extrude.operation.label()
-        ),
+        FeatureKind::Extrude(extrude) => {
+            let reach = match extrude.extent {
+                ExtrudeExtent::OneSide
+                | ExtrudeExtent::Symmetric
+                | ExtrudeExtent::TwoSides { .. } => format!("{} m", length(extrude.distance)),
+                ExtrudeExtent::ThroughAll => "through all".to_owned(),
+                ExtrudeExtent::ToPlane { .. } => "to a face".to_owned(),
+            };
+            format!("Extrude {reach} · {}", extrude.operation.label())
+        }
         FeatureKind::Revolve(revolve) => format!(
             "Revolve {:.0}° · {}",
             revolve.angle.to_degrees(),
@@ -219,6 +226,41 @@ pub(crate) fn feature_summary(feature: &Feature) -> String {
                 format!("STEP body · {:.1} MB", text.len() as f64 / 1.0e6)
             }
         },
+        FeatureKind::Fillet(fillet) => format!(
+            "Fillet {} m · {}",
+            length(fillet.radius),
+            plural(fillet.edges.len(), "edge", "edges")
+        ),
+        FeatureKind::Shell(shell) => format!(
+            "Shell {} m · {}",
+            length(shell.thickness),
+            plural(shell.open.len(), "open face", "open faces")
+        ),
+        FeatureKind::Hole(hole) => {
+            let depth = match hole.extent {
+                HoleExtent::Through => "through".to_owned(),
+                HoleExtent::Depth { depth, .. } => format!("{} m deep", length(depth)),
+            };
+            format!(
+                "{} Ø {} m · {depth}",
+                feature.kind.label(),
+                length(hole.diameter)
+            )
+        }
+        FeatureKind::Pattern(pattern) => format!(
+            "{} · {} · {}",
+            feature.kind.label(),
+            plural(pattern.layout.copies() as usize, "copy", "copies"),
+            crate::ui::timeline::repeat_hint(&pattern.target)
+        ),
+        FeatureKind::Mirror(mirror) => format!(
+            "Mirror · {}",
+            crate::ui::timeline::repeat_hint(&mirror.target)
+        ),
+        FeatureKind::Plane(plane) => match plane.def {
+            PlaneDef::Offset { distance, .. } => format!("Plane offset {} m", length(distance)),
+            PlaneDef::Midplane { .. } => "Plane halfway between two faces".into(),
+        },
     }
 }
 
@@ -230,16 +272,10 @@ fn relative_transform(scene: &Scene, target: u64, tool: u64) -> Option<Mat4> {
     relative.is_finite().then_some(relative)
 }
 
-/// Give every feature in `features` (recursively) a fresh id from `part`.
+/// Give every feature in `features` (recursively) a fresh id from `part`, and
+/// keep patterns, mirrors and planes among them pointing at the same features.
 fn reassign_ids(features: &mut [Feature], part: &mut PartData) {
-    for feature in features {
-        feature.id = part.allocate_feature_id();
-        if let FeatureKind::Combine(combine) = &mut feature.kind {
-            for tool in &mut combine.tools {
-                reassign_ids(&mut tool.features, part);
-            }
-        }
-    }
+    supersolid_core::renumber_features(features, &mut || part.allocate_feature_id());
 }
 
 impl Studio {
@@ -505,6 +541,7 @@ impl Studio {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         part.edit_feature(id, |feature| feature.source = Some(sketch_id));
@@ -726,6 +763,7 @@ impl Studio {
                         self.cad.faces.insert(result.part_id, result.faces);
                         self.cad.last_stats = Some((result.part_id, result.stats.clone()));
                         if let Some(issue) = issues.first() {
+                            let issue = issue.shown(self.scene.units);
                             self.status = if issue.suggestion.is_empty() {
                                 format!("{name}: {}", issue.message)
                             } else {
@@ -758,6 +796,7 @@ impl Studio {
                     .scene
                     .mark_part_failed(part_id, stamp, vec![issue.clone()])
                 {
+                    let issue = issue.shown(self.scene.units);
                     self.status = format!(
                         "{} · {} · Showing the previous result",
                         issue.message, issue.suggestion
@@ -830,6 +869,8 @@ impl Studio {
                     }
                 }
             }
+            // Nothing asks for measurements yet.
+            HostEvent::Measured { .. } => {}
             HostEvent::Echo { .. } => {}
         }
         self.cad.busy = self.cad.requested.len();
@@ -976,6 +1017,7 @@ pub(crate) fn demo_scene() -> Scene {
             extent: ExtrudeExtent::OneSide,
             flip,
             operation,
+            on: None,
         })
     };
     let primitive = |shape, origin: Vec3, rotation: Vec3, operation| {
@@ -1021,6 +1063,8 @@ pub(crate) fn demo_scene() -> Scene {
                 })
                 .collect(),
             distance: 0.14,
+            second_distance: None,
+            tangent_chain: false,
         }),
     );
 
@@ -1049,6 +1093,8 @@ pub(crate) fn demo_scene() -> Scene {
             axis_direction: Vec2::Y,
             angle: std::f32::consts::TAU,
             operation: FeatureOperation::Join,
+            on: None,
+            axis_entity: None,
         }),
     );
 
@@ -1166,6 +1212,7 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supersolid_core::{PatternAxis, PatternFeature, PatternLayout, RepeatTarget};
 
     #[test]
     fn the_demo_scene_is_valid_and_regenerates_without_issues() {
@@ -1281,5 +1328,55 @@ mod tests {
         target.restamp();
         target.validate().unwrap();
         assert!(feature_summary(&target.features[1]).contains("1 tool"));
+    }
+
+    #[test]
+    fn combined_parts_keep_their_patterns_on_the_right_features() {
+        let block = || {
+            FeatureKind::Primitive(PrimitiveFeature {
+                shape: PrimitiveShape::Box { size: Vec3::ONE },
+                placement: Placement::default(),
+                operation: FeatureOperation::Join,
+            })
+        };
+        let mut target = PartData::new(1, "Target");
+        for name in ["One", "Two", "Three"] {
+            target.push_feature(name, block());
+        }
+        // The tool repeats its own second feature, which has the id of the
+        // target's second feature too, and one that was deleted since.
+        let mut other = PartData::new(2, "Tool");
+        other.push_feature("Base", block());
+        let boss = other.push_feature("Boss", block());
+        other.push_feature(
+            "Pattern",
+            FeatureKind::Pattern(PatternFeature {
+                target: RepeatTarget::Features {
+                    ids: vec![boss, 90],
+                },
+                layout: PatternLayout::Linear {
+                    first: PatternAxis {
+                        direction: Vec3::X,
+                        spacing: 0.1,
+                        count: 3,
+                    },
+                    second: None,
+                },
+                skipped: Vec::new(),
+            }),
+        );
+        let mut tool = other.features.clone();
+        reassign_ids(&mut tool, &mut target);
+        assert_eq!(tool.iter().map(|f| f.id).collect::<Vec<_>>(), [4, 5, 6]);
+        let FeatureKind::Pattern(pattern) = &tool[2].kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            pattern.target,
+            RepeatTarget::Features {
+                ids: vec![5, supersolid_core::MISSING_FEATURE]
+            }
+        );
+        assert_eq!(tool[1].name, "Boss");
     }
 }

@@ -1,300 +1,123 @@
-//! Editable feature parameters. Every scalar the inspector shows for a
-//! feature is one [`FeatureField`], read and written here as plain data so
-//! the inspector, scrubbing, typing and tests share one set of rules.
+//! How the values of a feature are typed and laid out. What the values are and
+//! what they may be is [`supersolid_core::fields`]; this adds the Tab order,
+//! scrubbing, hints and the extents an extrude offers.
 //!
 //! Values are in display units: metres for lengths and degrees for angles.
-use supersolid_core::{
-    ExtrudeExtent, Feature, FeatureKind, MAX_PART_LENGTH, MIN_PART_LENGTH, PrimitiveShape,
+use supersolid_core::{ExtrudeExtent, Feature, MIN_PART_LENGTH, Quantity};
+pub use supersolid_core::{
+    FeatureField,
+    fields::{set, value},
 };
 
-/// One editable value of the selected feature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FeatureField {
-    /// The feature's name (text).
-    Name,
-    /// Box size along an axis.
-    Size(usize),
-    /// Cylinder, sphere or cone (bottom) radius.
-    Radius,
-    /// Cone top radius; zero makes a point.
-    TopRadius,
-    Height,
-    /// Torus ring radius.
-    MajorRadius,
-    /// Torus tube radius.
-    MinorRadius,
-    /// Primitive placement origin along an axis.
-    Origin(usize),
-    /// Primitive placement rotation about an axis, in degrees.
-    Rotation(usize),
-    /// Extrude, push/pull or chamfer distance.
-    Distance,
-    /// Second extrude distance, for two-sided extrusions.
-    BackDistance,
-    /// Revolve sweep in degrees.
-    Angle,
+/// Tab order inside the inspector's feature section.
+pub const ORDER: [FeatureField; 30] = [
+    FeatureField::Name,
+    FeatureField::Size(0),
+    FeatureField::Size(1),
+    FeatureField::Size(2),
+    FeatureField::Radius,
+    FeatureField::TopRadius,
+    FeatureField::Height,
+    FeatureField::MajorRadius,
+    FeatureField::MinorRadius,
+    FeatureField::Thickness,
+    FeatureField::Diameter,
+    FeatureField::Depth,
+    FeatureField::TipAngle,
+    FeatureField::HeadDiameter,
+    FeatureField::HeadDepth,
+    FeatureField::HeadAngle,
+    FeatureField::Distance,
+    FeatureField::BackDistance,
+    FeatureField::SecondDistance,
+    FeatureField::Count(0),
+    FeatureField::Spacing(0),
+    FeatureField::Count(1),
+    FeatureField::Spacing(1),
+    FeatureField::Angle,
+    FeatureField::Origin(0),
+    FeatureField::Origin(1),
+    FeatureField::Origin(2),
+    FeatureField::Rotation(0),
+    FeatureField::Rotation(1),
+    FeatureField::Rotation(2),
+];
+
+/// Display units per pointer pixel when scrubbing, and typed decimals.
+pub fn scrub_step(field: FeatureField) -> (f32, usize) {
+    match field.quantity() {
+        None => (0., 0),
+        Some(Quantity::Length) => (0.005, 3),
+        Some(Quantity::Angle) => (0.5, 1),
+        Some(Quantity::Number) => (0.05, 0),
+    }
 }
 
-/// How a field's text is parsed and shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Text,
-    Length,
-    Angle,
+/// Status-line help while the field is being typed into.
+pub fn entry_hint(field: FeatureField) -> &'static str {
+    match field.quantity() {
+        None => "Feature name · Enter apply · Esc cancel",
+        Some(Quantity::Length) => "Length · m / cm / mm / in / ft · Enter apply · Esc cancel",
+        Some(Quantity::Angle) => {
+            "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel"
+        }
+        Some(Quantity::Number) => "Whole number · Enter apply · Esc cancel",
+    }
 }
 
-impl FeatureField {
-    /// Tab order inside the inspector's feature section.
-    pub const ORDER: [FeatureField; 18] = [
-        FeatureField::Name,
-        FeatureField::Size(0),
-        FeatureField::Size(1),
-        FeatureField::Size(2),
-        FeatureField::Radius,
-        FeatureField::TopRadius,
-        FeatureField::Height,
-        FeatureField::MajorRadius,
-        FeatureField::MinorRadius,
-        FeatureField::Distance,
-        FeatureField::BackDistance,
-        FeatureField::Angle,
-        FeatureField::Origin(0),
-        FeatureField::Origin(1),
-        FeatureField::Origin(2),
-        FeatureField::Rotation(0),
-        FeatureField::Rotation(1),
-        FeatureField::Rotation(2),
-    ];
-
-    pub fn unit(self) -> Unit {
-        match self {
-            Self::Name => Unit::Text,
-            Self::Rotation(_) | Self::Angle => Unit::Angle,
-            _ => Unit::Length,
-        }
+/// Parse typed text into a display value.
+pub fn parse(field: FeatureField, text: &str) -> Option<f32> {
+    match field.quantity()? {
+        Quantity::Length => crate::transform::distance_value(text),
+        Quantity::Angle => crate::transform::angle_value(text).map(f32::to_degrees),
+        Quantity::Number => crate::transform::numeric_value(text),
     }
+}
 
-    /// Display units per pointer pixel when scrubbing, and typed decimals.
-    pub fn scrub_step(self) -> (f32, usize) {
-        match self.unit() {
-            Unit::Text => (0., 0),
-            Unit::Length => (0.005, 3),
-            Unit::Angle => (0.5, 1),
-        }
-    }
-
-    /// Status-line help while the field is being typed into.
-    pub fn entry_hint(self) -> &'static str {
-        match self.unit() {
-            Unit::Text => "Feature name · Enter apply · Esc cancel",
-            Unit::Length => "Length · m / cm / mm / in / ft · Enter apply · Esc cancel",
-            Unit::Angle => {
-                "Angle · Degrees by default, or use deg / rad · Enter apply · Esc cancel"
-            }
-        }
-    }
-
-    /// Parse typed text into a display value.
-    pub fn parse(self, text: &str) -> Option<f32> {
-        match self.unit() {
-            Unit::Text => None,
-            Unit::Length => crate::transform::distance_value(text),
-            Unit::Angle => crate::transform::angle_value(text).map(f32::to_degrees),
-        }
-    }
-
-    /// Example input for an error message.
-    pub fn example(self) -> &'static str {
-        match self.unit() {
-            Unit::Text => "Use a name between 1 and 128 bytes",
-            Unit::Length => "Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm",
-            Unit::Angle => "Enter an angle expression, e.g. 90, 45deg or 1.57rad",
-        }
+/// Example input for an error message.
+pub fn example(field: FeatureField) -> &'static str {
+    match field.quantity() {
+        None => "Use a name between 1 and 128 bytes",
+        Some(Quantity::Length) => "Enter a distance expression, e.g. 25mm, 1/8in or 1m+2cm",
+        Some(Quantity::Angle) => "Enter an angle expression, e.g. 90, 45deg or 1.57rad",
+        Some(Quantity::Number) => "Enter a whole number, e.g. 4 or 2*3",
     }
 }
 
 /// Whether `feature` has an editable value for `field`.
 pub fn applies(feature: &Feature, field: FeatureField) -> bool {
-    if field == FeatureField::Name {
-        return true;
-    }
-    value(feature, field).is_some()
+    field == FeatureField::Name || value(feature, field).is_some()
 }
 
-/// The current display value of `field`, if the feature has one.
-pub fn value(feature: &Feature, field: FeatureField) -> Option<f32> {
-    use FeatureField as F;
-    match (&feature.kind, field) {
-        (FeatureKind::Primitive(primitive), field) => match (primitive.shape, field) {
-            (_, F::Origin(axis)) if axis < 3 => Some(primitive.placement.origin[axis]),
-            (_, F::Rotation(axis)) if axis < 3 => {
-                Some(primitive.placement.rotation[axis].to_degrees())
-            }
-            (PrimitiveShape::Box { size }, F::Size(axis)) if axis < 3 => Some(size[axis]),
-            (PrimitiveShape::Cylinder { radius, .. }, F::Radius) => Some(radius),
-            (PrimitiveShape::Cylinder { height, .. }, F::Height) => Some(height),
-            (PrimitiveShape::Sphere { radius }, F::Radius) => Some(radius),
-            (PrimitiveShape::Cone { bottom_radius, .. }, F::Radius) => Some(bottom_radius),
-            (PrimitiveShape::Cone { top_radius, .. }, F::TopRadius) => Some(top_radius),
-            (PrimitiveShape::Cone { height, .. }, F::Height) => Some(height),
-            (PrimitiveShape::Torus { major_radius, .. }, F::MajorRadius) => Some(major_radius),
-            (PrimitiveShape::Torus { minor_radius, .. }, F::MinorRadius) => Some(minor_radius),
-            _ => None,
-        },
-        (FeatureKind::Extrude(extrude), F::Distance) => Some(extrude.distance),
-        (FeatureKind::Extrude(extrude), F::BackDistance) => match extrude.extent {
-            ExtrudeExtent::TwoSides { back_distance } => Some(back_distance),
-            _ => None,
-        },
-        (FeatureKind::Revolve(revolve), F::Angle) => Some(revolve.angle.to_degrees()),
-        (FeatureKind::PushPull(push), F::Distance) => Some(push.distance),
-        (FeatureKind::Chamfer(chamfer), F::Distance) => Some(chamfer.distance),
-        _ => None,
-    }
-}
-
-fn length(label: &str, value: f32) -> Result<f32, String> {
-    if value.is_finite() && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&value) {
-        Ok(value)
-    } else {
-        Err(format!("{label} must be between 0.001 mm and 1000 km"))
-    }
-}
-
-fn nonzero(label: &str, value: f32) -> Result<f32, String> {
-    if value.is_finite() && (MIN_PART_LENGTH..=MAX_PART_LENGTH).contains(&value.abs()) {
-        Ok(value)
-    } else {
-        Err(format!(
-            "{label} must be nonzero and below 1000 km · Negative values reverse it"
-        ))
-    }
-}
-
-/// Set `field` to a display value, validating it first. On error the feature
-/// is unchanged and the message says what is allowed.
-pub fn set(feature: &mut Feature, field: FeatureField, value: f32) -> Result<(), String> {
-    use FeatureField as F;
-    if !value.is_finite() {
-        return Err("Enter a finite value".into());
-    }
-    match (&mut feature.kind, field) {
-        (FeatureKind::Primitive(primitive), field) => {
-            let placement = &mut primitive.placement;
-            match (&mut primitive.shape, field) {
-                (_, F::Origin(axis)) if axis < 3 => {
-                    if value.abs() > MAX_PART_LENGTH {
-                        return Err("Position must be within ±1000 km".into());
-                    }
-                    placement.origin[axis] = value;
-                }
-                (_, F::Rotation(axis)) if axis < 3 => {
-                    // Keep typed angles readable (−90 stays −90) but bounded.
-                    let radians = value.to_radians();
-                    placement.rotation[axis] = if radians.abs() > std::f32::consts::TAU {
-                        radians.rem_euclid(std::f32::consts::TAU)
-                    } else {
-                        radians
-                    };
-                }
-                (PrimitiveShape::Box { size }, F::Size(axis)) if axis < 3 => {
-                    size[axis] = length("Box size", value)?;
-                }
-                (PrimitiveShape::Cylinder { radius, .. }, F::Radius)
-                | (PrimitiveShape::Sphere { radius }, F::Radius)
-                | (
-                    PrimitiveShape::Cone {
-                        bottom_radius: radius,
-                        ..
-                    },
-                    F::Radius,
-                ) => *radius = length("Radius", value)?,
-                (PrimitiveShape::Cylinder { height, .. }, F::Height)
-                | (PrimitiveShape::Cone { height, .. }, F::Height) => {
-                    *height = length("Height", value)?
-                }
-                (PrimitiveShape::Cone { top_radius, .. }, F::TopRadius) => {
-                    if !(0.0..=MAX_PART_LENGTH).contains(&value) {
-                        return Err("Top radius must be zero or positive".into());
-                    }
-                    *top_radius = value;
-                }
-                (
-                    PrimitiveShape::Torus {
-                        major_radius,
-                        minor_radius,
-                    },
-                    F::MajorRadius,
-                ) => {
-                    let value = length("Ring radius", value)?;
-                    if value <= *minor_radius {
-                        return Err("The ring must be wider than the tube".into());
-                    }
-                    *major_radius = value;
-                }
-                (
-                    PrimitiveShape::Torus {
-                        major_radius,
-                        minor_radius,
-                    },
-                    F::MinorRadius,
-                ) => {
-                    let value = length("Tube radius", value)?;
-                    if value >= *major_radius {
-                        return Err("The tube must be thinner than the ring".into());
-                    }
-                    *minor_radius = value;
-                }
-                _ => return Err("This feature has no such value".into()),
-            }
-        }
-        (FeatureKind::Extrude(extrude), F::Distance) => {
-            extrude.distance = nonzero("Distance", value)?;
-        }
-        (FeatureKind::Extrude(extrude), F::BackDistance) => match &mut extrude.extent {
-            ExtrudeExtent::TwoSides { back_distance } => {
-                if value.abs() > MAX_PART_LENGTH {
-                    return Err("The second distance must be below 1000 km".into());
-                }
-                *back_distance = value;
-            }
-            _ => return Err("Only two-sided extrusions have a second distance".into()),
-        },
-        (FeatureKind::Revolve(revolve), F::Angle) => {
-            if value.abs() < 0.01 || value.abs() > 360.0 {
-                return Err("The sweep must be nonzero and at most 360°".into());
-            }
-            revolve.angle = value
-                .to_radians()
-                .clamp(-std::f32::consts::TAU, std::f32::consts::TAU);
-        }
-        (FeatureKind::PushPull(push), F::Distance) => {
-            push.distance = nonzero("Distance", value)?;
-        }
-        (FeatureKind::Chamfer(chamfer), F::Distance) => {
-            chamfer.distance = length("Chamfer distance", value)?;
-        }
-        _ => return Err("This feature has no such value".into()),
-    }
-    Ok(())
-}
-
-/// Extrusion extent choices offered by the inspector.
+/// How far an extrude goes, as the inspector names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtentMode {
     OneSide,
     Symmetric,
     TwoSides,
+    ThroughAll,
+    ToPlane,
 }
 
 impl ExtentMode {
-    pub const ALL: [ExtentMode; 3] = [Self::OneSide, Self::Symmetric, Self::TwoSides];
+    /// The choices for `extent`. The last two are shown on features that have
+    /// them but not offered until the kernel can build them.
+    pub fn choices(extent: ExtrudeExtent) -> Vec<Self> {
+        let mut choices = vec![Self::OneSide, Self::Symmetric, Self::TwoSides];
+        let current = Self::of(extent);
+        if !choices.contains(&current) {
+            choices.push(current);
+        }
+        choices
+    }
 
     pub fn of(extent: ExtrudeExtent) -> Self {
         match extent {
             ExtrudeExtent::OneSide => Self::OneSide,
             ExtrudeExtent::Symmetric => Self::Symmetric,
             ExtrudeExtent::TwoSides { .. } => Self::TwoSides,
+            ExtrudeExtent::ThroughAll => Self::ThroughAll,
+            ExtrudeExtent::ToPlane { .. } => Self::ToPlane,
         }
     }
 
@@ -303,6 +126,8 @@ impl ExtentMode {
             Self::OneSide => "One side",
             Self::Symmetric => "Symmetric",
             Self::TwoSides => "Two sides",
+            Self::ThroughAll => "Through all",
+            Self::ToPlane => "To face",
         }
     }
 
@@ -311,11 +136,14 @@ impl ExtentMode {
             Self::OneSide => "From the sketch plane by the distance",
             Self::Symmetric => "The distance in total, centred on the sketch plane",
             Self::TwoSides => "Separate distances forward and backward",
+            Self::ThroughAll => "Past everything in the way",
+            Self::ToPlane => "Up to a face or plane",
         }
     }
 
     /// The extent for this mode, keeping the current distance sensible: a
-    /// new second side starts at half the first.
+    /// new second side starts at half the first. Going up to a face needs one
+    /// to have been picked, so without one nothing changes.
     pub fn apply(self, current: ExtrudeExtent, distance: f32) -> ExtrudeExtent {
         match (self, current) {
             (Self::OneSide, _) => ExtrudeExtent::OneSide,
@@ -326,6 +154,8 @@ impl ExtentMode {
             (Self::TwoSides, _) => ExtrudeExtent::TwoSides {
                 back_distance: (distance.abs() * 0.5).max(MIN_PART_LENGTH),
             },
+            (Self::ThroughAll, _) => ExtrudeExtent::ThroughAll,
+            (Self::ToPlane, current) => current,
         }
     }
 }
@@ -334,8 +164,9 @@ impl ExtentMode {
 mod tests {
     use super::*;
     use supersolid_core::{
-        ChamferFeature, EdgeRef, ExtrudeFeature, FeatureOperation, Placement, PrimitiveFeature,
-        RevolveFeature, Sketch, SketchPlane, Vec2, Vec3,
+        ChamferFeature, EdgeRef, ExtrudeFeature, FeatureKind, FeatureOperation, FieldKey,
+        Placement, PlaneRef, PrimitiveFeature, PrimitiveShape, RevolveFeature, Sketch, SketchPlane,
+        Vec2, Vec3,
     };
 
     fn primitive(shape: PrimitiveShape) -> Feature {
@@ -396,6 +227,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         assert!(!applies(&extrude, FeatureField::BackDistance));
@@ -422,6 +254,8 @@ mod tests {
                 axis_direction: Vec2::Y,
                 angle: std::f32::consts::PI,
                 operation: FeatureOperation::Join,
+                on: None,
+                axis_entity: None,
             }),
         );
         assert!((value(&revolve, FeatureField::Angle).unwrap() - 180.0).abs() < 1.0e-3);
@@ -435,6 +269,8 @@ mod tests {
             FeatureKind::Chamfer(ChamferFeature {
                 edges: vec![EdgeRef::line(Vec3::ZERO, Vec3::X)],
                 distance: 0.1,
+                second_distance: None,
+                tangent_chain: false,
             }),
         );
         assert!(set(&mut chamfer, FeatureField::Distance, -0.1).is_err());
@@ -444,15 +280,51 @@ mod tests {
 
     #[test]
     fn every_editable_field_scrubs_and_parses() {
-        for field in FeatureField::ORDER {
+        for field in ORDER {
             if field == FeatureField::Name {
-                assert_eq!(field.scrub_step().0, 0.0);
+                assert_eq!(scrub_step(field).0, 0.0);
                 continue;
             }
-            assert!(field.scrub_step().0 > 0.0, "{field:?}");
-            assert!(field.parse("1").is_some(), "{field:?}");
+            assert!(scrub_step(field).0 > 0.0, "{field:?}");
+            assert!(parse(field, "1").is_some(), "{field:?}");
         }
-        assert_eq!(FeatureField::Distance.parse("25mm"), Some(0.025));
-        assert!((FeatureField::Angle.parse("1.5707964rad").unwrap() - 90.0).abs() < 1.0e-3);
+        assert_eq!(parse(FeatureField::Distance, "25mm"), Some(0.025));
+        assert!((parse(FeatureField::Angle, "1.5707964rad").unwrap() - 90.0).abs() < 1.0e-3);
+        assert_eq!(parse(FeatureField::Count(0), "2*3"), Some(6.0));
+        assert_eq!(parse(FeatureField::Count(0), "2mm"), None);
+        // Tab reaches every value there is, once.
+        for key in FieldKey::all() {
+            assert_eq!(
+                ORDER.iter().filter(|&&field| field == key.field()).count(),
+                1,
+                "{key}"
+            );
+        }
+        assert_eq!(ORDER.len(), FieldKey::all().count() + 1);
+    }
+
+    #[test]
+    fn extents_the_kernel_cannot_build_show_but_are_not_offered() {
+        let through = ExtrudeExtent::ThroughAll;
+        let face = ExtrudeExtent::ToPlane {
+            target: PlaneRef::Plane { feature: 2 },
+        };
+        let plain = ExtentMode::choices(ExtrudeExtent::OneSide);
+        assert_eq!(plain.len(), 3);
+        assert!(!plain.contains(&ExtentMode::ThroughAll));
+        for extent in [through, face] {
+            let mode = ExtentMode::of(extent);
+            assert_eq!(ExtentMode::choices(extent).last(), Some(&mode));
+            assert_eq!(mode.apply(extent, 0.1), extent);
+            assert_eq!(
+                ExtentMode::OneSide.apply(extent, 0.1),
+                ExtrudeExtent::OneSide
+            );
+        }
+        // There is no face to go to.
+        assert_eq!(
+            ExtentMode::ToPlane.apply(ExtrudeExtent::Symmetric, 0.1),
+            ExtrudeExtent::Symmetric
+        );
     }
 }

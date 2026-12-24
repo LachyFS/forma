@@ -918,9 +918,10 @@ impl Studio {
             .as_ref()?
             .issues
             .iter()
-            .find(|i| i.feature == preview.feature || i.feature == 0)?;
+            .find(|i| i.feature == preview.feature || i.feature == 0)?
+            .shown(self.scene.units);
         Some(if issue.suggestion.is_empty() {
-            issue.message.clone()
+            issue.message
         } else {
             format!("{} · {}", issue.message, issue.suggestion)
         })

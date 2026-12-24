@@ -90,6 +90,7 @@ pub fn regenerate_pending(scene: &mut Scene) -> Result<Vec<PartReport>> {
             .issues
             .iter()
             .map(|issue| {
+                let issue = issue.shown(scene.units);
                 let feature = scene
                     .part(part_id)
                     .and_then(|part| part.feature(issue.feature))

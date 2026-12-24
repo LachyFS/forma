@@ -1159,6 +1159,8 @@ impl Studio {
             FeatureKind::Chamfer(ChamferFeature {
                 edges: references,
                 distance: local,
+                second_distance: None,
+                tangent_chain: false,
             }),
             None,
         );

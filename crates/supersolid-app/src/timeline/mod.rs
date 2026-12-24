@@ -136,19 +136,12 @@ pub(crate) struct MenuEntry {
 }
 
 pub(crate) fn is_sketch_feature(feature: &Feature) -> bool {
-    matches!(
-        feature.kind,
-        FeatureKind::Extrude(_) | FeatureKind::Revolve(_)
-    )
+    feature_sketch(feature).is_some()
 }
 
 /// The embedded sketch of a sketch-based feature.
 pub(crate) fn feature_sketch(feature: &Feature) -> Option<&Sketch> {
-    match &feature.kind {
-        FeatureKind::Extrude(extrude) => Some(&extrude.sketch),
-        FeatureKind::Revolve(revolve) => Some(&revolve.sketch),
-        _ => None,
-    }
+    feature.kind.sketch()
 }
 
 /// The context menu for a feature, in display order.
@@ -525,7 +518,7 @@ impl Studio {
                     return;
                 }
                 Some(selected) => {
-                    let field = FeatureField::ORDER
+                    let field = params::ORDER
                         .into_iter()
                         .skip(1)
                         .find(|field| params::applies(selected.feature, *field));
@@ -652,7 +645,14 @@ impl Studio {
                                 FeatureKind::Revolve(f) => &mut f.operation,
                                 FeatureKind::Combine(f) => &mut f.operation,
                                 FeatureKind::BaseBody(f) => &mut f.operation,
-                                FeatureKind::PushPull(_) | FeatureKind::Chamfer(_) => return,
+                                FeatureKind::PushPull(_)
+                                | FeatureKind::Chamfer(_)
+                                | FeatureKind::Fillet(_)
+                                | FeatureKind::Shell(_)
+                                | FeatureKind::Hole(_)
+                                | FeatureKind::Pattern(_)
+                                | FeatureKind::Mirror(_)
+                                | FeatureKind::Plane(_) => return,
                             };
                             changed = *target != operation;
                             *target = operation;
@@ -1030,8 +1030,8 @@ impl Studio {
             rename_feature(&mut candidate, feature, text)
                 .map(|changed| changed.then(|| format!("Renamed to {}", text.trim())))
         } else {
-            match field.parse(text) {
-                None => Err(field.example().to_owned()),
+            match params::parse(field, text) {
+                None => Err(params::example(field).to_owned()),
                 Some(value) => {
                     let mut outcome = Ok(None);
                     candidate.edit_feature(feature, |feature| {
@@ -1450,6 +1450,7 @@ mod tests {
                 extent: ExtrudeExtent::OneSide,
                 flip: false,
                 operation: FeatureOperation::Join,
+                on: None,
             }),
         );
         assert_eq!(

@@ -20,7 +20,8 @@ use crate::theme::Colors;
 use crate::timeline::{self, TimelineCommand};
 use gpui::{prelude::*, *};
 use supersolid_core::{
-    BaseBody, ExtrudeExtent, Feature, FeatureKind, FeatureOperation, PartData, PrimitiveShape,
+    BaseBody, ExtrudeExtent, Feature, FeatureKind, FeatureOperation, HoleStyle, PartData,
+    PatternLayout, PlaneDef, PrimitiveShape, RepeatTarget,
 };
 
 /// Widest a chip's name may grow before it truncates.
@@ -48,6 +49,25 @@ pub(crate) fn feature_icon(feature: &Feature) -> Icon {
             BaseBody::Mesh { .. } => Icon::Mesh,
             BaseBody::Step { .. } => Icon::ImportStep,
         },
+        FeatureKind::Fillet(_) => Icon::Bevel,
+        FeatureKind::Shell(_) => Icon::Inset,
+        FeatureKind::Hole(_) => Icon::DrawCircle,
+        FeatureKind::Pattern(pattern) => match pattern.layout {
+            PatternLayout::Linear { .. } => Icon::Subdivide,
+            PatternLayout::Circular { .. } => Icon::Duplicate,
+        },
+        FeatureKind::Mirror(_) => Icon::FlipDirection,
+        FeatureKind::Plane(_) => Icon::Plane,
+    }
+}
+
+/// What a pattern or mirror repeats, in a few words.
+pub(crate) fn repeat_hint(target: &RepeatTarget) -> String {
+    match target {
+        RepeatTarget::Body => "whole body".into(),
+        RepeatTarget::Features { ids } => {
+            crate::ui::format::plural(ids.len(), "feature", "features")
+        }
     }
 }
 
@@ -87,6 +107,8 @@ pub(crate) fn chip_hint(feature: &Feature) -> String {
             ExtrudeExtent::TwoSides { back_distance } => {
                 format!("{} / {} m", short(extrude.distance), short(back_distance))
             }
+            ExtrudeExtent::ThroughAll => "through all".into(),
+            ExtrudeExtent::ToPlane { .. } => "to face".into(),
         },
         FeatureKind::Revolve(revolve) => format!("{}°", short(revolve.angle.to_degrees())),
         FeatureKind::Combine(combine) => format!(
@@ -99,6 +121,27 @@ pub(crate) fn chip_hint(feature: &Feature) -> String {
         FeatureKind::BaseBody(base) => match &base.body {
             BaseBody::Mesh { mesh } => format!("{} faces", mesh.faces.len()),
             BaseBody::Step { .. } => "STEP".into(),
+        },
+        FeatureKind::Fillet(fillet) => format!("r {} m", short(fillet.radius)),
+        FeatureKind::Shell(shell) => format!("{} m", short(shell.thickness)),
+        FeatureKind::Hole(hole) => match hole.style {
+            HoleStyle::Simple => format!("Ø {} m", short(hole.diameter)),
+            HoleStyle::Counterbore { diameter, .. } | HoleStyle::Countersink { diameter, .. } => {
+                format!("Ø {} / {} m", short(hole.diameter), short(diameter))
+            }
+        },
+        FeatureKind::Pattern(pattern) => match pattern.layout {
+            PatternLayout::Linear {
+                first,
+                second: Some(second),
+            } => format!("{} × {}", first.count, second.count),
+            PatternLayout::Linear { first, .. } => format!("× {}", first.count),
+            PatternLayout::Circular { count, .. } => format!("× {count}"),
+        },
+        FeatureKind::Mirror(mirror) => repeat_hint(&mirror.target),
+        FeatureKind::Plane(plane) => match plane.def {
+            PlaneDef::Offset { distance, .. } => format!("{} m", short(distance)),
+            PlaneDef::Midplane { .. } => "halfway".into(),
         },
     }
 }
@@ -113,7 +156,8 @@ pub(crate) enum ChipState {
 
 pub(crate) fn chip_state(s: &Studio, part: &PartData, feature: &Feature) -> ChipState {
     if let Some(issue) = part.issues().iter().find(|i| i.feature == feature.id) {
-        let mut text = timeline::issue_text(issue);
+        let issue = issue.shown(s.scene.units);
+        let mut text = timeline::issue_text(&issue);
         if !issue.suggestion.is_empty() {
             text = format!("{text} · {}", issue.suggestion);
         }
@@ -866,6 +910,7 @@ mod tests {
                 extent: ExtrudeExtent::Symmetric,
                 flip: true,
                 operation: FeatureOperation::Cut,
+                on: None,
             }),
         );
         assert_eq!(chip_hint(&extrude), "±0.3 m");
