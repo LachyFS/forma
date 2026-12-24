@@ -417,6 +417,46 @@ fn a_loop_among_parameters_is_reported_once_for_each() {
 }
 
 #[test]
+fn a_loop_through_every_dimension_of_a_full_sketch_is_quick_to_report() {
+    let count = supersolid_core::MAX_SKETCH_DIMENSIONS;
+    let mut sketch = Sketch::new(SketchPlane::ground());
+    let line = SketchCurve::Line {
+        start: Vec2::ZERO,
+        end: Vec2::new(0.04, 0.0),
+    };
+    sketch.entities.push(line.into());
+    sketch.adopt();
+    let line = sketch.entities[0].id;
+    for i in 0..count {
+        let id = sketch.allocate_id();
+        sketch.dimensions.push(SketchDimension {
+            id,
+            name: format!("d{i}"),
+            kind: DimensionKind::Length { line },
+            value: 0.04,
+            expression: Some(Expression::new(&format!("d{}", (i + 1) % count), MM)),
+            driven: false,
+            label: Vec2::ZERO,
+        });
+    }
+    let mut scene = Scene::new_document();
+    scene.add_sketch("Ring", sketch).unwrap();
+    let started = std::time::Instant::now();
+    let report = scene.evaluate_parameters();
+    let took = started.elapsed();
+    assert_eq!(report.issues.len(), count);
+    // Each message starts from the dimension it is about.
+    assert_eq!(
+        report.issues[count - 2].message,
+        "d9998 kept at 40 mm. d9998 uses d9999, d9999 uses d0, d0 uses d1, \
+         and so on back to d9998. Change one of them."
+    );
+    // It takes milliseconds. Searching and listing the whole loop again for
+    // each dimension took most of a minute.
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
 fn features_inside_combine_tools_follow_too() {
     let mut scene = Scene::new_document();
     scene.parameters.add("peg", "5", MM).unwrap();

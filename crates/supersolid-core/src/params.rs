@@ -199,7 +199,10 @@ impl Parameters {
             .any(|used| used.eq_ignore_ascii_case(name))
         {
             return Err(ExprError {
-                kind: ExprErrorKind::Cycle(vec![name.to_owned()]),
+                kind: ExprErrorKind::Cycle {
+                    names: vec![name.to_owned()],
+                    goes_on: false,
+                },
                 at: 0..text.len(),
             }
             .into());

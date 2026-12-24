@@ -13,6 +13,7 @@
 //!
 //! Stored formulas keep the unit their bare numbers were typed in (see
 //! [`Expression`]), so switching the document unit never changes a model.
+use crate::FxHashMap;
 use crate::units::{AngleUnit, LengthUnit, Units};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -539,17 +540,37 @@ pub fn evaluate_accepted(
         .collect();
     let mut results: Vec<Result<f64, ExprError>> =
         items.iter().map(|item| Ok(item.value)).collect();
-    for group in dependency_groups(&uses) {
-        for &i in &group {
+    let groups = dependency_groups(&uses);
+    let mut group_of = vec![0; items.len()];
+    for (number, group) in groups.iter().enumerate() {
+        for &i in group {
+            group_of[i] = number;
+        }
+    }
+    for group in &groups {
+        // Looking for a loop walks the whole group, so past a size nobody
+        // types by hand the members share one.
+        let shared = (group.len() > OWN_LOOP_GROUP).then(|| {
+            let path = shortest_cycle(group[0], &group_of, &uses);
+            let places: FxHashMap<usize, usize> =
+                path.iter().enumerate().map(|(at, &i)| (i, at)).collect();
+            (path, places)
+        });
+        for &i in group {
             let Some(expression) = items[i].expression else {
                 continue;
             };
             results[i] = if group.len() > 1 || uses[i].contains(&i) {
-                let path = shortest_cycle(i, &group, &uses);
+                let kind = match &shared {
+                    // From this item on, if the loop passes through it.
+                    Some((path, places)) => {
+                        let start = places.get(&i).copied().unwrap_or(0);
+                        cycle(items, path[start..].iter().chain(&path[..start]))
+                    }
+                    None => cycle(items, &shortest_cycle(i, &group_of, &uses)),
+                };
                 Err(ExprError {
-                    kind: ExprErrorKind::Cycle(
-                        path.into_iter().map(|i| items[i].name.to_owned()).collect(),
-                    ),
+                    kind,
                     at: 0..expression.text.len(),
                 })
             } else {
@@ -623,9 +644,27 @@ fn dependency_groups(uses: &[Vec<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The shortest way from `start` back to itself inside its group.
-fn shortest_cycle(start: usize, group: &[usize], uses: &[Vec<usize>]) -> Vec<usize> {
-    let mut came_from: HashMap<usize, usize> = HashMap::new();
+/// The largest group in which every item gets a loop of its own.
+const OWN_LOOP_GROUP: usize = 32;
+
+/// The error for a loop through the items at `path`. Only the names a message
+/// shows are kept: in a long loop every member has an error of its own.
+fn cycle<'a>(items: &[Named<'_>], path: impl IntoIterator<Item = &'a usize>) -> ExprErrorKind {
+    let mut path = path.into_iter();
+    ExprErrorKind::Cycle {
+        names: path
+            .by_ref()
+            .take(MAX_CYCLE_NAMES)
+            .map(|&i| items[i].name.to_owned())
+            .collect(),
+        goes_on: path.next().is_some(),
+    }
+}
+
+/// The shortest way from `start` back to itself. `group_of` has the group of
+/// every item, as a loop never leaves the one it is in.
+fn shortest_cycle(start: usize, group_of: &[usize], uses: &[Vec<usize>]) -> Vec<usize> {
+    let mut came_from: FxHashMap<usize, usize> = FxHashMap::default();
     let mut queue = std::collections::VecDeque::from([start]);
     while let Some(item) = queue.pop_front() {
         for &used in &uses[item] {
@@ -637,7 +676,7 @@ fn shortest_cycle(start: usize, group: &[usize], uses: &[Vec<usize>]) -> Vec<usi
                 path.reverse();
                 return path;
             }
-            if group.contains(&used) && !came_from.contains_key(&used) {
+            if group_of[used] == group_of[start] && !came_from.contains_key(&used) {
                 came_from.insert(used, item);
                 queue.push_back(used);
             }
@@ -689,7 +728,12 @@ pub enum ExprErrorKind {
     TooLarge,
     TooSmall,
     /// Each name uses the next, and the last uses the first.
-    Cycle(Vec<String>),
+    Cycle {
+        /// At most [`MAX_CYCLE_NAMES`].
+        names: Vec<String>,
+        /// The loop has more members between the last name and the first.
+        goes_on: bool,
+    },
 }
 
 impl std::error::Error for ExprError {}
@@ -788,13 +832,19 @@ impl std::fmt::Display for ExprError {
                 f,
                 "That number is too close to zero. Use 0 or a larger one."
             ),
-            Kind::Cycle(names) => write_cycle(f, names),
+            Kind::Cycle { names, goes_on } => write_cycle(f, names, *goes_on),
         }
     }
 }
 
-fn write_cycle(f: &mut std::fmt::Formatter<'_>, names: &[String]) -> std::fmt::Result {
-    const SHOWN: usize = 4;
+/// Names a message about a loop has room for.
+pub const MAX_CYCLE_NAMES: usize = 4;
+
+fn write_cycle(
+    f: &mut std::fmt::Formatter<'_>,
+    names: &[String],
+    goes_on: bool,
+) -> std::fmt::Result {
     let Some(first) = names.first() else {
         return write!(f, "This uses itself. Change it.");
     };
@@ -804,11 +854,8 @@ fn write_cycle(f: &mut std::fmt::Formatter<'_>, names: &[String]) -> std::fmt::R
             "{first} uses itself. Take {first} out of its own formula."
         );
     }
-    let shown = if names.len() > SHOWN {
-        SHOWN - 1
-    } else {
-        names.len()
-    };
+    // What the last name uses is only known when the loop closes there.
+    let shown = names.len() - usize::from(goes_on);
     for (i, name) in names.iter().take(shown).enumerate() {
         let used = &names[(i + 1) % names.len()];
         let lead = match i {
@@ -818,7 +865,7 @@ fn write_cycle(f: &mut std::fmt::Formatter<'_>, names: &[String]) -> std::fmt::R
         };
         write!(f, "{lead}{name} uses {used}")?;
     }
-    if shown < names.len() {
+    if goes_on {
         write!(f, ", and so on back to {first}")?;
     }
     write!(f, ". Change one of them.")
