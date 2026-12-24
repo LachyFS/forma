@@ -559,7 +559,8 @@ impl Native {
                 };
                 each_item(menu, |menu, index, item| {
                     let separator: Bool = msg_send![item, isSeparatorItem];
-                    if separator.as_bool() {
+                    let hidden: Bool = msg_send![item, isHidden];
+                    if separator.as_bool() || hidden.as_bool() {
                         return;
                     }
                     let enabled: Bool = msg_send![item, isEnabled];

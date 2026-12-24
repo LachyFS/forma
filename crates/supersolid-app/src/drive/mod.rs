@@ -661,7 +661,7 @@ impl Driver<'_> {
             }
             Command::Wait { seconds } => self.wait(Duration::from_secs_f32(seconds)).await,
             Command::Shot { name, part, small } => self.shot(&name, part, small).await,
-            Command::Look => self.look().await,
+            Command::Look { find } => self.look(find.as_deref()).await,
             Command::Resize { width, height } => {
                 let at = Instant::now();
                 self.send("resize", at, |native| {
@@ -870,7 +870,7 @@ impl Driver<'_> {
         }))
     }
 
-    async fn look(&mut self) -> Result<Value> {
+    async fn look(&mut self, find: Option<&str>) -> Result<Value> {
         // A person who rests the pointer sees the tooltip.
         if let Some(moved) = self.last_move
             && self.held.is_none()
@@ -892,7 +892,7 @@ impl Driver<'_> {
         };
         let painted = driven::painted().context("the window has not drawn anything yet")?;
         let reading = look::read(&painted, scale, &self.trail, &palette);
-        let mut answer = reading.json();
+        let mut answer = reading.json(find);
         answer["cursor"] = json!(self.native.cursor());
         Ok(answer)
     }

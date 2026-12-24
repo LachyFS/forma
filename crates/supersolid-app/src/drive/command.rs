@@ -210,7 +210,10 @@ pub(super) enum Command {
         /// One pixel per point instead of every pixel.
         small: bool,
     },
-    Look,
+    /// Everything that can be read, or only what has these words in it.
+    Look {
+        find: Option<String>,
+    },
     Resize {
         width: f32,
         height: f32,
@@ -234,7 +237,7 @@ pub(super) const HELP: &[&str] = &[
     "key CHORD [CHORD...]: such as key cmd-shift-e, key enter, key escape",
     "type \"TEXT\": press the keys that type the text",
     "wait [SECONDS]: until nothing is pending, at most 30 seconds unless you say otherwise",
-    "look: the text and controls that can be read, what is under the pointer, and the tooltip",
+    "look: the text and controls that can be read, what is under the pointer, and the tooltip; look WORDS keeps only what has these words",
     "shot NAME [small] [X Y WIDTH HEIGHT]: a picture of the window, or of a part of it",
     "dialog PATH, or dialog cancel: answers the file dialog that is open, or else the next one",
     "menu, or menu File > Save as…: the menu bar, which the Mac draws outside the window",
@@ -463,7 +466,12 @@ impl Command {
                 let small = small || rest.words.next_if(|word| *word == "small").is_some();
                 Self::Shot { name, part, small }
             }
-            "look" => Self::Look,
+            "look" => {
+                let find = text.trim_matches('"').trim();
+                Self::Look {
+                    find: (!find.is_empty()).then(|| find.to_owned()),
+                }
+            }
             "resize" => {
                 let (width, height) = (rest.number("the width")?, rest.number("the height")?);
                 check_size(width, height)?;
@@ -495,7 +503,12 @@ impl Command {
         };
         if !matches!(
             command,
-            Self::Keys(_) | Self::Type(_) | Self::Dialog(_) | Self::Menu(_) | Self::Wait { .. }
+            Self::Keys(_)
+                | Self::Type(_)
+                | Self::Look { .. }
+                | Self::Dialog(_)
+                | Self::Menu(_)
+                | Self::Wait { .. }
         ) {
             rest.end()?;
         }
@@ -711,7 +724,14 @@ mod tests {
     #[test]
     fn unknown_words_are_explained() {
         assert!(refused("fly 1 2").contains("click, drag"));
-        assert!(refused("look around").contains("around"));
+        assert!(refused("quit now").contains("now"));
+        assert_eq!(read("look"), Command::Look { find: None });
+        assert_eq!(
+            read("look rot & scale"),
+            Command::Look {
+                find: Some("rot & scale".into())
+            }
+        );
         assert!(refused("   ").contains("empty"));
         assert_eq!(read("wait"), Command::Wait { seconds: 30.0 });
         assert_eq!(read("wait 2.5"), Command::Wait { seconds: 2.5 });

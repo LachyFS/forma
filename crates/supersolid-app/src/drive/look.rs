@@ -5,8 +5,9 @@
 //! everything that is cut off, covered or see-through is left out, so a label
 //! that is drawn wrongly is reported wrongly.
 use gpui::Hsla;
-use gpui_platform_apple::metal_renderer::driven::{Fill, Ink, Meaning, Painted};
+use gpui_platform_apple::metal_renderer::driven::{Ink, Meaning, Painted};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// Below this, ink is not seen.
 const FAINT: f32 = 0.06;
@@ -14,6 +15,9 @@ const FAINT: f32 = 0.06;
 const DIMMED: f32 = 0.6;
 /// From this on, a box hides what is under it.
 const OPAQUE: f32 = 0.93;
+/// From this on, a see-through box dims what is under it, as the shade behind
+/// an open dialog does.
+const SHADE: f32 = 0.25;
 /// The largest box, in points, that is taken for a control.
 const CONTROL: (f32, f32) = (640.0, 76.0);
 
@@ -40,6 +44,8 @@ pub(super) struct Item {
     pub chosen: bool,
     /// Whether a part of it is cut off.
     pub cut: bool,
+    /// Whether something in front shades it, such as an open dialog.
+    pub shaded: bool,
 }
 
 #[derive(Debug, Default)]
@@ -58,7 +64,19 @@ struct Piece {
     alpha: f32,
     color: Hsla,
     cut: bool,
+    shaded: bool,
     control: Option<usize>,
+}
+
+/// A box as it was asked for. GPUI splits one with a border or round corners
+/// into its inside and four strips, each a copy of the whole with a clip.
+struct Panel {
+    order: u32,
+    area: Area,
+    /// What fills the middle. `None` for a gradient, or for a mere border.
+    color: Option<Hsla>,
+    /// How strongly the box stands out by its inside or its border.
+    strength: f32,
 }
 
 struct Pen {
@@ -96,29 +114,47 @@ pub(super) fn read(
             .iter()
             .any(|(above, area)| *above > order && holds(*area, at))
     };
-    let boxes: Vec<(&Fill, Area)> = painted
-        .fills
-        .iter()
-        .filter(|fill| {
-            fill.color.is_none_or(|color| color.a > FAINT / 2.0)
-                || (fill.bordered && fill.border.a > FAINT / 2.0)
+    let shaded = |order: u32, at: (f32, f32)| {
+        painted.fills.iter().any(|fill| {
+            fill.order > order
+                && fill.color.is_some_and(|color| color.a >= SHADE)
+                && holds(points(overlap(fill.bounds, fill.clip)), at)
         })
-        .map(|fill| (fill, points(overlap(fill.bounds, fill.clip))))
-        .filter(|(fill, area)| !is_empty(*area) && !covered(fill.order, middle(*area)))
+    };
+    let panels: Vec<Panel> = panels(painted, scale)
+        .into_iter()
+        .filter(|panel| panel.strength > FAINT / 2.0)
+        .filter(|panel| {
+            // A knob over the middle of a switch hides nothing.
+            !covers.iter().any(|(above, cover)| {
+                *above > panel.order
+                    && holds(*cover, middle(panel.area))
+                    && size_of(*cover) >= size_of(panel.area)
+            })
+        })
         .collect();
     let control_at = |order: u32, area: Area| {
-        boxes
+        let at = middle(area);
+        // What lies under the nearest opaque box is no part of this.
+        let ground = covers
+            .iter()
+            .filter(|(below, cover)| *below <= order && holds(*cover, at))
+            .map(|(below, _)| *below)
+            .max()
+            .unwrap_or(0);
+        panels
             .iter()
             .enumerate()
-            .filter(|(_, (fill, outer))| {
-                fill.order <= order
+            .filter(|(_, panel)| {
+                let outer = panel.area;
+                (ground..=order).contains(&panel.order)
                     && outer[2] - outer[0] <= CONTROL.0
                     && outer[3] - outer[1] <= CONTROL.1
-                    && holds(*outer, middle(area))
+                    && holds(outer, at)
                     && outer[0] <= area[0] + 2.0
                     && outer[2] >= area[2] - 2.0
             })
-            .min_by(|(_, (_, a)), (_, (_, b))| size_of(*a).total_cmp(&size_of(*b)))
+            .min_by(|(_, a), (_, b)| size_of(a.area).total_cmp(&size_of(b.area)))
             .map(|(index, _)| index)
     };
 
@@ -148,6 +184,7 @@ pub(super) fn read(
     let mut open: Vec<(usize, Pen)> = Vec::new();
     for (ink, area, cut) in seen {
         let control = control_at(ink.order, area);
+        let shaded = shaded(ink.order, middle(area));
         match &ink.meaning {
             Meaning::Icon { path } => pieces.push(Piece {
                 text: String::new(),
@@ -156,6 +193,7 @@ pub(super) fn read(
                 alpha: ink.color.a,
                 color: ink.color,
                 cut,
+                shaded,
                 control,
             }),
             Meaning::Text {
@@ -174,7 +212,7 @@ pub(super) fn read(
                     (pen.size - size).abs() < 0.1
                         && pieces[*index].control == control
                         && gap > -0.5
-                        && gap < if alike { 0.8 } else { 0.15 }
+                        && gap < if alike { 0.8 } else { 0.4 }
                 });
                 match joined {
                     Some((index, pen)) => {
@@ -205,6 +243,7 @@ pub(super) fn read(
                             alpha: ink.color.a,
                             color: ink.color,
                             cut,
+                            shaded,
                             control,
                         });
                     }
@@ -214,13 +253,13 @@ pub(super) fn read(
     }
     join_icons(&mut pieces);
 
-    let tooltip_box = boxes
+    let tooltip_box = panels
         .iter()
-        .filter(|(fill, area)| {
-            fill.color.is_some_and(|color| color.a >= OPAQUE)
-                && trail.iter().any(|at| opens_beside(*area, *at))
+        .filter(|panel| {
+            panel.color.is_some_and(|color| color.a >= OPAQUE)
+                && trail.iter().any(|at| opens_beside(panel.area, *at))
         })
-        .map(|(_, area)| *area)
+        .map(|panel| panel.area)
         .max_by(|a, b| size_of(*a).total_cmp(&size_of(*b)));
     let mut tooltip = Vec::new();
     if let Some(area) = tooltip_box {
@@ -233,7 +272,7 @@ pub(super) fn read(
         });
     }
 
-    let mut alone = vec![0_u32; boxes.len()];
+    let mut alone = vec![0_u32; panels.len()];
     for piece in &pieces {
         if let Some(control) = piece.control {
             alone[control] += 1;
@@ -245,43 +284,42 @@ pub(super) fn read(
         .filter(|piece| !piece.text.trim().is_empty() || piece.icon.is_some())
         .map(|piece| {
             let control = piece.control.filter(|control| alone[*control] == 1);
-            let fill = control.and_then(|control| boxes[control].0.color);
+            let fill = control.and_then(|control| panels[control].color);
             Item {
                 text: piece.text.trim().to_owned(),
                 icon: piece.icon,
                 area: piece.area,
-                control: control.map(|control| boxes[control].1),
+                control: control.map(|control| panels[control].area),
                 dimmed: piece.alpha < DIMMED,
                 chosen: fill.is_some_and(is_chosen) || is_chosen(piece.color),
                 cut: piece.cut,
+                shaded: piece.shaded,
             }
         })
         .collect();
     // Swatches, switches and check boxes have neither words nor an icon.
     let mut plain: Vec<Item> = Vec::new();
-    for (index, (fill, area)) in boxes.iter().enumerate() {
+    for (index, panel) in panels.iter().enumerate() {
+        let area = panel.area;
         let (width, height) = (area[2] - area[0], area[3] - area[1]);
         let small = (11.0..=48.0).contains(&width) && (11.0..=32.0).contains(&height);
         if small
             && alone[index] == 0
-            && tooltip_box.is_none_or(|tooltip| !holds(tooltip, middle(*area)))
+            && tooltip_box.is_none_or(|tooltip| !holds(tooltip, middle(area)))
             && !items
                 .iter()
-                .any(|item| holds(grown(*area, 1.0), middle(item.area)))
-            && !plain.iter().any(|item| holds(item.area, middle(*area)))
+                .any(|item| holds(grown(area, 1.0), middle(item.area)))
+            && !plain.iter().any(|item| holds(item.area, middle(area)))
         {
             plain.push(Item {
                 text: String::new(),
                 icon: None,
-                area: *area,
-                control: Some(*area),
-                dimmed: fill
-                    .color
-                    .map_or(0.0, |color| color.a)
-                    .max(if fill.bordered { fill.border.a } else { 0.0 })
-                    < DIMMED / 2.0,
-                chosen: fill.color.is_some_and(is_chosen),
+                area,
+                control: Some(area),
+                dimmed: panel.strength < DIMMED / 2.0,
+                chosen: panel.color.is_some_and(is_chosen),
                 cut: false,
+                shaded: shaded(panel.order, middle(area)),
             });
         }
     }
@@ -299,13 +337,61 @@ pub(super) fn read(
         .iter()
         .filter(|picture| picture.surface)
         .map(|picture| (picture.order, points(overlap(picture.bounds, picture.clip))))
-        .any(|(order, area)| holds(area, pointer) && !covered(order, pointer));
+        .any(|(order, area)| {
+            holds(area, pointer) && !covered(order, pointer) && !shaded(order, pointer)
+        });
     Reading {
         items,
         tooltip: (!tooltip.is_empty()).then(|| tooltip.join(" ")),
         over_view,
         pointer,
     }
+}
+
+/// Puts the pieces GPUI made of each box together again.
+fn panels(painted: &Painted, scale: f32) -> Vec<Panel> {
+    let mut panels: Vec<Panel> = Vec::new();
+    let mut known: HashMap<[u32; 8], usize> = HashMap::new();
+    for fill in &painted.fills {
+        let shown = overlap(fill.bounds, fill.clip);
+        if is_empty(shown) {
+            continue;
+        }
+        let shown = shown.map(|edge| edge / scale);
+        let border = [fill.border.h, fill.border.s, fill.border.l, fill.border.a];
+        let mut key = [0; 8];
+        for (key, value) in key.iter_mut().zip(fill.bounds.iter().chain(&border)) {
+            *key = value.to_bits();
+        }
+        let strength = fill
+            .color
+            .map_or(1.0, |color| color.a)
+            .max(if fill.bordered { fill.border.a } else { 0.0 });
+        let index = *known.entry(key).or_insert_with(|| {
+            panels.push(Panel {
+                order: fill.order,
+                area: shown,
+                color: None,
+                strength,
+            });
+            panels.len() - 1
+        });
+        let panel = &mut panels[index];
+        panel.area = union(panel.area, shown);
+        panel.strength = panel.strength.max(strength);
+        let center = [
+            (fill.bounds[0] + fill.bounds[2]) / 2.0 / scale,
+            (fill.bounds[1] + fill.bounds[3]) / 2.0 / scale,
+        ];
+        // The strips can lie over other things than the inside, and so later.
+        if holds(shown, (center[0], center[1])) || panel.color.is_none() {
+            panel.order = fill.order;
+        }
+        if holds(shown, (center[0], center[1])) {
+            panel.color = fill.color;
+        }
+    }
+    panels
 }
 
 /// An icon at the start of a label belongs to it.
@@ -364,6 +450,7 @@ impl Item {
             self.dimmed.then(|| ("enabled", json!(false))),
             self.chosen.then(|| ("highlighted", json!(true))),
             self.cut.then(|| ("cut_off", json!(true))),
+            self.shaded.then(|| ("behind", json!(true))),
         ];
         for (name, field) in fields.into_iter().flatten() {
             value[name] = field;
@@ -386,7 +473,15 @@ impl Reading {
         under
     }
 
-    pub(super) fn json(&self) -> Value {
+    /// The whole reading, or only what has `find` in its words or its icon.
+    pub(super) fn json(&self, find: Option<&str>) -> Value {
+        let find = find.map(str::to_lowercase);
+        let wanted = |item: &&Item| {
+            find.as_ref().is_none_or(|find| {
+                item.text.to_lowercase().contains(find)
+                    || item.icon.as_ref().is_some_and(|icon| icon.contains(find))
+            })
+        };
         json!({
             "pointer": {"x": self.pointer.0, "y": self.pointer.1},
             "under_pointer": self
@@ -396,7 +491,7 @@ impl Reading {
                 .collect::<Vec<_>>(),
             "over_3d_view": self.over_view,
             "tooltip": self.tooltip,
-            "items": self.items.iter().map(Item::json).collect::<Vec<_>>(),
+            "items": self.items.iter().filter(wanted).map(Item::json).collect::<Vec<_>>(),
         })
     }
 }
@@ -470,7 +565,7 @@ fn size_of(area: Area) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_platform_apple::metal_renderer::driven::Picture;
+    use gpui_platform_apple::metal_renderer::driven::{Fill, Picture};
 
     const WINDOW: Area = [0.0, 0.0, 800.0, 600.0];
     const INK: Hsla = Hsla {
@@ -525,6 +620,30 @@ mod tests {
             border: Hsla { a: 0.0, ..INK },
             bordered: false,
         });
+    }
+
+    /// A box with round corners, in the pieces GPUI paints it in.
+    fn rounded(painted: &mut Painted, order: u32, area: Area, color: Hsla) {
+        let [left, top, right, bottom] = area.map(|edge| edge * 2.0);
+        for (piece, clip) in [
+            [left + 8.0, top + 8.0, right - 8.0, bottom - 8.0],
+            [left, top, right, top + 8.0],
+            [left, bottom - 8.0, right, bottom],
+            [left, top + 8.0, left + 8.0, bottom - 8.0],
+            [right - 8.0, top + 8.0, right, bottom - 8.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            painted.fills.push(Fill {
+                order: order + u32::from(piece > 2),
+                bounds: [left, top, right, bottom],
+                clip,
+                color: Some(color),
+                border: Hsla { a: 0.1, ..INK },
+                bordered: piece > 0,
+            });
+        }
     }
 
     fn icon(painted: &mut Painted, order: u32, name: &str, area: Area) {
@@ -631,8 +750,10 @@ mod tests {
     fn the_tooltip_is_told_apart_from_the_window() {
         let mut painted = Painted::default();
         write(&mut painted, 2, "Label", 20.0, 90.0, INK);
-        fill(&mut painted, 7, [51.0, 41.0, 200.0, 75.0], PANEL);
-        write(&mut painted, 8, "Cut a hole", 60.0, 60.0, INK);
+        // A button of the bar below lies under a part of the words.
+        fill(&mut painted, 3, [70.0, 45.0, 120.0, 90.0], ACCENT);
+        rounded(&mut painted, 7, [51.0, 41.0, 200.0, 75.0], PANEL);
+        write(&mut painted, 9, "Cut a hole", 60.0, 60.0, INK);
         let reading = look(&painted, (50.0, 40.0));
         assert_eq!(reading.tooltip.as_deref(), Some("Cut a hole"));
         assert_eq!(texts(&reading), ["Label"]);
@@ -641,6 +762,31 @@ mod tests {
         let reading = read(&painted, 2.0, &[(201.0, 40.0), (204.0, 41.0)], &palette());
         assert_eq!(reading.tooltip.as_deref(), Some("Cut a hole"));
         assert_eq!(look(&painted, (300.0, 300.0)).tooltip, None);
+    }
+
+    #[test]
+    fn what_a_dialog_shades_is_told_apart_and_words_can_be_searched_for() {
+        let mut painted = Painted::default();
+        write(&mut painted, 2, "Export", 20.0, 90.0, INK);
+        fill(
+            &mut painted,
+            5,
+            WINDOW,
+            Hsla {
+                l: 0.0,
+                a: 0.55,
+                ..INK
+            },
+        );
+        rounded(&mut painted, 6, [100.0, 100.0, 700.0, 500.0], PANEL);
+        write(&mut painted, 9, "Extrude", 120.0, 140.0, ACCENT);
+        write(&mut painted, 9, "sketch", 120.0 + 7.3 * 6.0, 140.0, INK);
+        let reading = look(&painted, (300.0, 300.0));
+        assert_eq!(texts(&reading), ["Export", "Extrude sketch"]);
+        assert!(reading.items[0].shaded && !reading.items[1].shaded);
+        let found = reading.json(Some("SKETCH"));
+        assert_eq!(found["items"].as_array().unwrap().len(), 1);
+        assert_eq!(reading.json(None)["items"].as_array().unwrap().len(), 2);
     }
 
     #[test]
