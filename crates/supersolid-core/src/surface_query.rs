@@ -471,6 +471,11 @@ impl SurfaceQuery {
     pub fn occludes(&self, ray: Ray, distance: f32) -> bool {
         self.surfaces.occludes(ray, distance)
     }
+
+    /// The nearest surface on `ray`, as [`Scene::pick_surface`] finds it.
+    pub fn nearest(&self, ray: Ray) -> Option<TreeHit> {
+        self.surfaces.nearest(ray)
+    }
 }
 
 #[cfg(test)]
