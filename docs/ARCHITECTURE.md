@@ -236,7 +236,10 @@ truck struggles where a seam lies in a plane of symmetry.
 truck traces a cut by asking both surfaces for the parameters nearest to a
 point, thousands of times per face. `trace.rs` hands it surfaces that answer
 with formulas for planes and turned lines, which is most of what parts are made
-of, and curves that never fail to answer.
+of, and curves that never fail to answer. truck solves for the corners of a cut
+to within 1e-6. They are then moved to where their faces meet exactly, with the
+lines and arcs that end there, or the next cut would find them off their faces
+on parts of several metres.
 
 truck's booleans need a guard layer, measured during the dependency audit:
 
@@ -273,12 +276,23 @@ truck's booleans need a guard layer, measured during the dependency audit:
 
 Push/pull tries, in order: the polyhedral path (every face planar, every edge
 straight: the face's vertices move to the nearest point on the moved plane and
-their other incident planes, rejecting collapses), the prism path (bodies that
-are extrusions along the face normal, such as drilled plates, re-extruded from
-their base face), and finally an overlapping join or cut with the extruded
-face. Chamfers subtract a triangular wedge whose sides overshoot outside the
-body so no face is coplanar with an existing one; they support straight convex
-edges between planar faces that end at convex corners.
+their other incident planes, rejecting collapses), sliding the face
+(`slide.rs`: faces whose neighbours all run along the normal, whose walls grow
+or shrink, with a step where a neighbour lies in the same plane), the prism path
+(bodies that are extrusions along the face normal, such as drilled plates,
+re-extruded from their base face), and finally an overlapping join or cut with
+the extruded face. Two sketch lines in a row stay two sides, so half of a side
+can be moved.
+
+Chamfers support straight convex edges between planar faces that end at convex
+corners. `chamfer.rs` cuts them into the faces beside the edge: every chamfer is
+a plane that trims the edges it crosses, so chamfers that meet at a corner are
+mitred exactly. Cutting them one after the other with booleans failed at random
+there, because each tool touches the face the last one left in a point. Where
+something else reaches into the slice, such as a hole near the edge, the chamfer
+is a boolean cut with a triangular wedge whose sides overshoot outside the body,
+so that no face is coplanar with an existing one. That is refused for edges that
+share a corner.
 
 Meshes become parts through `BaseBody::Mesh`: closed, consistently oriented
 manifold meshes only (`check_closed_manifold` explains failures before any
@@ -290,14 +304,18 @@ triangles, and vertices are welded so polygon tools see one connected surface.
 
 STEP export bakes intersection curves (truck-stepio 0.3 writes raw boolean
 results that do not read back), applies object world transforms, gives revolved
-faces the sense their surface has when read back (truck writes the opposite one),
-and writes a fixed header timestamp, so output is
-deterministic. Import reads the length unit from the parsed unit entities (the
+faces the sense their surface has when read back (truck writes the opposite one,
+and mirroring turns it round again), writes round faces that were scaled
+unevenly as rational splines because STEP has no other form for them, and writes
+a fixed header timestamp, so output is deterministic. Import reads the length unit from the parsed unit entities (the
 unit `GLOBAL_UNIT_ASSIGNED_CONTEXT` assigns, with `SI_UNIT` prefixes and
 `CONVERSION_BASED_UNIT` factors evaluated — never from names in the file),
 keeps the document as a
 `BaseBody::Step` and regenerates from it; imported geometry renders and exports
-but cannot take part in booleans yet.
+but cannot take part in booleans yet. `imported.rs` turns the curves and surfaces
+of a file into the kernel's own, exact ones where they are planes, cylinders,
+cones, spheres or tori, so imported and modelled bodies share the tessellation
+below. Faces it cannot read are counted and reported on the part.
 
 ### Tessellation and display
 
@@ -306,8 +324,14 @@ size, and each curve and face by its own radius so a facet turns at most 6–22�
 depending on `TessellationQuality`, within a 1.5 million triangle budget. Edges
 are divided once for both faces beside them, so meshes are closed by
 construction. `facets.rs` lays each face flat and triangulates its outline: a
-cylinder wall has two triangles per step and no rows along it. truck's own
-tessellator handles imported STEP shells and the outlines this cannot lay flat.
+cylinder wall has two triangles per step and no rows along it. Where straight
+pieces of an outline cross because two curves come close, those edges are divided
+more finely. Curves that really cross by less than the kernel's tolerance get a
+corner where they do, and the face a fold too small to see. truck's own
+tessellator handles the few faces this cannot lay flat, between the same points.
+Afterwards points that are one in single precision merge and triangles without
+area are taken out in a way that keeps the mesh closed. What is still open is
+counted, and the part gets an issue that its surface has gaps.
 
 B-rep faces on one analytic surface, such as the patches truck uses for a
 cylinder side, share a face group and vertices, hiding the seam. Groups that
