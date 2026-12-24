@@ -1663,9 +1663,10 @@ async fn run(window: WindowHandle<Studio>, output: PathBuf, cx: &mut AsyncApp) -
                 *s.scene.object_mesh(id).unwrap() == before,
                 "component undo did not restore mesh"
             );
+            // The mesh has the same faces, so they are still the ones chosen.
             ensure!(
-                s.component_vertices().is_empty(),
-                "undo left stale components"
+                s.component_vertices() == selected,
+                "undo changed the component selection"
             );
             s.execute(Command::ToggleEdit, w, cx);
             ensure!(
