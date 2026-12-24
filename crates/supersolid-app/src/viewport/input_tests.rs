@@ -352,3 +352,71 @@ fn a_click_applies_a_tool_with_the_value_just_typed() {
     test.press(center, MouseButton::Right, NONE);
     test.update(|s, _, _| assert!(s.model.tool.is_none() && s.active_field.is_none()));
 }
+
+#[test]
+fn picking_another_mesh_in_edit_mode_leaves_the_first_one_behind() {
+    let (mut test, a, b) = pair();
+    let (at_a, at_b) = (
+        test.at(Vec3::new(-2., 0., 1.)),
+        test.at(Vec3::new(2., 0., 1.)),
+    );
+    test.click(at_a);
+    assert_eq!(test.status(), "1 object selected");
+    test.keys("tab");
+    test.click(at_b);
+    test.update(|s, _, _| {
+        assert_eq!(s.selected, Some(b));
+        assert_eq!(s.component_elements(), faces([cube_face(s, b, Vec3::Z)]));
+    });
+    test.keys("tab");
+    assert_eq!(test.update(|s, _, _| s.selected_ids()), [b].into());
+    test.keys("backspace");
+    assert_eq!(test.status(), "1 object deleted");
+    test.update(|s, _, _| {
+        assert!(s.scene.object(a).is_some());
+        assert!(s.scene.object(b).is_none());
+    });
+}
+
+/// Edit mode changes the base mesh, so a click on a subdivided cube selects
+/// the cube's face under the pointer, not the one that shares an index with
+/// the small face it hit.
+#[test]
+fn a_mesh_with_modifiers_is_picked_by_its_base_faces() {
+    let (mut test, a, b) = pair();
+    test.update(|s, _, cx| {
+        let subdivision = Modifier::new(ModifierKind::Subdivision(SubdivisionModifier {
+            levels: 1,
+            ..Default::default()
+        }));
+        s.scene.add_modifier(b, subdivision).unwrap();
+        s.select_objects([a].into(), Some(a));
+        s.edit_mode = EditMode::Face;
+        // Both cubes show the same three faces, none of them edge on.
+        s.scene.camera.orthographic = true;
+        s.scene.camera.yaw = 0.8;
+        s.scene.camera.pitch = 0.6;
+        s.invalidate(true, cx);
+    });
+    for normal in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let (on_a, on_b) = (
+            test.at(Vec3::new(-2., 0., 0.) + normal),
+            test.at(Vec3::new(2., 0., 0.) + normal),
+        );
+        // The plain cube first, so the subdivided one is not active yet.
+        test.click(on_a);
+        test.update(|s, _, _| {
+            assert_eq!(s.selected, Some(a), "{normal}");
+            assert_eq!(s.component_elements(), faces([cube_face(s, a, normal)]));
+        });
+        test.click(on_b);
+        test.update(|s, _, _| {
+            assert_eq!(s.selected, Some(b), "{normal}");
+            assert_eq!(s.component_elements(), faces([cube_face(s, b, normal)]));
+        });
+    }
+    // Beside both, nothing.
+    let beside = test.at(Vec3::new(0., -2.5, 0.));
+    test.click(beside);
+    test.update(|s, _, _| assert!(s.component_elements().is_empty()));
+}

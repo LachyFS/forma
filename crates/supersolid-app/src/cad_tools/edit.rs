@@ -309,7 +309,9 @@ impl Studio {
         self.invalidate(false, cx);
     }
 
-    fn select_objects_keep_edit(&mut self, id: u64) {
+    /// Make `id` the one selected object without leaving the edit mode: the
+    /// object edited before must not stay selected beside it.
+    pub(crate) fn select_objects_keep_edit(&mut self, id: u64) {
         self.selected = Some(id);
         self.objects_selected = [id].into_iter().collect();
     }

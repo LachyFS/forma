@@ -1806,41 +1806,26 @@ impl Studio {
         let uv = (self.last_mouse - mouse_point(bounds.origin))
             / Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let previous = (self.selected, self.component_vertices());
-        let component = if self.cage_overlay_active() {
-            self.selected.zip(self.pick_cage_element(self.last_mouse))
-        } else if matches!(self.edit_mode, EditMode::Edge | EditMode::Vertex) {
-            pick_component(
-                &self.scene,
-                self.visibility_query(),
-                self.edit_mode,
-                self.last_mouse,
-                bounds,
-            )
-            .map(|(id, edge)| {
-                (
-                    id,
-                    if self.edit_mode == EditMode::Vertex {
-                        supersolid_core::MeshElement::Vertex(edge[0])
-                    } else {
-                        supersolid_core::MeshElement::Edge(edge)
-                    },
-                )
-            })
-        } else if let Some(light) = (self.edit_mode == EditMode::Object)
-            .then(|| crate::viewport_lights::pick(&self.scene, matrix, bounds, self.last_mouse))
-            .flatten()
-        {
-            // Light icons sit in front of surfaces, as overlays.
-            Some((light, supersolid_core::MeshElement::Face(0)))
-        } else {
-            self.scene
-                .pick_surface(self.scene.camera.ray(uv, aspect))
-                .filter(|hit| {
-                    self.scene
-                        .object(hit.object_id)
-                        .is_some_and(|o| o.selectable)
-                })
+        let surface = |s: &Self| {
+            s.scene
+                .pick_surface(s.scene.camera.ray(uv, aspect))
+                .filter(|hit| s.scene.object(hit.object_id).is_some_and(|o| o.selectable))
                 .map(|hit| (hit.object_id, supersolid_core::MeshElement::Face(hit.face)))
+        };
+        let component = if self.edit_mode.is_component() {
+            self.pick_edit_component(bounds, surface)
+        } else if let Some(light) = crate::viewport_lights::pick(
+            &self.scene,
+            &self.selected_ids(),
+            self.settings.mode == RenderMode::Rendered,
+            matrix,
+            bounds,
+            self.last_mouse,
+        ) {
+            // Light icons sit in front of surfaces, as overlays.
+            Some((light, None))
+        } else {
+            surface(self).map(|(id, _)| (id, None))
         };
         if let Some((id, element)) = component {
             if self.edit_mode.is_component() {
@@ -1849,10 +1834,15 @@ impl Studio {
                 } else {
                     Default::default()
                 };
-                if !elements.insert(element) {
+                if self.selected != Some(id) {
+                    self.select_objects_keep_edit(id);
+                }
+                // The cage of a mesh can be picked once the mesh is active.
+                if let Some(element) = element.or_else(|| self.pick_cage_element(self.last_mouse))
+                    && !elements.insert(element)
+                {
                     elements.remove(&element);
                 }
-                self.selected = Some(id);
                 self.set_components(elements);
                 self.status = self.component_summary();
             } else {
@@ -1880,6 +1870,49 @@ impl Studio {
             self.start_transform(self.tool, None, false, cx);
         }
         self.invalidate(false, cx);
+    }
+
+    /// The component under the pointer in Edit mode and the object it belongs
+    /// to. A mesh with viewport modifiers is picked on its cage: the tools
+    /// change the base mesh, and an index into the evaluated surface names
+    /// some other part of it. For such a mesh that is not the active one yet
+    /// there is only the object, with no component.
+    fn pick_edit_component(
+        &self,
+        bounds: Bounds<Pixels>,
+        surface: impl Fn(&Self) -> Option<(u64, supersolid_core::MeshElement)>,
+    ) -> Option<(u64, Option<supersolid_core::MeshElement>)> {
+        // The active cage first: it may reach outside the surface it shapes.
+        let active = self.selected.filter(|_| self.cage_overlay_active());
+        if let Some(id) = active
+            && let Some(element) = self.pick_cage_element(self.last_mouse)
+        {
+            return Some((id, Some(element)));
+        }
+        let (id, element) = if self.edit_mode == EditMode::Face {
+            surface(self)?
+        } else {
+            let (id, edge) = pick_component(
+                &self.scene,
+                self.visibility_query(),
+                self.edit_mode,
+                self.last_mouse,
+                bounds,
+            )?;
+            (
+                id,
+                if self.edit_mode == EditMode::Vertex {
+                    supersolid_core::MeshElement::Vertex(edge[0])
+                } else {
+                    supersolid_core::MeshElement::Edge(edge)
+                },
+            )
+        };
+        if Some(id) == active {
+            return None;
+        }
+        let caged = crate::edit_tools::cage::has_viewport_modifiers(&self.scene, id);
+        Some((id, (!caged).then_some(element)))
     }
 
     pub(crate) fn mouse_move(

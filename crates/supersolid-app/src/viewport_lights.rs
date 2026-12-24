@@ -126,15 +126,25 @@ fn depth(camera: &Camera, view: Mat4, point: Vec3) -> f32 {
     }
 }
 
-/// The light whose icon is under `mouse`, nearest first.
+/// Whether a light's icon is drawn. Rendered keeps the picture clean: only
+/// the selected light shows there.
+fn drawn(glyph: &LightGlyph, rendered: bool) -> bool {
+    glyph.selected || !rendered
+}
+
+/// The light whose icon is under `mouse`, nearest first. An icon that is not
+/// drawn cannot be clicked, so it never takes a click from what is behind it.
 pub(crate) fn pick(
     scene: &Scene,
+    selected: &BTreeSet<u64>,
+    rendered: bool,
     matrix: Mat4,
     bounds: Bounds<Pixels>,
     mouse: Vec2,
 ) -> Option<u64> {
-    let screen = glyphs(scene, &BTreeSet::new())
+    let screen = glyphs(scene, selected)
         .into_iter()
+        .filter(|glyph| drawn(glyph, rendered))
         .filter_map(|glyph| {
             let selectable = scene
                 .object(glyph.id)
@@ -424,7 +434,7 @@ pub(crate) fn paint(
     cx: &mut App,
 ) {
     for glyph in glyphs {
-        if rendered && !glyph.selected {
+        if !drawn(glyph, rendered) {
             continue;
         }
         let projected = |points: &[Vec3]| -> Option<Vec<Point<Pixels>>> {
@@ -653,16 +663,32 @@ mod tests {
         let (matrix, bounds) = view(&scene);
         let at = crate::viewport::project(Vec3::new(0.5, 1., 0.), matrix, bounds).unwrap();
         let at = Vec2::new(at.x.into(), at.y.into());
-        assert_eq!(
-            pick(&scene, matrix, bounds, at + Vec2::new(6., -5.)),
-            Some(id)
-        );
-        assert_eq!(pick(&scene, matrix, bounds, at + Vec2::new(30., 0.)), None);
+        let none = BTreeSet::new();
+        let pick = |scene: &Scene, at| pick(scene, &none, false, matrix, bounds, at);
+        assert_eq!(pick(&scene, at + Vec2::new(6., -5.)), Some(id));
+        assert_eq!(pick(&scene, at + Vec2::new(30., 0.)), None);
         scene.object_mut(id).unwrap().visible = false;
-        assert_eq!(pick(&scene, matrix, bounds, at), None);
+        assert_eq!(pick(&scene, at), None);
         scene.object_mut(id).unwrap().visible = true;
         scene.object_mut(id).unwrap().selectable = false;
-        assert_eq!(pick(&scene, matrix, bounds, at), None);
+        assert_eq!(pick(&scene, at), None);
+    }
+
+    /// Rendered draws only the selected light, so only that one can be hit.
+    #[test]
+    fn a_light_whose_icon_rendered_hides_takes_no_clicks() {
+        let mut scene = Scene::default();
+        scene.objects.clear();
+        let id = scene.add_light("Lamp", Light::default()).unwrap();
+        let (matrix, bounds) = view(&scene);
+        let at = crate::viewport::project(Vec3::ZERO, matrix, bounds).unwrap();
+        let at = Vec2::new(at.x.into(), at.y.into());
+        let pick = |selected: &BTreeSet<u64>, rendered| {
+            pick(&scene, selected, rendered, matrix, bounds, at)
+        };
+        assert_eq!(pick(&BTreeSet::new(), true), None);
+        assert_eq!(pick(&BTreeSet::new(), false), Some(id));
+        assert_eq!(pick(&BTreeSet::from([id]), true), Some(id));
     }
 
     #[test]
