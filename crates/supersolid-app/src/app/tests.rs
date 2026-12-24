@@ -280,6 +280,28 @@ fn a_dialog_for_another_project_says_why_nothing_was_saved(cx: &mut TestAppConte
     assert!(get(window, cx, |s| s.status.starts_with("Save cancelled")));
 }
 
+#[gpui::test]
+fn an_import_chosen_for_another_project_is_left_out(cx: &mut TestAppContext) {
+    let folder = Folder::new("import-stale");
+    let path = folder.obj();
+    let window = studio(cx);
+    for import in [
+        Command::ImportObj,
+        Command::ImportGltf,
+        Command::Cad(crate::cad::CadCommand::ImportStep),
+    ] {
+        run(window, cx, import);
+        run(window, cx, Command::New);
+        let count = get(window, cx, |s| s.scene.objects.len());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        get(window, cx, |s| {
+            assert!(s.status.starts_with("Import cancelled"), "{}", s.status);
+            assert_eq!(s.scene.objects.len(), count);
+        });
+    }
+}
+
 /// Typed shader code in the Code tab that no material holds yet.
 fn type_shader_code(window: Window, cx: &mut TestAppContext, code: &str) {
     run(window, cx, Command::EditShader);
@@ -1324,6 +1346,36 @@ fn undo_never_selects_an_object_nobody_chose(cx: &mut TestAppContext) {
     run(window, cx, Command::Delete);
     run(window, cx, Command::Undo);
     assert_eq!(get(window, cx, |s| s.selected_ids()), all);
+}
+
+#[gpui::test]
+fn undo_keeps_the_selected_faces_while_the_mesh_has_them(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    edit_faces(window, cx);
+    let one = supersolid_core::MeshElement::Face(1);
+    let chosen = |cx: &mut TestAppContext| get(window, cx, |s| s.component_elements());
+    let center = |cx: &mut TestAppContext| get(window, cx, |s| s.shown_center());
+    window
+        .update(cx, |s, _, _| s.set_components([one].into()))
+        .unwrap();
+    let start = center(cx).unwrap();
+    window
+        .update(cx, |s, _, cx| s.move_selection_median(0, start.x + 0.5, cx))
+        .unwrap();
+    let moved = center(cx).unwrap();
+    assert!((moved.x - start.x - 0.5).abs() < 1e-5);
+    run(window, cx, Command::Undo);
+    assert_eq!(chosen(cx), [one].into());
+    assert_eq!(center(cx), Some(start));
+    run(window, cx, Command::Redo);
+    assert_eq!(chosen(cx), [one].into());
+    assert_eq!(center(cx), Some(moved));
+    // The numbers of other faces say nothing about these.
+    run(window, cx, Command::Triangulate);
+    assert_eq!(chosen(cx).len(), 2);
+    run(window, cx, Command::Undo);
+    assert!(chosen(cx).is_empty());
+    assert_eq!(center(cx), None);
 }
 
 #[gpui::test]

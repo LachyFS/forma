@@ -639,6 +639,7 @@ impl Studio {
     }
 
     fn choose_step_import(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.project_epoch;
         let receiver = crate::platform::prompt_for_paths(
             cx,
             PathPromptOptions {
@@ -649,13 +650,21 @@ impl Studio {
             },
         );
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |s, cx| s.import_step_from(path, cx));
+            let result = receiver.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next()
+                            && s.accepts_choice(epoch, "Import")
+                        {
+                            s.import_step_from(path, cx);
+                        }
+                    }
+                    Ok(Err(error)) => s.status = format!("File dialog: {error}"),
+                    _ => {}
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
