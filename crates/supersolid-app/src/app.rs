@@ -868,7 +868,10 @@ impl Studio {
                 cx.background_executor().timer(left).await;
                 let next = this.update(cx, |studio, cx| {
                     let reduced = studio.pacing.reduced();
-                    let next = studio.pacing.settle(crate::platform::Instant::now());
+                    let next = {
+                        let held = studio.view_held();
+                        studio.pacing.settle(crate::platform::Instant::now(), held)
+                    };
                     if next.is_none() {
                         // A drag that rests is worth an exact result.
                         if studio.cad.held {

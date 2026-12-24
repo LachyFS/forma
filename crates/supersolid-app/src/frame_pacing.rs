@@ -33,6 +33,10 @@ const MOTION_GAP: Duration = Duration::from_millis(60);
 /// Rest after the last change before the view is drawn at full size.
 pub(crate) const SETTLE: Duration = Duration::from_millis(70);
 
+/// The same while a button holds a drag that is likely to go on. A full-size
+/// frame that takes longer than a refresh would delay its next change.
+pub(crate) const SETTLE_HELD: Duration = Duration::from_millis(250);
+
 /// Most the view shrinks by in each direction.
 const MAX_DIVISOR: u32 = 4;
 
@@ -151,13 +155,20 @@ impl FramePacing {
     }
 
     /// How much longer the view has to rest, or `None` when it has settled,
-    /// which ends the motion.
-    pub(crate) fn settle(&mut self, now: Instant) -> Option<Duration> {
+    /// which ends the motion. `held` says a drag is still under way.
+    pub(crate) fn settle(&mut self, now: Instant, held: bool) -> Option<Duration> {
+        // At full size already, there is nothing to put off.
+        let rest = if held && self.reduced() {
+            SETTLE_HELD
+        } else {
+            SETTLE
+        };
         let rested = self
             .last_change
-            .map_or(SETTLE, |last| now.saturating_duration_since(last));
-        if rested < SETTLE {
-            return Some(SETTLE - rested);
+            .map_or(rest, |last| now.saturating_duration_since(last));
+        if rested < rest {
+            // Letting go ends the drag's longer rest early.
+            return Some((rest - rested).min(SETTLE));
         }
         self.settling = false;
         self.divisor = 0;
@@ -243,9 +254,12 @@ mod tests {
         assert!(pacing.begin_settling());
         assert!(!pacing.begin_settling(), "one task is enough");
         pacing.change(at(start, 50), false, RenderMode::Solid, FULL);
-        let left = pacing.settle(at(start, 70)).expect("still moving");
+        let left = pacing.settle(at(start, 70), false).expect("still moving");
         assert_eq!(left, Duration::from_millis(50));
-        assert_eq!(pacing.settle(at(start, 121)), None);
+        // A drag that pauses with the button down is likely to go on.
+        let left = pacing.settle(at(start, 121), true).expect("held");
+        assert_eq!(left, SETTLE);
+        assert_eq!(pacing.settle(at(start, 121), false), None);
         assert_eq!(pacing.size(2362, 1600), (2362, 1600));
         assert!(pacing.begin_settling());
     }

@@ -375,6 +375,12 @@ async fn measure(
             let at = hardware(index);
             let need = match drive.shows {
                 Shows::Viewport if generation != before => Need::Generation(generation),
+                // The value snapped to what it was: already on screen or
+                // awaited by an earlier input.
+                Shows::Solid { .. } if wanted.last().is_some_and(|(v, _)| *v == value) => {
+                    outcome.unchanged += 1;
+                    continue;
+                }
                 Shows::Solid { .. } => {
                     wanted.push((value, index));
                     Need::Value
