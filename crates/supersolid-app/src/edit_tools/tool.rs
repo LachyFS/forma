@@ -570,20 +570,8 @@ pub(crate) fn run(
         1.
     };
     let selection = MeshSelection::from_elements(&inputs.selection);
-    let faces = || -> BTreeSet<usize> {
-        let mut faces = selection.faces.clone();
-        if faces.is_empty() {
-            let vertices = selection.touched_vertices(mesh);
-            faces = mesh
-                .faces
-                .iter()
-                .enumerate()
-                .filter(|(_, face)| face.iter().all(|v| vertices.contains(v)))
-                .map(|(i, _)| i)
-                .collect();
-        }
-        faces
-    };
+    let mode = inputs.mode.unwrap_or(EditMode::Face).select_mode();
+    let faces = || selection.implied_faces(mesh, mode);
     let selection_out = match kind {
         ToolKind::LoopCut => {
             let edge = inputs
@@ -1663,6 +1651,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn face_tools_take_only_faces_the_selection_outlines() {
+        let mesh = cube();
+        let inset = |elements: BTreeSet<_>, mode| {
+            run(
+                ToolKind::Inset,
+                &Params::default(),
+                &mesh,
+                &inputs(elements, mode),
+            )
+            .map(|(result, _)| result.faces.len())
+        };
+        let outline: BTreeSet<_> = mesh.faces[0]
+            .iter()
+            .zip(mesh.faces[0].iter().cycle().skip(1))
+            .map(|(&a, &b)| MeshElement::Edge(sorted([a, b])))
+            .collect();
+        assert_eq!(inset(outline, EditMode::Edge).unwrap(), 10);
+        // Four parallel edges touch every corner, but outline no face.
+        let ring = mesh
+            .select_edge_ring(mesh.edges()[0])
+            .unwrap()
+            .to_elements(supersolid_core::SelectMode::Edge);
+        assert!(inset(ring, EditMode::Edge).is_err());
+        let corners = mesh.faces[0].iter().map(|&v| MeshElement::Vertex(v));
+        assert_eq!(inset(corners.collect(), EditMode::Vertex).unwrap(), 10);
     }
 
     #[test]
