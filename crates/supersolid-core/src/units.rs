@@ -559,12 +559,20 @@ pub fn floor_125(metres: f64, unit: LengthUnit) -> f32 {
 /// A quantity with no natural step, such as light power, after dragging
 /// `pixels`: one percent a pixel, or a tenth of that with `fine`. Three digits
 /// are kept so the field stays short.
-pub fn scrub_ratio(start: f32, pixels: f32, fine: bool) -> f32 {
+///
+/// No ratio leads away from zero, so a drag upwards from there begins at
+/// `least`, the smallest amount that is of use, with its first pixel.
+pub fn scrub_ratio(start: f32, pixels: f32, fine: bool, least: f32) -> f32 {
     let rate = if fine { 1.001f64 } else { 1.01 };
     if pixels == 0.0 {
         return start;
     }
-    let value = f64::from(start) * rate.powf(f64::from(pixels));
+    let (from, pixels) = if start == 0.0 && pixels > 0.0 {
+        (least, (pixels - 1.0).max(0.0))
+    } else {
+        (start, pixels)
+    };
+    let value = f64::from(from) * rate.powf(f64::from(pixels));
     Decimal::shortest(value)
         .map(|exact| exact.significant(if fine { 4 } else { 3 }).text(false))
         .and_then(|text| text.parse().ok())
@@ -817,11 +825,23 @@ mod tests {
 
     #[test]
     fn power_scrubs_by_ratio_at_any_size() {
-        assert_eq!(scrub_ratio(300.0, 1.0, false), 303.0);
-        assert_eq!(scrub_ratio(0.3, 10.0, false), 0.331);
-        assert_eq!(scrub_ratio(0.3, -10.0, true), 0.297);
-        assert_eq!(scrub_ratio(123.456, 0.0, false), 123.456);
-        assert_eq!(scrub_ratio(f32::MAX, 500.0, false), f32::MAX);
+        assert_eq!(scrub_ratio(300.0, 1.0, false, 0.1), 303.0);
+        assert_eq!(scrub_ratio(0.3, 10.0, false, 0.1), 0.331);
+        assert_eq!(scrub_ratio(0.3, -10.0, true, 0.1), 0.297);
+        assert_eq!(scrub_ratio(123.456, 0.0, false, 0.1), 123.456);
+        assert_eq!(scrub_ratio(f32::MAX, 500.0, false, 0.1), f32::MAX);
+    }
+
+    #[test]
+    fn power_can_be_dragged_up_from_zero() {
+        assert_eq!(scrub_ratio(0.0, 1.0, false, 0.05), 0.05);
+        assert_eq!(scrub_ratio(0.0, 0.5, false, 0.05), 0.05);
+        assert_eq!(scrub_ratio(0.0, 2.0, false, 0.05), 0.0505);
+        assert_eq!(scrub_ratio(0.0, 201.0, false, 0.05), 0.366);
+        assert_eq!(scrub_ratio(0.0, 0.0, false, 0.05), 0.0);
+        assert_eq!(scrub_ratio(0.0, -40.0, false, 0.05), 0.0);
+        // A light that is on follows its own power, however small.
+        assert_eq!(scrub_ratio(0.001, 1.0, false, 0.05), 0.00101);
     }
 
     #[test]
