@@ -174,6 +174,9 @@ impl Studio {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut GeometryGraph),
     ) {
+        if record {
+            self.end_live_tool(cx);
+        }
         let Some((object, index)) = self.geometry_target() else {
             return;
         };
@@ -290,6 +293,7 @@ impl Studio {
             return;
         };
         if record {
+            self.end_live_tool(cx);
             // Undo steps always hold code that matches their graph.
             if self.material_editor.sync_pending {
                 self.sync_graph_now(cx);

@@ -385,6 +385,7 @@ impl Studio {
                             || original.custom_language != language
                             || (reset_params && !original.custom_params.is_empty());
                         if changed {
+                            s.end_live_tool(cx);
                             let record = !(live && s.material_editor.code.burst_open);
                             if record {
                                 s.history.checkpoint(&s.scene);
@@ -467,6 +468,7 @@ impl Studio {
             return;
         }
         if record {
+            self.end_live_tool(cx);
             self.history.checkpoint(&self.scene);
         }
         let Some(data) = self.scene.material_mut(id) else {

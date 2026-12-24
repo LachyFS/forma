@@ -418,11 +418,12 @@ impl Studio {
             })
     }
 
-    fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let pointer = crate::viewport::mouse_point(event.position);
         let Some(id) = self.selected else {
             return;
         };
+        self.end_live_tool(cx);
         let tool = self.model.uv.tool;
         let face = self.uv_face_at(pointer);
         let mut selected = self.selected_faces();

@@ -336,6 +336,8 @@ impl Studio {
     }
 
     pub(crate) fn enter_sculpt(&mut self, cx: &mut Context<Self>) {
+        // An edit tool left running would write its preview over the strokes.
+        self.end_live_tool(cx);
         let id = match self.sculpt_target() {
             Ok(id) => id,
             Err(reason) => {

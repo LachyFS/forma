@@ -431,6 +431,137 @@ fn an_edit_tools_width_does_not_shrink_on_the_way_in(cx: &mut TestAppContext) {
     }
 }
 
+/// Start a bevel on one edge of a new cube, showing its preview. Returns the
+/// object and the scene before it.
+fn live_bevel(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> (u64, Scene) {
+    let id = edit(s, cube(), EditMode::Edge, w, cx);
+    let before = s.scene.clone();
+    select(s, [MeshElement::Edge([0, 1])]);
+    model(s, ModelCommand::Tool(ToolKind::Bevel), w, cx);
+    s.set_tool_param(ToolParam::Width, 0.2, cx);
+    assert!(s.scene != before, "the bevel previews");
+    (id, before)
+}
+
+#[gpui::test]
+fn sculpt_draw_and_cad_tools_end_the_running_tool(cx: &mut TestAppContext) {
+    use crate::{cad_tools::ToolCommand, sculpt::SculptCommand, sketch::DrawCommand};
+    type Entry = fn(&mut Studio, &mut Window, &mut Context<Studio>);
+    let entries: [(&str, Entry); 4] = [
+        ("Sculpt", |s, w, cx| {
+            s.execute(Command::Sculpt(SculptCommand::Toggle), w, cx);
+            assert!(s.is_sculpting());
+        }),
+        ("Ctrl Tab", |s, w, cx| {
+            assert!(s.sculpt_key(&key("ctrl-tab"), w, cx));
+            assert!(s.is_sculpting());
+        }),
+        ("Draw", |s, w, cx| {
+            s.execute(Command::Draw(DrawCommand::NewGroundSketch), w, cx);
+            assert!(s.is_drawing());
+        }),
+        ("Push/Pull", |s, w, cx| {
+            s.execute(Command::CadTool(ToolCommand::PushPull), w, cx);
+            assert!(s.cad_tool.active());
+        }),
+    ];
+    for (name, enter) in entries {
+        let window = studio(cx);
+        with(window, cx, |s, w, cx| {
+            let (id, before) = live_bevel(s, w, cx);
+            enter(s, w, cx);
+            assert!(s.model.tool.is_none(), "{name} left the tool running");
+            assert_eq!(mesh(s, id), before.object_mesh(id).unwrap(), "{name}");
+            let mode = s.edit_mode;
+            s.mouse_move(&moved(Vec2::new(480., 390.)), w, cx);
+            assert_eq!(mesh(s, id), before.object_mesh(id).unwrap(), "{name}");
+            assert_eq!(s.edit_mode, mode, "{name}");
+            assert!(!s.history.can_undo(), "{name} kept the preview");
+        });
+        // The modifier ⌘B just added stays, as its own undo step.
+        let window = studio(cx);
+        with(window, cx, |s, w, cx| {
+            let id = edit(s, cube(), EditMode::Object, w, cx);
+            model(s, ModelCommand::AddBevelModifier, w, cx);
+            enter(s, w, cx);
+            assert!(s.model.modifiers.width_drag.is_none(), "{name}");
+            assert_eq!(s.scene.object_modifiers(id).unwrap().len(), 1);
+            assert!(s.history.can_undo(), "{name}");
+        });
+    }
+}
+
+#[gpui::test]
+fn edits_in_other_panels_end_the_running_tool(cx: &mut TestAppContext) {
+    type Edit = fn(&mut Studio, &mut Context<Studio>);
+    let edits: [(&str, Edit); 7] = [
+        ("shader graph", |s, cx| {
+            s.edit_graph(true, cx, |_, material| material.base_metalness = 0.7)
+        }),
+        ("setting", |s, cx| {
+            s.edit_scene(
+                |scene| {
+                    scene.render.max_bounces += 1;
+                    Ok("Changed".into())
+                },
+                cx,
+            )
+        }),
+        ("key", |s, cx| {
+            assert!(s.key_field(Field::Scale(0), cx));
+        }),
+        ("key removal", |s, cx| {
+            assert!(s.unkey_field(Field::Translation(0), cx));
+        }),
+        ("timeline key deletion", |s, cx| {
+            assert!(s.dock_key("a", Modifiers::default(), cx));
+            assert!(s.dock_key("delete", Modifiers::default(), cx));
+        }),
+        ("timeline paste", |s, cx| {
+            assert!(s.dock_key("a", Modifiers::default(), cx));
+            assert!(s.dock_clipboard_key("c", cx));
+            assert!(s.dock_clipboard_key("v", cx));
+        }),
+        ("new material", |s, cx| s.new_slot_material(false, cx)),
+    ];
+    let window = studio(cx);
+    for (name, change) in edits {
+        with(window, cx, |s, w, cx| {
+            let id = edit(s, cube(), EditMode::Object, w, cx);
+            // Two keys, so pasting both at the playhead adds a third.
+            for _ in 0..2 {
+                s.scene.animation.frame += 5.;
+                assert!(s.key_field(Field::Translation(0), cx));
+            }
+            s.execute(Command::SetEditMode(EditMode::Edge), w, cx);
+            select(s, [MeshElement::Edge([0, 1])]);
+            s.history = Default::default();
+            let before = s.scene.clone();
+            model(s, ModelCommand::Tool(ToolKind::Bevel), w, cx);
+            change(s, cx);
+            assert!(s.model.tool.is_none(), "{name} left the tool running");
+            assert_eq!(mesh(s, id), before.object_mesh(id).unwrap(), "{name}");
+            assert!(s.scene != before, "{name} changed nothing");
+            s.execute(Command::Undo, w, cx);
+            assert!(s.scene == before, "{name}: one undo step");
+            assert!(!s.history.can_undo(), "{name}: the preview is a step");
+            s.execute(Command::Redo, w, cx);
+            assert_eq!(mesh(s, id), before.object_mesh(id).unwrap(), "{name}");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_press_in_the_uv_editor_ends_the_running_tool(cx: &mut TestAppContext) {
+    let window = studio(cx);
+    with(window, cx, |s, w, cx| {
+        let (_, before) = live_bevel(s, w, cx);
+        s.uv_mouse_down(&press(Vec2::new(10., 10.), Modifiers::default()), cx);
+        assert!(s.model.tool.is_none());
+        assert!(s.scene == before && !s.history.can_undo());
+    });
+}
+
 #[gpui::test]
 fn undo_while_a_tool_runs_takes_back_only_the_tool(cx: &mut TestAppContext) {
     let window = studio(cx);

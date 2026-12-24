@@ -332,6 +332,7 @@ impl Studio {
     pub(crate) fn enter_draw(&mut self, target: DrawTarget, cx: &mut Context<Self>) {
         // Drawing ends any modelling tool (it would act on a stale view).
         self.cancel_cad_tool(cx);
+        self.end_live_tool(cx);
         if let (DrawTarget::Object(id), Some(current)) = (&target, self.session_object())
             && *id == current
         {

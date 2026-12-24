@@ -2378,6 +2378,7 @@ impl Studio {
     ) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        self.end_live_tool(cx);
         self.anim.dock.menu = false;
         let (map, bounds) = self.track_map();
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
@@ -2850,6 +2851,7 @@ impl Studio {
             cx.notify();
             return;
         }
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let mut removed = 0;
         for key in std::mem::take(&mut self.anim.dock.selection) {
@@ -2921,6 +2923,7 @@ impl Studio {
         // Keys copied from one object paste onto the selected object.
         let target = (sources.len() == 1).then_some(self.selected).flatten();
         let frame = self.scene.animation.frame.round();
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let mut pasted = BTreeSet::new();
         for (object, path, offset, key) in clipboard {

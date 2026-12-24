@@ -237,6 +237,8 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Pointer moves would drive both an edit tool and this one.
+        self.end_live_tool(cx);
         // Commands of the running tool keep it; anything else (another tool,
         // Sketch on face) ends it first.
         let keeps = matches!(

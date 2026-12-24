@@ -1952,6 +1952,7 @@ impl Studio {
                 }
                 match result {
                     Ok((scene, Some((ids, notes)))) => {
+                        s.end_live_tool(cx);
                         s.reset_cad_tools();
                         s.history.checkpoint(&s.scene);
                         s.scene = scene;
@@ -3910,6 +3911,7 @@ impl Studio {
                 }
                 match result {
                     Some(Ok(image)) => {
+                        s.end_live_tool(cx);
                         let name = image.name.clone();
                         let mut candidate = s.scene.clone();
                         candidate.material_mut(id).unwrap().material.textures[slot as usize] =

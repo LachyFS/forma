@@ -818,6 +818,7 @@ impl Studio {
                     match result {
                         Ok(part) => {
                             let name = part.name.clone();
+                            self.end_live_tool(cx);
                             let before = self.scene.clone();
                             match self.scene.add_part(name.clone(), part) {
                                 Ok(id) => {

@@ -502,6 +502,7 @@ impl Studio {
         if paths.is_empty() {
             return false;
         }
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let keyed = self.key_channels(id, &paths);
         if keyed == 0 {
@@ -525,6 +526,7 @@ impl Studio {
         let (Some(group), Some(id)) = (field_group(field), self.selected) else {
             return false;
         };
+        self.end_live_tool(cx);
         let before = self.scene.clone();
         let frame = self.scene.animation.frame;
         let removed = animation::delete_keys(&mut self.scene, id, &[group.to_owned()], Some(frame));
