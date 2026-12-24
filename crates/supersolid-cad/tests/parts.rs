@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use glam::Vec3;
 use std::f64::consts::PI;
-use supersolid_core::FeatureOperation::Join;
+use supersolid_core::FeatureOperation::{Cut, Join};
 use supersolid_core::{
     ChamferFeature, EdgeRef, FaceRef, FeatureKind, PushPullFeature, SketchEntity,
 };
@@ -277,5 +277,32 @@ fn pushes_that_meet_something_still_cut() {
         None => assert_closed("deep", &result.mesh.unwrap(), expected, 1.0e-3),
         // Never a wrong shape without a word.
         Some(issue) => assert!(issue.message.contains("push/pull"), "{issue:?}"),
+    }
+}
+
+#[test]
+fn large_turned_plates_take_their_holes() {
+    // A corner that is solved for to a millionth of a millimetre leaves the
+    // arc of a hole several metres wide too far off its wall for the next cut.
+    let mut random = Random(3);
+    for size in [1000.0_f32; 24].into_iter().chain([10.0; 6]) {
+        let mut turn = |limit: f32| random.between(-limit, limit);
+        let origin = Vec3::new(turn(10.0), turn(10.0), turn(10.0)) * size;
+        let rotation = Vec3::new(turn(3.0), turn(1.5), turn(3.0));
+        let holes = [(-4.0, -2.0), (4.0, -2.0), (4.0, 2.0), (-4.0, 2.0)]
+            .map(|(x, y)| circle((x * size, y * size), 0.3 * size));
+        let outline = rounded(10.0 * size, 6.0 * size, size);
+        let depth = 0.8 * size;
+        let name = format!("plate of {size} at {origin} turned {rotation}");
+        let plate = part(
+            &name,
+            vec![
+                extrude(plane(origin, rotation, 0.0), outline, depth, Join),
+                extrude(plane(origin, rotation, depth), holes.to_vec(), depth, Cut),
+            ],
+        );
+        let area = 60.0 - (4.0 - PI) - 4.0 * PI * 0.3 * 0.3;
+        let volume = area * 0.8 * f64::from(size).powi(3);
+        assert_closed(&name, &clean(&plate), volume, 2.0e-3);
     }
 }
