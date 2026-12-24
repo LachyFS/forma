@@ -525,7 +525,79 @@ fn the_range_handle_lands_where_it_is_dropped() {
         let end = s.scene.animation.frame_end;
         assert!((120..=140).contains(&end), "the end ran away to {end}");
         s.scene.validate().unwrap();
+        s.scene.animation.frame_end = animation::MAX_FRAME as i32;
     });
+    // Nor does it pass the last frame a project can have.
+    let from = test.update(|s, _, _| foot(s, animation::MAX_FRAME));
+    drag(&mut test, from, steps(from, from + Vec2::X * 70., 4));
+    test.update(|s, _, _| {
+        assert_eq!(s.scene.animation.frame_end, animation::MAX_FRAME as i32);
+        s.scene.validate().unwrap();
+    });
+}
+
+/// A Studio with the animated cube's keys as rows, or its Location X as a
+/// curve.
+fn animated_rows_or_curve(curves: bool) -> (TestStudio, u64) {
+    let (mut test, id) = animated_cube();
+    if curves {
+        test.update(|s, _, cx| {
+            s.anim.dock.show_curve(id, "transform.translation.x", 24.);
+            cx.notify();
+        });
+    }
+    (test, id)
+}
+
+/// Where the key at `frame` draws in the strip.
+fn key_point(s: &Studio, frame: f32) -> Vec2 {
+    at(if s.anim.dock.curves {
+        s.curve_point("transform.translation.x", frame).unwrap()
+    } else {
+        s.dock_point(frame, 0)
+    })
+}
+
+#[test]
+fn dragged_keys_land_where_they_are_dropped() {
+    for curves in [false, true] {
+        // Held past the edge of the track.
+        let (mut test, id) = animated_rows_or_curve(curves);
+        let (from, edge) = test.update(|s, _, _| (key_point(s, 1.), at(s.dock_point(120., 0)).x));
+        let held = (0..150).map(|step| Vec2::new(edge + 60. + (step % 2) as f32, from.y));
+        drag(&mut test, from, held);
+        test.update(|s, _, _| {
+            let last = frames(s, id, LOCATION)[1];
+            assert!((121. ..=140.).contains(&last), "the key ran away to {last}");
+            s.scene.validate().unwrap();
+        });
+
+        // A key beyond the playback range, which it widens the ruler for.
+        for to in [60., 110.] {
+            let (mut test, id) = animated_rows_or_curve(curves);
+            test.update(|s, _, cx| {
+                key(&mut s.scene, id, LOCATION, 100., [2.4, 0., 0.]);
+                s.scene.animation.frame_end = 48;
+                s.invalidate(true, cx);
+            });
+            let (from, to_x) = test.update(|s, _, _| (key_point(s, 100.), at(s.dock_point(to, 0))));
+            drag(&mut test, from, steps(from, Vec2::new(to_x.x, from.y), 40));
+            test.update(|s, _, _| assert_eq!(frames(s, id, LOCATION), [1., 24., to]));
+        }
+
+        // At the last frame a project can have, a move stops.
+        let (mut test, id) = animated_rows_or_curve(curves);
+        test.update(|s, _, cx| {
+            key(&mut s.scene, id, LOCATION, 900_000., [2.4, 0., 0.]);
+            s.invalidate(true, cx);
+        });
+        let from = test.update(|s, _, _| key_point(s, 900_000.));
+        drag(&mut test, from, steps(from, from + Vec2::X * 400., 4));
+        test.update(|s, _, _| {
+            assert_eq!(frames(s, id, LOCATION), [1., 24., animation::MAX_FRAME]);
+            s.scene.validate().unwrap();
+        });
+    }
 }
 
 #[test]

@@ -128,9 +128,10 @@ pub(crate) struct TimelineDockState {
     /// The curve view's value range, held while a key or handle is dragged
     /// so the curve does not slide under the pointer.
     range_lock: Option<(f32, f32)>,
-    /// The frames across the track, held while a range handle is dragged.
-    /// The range sets the ruler's scale, so a ruler that followed it would
-    /// change what each further pointer move means and run away.
+    /// The frames across the track, held while a range handle or keys are
+    /// dragged. The range and the outermost keys set the ruler's scale, so a
+    /// ruler that followed them would change what each further pointer move
+    /// means and run away.
     span_lock: Option<(f32, f32)>,
     /// The interpolation popover.
     pub menu: bool,
@@ -2515,6 +2516,7 @@ impl Studio {
             if let RowKind::Channel(id, path) = &kind {
                 dock.channel = Some((*id, path.clone()));
             }
+            dock.span_lock = Some((map.lo, map.hi));
             dock.drag = Some(DockDrag::Keys {
                 origin: x,
                 delta: 0,
@@ -2629,6 +2631,7 @@ impl Studio {
                     .cloned()
                     .collect();
                 dock.range_lock = range;
+                dock.span_lock = Some((map.lo, map.hi));
                 dock.drag = Some(DockDrag::CurveKeys {
                     origin: event.position,
                     keys,
@@ -2697,6 +2700,7 @@ impl Studio {
                     return;
                 };
                 let moved = ((x - f32::from(origin.x)) / map.per_frame()).round() as i32;
+                let moved = shift_in_bounds(keys, moved);
                 let lift = values.value(y) - values.value(f32::from(origin.y));
                 if moved == *frames && (lift - *value).abs() < 1.0e-6 {
                     return;
@@ -2733,6 +2737,7 @@ impl Studio {
                 before,
             } => {
                 let moved = ((x - *origin) / map.per_frame()).round() as i32;
+                let moved = shift_in_bounds(&self.anim.dock.selection, moved);
                 if moved == *delta {
                     return;
                 }
@@ -3101,6 +3106,16 @@ impl Studio {
         let key = curve.keys[curve.key_at(frame)?];
         Some(point(px(map.x(key.frame)), px(values.y(key.value))))
     }
+}
+
+/// As much of a move of the `selection`'s keys by `frames` as keeps every one
+/// within the frame limits. A project with a key past them cannot be saved.
+fn shift_in_bounds(selection: &BTreeSet<KeyRef>, frames: i32) -> i32 {
+    let limit = frame_id(animation::MAX_FRAME);
+    let first = selection.iter().map(|key| key.frame).min().unwrap_or(0);
+    let last = selection.iter().map(|key| key.frame).max().unwrap_or(0);
+    let (lowest, highest) = (-(limit + first) / 1000, (limit - last) / 1000);
+    i64::from(frames).max(lowest).min(highest) as i32
 }
 
 /// Move the `selection`'s keys by `delta` frames and `value`. A moved key
