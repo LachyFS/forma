@@ -93,8 +93,9 @@ const profile = mkdtempSync(join(tmpdir(), "supersolid-chrome-"));
 const features = [
   ...(nativeWebMcp ? ["WebMCP"] : []),
   // Linux Chrome exposes WebGPU only on Vulkan.
-  ...(process.platform === "linux" ? ["Vulkan", "VulkanFromANGLE"] : []),
+  ...(process.platform === "linux" ? ["Vulkan", "VulkanFromANGLE", "DefaultANGLEVulkan"] : []),
 ];
+const headlessLinux = process.platform === "linux" && !flag("--headed");
 const chromeArgs = [
   `--user-data-dir=${profile}`,
   "--remote-debugging-port=0",
@@ -119,6 +120,9 @@ const chromeArgs = [
   ...(process.platform === "linux"
     ? ["--use-angle=vulkan", "--disable-gpu-vsync", "--disable-frame-rate-limit"]
     : []),
+  // Without a display there is no window to make a Vulkan surface for, and
+  // trying to ends the GPU process.
+  ...(headlessLinux ? ["--disable-vulkan-surface"] : []),
   ...(features.length ? [`--enable-features=${features.join(",")}`] : []),
   ...(flag("--headed") ? [] : ["--headless=new"]),
   "about:blank",
@@ -212,7 +216,12 @@ try {
     return result.value;
   };
   const screenshot = async (name) => {
-    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    // The whole app is one WebGPU canvas, which headless Chrome on Linux
+    // leaves out of its screenshots.
+    const data = headlessLinux
+      ? (await evaluate(`new Promise((done) => requestAnimationFrame(() =>
+          done(document.querySelector("canvas")?.toDataURL().split(",")[1] ?? "")))`, true))
+      : (await send("Page.captureScreenshot", { format: "png" })).data;
     const path = join(out, `${label}-${name}.png`);
     writeFileSync(path, Buffer.from(data, "base64"));
     report.screenshots = [...(report.screenshots ?? []), path];
@@ -829,13 +838,14 @@ try {
       await reload();
       await focusPage();
       const names = async () => (await direct("get_scene_info", {})).objects.map((object) => object.name);
-      await key("n", "KeyN", 78, command);
+      // Chrome keeps Ctrl+N for itself.
+      await palette("New project");
       await sleep(1000);
+      await screenshot("restored-new-asks");
+      await key("Escape", "Escape", 27);
+      await sleep(500);
       const kept = await names();
       check("New asks before it replaces a restored session", kept.includes("Unsaved work"), kept);
-      await screenshot("restored-new-asks");
-      await reload(); // closes the question
-      await focusPage();
       await sleep(2500);
 
       const whole = await stored();
@@ -848,8 +858,9 @@ try {
         viewed?.scene.saved === whole.scene.saved && viewed.view.of === whole.scene.saved && viewed.view.size < 4096,
         { scene: whole.scene.size, view: viewed?.view.size });
 
-      // A line in Draw mode, without leaving it or moving the view.
-      await evaluate("document.activeElement?.blur()");
+      // A line in Draw mode, without leaving it or moving the view. D draws
+      // on what is under the pointer: here the ground.
+      await mouse("mouseMoved", width * 0.05, height * 0.2, false);
       await key("d", "KeyD", 68);
       await sleep(1500);
       for (const [x, y] of [[0.4, 0.4], [0.5, 0.55], [0.6, 0.4]]) await click(width * x, height * y);
@@ -857,6 +868,17 @@ try {
       const drawn = (await stored()).scene.objects.find((object) => object.type === "sketch");
       await screenshot("drawing");
       check("curves are stored while Draw mode is open", drawn?.curves >= 2, drawn);
+      await key("Escape", "Escape", 27);
+      await key("Escape", "Escape", 27);
+      await palette("New project");
+      await sleep(500);
+      await key("Tab", "Tab", 9);
+      await key("Enter", "Enter", 13);
+      const renewed = await waitFor(async () => {
+        const now = await names();
+        return !now.includes("Unsaved work") && now;
+      }, 5000);
+      check("New replaces the project once that is confirmed", !!renewed, renewed ?? await names());
 
       // A session from a newer page.
       const put = (key, value) => evaluate(`new Promise((done, fail) => {
@@ -868,13 +890,18 @@ try {
           transaction.onabort = () => fail(transaction.error);
         };
       })`, true);
-      await key("Escape", "Escape", 27);
       await sleep(2500);
       await put("scene", `{ name: "From tomorrow", saved: 12345,
         bytes: new TextEncoder().encode('{"format":"supersolid","version":999,"scene":{}}') }`);
       await reload();
       const unopened = await waitFor(async () => /^Your last session was not restored/.test(await status()) && status());
       await screenshot("not-restored");
+      const files = await written();
+      await key("Tab", "Tab", 9);
+      await key("Enter", "Enter", 13);
+      const copied = await waitFor(async () => (await written()) > files && download("(last session).supersolid"));
+      check("a session this page cannot open can be downloaded",
+        !!copied && readFileSync(join(downloads, copied), "utf8").includes("999"), copied);
       await direct("add", { kind: "cube", name: "Started afresh" });
       const replaced = await waitFor(async () => {
         const now = await stored();
