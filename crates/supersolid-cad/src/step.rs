@@ -7,6 +7,7 @@
 //! boolean results that do not read back) and use a fixed header timestamp
 //! so identical parts give identical files.
 use crate::KernelError;
+use crate::analytic::{evenly_scaled, turned_spline};
 use crate::body::{Body, Geometry, StepShell, guard};
 use crate::boolean::bake_intersection_curves;
 use crate::features::{RegenCache, evaluate_part};
@@ -15,7 +16,7 @@ use crate::protocol::{RegenStats, StepPart};
 use crate::tessellate::editable_mesh;
 use crate::units::{self, KERNEL_PER_METRE};
 use supersolid_core::{BaseBody, BaseBodyFeature, FeatureKind, FeatureOperation, Mesh, PartData};
-use truck_modeling::{Curve, Point3, Solid, Surface, Transformed, builder};
+use truck_modeling::{Curve, Point3, Solid, SquareMatrix, Surface, Transformed, builder};
 use truck_stepio::out;
 use truck_topology::compress::{CompressedFace, CompressedShell, CompressedSolid};
 
@@ -329,7 +330,7 @@ pub(crate) fn export_step_cached(
     if parts.is_empty() {
         return Err(KernelError::new("Select a part to export", ""));
     }
-    let mut solids: Vec<Solid> = Vec::new();
+    let mut solids = Vec::with_capacity(parts.len());
     for (index, placed) in parts.iter().enumerate() {
         let skip = skips.get(index).map(Vec::as_slice).unwrap_or_default();
         let body = evaluated_body_cached(&placed.part, skip, cache, progress)?;
@@ -355,11 +356,10 @@ pub(crate) fn export_step_cached(
             }
             Ok(moved)
         })?;
-        solids.push(solid);
+        solids.push(guard(|| with_step_sense(&placed.name, &solid))?);
     }
     guard(|| {
-        let compressed: Vec<_> = solids.iter().map(with_step_sense).collect();
-        let models: out::StepModels<_, _, _> = compressed.iter().collect();
+        let models: out::StepModels<_, _, _> = solids.iter().collect();
         let name = parts
             .iter()
             .map(|p| p.name.as_str())
@@ -385,7 +385,8 @@ pub(crate) fn export_step_cached(
 /// A STEP surface of revolution faces the opposite way from truck's, which
 /// `truck-stepio` accounts for on the revolved curve itself but not on the
 /// surface enum of `truck-modeling`: spheres, cones and tori came out inside
-/// out.
+/// out. A mirrored one turns the other way again, because the writer mirrors
+/// the axis but not the turn around it.
 #[derive(Clone, Debug)]
 struct StepSense(Surface);
 
@@ -404,29 +405,50 @@ impl out::StepLength for StepSense {
 impl out::StepSurface for StepSense {
     fn same_sense(&self) -> bool {
         match &self.0 {
-            Surface::RevolutedCurve(surface) => surface.same_sense(),
+            Surface::RevolutedCurve(surface) => {
+                surface.same_sense() == (surface.transform().determinant() > 0.0)
+            }
             Surface::Plane(_) | Surface::BSplineSurface(_) | Surface::NurbsSurface(_) => true,
         }
     }
 }
 
-fn with_step_sense(solid: &Solid) -> CompressedSolid<Point3, Curve, StepSense> {
-    let shell = |shell: CompressedShell<Point3, Curve, Surface>| CompressedShell {
-        vertices: shell.vertices,
-        edges: shell.edges,
-        faces: shell
-            .faces
-            .into_iter()
-            .map(|face| CompressedFace {
+/// The lists the writer takes. Turned surfaces of a part that is stretched or
+/// slanted have no axis any more and are written as rational splines, which
+/// are exact too.
+fn with_step_sense(
+    part: &str,
+    solid: &Solid,
+) -> Result<CompressedSolid<Point3, Curve, StepSense>, KernelError> {
+    let written = |surface: Surface| match &surface {
+        Surface::RevolutedCurve(turned) if !evenly_scaled(turned.transform()) => {
+            turned_spline(turned).ok_or_else(|| {
+                KernelError::new(
+                    format!("{part} has a round face that is stretched and could not be written"),
+                    "Give the part and its tools the same scale along every axis",
+                )
+            })
+        }
+        _ => Ok(surface),
+    };
+    let shell = |shell: CompressedShell<Point3, Curve, Surface>| {
+        let faces = shell.faces.into_iter().map(|face| {
+            Ok(CompressedFace {
                 boundaries: face.boundaries,
                 orientation: face.orientation,
-                surface: StepSense(face.surface),
+                surface: StepSense(written(face.surface)?),
             })
-            .collect(),
+        });
+        Ok(CompressedShell {
+            vertices: shell.vertices,
+            edges: shell.edges,
+            faces: faces.collect::<Result<_, KernelError>>()?,
+        })
     };
-    CompressedSolid {
-        boundaries: solid.compress().boundaries.into_iter().map(shell).collect(),
-    }
+    let shells = solid.compress().boundaries.into_iter().map(shell);
+    Ok(CompressedSolid {
+        boundaries: shells.collect::<Result<_, KernelError>>()?,
+    })
 }
 
 /// Bake a part into an editable polygon mesh in part space.
