@@ -87,6 +87,8 @@ pub(crate) struct CadState {
     /// Stamp requested per part, so unchanged parts are not resubmitted.
     requested: HashMap<u64, u64>,
     pending: HashMap<u64, Pending>,
+    /// STEP files being written, after the kernel has produced them.
+    writing: usize,
     next_ticket: u64,
     /// Face groups of each part's latest tessellation, for face picking.
     pub(crate) faces: HashMap<u64, Vec<FaceInfo>>,
@@ -113,6 +115,7 @@ impl CadState {
             events,
             requested: HashMap::new(),
             pending: HashMap::new(),
+            writing: 0,
             next_ticket: 0,
             faces: HashMap::new(),
             last_stats: None,
@@ -142,6 +145,15 @@ impl CadState {
         self.next_ticket += 1;
         self.pending.insert(self.next_ticket, pending);
         self.next_ticket
+    }
+
+    /// Whether a STEP export has not finished writing its file.
+    pub(crate) fn exporting(&self) -> bool {
+        self.writing > 0
+            || self
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::Export { .. }))
     }
 
     /// Regenerate a candidate part for display under a preview job id (see
@@ -649,7 +661,10 @@ impl Studio {
                 host.submit(Job::ExportStep { ticket, parts });
                 self.status = "Exporting STEP…".into();
             }
-            Err(error) => self.status = error,
+            Err(error) => {
+                self.cad.pending.remove(&ticket);
+                self.status = error;
+            }
         }
     }
 
@@ -785,6 +800,7 @@ impl Studio {
                 if let Some(Pending::Export { path }) = self.cad.pending.remove(&ticket) {
                     match result {
                         Ok(text) => {
+                            self.cad.writing += 1;
                             let destination = path.clone();
                             let write = cx.background_executor().spawn(async move {
                                 crate::platform::write_file(&destination, text.as_bytes())
@@ -792,9 +808,10 @@ impl Studio {
                             cx.spawn(async move |this, cx| {
                                 let result = write.await;
                                 let _ = this.update(cx, |s, cx| {
+                                    s.cad.writing -= 1;
                                     s.status = match result {
                                         Ok(()) => format!("STEP exported · {}", path.display()),
-                                        Err(error) => format!("STEP export failed: {error}"),
+                                        Err(error) => format!("STEP export failed: {error:#}"),
                                     };
                                     cx.notify();
                                 });
