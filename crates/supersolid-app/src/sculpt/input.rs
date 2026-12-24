@@ -2,7 +2,7 @@
 //! dabs, Grab drags, and the F / ⇧ F radius and strength adjustments.
 use super::Session;
 use crate::app::Studio;
-use crate::command_modifier;
+use crate::gesture_modifier;
 use crate::viewport::{NavigationMode, mouse_point};
 use glam::{Mat4, Vec2, Vec3};
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window};
@@ -19,9 +19,7 @@ pub(crate) struct Hover {
     pub screen: Vec2,
     /// The surface under the pointer, in world space.
     pub hit: Option<HoverHit>,
-    /// ⌘ (Ctrl on Windows and Linux) is held: the brush works in its second
-    /// direction. A Ctrl press on a Mac arrives as a right click, so Ctrl
-    /// cannot start a stroke there.
+    /// ⌘ or Ctrl is held: the brush works in its second direction.
     pub invert: bool,
     /// ⇧ is held: the brush smooths.
     pub smooth: bool,
@@ -74,8 +72,8 @@ struct Pick {
 }
 
 /// Uniform scale estimate of `matrix` (working copy units per world unit
-/// when given the session's inverse transform, which is even: an uneven scale
-/// is in the working copy).
+/// when given the session's inverse transform, which is even when a stroke
+/// starts: an uneven scale and shear are in the working copy).
 fn scale_of(matrix: Mat4) -> f32 {
     let lengths = [
         matrix.x_axis.truncate().length(),
@@ -149,7 +147,7 @@ impl Studio {
             session.hover = inside.then_some(Hover {
                 screen,
                 hit,
-                invert: command_modifier(modifiers),
+                invert: gesture_modifier(modifiers),
                 smooth: modifiers.shift,
             });
         }
@@ -213,6 +211,9 @@ impl Studio {
             return true;
         }
         self.finish_sculpt_stroke(cx);
+        if let Some(session) = self.sculpt.session.as_mut() {
+            session.restretch(&self.scene);
+        }
         let Some(pick) = self.sculpt_pick(position) else {
             // Off the mesh, a drag turns the view (⇧ pans, Ctrl zooms).
             self.navigation = Some((
@@ -222,7 +223,7 @@ impl Studio {
             return true;
         };
         let settings =
-            self.stroke_settings(command_modifier(event.modifiers), event.modifiers.shift);
+            self.stroke_settings(gesture_modifier(event.modifiers), event.modifiers.shift);
         let radius = self.sculpt_world_radius(pick.world);
         let forward = self.scene.camera.target - self.scene.camera.position();
         let Some(session) = self.sculpt.session.as_mut() else {

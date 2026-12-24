@@ -84,7 +84,7 @@ fn groups() -> [Vec<Group>; 3] {
                     ("Move / rotate / scale", "G / R / S"),
                     ("Axis constraint", "X / Y / Z"),
                     ("Plane constraint", "⇧ X / Y / Z"),
-                    ("Snap / precision", "Ctrl / ⇧"),
+                    ("Snap / precision", platform_shortcut("⌘ / ⇧", "Ctrl / ⇧")),
                     ("Apply / cancel", "Return / Esc"),
                 ],
             ),

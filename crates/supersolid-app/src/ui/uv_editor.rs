@@ -351,6 +351,8 @@ impl Studio {
 
     fn uv_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let pointer = crate::viewport::mouse_point(event.position);
+        // An open field would take the keys that end or cancel the drag.
+        self.active_field = None;
         let Some(id) = self.selected else {
             return;
         };
@@ -494,6 +496,8 @@ impl Studio {
 
     /// End the UV drag in progress: keep it as one undo step, or with
     /// `cancel` put the UVs back. Returns whether it had moved anything.
+    /// Whatever else records the scene calls this first, commands and work
+    /// that finishes in the background alike. Undo steps then stay in order.
     pub(crate) fn end_uv_drag(&mut self, cancel: bool, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.model.uv.drag.take() else {
             return false;
@@ -1468,11 +1472,107 @@ mod tests {
         }
     }
 
+    /// Start typing into the Position X field.
+    fn type_x(studio: &mut TestStudio, keys: &str) {
+        studio.update(|s, w, cx| s.begin_field(crate::app::Field::Translation(0), w, cx));
+        studio.keys(keys);
+    }
+
+    /// The object's X position, and the UVs.
+    fn state(studio: &mut TestStudio, id: u64) -> (f32, Vec<Vec<Vec2>>) {
+        let x = studio.update(|s, _, _| s.scene.object(id).unwrap().transform.translation.x);
+        (x, uvs(studio, id))
+    }
+
+    #[test]
+    fn a_uv_drag_and_an_open_field_undo_in_order() {
+        for key in ["enter", "tab"] {
+            // Open before the drag: the press settles it, and the key has
+            // nothing left to apply.
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            type_x(&mut studio, "2");
+            let (before, at) = pull(&mut studio, id);
+            let (x, moved) = state(&mut studio, id);
+            studio.keys(key);
+            studio.release(at, MouseButton::Left, NONE);
+            assert!(!dragging(&mut studio));
+            assert!(state(&mut studio, id) == (x, moved), "{key}");
+            studio.keys("escape secondary-z");
+            assert!(state(&mut studio, id) == (x, before), "{key}: undo");
+
+            // Opened during the drag: applying it keeps the drag first.
+            let (mut studio, id) = uv_editing(unwrapped_cube());
+            let (before, at) = pull(&mut studio, id);
+            let (x, moved) = state(&mut studio, id);
+            type_x(&mut studio, "2");
+            studio.keys(key);
+            assert!(!dragging(&mut studio), "{key} left the drag open");
+            studio.release(at, MouseButton::Left, NONE);
+            assert!(state(&mut studio, id) == (2., moved.clone()), "{key}");
+            studio.keys("escape secondary-z");
+            assert!(state(&mut studio, id) == (x, moved), "{key}: first undo");
+            studio.keys("secondary-z");
+            assert!(state(&mut studio, id) == (x, before), "{key}: second undo");
+        }
+    }
+
+    #[test]
+    fn background_work_that_finishes_during_a_uv_drag_undoes_after_it() {
+        let path = std::env::temp_dir().join(format!("uv-drag-{}.png", std::process::id()));
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        let slot = supersolid_core::TextureSlot::BaseColor;
+        let textured = |studio: &mut TestStudio, id: u64| {
+            studio.update(|s, _, _| {
+                let material = s.scene.object_material(id).unwrap();
+                material.textures[slot as usize].is_some()
+            })
+        };
+        let (mut studio, id) = uv_editing(unwrapped_cube());
+        studio.update(|s, w, cx| s.execute(Command::LoadTexture(slot), w, cx));
+        assert!(studio.update(|s, _, _| s.uv_editor_visible()));
+        let (before, at) = pull(&mut studio, id);
+        let moved = uvs(&mut studio, id);
+        studio.choose_paths(vec![path.clone()]);
+        std::fs::remove_file(&path).unwrap();
+        assert!(textured(&mut studio, id), "{}", studio.status());
+        assert!(!dragging(&mut studio), "the texture left the drag open");
+        studio.release(at, MouseButton::Left, NONE);
+        studio.keys("secondary-z");
+        assert!(!textured(&mut studio, id) && uvs(&mut studio, id) == moved);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == before);
+
+        // The world image takes the way of every other choice in a dialog.
+        let (before, at) = pull(&mut studio, id);
+        let moved = uvs(&mut studio, id);
+        studio.update(|s, _, cx| {
+            let edit = |scene: &mut Scene| {
+                scene.world.strength += 1.;
+                Ok(String::new())
+            };
+            s.edit_scene(edit, cx)
+        });
+        assert!(!dragging(&mut studio), "the world left the drag open");
+        studio.release(at, MouseButton::Left, NONE);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == moved);
+        studio.keys("secondary-z");
+        assert!(uvs(&mut studio, id) == before);
+    }
+
     #[test]
     fn undo_and_escape_put_a_uv_drag_back_and_nothing_else() {
         let (mut studio, id) = uv_editing(unwrapped_cube());
         studio.update(|s, w, cx| s.execute(Command::Model(ModelCommand::MirrorUvs), w, cx));
-        for keys in ["secondary-z", "escape"] {
+        for (keys, typing) in [
+            ("secondary-z", false),
+            ("escape", false),
+            ("secondary-z", true),
+            ("escape", true),
+        ] {
+            if typing {
+                type_x(&mut studio, "2");
+            }
             let (before, at) = pull(&mut studio, id);
             studio.keys(keys);
             assert!(!dragging(&mut studio), "{keys} left the drag open");

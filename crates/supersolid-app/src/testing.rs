@@ -21,6 +21,12 @@ pub(crate) const NONE: Modifiers = Modifiers {
     control: false,
     ..CTRL
 };
+/// ⌘ on macOS, Ctrl elsewhere.
+pub(crate) const COMMAND: Modifiers = Modifiers {
+    control: cfg!(not(target_os = "macos")),
+    platform: cfg!(target_os = "macos"),
+    ..CTRL
+};
 
 pub(crate) struct TestStudio {
     window: VisualTestContext,
@@ -113,6 +119,18 @@ impl TestStudio {
             modifiers,
             click_count: 1,
         });
+    }
+
+    /// Press a button of the open question.
+    pub(crate) fn answer(&mut self, button: &str) {
+        self.window.simulate_prompt_answer(button);
+        self.window.run_until_parked();
+    }
+
+    /// Answer the open file dialog.
+    pub(crate) fn choose_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.window.simulate_path_prompt_response(|_| Some(paths));
+        self.window.run_until_parked();
     }
 
     pub(crate) fn click(&mut self, at: Vec2) {

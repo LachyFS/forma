@@ -272,6 +272,7 @@ impl Studio {
         edit: impl FnOnce(&mut Scene) -> Result<String, String>,
         cx: &mut Context<Self>,
     ) {
+        self.end_uv_drag(false, cx);
         let before = self.scene.clone();
         match edit(&mut self.scene) {
             Ok(status) => {

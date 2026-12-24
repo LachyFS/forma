@@ -8,10 +8,11 @@
 //! the scene mesh and records it as a [`VertexDelta`] undo step that stores
 //! only the vertices the stroke touched.
 //!
-//! The working copy of an unevenly scaled object holds the scaled shape
-//! ([`SculptMesh::with_scale`]), so a brush stays round and pushes along the
-//! normals the user sees. Everything that reads or writes the mesh itself
-//! converts.
+//! The working copy of an unevenly scaled or sheared object holds the shape
+//! as the user sees it ([`SculptMesh::with_stretch`]), so a brush stays round
+//! and pushes along the normals on screen. Everything that reads or writes
+//! the mesh itself converts, and so do the mirror planes, which belong to the
+//! mesh.
 //!
 //! The mask is a per-vertex value from 0 (free) to 1 (protected), kept in
 //! the mesh's [`MASK_LAYER`] weight layer so it saves with the file.
@@ -23,7 +24,7 @@ pub use brush::{Brush, BrushFalloff, BrushSettings, Dab};
 use crate::{Mesh, MeshBuilder, history::VertexDelta, mesh::Triangulation};
 use anyhow::{Result, ensure};
 use brush::symmetry_signs;
-use glam::Vec3;
+use glam::{DMat3, Mat3, Vec3};
 use pbvh::Pbvh;
 
 /// Name of the weight layer holding the sculpt mask.
@@ -141,9 +142,10 @@ impl Stroke {
 
 /// A mesh prepared for sculpting. See the module documentation.
 pub struct SculptMesh {
-    /// The mesh's positions times `scale`.
+    /// The mesh's positions, stretched.
     positions: Vec<Vec3>,
-    scale: Vec3,
+    stretch: Mat3,
+    unstretch: Mat3,
     normals: Vec<Vec3>,
     mask: Vec<f32>,
     triangles: Vec<[u32; 3]>,
@@ -178,14 +180,14 @@ pub struct SculptMesh {
 
 impl SculptMesh {
     pub fn new(mesh: &Mesh) -> Self {
-        Self::with_scale(mesh, Vec3::ONE)
+        Self::with_stretch(mesh, Mat3::IDENTITY)
     }
 
-    /// A working copy of `mesh` stretched by `scale` (positive) along its
-    /// axes. Positions, normals, bounds, rays and dabs are in that stretched
-    /// space.
-    pub fn with_scale(mesh: &Mesh, scale: Vec3) -> Self {
-        let positions: Vec<Vec3> = mesh.positions.iter().map(|&p| p * scale).collect();
+    /// A working copy of `mesh` stretched by `stretch`, which must have an
+    /// inverse. Positions, normals, bounds, rays and dabs are in that
+    /// stretched space.
+    pub fn with_stretch(mesh: &Mesh, stretch: Mat3) -> Self {
+        let positions: Vec<Vec3> = mesh.positions.iter().map(|&p| stretch * p).collect();
         let count = positions.len();
         let with_faces = mesh.triangles_with_faces();
         let triangles: Vec<[u32; 3]> = with_faces.iter().map(|(t, _)| *t).collect();
@@ -267,7 +269,8 @@ impl SculptMesh {
             touched_triangles: Vec::new(),
             touched_vertices: Vec::new(),
             positions,
-            scale,
+            stretch,
+            unstretch: inverse(stretch),
             triangles,
         };
         for index in 0..triangle_count {
@@ -291,17 +294,42 @@ impl SculptMesh {
         &self.positions
     }
 
-    /// The scale the working copy was made with.
-    pub fn scale(&self) -> Vec3 {
-        self.scale
+    /// How the mesh is stretched in the working copy.
+    pub fn stretch(&self) -> Mat3 {
+        self.stretch
+    }
+
+    /// The inverse of [`SculptMesh::stretch`], back to the mesh's own space.
+    pub fn unstretch(&self) -> Mat3 {
+        self.unstretch
+    }
+
+    /// Stretch the working copy by `stretch` instead. `mesh` must be the mesh
+    /// it was built from, with every finished stroke written to it. This is
+    /// much quicker than a new working copy. The mesh stays as it is, so no
+    /// vertex counts as changed.
+    pub fn restretch(&mut self, mesh: &Mesh, stretch: Mat3) -> Result<()> {
+        ensure!(!self.stroke.active, "A stroke is in progress");
+        let before = (self.stretch, self.unstretch);
+        (self.stretch, self.unstretch) = (stretch, inverse(stretch));
+        let waiting = std::mem::take(&mut self.changed);
+        let all: Vec<u32> = (0..self.positions.len() as u32).collect();
+        let result = self.sync_from(mesh, &all);
+        for v in std::mem::replace(&mut self.changed, waiting) {
+            self.changed_mark[v as usize] = false;
+        }
+        if result.is_err() {
+            (self.stretch, self.unstretch) = before;
+        }
+        result
     }
 
     /// The position and normal of `vertex` in the mesh's own space, without
-    /// the working copy's scale.
+    /// the working copy's stretch.
     pub fn mesh_vertex(&self, vertex: usize) -> (Vec3, Vec3) {
         (
-            self.positions[vertex] / self.scale,
-            (self.normals[vertex] * self.scale).normalize_or(Vec3::Y),
+            self.unstretch * self.positions[vertex],
+            (self.stretch.transpose() * self.normals[vertex]).normalize_or(Vec3::Y),
         )
     }
 
@@ -329,11 +357,11 @@ impl SculptMesh {
 
     /// The area of the mesh in its own space, which voxel sizes refer to.
     pub fn surface_area(&self) -> f32 {
-        // Cross products scale by the other two axes.
-        let unscale = self.scale / self.scale.element_product();
+        // How cross products follow the unstretched edges.
+        let unstretch = self.stretch.transpose() * self.unstretch.determinant();
         self.triangle_normals
             .iter()
-            .map(|n| f64::from((*n * unscale).length()) * 0.5)
+            .map(|n| f64::from((unstretch * *n).length()) * 0.5)
             .sum::<f64>() as f32
     }
 
@@ -400,7 +428,7 @@ impl SculptMesh {
         Some(VertexDelta {
             object,
             indices,
-            positions: positions.iter().map(|&p| p / self.scale).collect(),
+            positions: positions.iter().map(|&p| self.unstretch * p).collect(),
             mask: stroke.mask_changed.then_some(mask),
         })
     }
@@ -414,7 +442,7 @@ impl SculptMesh {
         }
         self.begin_stroke();
         for sign in symmetry_signs(settings.symmetry) {
-            self.add_pass(settings, &dab.mirrored(sign));
+            self.add_pass(settings, &dab.mirrored(self.mirror(sign)));
         }
         let changed = if settings.brush == Brush::Mask {
             self.commit_mask(settings.subtract)
@@ -426,6 +454,14 @@ impl SculptMesh {
         }
         self.blends.clear();
         changed
+    }
+
+    /// The reflection across the mesh's own planes that `sign` stands for, as
+    /// the working copy sees it. Shear tilts the planes there. Doubles keep
+    /// it exact without shear, so both halves of a stroke match to the bit.
+    fn mirror(&self, sign: Vec3) -> Mat3 {
+        let stretch = self.stretch.as_dmat3();
+        (stretch * DMat3::from_diagonal(sign.as_dvec3()) * stretch.inverse()).as_mat3()
     }
 
     /// Start a grab: the vertices under `dab` (and its mirror images) will
@@ -441,7 +477,7 @@ impl SculptMesh {
         // pointer went (see [`Blend`]).
         let mut weights: Vec<(f32, f32)> = Vec::new();
         for sign in symmetry_signs(settings.symmetry) {
-            let mirrored = dab.mirrored(sign);
+            let mirrored = dab.mirrored(self.mirror(sign));
             self.gather(mirrored.center, dab.radius, dab.radius, None);
             for hit in &self.hits {
                 let v = hit.vertex as usize;
@@ -483,13 +519,15 @@ impl SculptMesh {
             return;
         }
         self.moved.clear();
+        // The passes mirror the offset across the mesh's own planes.
+        let offset = self.unstretch * offset;
         for (slot, &k) in self.stroke.grab.iter().enumerate() {
             if k == Vec3::ZERO {
                 continue;
             }
             let v = self.stroke.indices[slot];
-            let target = self.stroke.positions[slot] + k * offset;
-            if within_limits(target, self.scale) {
+            let target = self.stroke.positions[slot] + self.stretch * (k * offset);
+            if within_limits(target, self.unstretch) {
                 self.positions[v as usize] = target;
                 self.moved.push(v);
             }
@@ -533,7 +571,7 @@ impl SculptMesh {
 
     /// [`SculptMesh::write_to`] for the stroke `delta` records. `delta` takes
     /// the values it restores from `mesh`, so undo is exact whatever the
-    /// working copy's scale rounds.
+    /// working copy's stretch rounds.
     pub fn write_stroke(&self, mesh: &mut Mesh, delta: &mut VertexDelta) -> Result<()> {
         let old: Option<Vec<Vec3>> = delta
             .indices
@@ -564,8 +602,8 @@ impl SculptMesh {
             let (position, sculpted) =
                 (&mut mesh.positions[v as usize], self.positions[v as usize]);
             // A vertex the brush only masked must not drift by a rounding.
-            if *position * self.scale != sculpted {
-                *position = sculpted / self.scale;
+            if self.stretch * *position != sculpted {
+                *position = self.unstretch * sculpted;
             }
         }
         if mesh.weight_layer(MASK_LAYER).is_none() {
@@ -602,7 +640,7 @@ impl SculptMesh {
         self.moved.clear();
         for &v in indices {
             let i = v as usize;
-            self.positions[i] = mesh.positions[i] * self.scale;
+            self.positions[i] = self.stretch * mesh.positions[i];
             self.mask[i] = layer.map_or(0.0, |layer| layer.weights[i].clamp(0.0, 1.0));
             self.moved.push(v);
             self.mark_changed(v);
@@ -939,7 +977,7 @@ impl SculptMesh {
         for (blend, &target) in self.blends.iter_mut().zip(&self.targets) {
             let v = blend.vertex as usize;
             let old = self.positions[v];
-            if target == old || !within_limits(target, self.scale) {
+            if target == old || !within_limits(target, self.unstretch) {
                 continue;
             }
             self.stroke.record(blend.vertex, old, self.mask[v]);
@@ -1047,8 +1085,17 @@ fn valid_dab(dab: &Dab) -> bool {
 
 /// Whether the mesh can hold the working copy's position `p`.
 #[inline]
-fn within_limits(p: Vec3, scale: Vec3) -> bool {
-    p.is_finite() && p.abs().cmple(scale * COORDINATE_LIMIT).all()
+fn within_limits(p: Vec3, unstretch: Mat3) -> bool {
+    p.is_finite()
+        && (unstretch * p)
+            .abs()
+            .cmple(Vec3::splat(COORDINATE_LIMIT))
+            .all()
+}
+
+/// The inverse of `stretch`, worked out in doubles: strokes go through it.
+fn inverse(stretch: Mat3) -> Mat3 {
+    stretch.as_dmat3().inverse().as_mat3()
 }
 
 /// Turn per-slot counts (stored one place to the right) into offsets.

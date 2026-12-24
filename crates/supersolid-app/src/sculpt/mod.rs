@@ -39,6 +39,7 @@ pub(crate) mod smoke;
 use crate::app::{Command, EditMode, Studio};
 use crate::command_modifier;
 use crate::ui::modes::ModeState;
+use glam::{DVec3, Mat3};
 use gpui::{Context, KeyDownEvent, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,7 +49,7 @@ use supersolid_core::sculpt::{
     Brush, BrushFalloff, BrushSettings, MaskEdit, SculptMesh, faces_for_voxel_size,
     voxel_size_for_faces,
 };
-use supersolid_core::{Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
+use supersolid_core::{EvalMode, Mat4, Mesh, Restored, Scene, Vec3, VoxelRemeshOptions};
 use supersolid_render::{Backend, LiveMesh, Matcap, RenderMode};
 
 pub(crate) use input::{Adjust, Hover, Stroke};
@@ -222,12 +223,12 @@ type Slice = Rc<Vec<[Vec3; 3]>>;
 /// One object being sculpted.
 pub(crate) struct Session {
     pub object: u64,
-    /// The working copy, stretched by the object's scale when that is
-    /// uneven (`baked_scale`).
+    /// The working copy, stretched as the object is when that is uneven
+    /// (`baked_stretch`).
     pub mesh: SculptMesh,
     /// The stretched working copy's positions and normals in the object's
     /// own space, as the live mesh takes them.
-    unscaled: Option<(Vec<Vec3>, Vec<Vec3>)>,
+    unstretched: Option<(Vec<Vec3>, Vec<Vec3>)>,
     /// What the renderer draws instead of the scene mesh, when it can.
     pub live: Option<Arc<LiveMesh>>,
     /// Working copy to world, and back.
@@ -268,8 +269,29 @@ impl Drop for Busy {
 impl Session {
     /// Put the working copy where `world` puts the object.
     fn place(&mut self, world: Mat4) {
-        self.transform = world * Mat4::from_scale(self.mesh.scale().recip());
+        self.transform = world * Mat4::from_mat3(self.mesh.unstretch());
         self.inverse = self.transform.inverse();
+    }
+
+    /// Give the working copy the stretch of an object whose shape changed
+    /// since it was made. Only the brush needs it, so the start of a stroke
+    /// asks for it: the timeline can change the shape on every frame.
+    fn restretch(&mut self, scene: &Scene) {
+        if keeps_circles_round(self.transform) {
+            return;
+        }
+        let (Some(mesh), Some(world)) = (
+            scene.object_mesh(self.object),
+            scene.world_transform(self.object),
+        ) else {
+            return;
+        };
+        let stretch = baked_stretch(world);
+        if stretch != self.mesh.stretch() && self.mesh.restretch(mesh, stretch).is_ok() {
+            self.unstretched = unstretched(&self.mesh);
+            self.revision += 1;
+            self.place(world);
+        }
     }
 
     /// Where the mirror plane across `axis` cuts the working copy, cached
@@ -286,7 +308,7 @@ impl Session {
         let slice = Rc::new(overlay::mirror_slice(
             self.mesh.positions(),
             self.mesh.triangles(),
-            axis,
+            self.mesh.unstretch().row(axis),
         ));
         cache.push((self.revision, axis, slice.clone()));
         slice
@@ -309,23 +331,47 @@ impl Session {
     }
 }
 
-/// The scale the working copy of an object at `world` holds. Brushes are
-/// round in the working copy, so an uneven scale has to be in it for them to
-/// be round in the world; an even one only sizes them.
-fn baked_scale(world: Mat4) -> Vec3 {
-    let axes = [world.x_axis, world.y_axis, world.z_axis];
-    let scale = Vec3::from_array(axes.map(|axis| axis.truncate().length()));
-    let (min, max) = (scale.min_element(), scale.max_element());
-    if min > 0.0 && max.is_finite() && max > min * 1.001 {
-        scale
+/// Whether `matrix` only turns, mirrors, moves and evenly scales, to about
+/// 0.1%: a brush that is round on one side of it is round on the other.
+fn keeps_circles_round(matrix: Mat4) -> bool {
+    let [x, y, z] = [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate());
+    let sizes = Vec3::new(x.length_squared(), y.length_squared(), z.length_squared());
+    let slants = Vec3::new(x.dot(y), y.dot(z), z.dot(x)).abs();
+    let size = sizes.max_element();
+    size - sizes.min_element() <= size * 0.002 && slants.max_element() <= size * 0.001
+}
+
+/// The stretch the working copy of an object at `world` holds. Brushes are
+/// round in the working copy, so uneven scale, and the shear a scaled parent
+/// adds to a turned child, have to be in it for them to be round in the
+/// world. An even scale only sizes them.
+fn baked_stretch(world: Mat4) -> Mat3 {
+    if keeps_circles_round(world) {
+        return Mat3::IDENTITY;
+    }
+    // Take out the turn the matrix ends with, by making its axes square one
+    // after the other. What is left is the scale of the object's own axes on
+    // the diagonal, and their shear above it.
+    let [x, y, z] = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().as_dvec3());
+    let across = x.normalize_or_zero();
+    let up = (y - across * y.dot(across)).normalize_or_zero();
+    let out = (z - across * z.dot(across) - up * z.dot(up)).normalize_or_zero();
+    let stretch = Mat3::from_cols(
+        DVec3::new(across.dot(x), 0.0, 0.0).as_vec3(),
+        DVec3::new(across.dot(y), up.dot(y), 0.0).as_vec3(),
+        DVec3::new(across.dot(z), up.dot(z), out.dot(z)).as_vec3(),
+    );
+    // A flattened object has no way back to its mesh.
+    if stretch.is_finite() && stretch.determinant().is_normal() {
+        stretch
     } else {
-        Vec3::ONE
+        Mat3::IDENTITY
     }
 }
 
-/// `Session::unscaled` for `mesh`.
-fn unscaled(mesh: &SculptMesh) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
-    (mesh.scale() != Vec3::ONE).then(|| {
+/// `Session::unstretched` for `mesh`.
+fn unstretched(mesh: &SculptMesh) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    (mesh.stretch() != Mat3::IDENTITY).then(|| {
         (0..mesh.vertex_count())
             .map(|v| mesh.mesh_vertex(v))
             .unzip()
@@ -457,10 +503,10 @@ impl Studio {
         }
         let faces = mesh.faces.len();
         let world = self.scene.world_transform(id).unwrap_or(Mat4::IDENTITY);
-        let sculpt = SculptMesh::with_scale(mesh, baked_scale(world));
-        let unscaled = unscaled(&sculpt);
+        let sculpt = SculptMesh::with_stretch(mesh, baked_stretch(world));
+        let unstretched = unstretched(&sculpt);
         let live = (self.renderer_backend != Backend::NativeMetal).then(|| {
-            let (positions, normals) = unscaled
+            let (positions, normals) = unstretched
                 .as_ref()
                 .map_or((sculpt.positions(), sculpt.normals()), |(p, n)| (p, n));
             LiveMesh::new(id, positions, normals, sculpt.mask())
@@ -468,7 +514,7 @@ impl Studio {
         let mut session = Session {
             object: id,
             mesh: sculpt,
-            unscaled,
+            unstretched,
             live,
             transform: world,
             inverse: world,
@@ -489,7 +535,8 @@ impl Studio {
 
     /// Keep the session on its object. The timeline, an agent or a parent
     /// can move the object while Sculpt mode is open, so every scene change
-    /// calls this.
+    /// calls this. A new stretch waits for the next stroke
+    /// ([`Session::restretch`]).
     pub(crate) fn follow_sculpted_object(&mut self) {
         let Some(session) = self.sculpt.session.as_mut() else {
             return;
@@ -497,16 +544,6 @@ impl Studio {
         let Some(world) = self.scene.world_transform(session.object) else {
             return;
         };
-        let scale = baked_scale(world);
-        // A stroke in progress keeps the shape it started on.
-        if scale != session.mesh.scale()
-            && !session.mesh.in_stroke()
-            && let Some(mesh) = self.scene.object_mesh(session.object)
-        {
-            session.mesh = SculptMesh::with_scale(mesh, scale);
-            session.unscaled = unscaled(&session.mesh);
-            session.revision += 1;
-        }
         let before = session.transform;
         session.place(world);
         if session.transform != before {
@@ -516,12 +553,25 @@ impl Studio {
         }
     }
 
-    /// Whether other objects draw the sculpted mesh too. The live view moves
-    /// only the session's object, so they need a new snapshot of the scene.
-    fn sculpted_mesh_is_shared(&self) -> bool {
-        self.sculpt_object()
-            .and_then(|id| self.scene.object(id)?.mesh_id())
-            .is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
+    /// Whether the sculpted mesh shows in other objects too: they share it, or
+    /// a modifier such as Boolean or Geometry Nodes reads it. The live view
+    /// moves only the session's object, so they need a new snapshot of the
+    /// scene.
+    fn sculpt_shapes_other_objects(&self) -> bool {
+        let Some(id) = self.sculpt_object() else {
+            return false;
+        };
+        let mesh = self.scene.object(id).and_then(|object| object.mesh_id());
+        let reads = |other: u64| {
+            let modifiers = self.scene.object_modifiers(other).unwrap_or_default();
+            modifiers
+                .iter()
+                .any(|m| m.is_active(EvalMode::Viewport) && m.referenced_meshes().contains(&id))
+        };
+        // An object that reads it through another one needs that other one to
+        // read it first.
+        mesh.is_some_and(|mesh| self.scene.mesh_users(mesh) > 1)
+            || self.scene.objects.iter().any(|object| reads(object.id))
     }
 
     /// Rebuild the session after the scene mesh changed shape or topology
@@ -893,7 +943,7 @@ impl Studio {
         }
         session.revision += 1;
         if let Some(live) = &session.live {
-            let (positions, normals) = match &mut session.unscaled {
+            let (positions, normals) = match &mut session.unstretched {
                 Some((positions, normals)) => {
                     for &v in &session.changed {
                         let v = v as usize;
@@ -953,7 +1003,7 @@ impl Studio {
                     // Face indices moved: rebuild the working copy. The
                     // drawn triangles are the same, so the view keeps going.
                     if let Some(mesh) = self.scene.object_mesh(object) {
-                        session.mesh = SculptMesh::with_scale(mesh, session.mesh.scale());
+                        session.mesh = SculptMesh::with_stretch(mesh, session.mesh.stretch());
                         session.revision += 1;
                     }
                 }
@@ -968,7 +1018,7 @@ impl Studio {
                 }
             }
         }
-        if !live || self.sculpted_mesh_is_shared() {
+        if !live || self.sculpt_shapes_other_objects() {
             // Without live updates the renderer only sees the scene.
             self.invalidate(true, cx);
         }
@@ -1038,7 +1088,7 @@ impl Studio {
                 if live {
                     self.sync_sculpt_view(cx);
                 }
-                if !live || self.sculpted_mesh_is_shared() {
+                if !live || self.sculpt_shapes_other_objects() {
                     self.invalidate(true, cx);
                 }
             }

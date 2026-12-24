@@ -11,7 +11,7 @@ use crate::exchange::{MeshImport, StlDialog, StlDirection, StlUnit};
 use crate::render_worker::{RenderWorker, Request};
 use crate::shading_pie::ShadingPie;
 use crate::theme::{Colors, Theme, ThemePicker};
-use crate::{command_modifier, platform_shortcut};
+use crate::{command_modifier, gesture_modifier, platform_shortcut};
 use glam::{Vec2, Vec3};
 use gpui::{prelude::*, *};
 use std::collections::BTreeSet;
@@ -2645,7 +2645,8 @@ impl Studio {
             EntryKind::Expression,
         ) {
             Ok(true) => {
-                self.update_transform(self.last_mouse, modifiers.shift, modifiers.control, cx)
+                let snapping = gesture_modifier(modifiers);
+                self.update_transform(self.last_mouse, modifiers.shift, snapping, cx)
             }
             Ok(false) => {}
             Err(error) => {
@@ -2700,6 +2701,7 @@ impl Studio {
         let Some((field, text)) = self.active_field.clone() else {
             return;
         };
+        self.end_uv_drag(false, cx);
         // Selection is independent of modification: selecting all of an edited
         // expression must not turn Return or Tab into a silent cancellation.
         if text == self.field_edit_text(field) {
@@ -3245,7 +3247,7 @@ impl Studio {
                         },
                         mods.shift,
                     );
-                    self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                    self.update_transform(self.last_mouse, mods.shift, gesture_modifier(mods), cx);
                 }
                 "backspace" | "delete" => {
                     let drag = self.transform_drag.as_mut().unwrap();
@@ -3260,7 +3262,12 @@ impl Studio {
                     };
                     if crate::text_entry::erase(&mut drag.numeric, &mut drag.numeric_replace, erase)
                     {
-                        self.update_transform(self.last_mouse, mods.shift, mods.control, cx);
+                        self.update_transform(
+                            self.last_mouse,
+                            mods.shift,
+                            gesture_modifier(mods),
+                            cx,
+                        );
                     } else {
                         cx.notify();
                     }
@@ -3965,6 +3972,7 @@ impl Studio {
                 }
                 match result {
                     Some(Ok(image)) => {
+                        s.end_uv_drag(false, cx);
                         let name = image.name.clone();
                         let mut candidate = s.scene.clone();
                         candidate.material_mut(id).unwrap().material.textures[slot as usize] =
