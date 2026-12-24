@@ -17,6 +17,7 @@ mod camera;
 mod decimate;
 mod dissolve;
 mod edit;
+pub mod expression;
 mod extrude_ops;
 mod fill_ops;
 pub mod geometry_nodes;
@@ -36,6 +37,7 @@ mod obj;
 mod object_mesh_ops;
 mod object_ops;
 pub mod ops;
+pub mod params;
 mod part;
 mod proportional;
 mod remesh;
@@ -54,6 +56,7 @@ mod stl;
 pub mod studio;
 mod surface_query;
 mod topology;
+pub mod units;
 mod uv;
 mod weld;
 pub use animation::{Action, Animation, Easing, FCurve, HandleType, Interpolation, Keyframe};
@@ -62,9 +65,11 @@ pub use bevel::{BevelAffect, BevelMiter, BevelOptions, BevelWidthMode, MAX_BEVEL
 pub use boolean::{BooleanOperation, BooleanOptions};
 pub use builder::{CornerSource, MeshBuilder, mean_value_weights};
 pub use decimate::{DecimateAxis, DecimateOptions};
+pub use expression::{ExprError, Expression, Quantity};
 pub use extrude_ops::{ExtrudeAlongNormalsOptions, InsetOptions, MAX_EVEN_OFFSET_SCALE};
 pub use fill_ops::{FillHolesOptions, GridFillOptions};
 pub use loop_ops::{BridgeConnect, BridgeOptions, LoopCutOptions};
+pub use params::{Parameter, ParameterKind, Parameters};
 pub use part::{
     BaseBody, BaseBodyFeature, ChamferFeature, CombineFeature, EdgeRef, ExtrudeExtent,
     ExtrudeFeature, FaceRef, Feature, FeatureGeometry, FeatureIssue, FeatureKind, FeatureOperation,
@@ -88,6 +93,7 @@ pub use smooth::{LaplacianSmoothOptions, MAX_SMOOTH_ITERATIONS, SmoothVerticesOp
 pub use spin::{MAX_SCREW_TURNS, MAX_SPIN_STEPS, MAX_SWEEP_STEPS, ScrewOptions, SpinOptions};
 pub use surface_query::SurfaceQuery;
 pub use topology::{FxHashMap, FxHasher, MeshTopology};
+pub use units::{LengthUnit, Units};
 pub use uv::{
     ChartReport, ChartSolver, CubeProjectOptions, PackOptions, ProjectionAxis, SmartProjectOptions,
     UnwrapMethod, UnwrapOptions, UnwrapReport, WrapProjectOptions,
