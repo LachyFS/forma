@@ -21,6 +21,8 @@ mod capture_shots;
 mod code_editor;
 mod edit_tools;
 mod exchange;
+#[cfg(not(target_family = "wasm"))]
+mod latency;
 mod material_editor;
 mod mesh_commands;
 mod modelling;
@@ -127,13 +129,23 @@ pub enum Harness {
         output: PathBuf,
         scenarios: Vec<String>,
     },
+    /// Input-to-display latency of the real interactions (`--latency-bench`), in a hidden
+    /// window, written to a JSON file; every scene and interaction when `filter` is empty.
+    Latency {
+        output: PathBuf,
+        filter: Vec<String>,
+    },
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Harness {
-    fn output(&self) -> &std::path::Path {
+    /// The harness's own theme preference, where it keeps one.
+    fn theme_path(&self) -> Option<PathBuf> {
         match self {
-            Self::Smoke(output) | Self::Capture { output, .. } => output,
+            Self::Smoke(output) | Self::Capture { output, .. } => {
+                Some(output.join("preferences/color-theme"))
+            }
+            Self::Latency { .. } => None,
         }
     }
 }
@@ -199,11 +211,16 @@ pub fn run_studio_with(
     #[cfg(not(target_family = "wasm"))]
     let (unattended, theme_path) = match &harness {
         // Harnesses use an isolated preference file and never change the user's theme.
-        Some(harness) => (true, Some(harness.output().join("preferences/color-theme"))),
+        Some(harness) => (true, harness.theme_path()),
         None => (false, theme_path),
     };
     #[cfg(target_family = "wasm")]
     let unattended = false;
+    // The latency bench draws the window itself, on its own clock.
+    #[cfg(not(target_family = "wasm"))]
+    let hidden = matches!(harness, Some(Harness::Latency { .. }));
+    #[cfg(target_family = "wasm")]
+    let hidden = false;
     let bounds = Bounds::centered(None, size(px(1512.), px(960.)), cx);
     let opening = cx.open_window(
         WindowOptions {
@@ -211,6 +228,7 @@ pub fn run_studio_with(
             // GNOME keeps an unfocused new X11 window hidden, and GPUI stops
             // drawing a hidden window, so captures there need the focus.
             focus: !unattended || cfg!(target_os = "linux"),
+            show: !hidden,
             window_min_size: Some(size(px(1000.), px(650.))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Supersolid".into()),
@@ -233,6 +251,9 @@ pub fn run_studio_with(
                 Some(Harness::Smoke(output)) => return smoke::start(window, output, cx),
                 Some(Harness::Capture { output, scenarios }) => {
                     return capture::start(window, output, scenarios, cx);
+                }
+                Some(Harness::Latency { output, filter }) => {
+                    return latency::start(window, output, filter, cx);
                 }
                 None => {}
             }

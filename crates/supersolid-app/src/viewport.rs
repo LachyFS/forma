@@ -1269,6 +1269,8 @@ impl Studio {
             .and_then(|frame| frame.native_surface())
             .map(gpui_surface);
         let frame_image = self.frame_image.clone();
+        let frame_generation = self.frame_generation;
+        let painted_generation = self.painted_generation.clone();
         let view = self.scene.camera.view_matrix();
         let camera = self.scene.camera;
         let bounds_cell = self.bounds.clone();
@@ -1306,6 +1308,7 @@ impl Studio {
                 }
             },
             move |bounds, _, window, cx| {
+                painted_generation.set(frame_generation);
                 #[cfg(target_os = "macos")]
                 if let Some(surface) = surface {
                     window.paint_surface(bounds, surface);

@@ -280,6 +280,10 @@ pub struct Studio {
     pub(crate) viewport_scale: f32,
     pub(crate) frame: Option<Frame>,
     pub(crate) frame_image: Option<Arc<RenderImage>>,
+    /// The generation `frame` was rendered from.
+    pub(crate) frame_generation: u64,
+    /// The generation of the 3D frame the viewport last painted.
+    pub(crate) painted_generation: Rc<Cell<u64>>,
     pub(crate) last_mouse: Vec2,
     pub(crate) navigation: Option<(MouseButton, crate::viewport::NavigationMode)>,
     pub(crate) trackpad_gesture: crate::viewport::TrackpadGesture,
@@ -514,6 +518,8 @@ impl Studio {
             viewport_scale: window.scale_factor(),
             frame: None,
             frame_image: None,
+            frame_generation: 0,
+            painted_generation: Default::default(),
             last_mouse: Vec2::ZERO,
             navigation: None,
             trackpad_gesture: Default::default(),
@@ -908,6 +914,7 @@ impl Studio {
                 // Switching back to raw between denoising updates causes flicker.
                 if self.denoised_generation != Some(self.generation) {
                     self.frame = Some(frame);
+                    self.frame_generation = generation;
                     // Frames presented in place keep one image per film; it
                     // stays in GPUI's atlas until the film changes.
                     if let Some(previous) = std::mem::replace(&mut self.frame_image, image)
@@ -931,6 +938,7 @@ impl Studio {
                 self.denoise_error = None;
                 self.samples = self.samples.max(frame.samples);
                 self.frame = Some(frame);
+                self.frame_generation = generation;
                 if let Some(previous) = self.frame_image.replace(image) {
                     cx.drop_image(previous, None);
                 }
