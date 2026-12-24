@@ -928,14 +928,15 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn paint_grid(active: &ActiveOverlay, projector: &Projector, c: Colors, window: &mut Window) {
-    let (minor, major) = active.grid;
-    if !minor.is_finite() || minor <= 0.0 {
-        return;
-    }
-    let frame = active.frame;
-    let focus = active.focus;
-    let axes = plane_axis_colors(&frame, c);
+/// The lines of the grid as runs in window pixels, in buckets by (style, fade
+/// level). Styles are minor lines, major lines, then the two sketch axes.
+fn grid_runs(
+    frame: &Frame,
+    focus: Vec2,
+    (minor, major): (f32, f32),
+    mask: Option<&PlaneMask>,
+    projector: &Projector,
+) -> Vec<Vec<Vec<Point<Pixels>>>> {
     // Reach of the grid: as far as the viewport corners land on the plane.
     let corners = [
         projector.bounds.origin,
@@ -971,15 +972,7 @@ fn paint_grid(active: &ActiveOverlay, projector: &Projector, c: Colors, window: 
         to_vec(projector.bounds.origin),
         to_vec(projector.bounds.bottom_right()),
     );
-    // Minor lines fade in as zooming spreads them apart.
-    let minor_pixels = projector
-        .point(frame.to_world(focus))
-        .zip(projector.point(frame.to_world(focus + Vec2::X * minor)))
-        .map(|(a, b)| to_vec(a).distance(to_vec(b)))
-        .unwrap_or(20.0);
-    let minor_fade = 0.55 + 0.45 * smoothstep(14.0, 30.0, minor_pixels);
     const LEVELS: usize = GRID_LEVELS;
-    // Buckets of runs by (style, fade level).
     let mut buckets: Vec<Vec<Vec<Point<Pixels>>>> = vec![Vec::new(); 4 * LEVELS];
     let fade = |p: Vec2| 1.0 - smoothstep(reach * 0.45, reach, p.distance(focus));
     for axis in 0..2 {
@@ -1010,20 +1003,71 @@ fn paint_grid(active: &ActiveOverlay, projector: &Projector, c: Colors, window: 
                 p1[axis] = value;
                 p0[other] = a;
                 p1[other] = b;
-                let strength = fade((p0 + p1) * 0.5);
+                let middle = (p0 + p1) * 0.5;
+                let mut strength = fade(middle);
+                // Seen from the side, far lines run together: thousands of
+                // them in a strip a few pixels high read as a grey smear and
+                // cost the GPU seconds. They fade out before that.
+                if style < 2 {
+                    let step = if style == 0 { minor } else { major };
+                    strength *=
+                        smoothstep(1.5, 5.0, line_gap(frame, projector, axis, middle, step));
+                }
                 if (strength * LEVELS as f32).round() < 1.0 {
                     continue;
                 }
                 let world = [frame.to_world(p0), frame.to_world(p1)];
                 for run in projector.polyline(&world) {
-                    for (level, piece) in masked_runs(&run, strength, active.mask.as_deref(), view)
-                    {
+                    for (level, piece) in masked_runs(&run, strength, mask, view) {
                         buckets[style * LEVELS + level - 1].push(piece);
                     }
                 }
             }
         }
     }
+    buckets
+}
+
+/// How far apart on screen two grid lines of constant `axis` are at `at`,
+/// measured across the lines. No limit right beside the camera, where they are
+/// as far apart as they get.
+fn line_gap(frame: &Frame, projector: &Projector, axis: usize, at: Vec2, step: f32) -> f32 {
+    let mut across = Vec2::ZERO;
+    across[axis] = step;
+    let mut along = Vec2::ZERO;
+    along[1 - axis] = step;
+    let screen = |p: Vec2| projector.point(frame.to_world(p)).map(to_vec);
+    let (Some(here), Some(across), Some(along)) =
+        (screen(at), screen(at + across), screen(at + along))
+    else {
+        return f32::INFINITY;
+    };
+    let along = (along - here).normalize_or_zero();
+    (across - here).perp_dot(along).abs()
+}
+
+fn paint_grid(active: &ActiveOverlay, projector: &Projector, c: Colors, window: &mut Window) {
+    let minor = active.grid.0;
+    if !minor.is_finite() || minor <= 0.0 {
+        return;
+    }
+    const LEVELS: usize = GRID_LEVELS;
+    let (frame, focus) = (active.frame, active.focus);
+    let axes = plane_axis_colors(&frame, c);
+    let buckets = grid_runs(
+        &frame,
+        focus,
+        active.grid,
+        active.mask.as_deref(),
+        projector,
+    );
+    // Minor lines fade in as zooming spreads them apart.
+    let minor_pixels = projector
+        .point(frame.to_world(focus))
+        .zip(projector.point(frame.to_world(focus + Vec2::X * minor)))
+        .map(|(a, b)| to_vec(a).distance(to_vec(b)))
+        .unwrap_or(20.0);
+    let minor_fade = 0.55 + 0.45 * smoothstep(14.0, 30.0, minor_pixels);
     // Every line is stroked twice, dark under light, so the grid reads over
     // both bright and dark surfaces of the rendered frame.
     let base = [
@@ -1884,6 +1928,7 @@ fn paint_snap_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use supersolid_core::SketchPlane;
 
     #[test]
     fn grid_runs_clip_to_the_view() {
@@ -1930,5 +1975,38 @@ mod tests {
         // Unmasked runs stay whole.
         assert_eq!(masked_runs(&run, 1.0, None, view).len(), 1);
         assert!(masked_runs(&run, 0.01, None, view).is_empty());
+    }
+
+    fn minor_lines(eye: Vec3) -> usize {
+        let frame = Frame {
+            plane: SketchPlane::default(),
+            matrix: Mat4::IDENTITY,
+            inverse: Mat4::IDENTITY,
+        };
+        let projector = Projector {
+            matrix: Mat4::perspective_rh(0.7, 1000.0 / 600.0, 0.01, 1000.0)
+                * Mat4::look_at_rh(
+                    eye,
+                    Vec3::ZERO,
+                    frame.to_world(Vec2::Y) - frame.to_world(Vec2::ZERO),
+                ),
+            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(1000.0), px(600.0))),
+        };
+        let runs = grid_runs(&frame, Vec2::ZERO, (0.2, 1.0), None, &projector);
+        runs[..GRID_LEVELS].iter().map(Vec::len).sum()
+    }
+
+    /// The camera passes the plane at a low angle on its way into Draw, and
+    /// a grid that reaches the horizon then stopped the GPU for seconds.
+    #[test]
+    fn lines_that_run_together_are_left_out() {
+        let frame = SketchPlane::default();
+        let up = frame.to_world(Vec2::X).cross(frame.to_world(Vec2::Y));
+        let from_above = minor_lines(up * 10.0);
+        assert!(from_above > 300, "{from_above} pieces from above");
+        let along = frame.to_world(Vec2::new(0.3, -10.0));
+        let from_the_side = minor_lines(along + up * 0.4);
+        assert!(from_the_side > 0);
+        assert!(from_the_side < 2000, "{from_the_side} pieces from the side");
     }
 }
