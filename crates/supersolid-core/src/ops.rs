@@ -1368,6 +1368,9 @@ fn write_section(
                     .and_then(|object| object.part_id())
                     .context("The object is not a part")?;
                 ensure!(part.id == part_id, "`part.id` cannot change");
+                if let Some(before) = scene.part(part_id) {
+                    part.follow_moved_faces(before);
+                }
                 part.restamp();
                 part.validate()?;
                 let pending = scene

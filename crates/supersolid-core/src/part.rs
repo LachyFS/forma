@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod fields;
+mod follow;
 mod ids;
 mod kinds;
 pub use fields::{FeatureField, FieldKey};
@@ -721,14 +722,41 @@ impl PartData {
         self.features.iter().find(|feature| feature.id == id)
     }
 
-    /// Edit one feature in place, then restamp. Returns false when it does not exist.
+    /// Edit one feature in place, then restamp. Later features go with the
+    /// faces they were drawn or picked on. Returns false when it does not exist.
     pub fn edit_feature(&mut self, id: u64, edit: impl FnOnce(&mut Feature)) -> bool {
-        let Some(feature) = self.features.iter_mut().find(|feature| feature.id == id) else {
+        let Some(index) = self.features.iter().position(|feature| feature.id == id) else {
             return false;
         };
+        let feature = &mut self.features[index];
+        // Only these have faces to follow, and other kinds may hold a whole mesh.
+        let before = matches!(
+            feature.kind,
+            FeatureKind::Extrude(_) | FeatureKind::Primitive(_) | FeatureKind::PushPull(_)
+        )
+        .then(|| feature.kind.clone());
         edit(feature);
+        if let Some(before) = before.filter(|before| *before != feature.kind) {
+            follow::follow(&mut self.features, &[(index, before)]);
+        }
         self.restamp();
         true
+    }
+
+    /// For edits made without [`PartData::edit_feature`]: move the places of
+    /// features `before` has the same with the faces that changed since.
+    /// Restamp afterwards.
+    pub fn follow_moved_faces(&mut self, before: &PartData) {
+        let changed: Vec<(usize, FeatureKind)> = self
+            .features
+            .iter()
+            .zip(&before.features)
+            .enumerate()
+            .take_while(|(_, (now, was))| now.id == was.id)
+            .filter(|(_, (now, was))| now.kind != was.kind)
+            .map(|(index, (_, was))| (index, was.kind.clone()))
+            .collect();
+        follow::follow(&mut self.features, &changed);
     }
 
     /// Features evaluated at regeneration: before the rollback marker and not suppressed.

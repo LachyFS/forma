@@ -34,6 +34,13 @@ pub enum Motion {
         axis: Vec3,
         distance: f32,
     },
+    /// The same for the far end of a step that goes along with another face.
+    /// It has none when it runs out of the part, and then nothing moves.
+    Along {
+        point: Vec3,
+        axis: Vec3,
+        distance: f32,
+    },
     /// The round wall of `radius` about the axis changes its radius `by`.
     Grow {
         origin: Vec3,
@@ -47,7 +54,7 @@ impl Motion {
     /// Which faces move how, and how far.
     fn split(mut self) -> (Self, f32) {
         let far = match &mut self {
-            Self::Slide { distance, .. } => std::mem::take(distance),
+            Self::Slide { distance, .. } | Self::Along { distance, .. } => std::mem::take(distance),
             Self::Grow { by, .. } => std::mem::take(by),
         };
         (self, far)
@@ -96,16 +103,60 @@ pub fn motions(before: &PartData, after: &PartData) -> Option<Vec<Motion>> {
         }
         ([removed], []) => push(removed, distance(removed), 0.0),
         ([a, rest_a @ ..], [b, rest_b @ ..]) => {
-            let alone = a.id == b.id
-                && rest_a.len() == rest_b.len()
-                && rest_a
-                    .iter()
-                    .zip(rest_b)
-                    .all(|(a, b)| FeatureGeometry(a) == FeatureGeometry(b));
-            alone.then(|| changed(&a.kind, &b.kind)).flatten()
+            if a.id != b.id || rest_a.len() != rest_b.len() {
+                return None;
+            }
+            let mut all = changed(&a.kind, &b.kind)?;
+            for (a, b) in rest_a.iter().zip(rest_b) {
+                if FeatureGeometry(a) != FeatureGeometry(b) {
+                    all.extend(went_along(&a.kind, &b.kind)?);
+                }
+            }
+            Some(all)
         }
         _ => None,
     }
+}
+
+/// The movements of a later step that only went along with the face it was
+/// drawn on: its far end moves as far as the sketch did. The near end lies in
+/// the face that moved already.
+fn went_along(before: &FeatureKind, after: &FeatureKind) -> Option<Vec<Motion>> {
+    let (a, b) = match (before, after) {
+        (FeatureKind::Extrude(a), FeatureKind::Extrude(b)) => (a, b),
+        // A face takes the chamfers around it along by itself.
+        (FeatureKind::Chamfer(a), FeatureKind::Chamfer(b)) => {
+            let same = (a.distance, a.second_distance, a.tangent_chain)
+                == (b.distance, b.second_distance, b.tangent_chain);
+            return same.then(Vec::new);
+        }
+        _ => return None,
+    };
+    let (from, to) = (&a.sketch.plane, &b.sketch.plane);
+    let normal = from.normal();
+    let shift = to.origin - from.origin;
+    let distance = shift.dot(normal);
+    let straight = (from.x_axis, from.y_axis) == (to.x_axis, to.y_axis)
+        && (shift - normal * distance).length() <= 1.0e-5 * shift.length();
+    let same = a.sketch.same_curves(&b.sketch)
+        && a.profiles == b.profiles
+        && (a.distance, a.extent, a.flip) == (b.distance, b.extent, b.flip)
+        && (a.operation, a.on) == (b.operation, b.on)
+        && a.extent == ExtrudeExtent::OneSide;
+    if !straight || !same {
+        return None;
+    }
+    let inside = a.profiles.first().copied().or_else(|| {
+        crate::regions::default_region_points(&a.sketch)
+            .first()
+            .copied()
+    })?;
+    let reach = a.distance * if a.flip { -1.0 } else { 1.0 };
+    Some(vec![Motion::Along {
+        point: from.to_world(inside) + normal * reach,
+        axis: normal * reach.signum(),
+        distance: distance * reach.signum(),
+    }])
 }
 
 /// The movements for one feature whose parameters changed.
@@ -223,6 +274,8 @@ const WALL: f32 = 0.02;
 enum Bend {
     Slide(Slide),
     Grow(Grow),
+    /// Nothing there moves.
+    Still,
 }
 
 struct Slide {
@@ -345,7 +398,11 @@ impl Bend {
     fn new(mesh: &Mesh, motion: &Motion) -> Option<Self> {
         Some(match motion {
             Motion::Slide { point, axis, .. } => {
-                Self::Slide(Slide::new(mesh, *point, axis.try_normalize()?)?)
+                Self::Slide(Slide::new(mesh, *point, axis.try_normalize()?, false)?)
+            }
+            Motion::Along { point, axis, .. } => {
+                Slide::new(mesh, *point, axis.try_normalize()?, true)
+                    .map_or(Self::Still, Self::Slide)
             }
             Motion::Grow {
                 origin,
@@ -361,12 +418,15 @@ impl Bend {
         match self {
             Self::Slide(slide) => slide.displace(slide.distance(by), positions),
             Self::Grow(grow) => grow.displace(by, source, positions),
+            Self::Still => {}
         }
     }
 }
 
 impl Slide {
-    fn new(mesh: &Mesh, point: Vec3, axis: Vec3) -> Option<Self> {
+    /// `along` is for a step that goes along with another face: its own face
+    /// must be under the point, and may go as far as that one does.
+    fn new(mesh: &Mesh, point: Vec3, axis: Vec3, along: bool) -> Option<Self> {
         let welded = Welded::new(mesh);
         let near = welded.size * 1.0e-4;
         let level = point.dot(axis);
@@ -393,7 +453,10 @@ impl Slide {
                 best = Some(candidate);
             }
         }
-        let face = best?.2;
+        let (over, _, face) = best?;
+        if along && !over {
+            return None;
+        }
         let chosen = group(mesh, face);
         // From here on heights are over the face, along its outward normal.
         let against = mesh.face_normal(face as usize).dot(axis) < 0.0;
@@ -595,6 +658,10 @@ impl Slide {
                 limits.1 = limits.1.min(high);
             }
         }
+        if along {
+            // The walls' other ends move as far: nothing on them is passed.
+            walls.clear();
+        }
         Some(Self {
             axis,
             against,
@@ -602,7 +669,11 @@ impl Slide {
             walls,
             wall_faces,
             rims,
-            limits,
+            limits: if along {
+                (f32::NEG_INFINITY, f32::INFINITY)
+            } else {
+                limits
+            },
         })
     }
 
@@ -760,7 +831,7 @@ impl Steps {
         let slides = || {
             bends.iter().filter_map(|(bend, by)| match bend {
                 Bend::Slide(slide) => Some((slide, slide.distance(*by))),
-                Bend::Grow(_) => None,
+                Bend::Grow(_) | Bend::Still => None,
             })
         };
         let mut mesh = Mesh {
@@ -1083,6 +1154,24 @@ mod tests {
                 &with(&part, pocket, set_distance(distance)),
             );
         }
+    }
+
+    #[test]
+    fn a_plate_takes_what_is_on_it_along_exactly() {
+        let (mut part, [base, ..]) = plate();
+        for distance in [0.2, 0.31, 0.6] {
+            assert_exact("plate", &part, &with(&part, base, set_distance(distance)));
+        }
+        // A hole that runs out of the part has no far end to move.
+        part.push_feature(
+            "Hole",
+            extrude(
+                circle(at_height(0.3), Vec2::new(0.0, 0.3), 0.05),
+                2.0,
+                FeatureOperation::Cut,
+            ),
+        );
+        assert_exact("drilled", &part, &with(&part, base, set_distance(0.5)));
     }
 
     /// Constraints and dimensions leave a part's stamp alone, so the kernel is

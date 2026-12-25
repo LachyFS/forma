@@ -322,6 +322,8 @@ pub fn propagate(scene: &mut Scene, sketch_id: u64) -> Vec<(u64, Vec<u64>)> {
         if changed.is_empty() {
             continue;
         }
+        // Later steps go with the faces the sketch moved.
+        candidate.follow_moved_faces(scene.part(part_id).unwrap());
         candidate.restamp();
         if candidate.validate().is_err() {
             continue;

@@ -319,3 +319,65 @@ fn a_desk_dial_regenerates_at_its_real_size() {
         closed(&result);
     }
 }
+
+/// Making a plate thicker keeps the pocket open, the hole through and the
+/// edges chamfered: all of them go with the top face.
+#[test]
+fn features_go_with_the_plate_they_are_on() {
+    let outline = |x0, y0, x1, y1| {
+        let c = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        (0..4)
+            .map(|i| line(c[i], c[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let mut part = PartData::new(1, "Plate");
+    let plate = part.push_feature(
+        "Plate",
+        extrude(
+            ground(0.0),
+            outline(0.0, 0.0, 60.0, 40.0),
+            5.0,
+            FeatureOperation::NewBody,
+        ),
+    );
+    part.push_feature(
+        "Pocket",
+        extrude(
+            ground(5.0),
+            outline(10.0, 10.0, 30.0, 20.0),
+            2.0,
+            FeatureOperation::Cut,
+        ),
+    );
+    part.push_feature(
+        "Hole",
+        extrude(
+            ground(5.0),
+            vec![circle(at(45.0, 20.0), 3.0)],
+            100.0,
+            FeatureOperation::Cut,
+        ),
+    );
+    part.push_feature(
+        "Chamfer",
+        FeatureKind::Chamfer(ChamferFeature {
+            edges: vec![EdgeRef::line(
+                Vec3::new(0.0, 5.0, 0.0) * MM,
+                Vec3::new(60.0, 5.0, 0.0) * MM,
+            )],
+            distance: MM,
+            second_distance: None,
+            tangent_chain: false,
+        }),
+    );
+    let hole = std::f64::consts::PI * 9.0;
+    for height in [5.0_f64, 8.0, 50.0, 3.0, 5.0] {
+        part.edit_feature(plate, |feature| {
+            if let FeatureKind::Extrude(extrude) = &mut feature.kind {
+                extrude.distance = height as f32 * MM;
+            }
+        });
+        let expected = (60.0 * 40.0 - hole) * height - 20.0 * 10.0 * 2.0 - 60.0 * 0.5;
+        assert_volume(&format!("{height} mm"), &closed(&regen(&part)), expected);
+    }
+}
