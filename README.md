@@ -39,7 +39,7 @@ opens the same scene.
 | Materials | OpenPBR surfaces, a node editor that generates WGSL, and a code tab with live compiler diagnostics and procedural presets. | [Materials and shader code](#materials-and-shader-code) |
 | Rendering | A progressive path tracer: OpenPBR lobes, light sampling with multiple importance sampling, homogeneous volumes, subsurface scattering, dispersion, adaptive sampling, hardware ray queries where the GPU has them, and AI denoising. | [Render modes](#render-modes) |
 | Animation | Keyframes on any number, Blender's F-curve model (Bezier handles and Penner easings), a dope sheet with a curve view, and auto keying. | [Animation](#animation) |
-| Exchange | glTF 2.0 scenes with materials, cameras, lights and animation. STEP, OBJ, STL and PNG. | [Meshes and parts together](#meshes-and-parts-together) |
+| Exchange | glTF 2.0 scenes with materials, cameras, lights and animation. STEP, OBJ, STL and PNG, and 3MF from the CLI. | [Meshes and parts together](#meshes-and-parts-together) |
 | Browser | The same Studio in Chrome on WebGPU, CAD kernel included, with WebMCP tools for agents in the browser. | [In the browser](#in-the-browser) |
 | Automation | `solid` edits, renders and exports `.supersolid` files from scripts, runs batches of ops as one transaction, ships with agent skills, and writes a Blender script for reference renders. | [Headless CLI and agents](#headless-cli-and-agents) |
 
@@ -587,6 +587,15 @@ meshes adds a **Combine** row (Join, Cut, Intersect into the active object), and
 a mesh's Geometry section checks whether it is closed and manifold before
 offering **Convert to part**.
 
+### Features stay on their face
+
+A sketch drawn on a face, a pushed face and a chamfered edge keep to that face.
+Make a plate thicker and the pocket in its top keeps its depth, the boss on it
+rises with it and the chamfers around it go along. This works for
+the flat ends and straight sides of extrusions, boxes, the ends of cylinders and
+cones, and faces moved by push/pull. A feature on a revolved, combined or
+imported body stays where it was in space.
+
 ### Sketches stay linked
 
 Features made from a sketch remember it. Editing that sketch in Draw (any
@@ -618,15 +627,16 @@ Honestly, as of this release:
   change settles; very heavy parts show the ghost for a moment longer.
 - Region picks and face/edge references are stored geometrically; heavy sketch
   edits can still leave a feature pointing at nothing, which the timeline flags.
-- The pinned truck releases have no fillets. Chamfers work on straight, convex
-  edges between flat faces that end at convex corners. Edges that share a
-  corner need room there: with a hole or another face closer to the corner than
-  the chamfer distance, the feature is reported and skipped.
-- Booleans with spheres, cones and tori usually fail in truck (the feature
-  is reported and skipped); boxes, cylinders, extrusions and converted meshes
-  combine reliably. Sketches on a face cut and join exactly; other faces that
-  touch exactly are retried with the tool enlarged by a fraction of a
-  millimetre, and the feature is marked **Check** with the amount, or fail.
+- Chamfers work on straight, convex edges between flat faces that end at
+  convex corners. Edges that share a corner need room there: with a hole or
+  another face closer to the corner than the chamfer distance, the feature is
+  reported and skipped.
+- Booleans with spheres and tori usually fail in truck, and a pointed cone at
+  an odd angle sometimes does (the feature is reported and skipped). Boxes,
+  cylinders, truncated cones, extrusions and converted meshes combine
+  reliably. Sketches on a face cut and join exactly; other faces that touch
+  exactly are retried with the tool enlarged by a fraction of a millimetre,
+  and the feature is marked **Check** with the amount, or fail.
 - Push/pull works on flat faces of polyhedral parts, on faces whose neighbours
   all run along the move (such as the sides and the top of a drilled plate),
   and otherwise when the neighbouring faces are not coplanar with the move.

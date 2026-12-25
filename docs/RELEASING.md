@@ -73,7 +73,7 @@ files and signed `update-*.json` manifests are updater inputs.
 
 Only the final assembly/publication job has `contents: write`; package builds
 have read-only repository access. The assembly job requires the repository secret
-`SUPERSOLID_UPDATE_SIGNING_KEY`, an Ed25519 private key in PEM format. Its public key
+`FORMA_UPDATE_SIGNING_KEY` (it keeps the app's old name), an Ed25519 private key in PEM format. Its public key
 must match `crates/supersolid-update/update-public-key.txt`; the signer rejects a
 mismatch. A key and secret are configured for this repository. Back up the
 private key securely: GitHub does not allow retrieving secret values. No personal
