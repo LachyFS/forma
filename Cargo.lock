@@ -5938,7 +5938,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supersolid"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5975,7 +5975,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-cad"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -5998,7 +5998,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-cli"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6016,7 +6016,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6032,7 +6032,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-render"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6055,7 +6055,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-update"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6071,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "supersolid-web"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

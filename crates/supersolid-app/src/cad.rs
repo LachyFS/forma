@@ -1016,6 +1016,8 @@ impl Studio {
                                 "{name} regenerated in {:.0} ms · {faces}",
                                 result.stats.total_ms
                             );
+                        } else if let Some(done) = self.status.strip_suffix(" · Regenerating…") {
+                            self.status = done.to_owned();
                         }
                         self.cad.announce = false;
                         self.invalidate(true, cx);
