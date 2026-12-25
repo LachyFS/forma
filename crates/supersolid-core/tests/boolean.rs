@@ -633,23 +633,35 @@ fn many_loose_open_pieces_are_quick_and_all_cut_alike() {
         }
         (blocks, quads)
     };
+    // The best of three, as other work on the machine only adds time.
     let cut = |n: u32| {
         let (blocks, quads) = field(n);
-        let start = std::time::Instant::now();
         let options = BooleanOptions::default();
-        let result = blocks
-            .boolean(&quads, BooleanOperation::Difference, &options)
-            .unwrap();
-        println!("{n} x {n} loose pieces: {:?}", start.elapsed());
-        (result, start.elapsed().as_secs_f64())
+        let mut best = f64::INFINITY;
+        let mut faces = 0;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let result = blocks
+                .boolean(&quads, BooleanOperation::Difference, &options)
+                .unwrap();
+            best = best.min(start.elapsed().as_secs_f64());
+            faces = result.faces.len();
+        }
+        println!("{n} x {n} loose pieces: {best} s");
+        (faces, best)
     };
     let (single, _) = cut(1);
-    for n in [60, 90] {
-        let (result, seconds) = cut(n);
-        assert_eq!(result.faces.len(), (n * n) as usize * single.faces.len());
-        // Testing every open edge for every piece took over 3 s here.
-        assert!(n > 60 || seconds < 1.5, "{seconds} s");
+    let mut times = Vec::new();
+    for n in [30, 60, 90] {
+        let (faces, seconds) = cut(n);
+        assert_eq!(faces, (n * n) as usize * single);
+        times.push(seconds);
     }
+    // Four times the pieces take about four times as long. Testing every open
+    // edge for every piece would take sixteen times. A comparison holds on
+    // slow machines, where a limit in seconds does not.
+    let growth = times[1] / times[0];
+    assert!(growth < 9.0, "{growth} times as long, {times:?}");
 }
 
 #[test]
