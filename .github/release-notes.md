@@ -39,7 +39,7 @@ Your projects, theme and update settings carry over. `.forma` files still open, 
 
 The README has the full list.
 
-**Upgrading from 0.2.1 or later:** use **Updates → Restart to update** once the new version has downloaded, or install the package manually.
+**Upgrading from 0.2.1 or later:** use **Updates → Restart to update** once the new version has downloaded, or install the package manually. On macOS the updated app keeps its file name, `Forma.app`. You can rename it in Finder while it is closed.
 
 **Upgrading from 0.2.0 or earlier:** download and install this release once. Later releases can then update from inside the app.
 
