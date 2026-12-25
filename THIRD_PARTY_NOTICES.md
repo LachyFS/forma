@@ -1,10 +1,12 @@
 # Third-party notices
 
-Forma's own code is licensed `MIT OR Apache-2.0` (see the workspace
-`Cargo.toml`). The CAD kernel layer (`crates/forma-cad`) links the following
-Apache-2.0-only crates, which therefore apply to Forma binaries under the terms
+Supersolid's own code is licensed `MIT OR Apache-2.0` (see the workspace
+`Cargo.toml`). The CAD kernel layer (`crates/supersolid-cad`) links the following
+Apache-2.0-only crates, which therefore apply to Supersolid binaries under the terms
 reproduced below. Bundled fonts and icons carry their own licenses in
-`assets/fonts/LICENSE-Inter.txt` and `assets/icons/LICENSE-lucide.txt`.
+`assets/fonts/LICENSE-Inter.txt`, `assets/fonts/LICENSE-DejaVu.txt` (DejaVu
+Sans Mono, a subset bundled for the browser build's code editor) and
+`assets/icons/LICENSE-lucide.txt`.
 
 ## truck — B-rep CAD kernel
 
@@ -21,8 +23,17 @@ Source: <https://github.com/ricosjp/truck>. License: Apache-2.0.
 | `truck-polymesh` | 0.6.0 | |
 | `truck-modeling` | 0.6.0 | |
 | `truck-shapeops` | 0.4.0 | |
-| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed; see `vendor/truck-meshalgo/FORMA-PATCH.md` |
+| `truck-meshalgo` | 0.4.0 | **Modified**: vendored in `vendor/truck-meshalgo` with the `vtk` default feature and a `deny(warnings)` attribute removed and faces divided evenly by their own bend; see `vendor/truck-meshalgo/SUPERSOLID-PATCH.md` |
 | `truck-stepio` | 0.3.0 | |
+
+## gpui_renderer_wgpu: the wgpu renderer of GPUI
+
+Copyright 2022 - 2025 Zed Industries, Inc. Source: <https://github.com/zed-industries/gpui>.
+License: Apache-2.0.
+
+| Crate | Version | Notes |
+| --- | --- | --- |
+| `gpui_renderer_wgpu` | 0.3.0 | **Modified**: vendored in `vendor/gpui_renderer_wgpu` with additions for the browser build (a shared WebGPU device, atlas images backed by application textures, text rasterization options); see `vendor/gpui_renderer_wgpu/SUPERSOLID-PATCH.md` |
 
 ## Related Apache-2.0 crates used by truck
 
@@ -43,7 +54,7 @@ BSD-2-Clause, or MIT OR Apache-2.0) and are listed with their licenses in
 
 ## earcut — polygon triangulation (ported)
 
-`crates/forma-app/src/cad_tools/earcut.rs` is a Rust port of the algorithm in
+`crates/supersolid-app/src/cad_tools/earcut.rs` is a Rust port of the algorithm in
 mapbox/earcut (<https://github.com/mapbox/earcut>), used for ghost previews.
 
 ```text

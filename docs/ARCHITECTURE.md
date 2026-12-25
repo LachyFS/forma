@@ -1,6 +1,6 @@
 # Architecture
 
-Forma's main crates are below. Scene data — meshes, sketches and parametric
+Supersolid's main crates are below. Scene data — meshes, sketches and parametric
 part histories alike — is plain serializable data, independent of UI, GPU
 resources and the CAD kernel; the native app owns interaction and coordinates
 the renderer and the CAD kernel through workers. Meshes and parts meet at one
@@ -10,11 +10,16 @@ without knowing about B-reps.
 
 | Crate | Responsibility |
 | --- | --- |
-| `forma-core` | The scene graph and its data: indexed polygon meshes and their tools (primitives, subdivision, extrusion/inset, convex bevels, triangulation, normal orientation), sketches with their planar arrangement into profiles, part feature histories, materials, object transform/origin utilities, camera, picking, history and scene/OBJ/STL I/O. |
-| `forma-cad` | B-rep CAD on the [truck](https://github.com/ricosjp/truck) kernel: part regeneration from feature histories, robust booleans, tessellation into grouped Forma meshes, part ↔ mesh conversion, STEP I/O, and the crash-isolated worker process and host. |
-| `forma-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
-| `forma-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
-| `forma` (`crates/forma-app`) | GPUI workspace: commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
+| `supersolid-core` | The scene graph and its data: indexed polygon meshes and their tools (primitives, subdivision, extrusion/inset, convex bevels, triangulation, normal orientation), sketches with their planar arrangement into profiles, part feature histories, materials, object transform/origin utilities, camera, picking, history and scene/OBJ/STL I/O. |
+| `supersolid-cad` | B-rep CAD on the [truck](https://github.com/ricosjp/truck) kernel: part regeneration from feature histories, robust booleans, tessellation into grouped Supersolid meshes, part ↔ mesh conversion, STEP I/O, and the crash-isolated worker process and host. |
+| `supersolid-render` | Native Metal and wgpu compute pipelines, shared triangle/BVH upload and light transport, progressive film, immutable display frames and PNG readback. |
+| `supersolid-update` | Authenticated full-package updates: signed release metadata, verified downloads. No GUI or installation policy. |
+| `supersolid` (`crates/supersolid-app`) | GPUI workspace, built as a library whose `run_studio` opens the studio on a GPUI application and as the native `supersolid` executable that adds the process-level pieces (CAD worker mode, update startup, command-line harnesses): commands, inspector, outliner, transforms, Draw mode, the CAD host integration, feature timeline and direct-modelling tools, native dialogs, viewport overlays, render scheduling, the startup scene, and the smoke and UI-capture harnesses. |
+| `supersolid-web` | The browser build (`wasm32-unknown-unknown`): a GPUI 0.3 web entry point, in-browser CAD through the in-process host, and WebMCP tools for in-browser agents. See [WEB.md](WEB.md) and [WEBMCP.md](WEBMCP.md). |
+
+`supersolid-core` and `supersolid-cad` also build for the browser. There,
+file I/O gives way to byte-based scene, OBJ and STL I/O, and CAD runs in the
+page through `InProcessHost` instead of a worker process (see below).
 
 ## Scene and geometry
 
@@ -95,13 +100,47 @@ transaction commits; the renderer caches both entry-point pipelines by source.
 Invalid project code uses a reported PBR fallback. There is no node graph.
 See [material contracts and limits](MATERIALS.md).
 
+## Polygon modelling and modifiers
+
+Edit-mode operators, UV unwrapping and the modifier stack live in
+`supersolid-core` and are described in [Polygon modelling](MODELLING.md).
+Meshes carry optional per-corner UV maps, per-vertex weight layers and seam and
+sharp edge flags in `Mesh::attributes`; every operator builds its output
+through `MeshBuilder`, which interpolates these from recorded provenance, and
+every operator is transactional, bounded and returns the new selection.
+
+Mesh objects hold a `modifiers` list next to their mesh and materials. The
+stack is pure (`evaluate_modifiers(base, &modifiers)`), and the scene evaluates
+it lazily behind `&Scene` with a per-object append-only cache keyed by a hash
+of the base mesh, the settings, the evaluation mode and any referenced
+objects. `Scene::mesh_instance` and `mesh_instances` return the viewport
+evaluation in `MeshInstance::mesh`, so render, picking and export see the
+modified surface, while `MeshInstance::base_mesh`, `cage_instance` and
+`pick_cage` expose the editable cage for edit-mode tools. Final renders should
+use `mesh_instances_for(EvalMode::Render)`. A failing modifier is skipped and
+reported through `modifier_issues`; it never panics.
+
 ## Sketches and Draw mode
 
-A `Sketch` (`forma-core/src/sketch.rs`) is a `SketchPlane` — an origin and two
+A `Sketch` (`supersolid-core/src/sketch.rs`) is a `SketchPlane` — an origin and two
 orthonormal axes in its owner's space — plus `SketchEntity`s: lines, arcs and
 circles in plane coordinates, each optionally marked construction. Sketches
-hold no constraints and no kernel types; limits on coordinates and curve count
-(25,000) keep every derived structure interactive.
+hold no kernel types; limits on coordinates and curve count (25,000) keep every
+derived structure interactive.
+
+A sketch can also hold relations (`sketch/constraints.rs`): free points,
+constraints, dimensions, the part edges its curves follow and the face it was
+drawn on. They name curves, and points of curves, by `SketchId`, one id space
+per sketch that never reuses an id. The curves stay the authoritative geometry,
+so profiles, the kernel, picking and export do not read relations, and a part's
+content stamp covers only the plane and the curves: constraining a sketch or
+moving a dimension label never regenerates a part. Holes are the exception,
+because they are drilled at a sketch's points, so their stamp counts the point
+positions too. Sketches saved before ids
+existed load without them and save unchanged; `Sketch::adopt` assigns ids and
+turns corners that merely matched into `Coincident` constraints when such a
+sketch is first edited. References to missing curves are dropped on load, with
+a note, rather than failing the file.
 
 Profiles come from a planar arrangement (`sketch/arrangement.rs`), evaluated
 in `f64`: curves are split wherever they cross, touch or overlap, coincident
@@ -113,7 +152,7 @@ Construction curves never enter the arrangement. CAD features consume profiles
 through region picks (interior points), never through region indices, so picks
 survive edits.
 
-Draw mode (`crates/forma-app/src/sketch/`) keeps the scene as the single source
+Draw mode (`crates/supersolid-app/src/sketch/`) keeps the scene as the single source
 of truth. A `DrawSession` holds only the edited object's id (created with the
 first curve, so leaving an unused session changes nothing), its plane, and
 transient tool, snap, numeric-entry and drag state. Every completed operation —
@@ -141,15 +180,41 @@ points, and a Join/Cut/Intersect/New body operation), `Combine` (tool bodies wit
 their own nested histories and a part-space transform), `PushPull` (a persistent
 `FaceRef`), `Chamfer` (`EdgeRef`s) and `BaseBody` (a converted mesh or an
 embedded STEP document). A feature can record the object it came from in
-`source`. No kernel types appear in `forma-core`.
+`source`. No kernel types appear in `supersolid-core`.
+
+`part/kinds.rs` adds `Fillet`, `Shell`, `Hole`, `Pattern`, `Mirror` and `Plane`,
+and two extents for extrusions, `ThroughAll` and `ToPlane`. These are the file
+format and its rules only. The kernel does not build them yet: `connect.rs` in
+`supersolid-cad` answers each with a plain error, the rest of the part still
+builds, and nothing in the editor creates them.
+
+Features refer to each other by id. A `PlaneRef` is the flat end of an extrusion
+(`Cap`), the flat side one line of its sketch made (`Side`), any flat `Face`
+found by a point on it, or a `Plane` feature. Extrusions, revolves and holes
+carry one in `on` when their sketch follows something in the part. Patterns and
+mirrors list the features they repeat. A reference to a feature that is gone is
+an issue at regeneration, never a load error. Whoever copies features into
+another history must keep these pointing at the right ones: `renumber_features`
+assigns new ids and moves the references with them, and `remap_feature_ids`
+moves references alone.
+
+`FeatureField` (`part/fields.rs`) names every number a feature holds, with
+`value` and `set` in the units people type: metres, degrees and plain counts.
+`FieldKey` is its name in a file, such as `radius` or `spacing.0`, and must
+never change. `Feature::expressions` maps those keys to formulas. The number in
+the feature stays authoritative and formulas are left out of the stamp, so a
+part opens and regenerates without evaluating anything. `set` drops the formula
+of the value it changes, so a typed or dragged number is not undone the next
+time formulas are worked out.
 
 Kernel face and edge ids do not survive edits, so references are geometric:
 a `FaceRef` is a point on the face and its outward normal, resolved at
 regeneration to the face with a matching normal that lies nearest in its own
 plane (offsets along the normal weigh less, so a face moved by an earlier
-feature is still found). `forma_cad::face_ref_from_pick` builds one from a
-viewport pick on the cached tessellation without the kernel. `EdgeRef`s are
-straight-edge end points.
+feature is still found). `supersolid_cad::face_ref_from_pick` builds one from a
+viewport pick on the cached tessellation without the kernel. An `EdgeRef` is an
+edge's end points and its shape: a line, an arc, a whole rim or another curve.
+Chamfers take straight edges only.
 
 `mesh` is the cached tessellation of the last regeneration: an ordinary
 `MeshData` block, so rendering, picking, measurements and OBJ/STL export use
@@ -162,7 +227,11 @@ recursively through combine tools — never names or sources), the rollback
 marker and tessellation quality, so renaming or relinking never forces a
 regeneration. `evaluated` records which stamp produced the cache and the
 feature issues it reported; issues flagged `warning` mean the feature applied
-approximately rather than failed. A regeneration that produces nothing (worker
+approximately rather than failed. It also records the `KERNEL_VERSION` that
+built it. A result with issues from an older kernel does not count as evaluated,
+so a feature that failed is tried again once a newer kernel might build it, and
+a result without issues is kept. Raise the version whenever the kernel learns to
+build something it used to refuse. A regeneration that produces nothing (worker
 failure, or a tessellation the scene rejects) is recorded only in the
 session-only `failed` field: it stops resubmission, keeps the older cache, is
 never saved, and reopening the file retries. Editing helpers restamp; loading
@@ -171,12 +240,21 @@ cache. Validation rejects a part cache that is also an editable mesh's data or
 another part's cache. Undo restores whole scenes including caches, and the
 stamp check requests regeneration when needed.
 
-### Kernel layer (`forma-cad`)
+### Kernel layer (`supersolid-cad`)
 
 truck is pinned to its crates.io releases (`truck-modeling`/`-topology`/
 `-polymesh` 0.6.0, `-shapeops` 0.4.0, `-meshalgo` 0.4.0 vendored without its
-`vtk` default, `-stepio` 0.3.0). It works in cgmath `f64`; conversion to glam
-happens at the crate boundary. Features evaluate in order against the body
+`vtk` default and with a lighter division of faces, `-stepio` 0.3.0). It works
+in cgmath `f64`; conversion to glam happens at the crate boundary.
+
+Documents store metres and the kernel works in millimetres. truck compares
+lengths against an absolute 1e-6, so a 2 mm hole fails in metres and is far
+from that limit in millimetres. `units.rs` converts sketches, features,
+references and meshes where they are read and results where they leave; feature
+hashes are taken from the unscaled document. Lengths in messages are written
+as `{len:0.0123}`, in metres, for the app to show in the document's unit.
+
+Features evaluate in order against the body
 built so far. A failing feature becomes a `FeatureIssue` (which feature, why,
 what to try) and is skipped, so the rest of the history still regenerates.
 Bodies after each feature are memoized per part by a hash chain over the
@@ -192,6 +270,21 @@ before sweeping, profiles touching a revolve axis use `builder::cone` so poles
 close without degenerate faces, and every new solid is oriented outward by its
 tessellated volume.
 
+`analytic.rs` recovers the exact plane, cylinder, cone, sphere or torus behind
+any truck surface, and the line or arc behind a curve, and makes surfaces back
+from them. `brep.rs` opens a solid as indexed lists of vertices, edges and
+faces, for features that change a body locally, and closes it again with
+checks. Round faces start 18° from the axes of what they are drawn on, because
+truck struggles where a seam lies in a plane of symmetry.
+
+truck traces a cut by asking both surfaces for the parameters nearest to a
+point, thousands of times per face. `trace.rs` hands it surfaces that answer
+with formulas for planes and turned lines, which is most of what parts are made
+of, and curves that never fail to answer. truck solves for the corners of a cut
+to within 1e-6. They are then moved to where their faces meet exactly, with the
+lines and arcs that end there, or the next cut would find them off their faces
+on parts of several metres.
+
 truck's booleans need a guard layer, measured during the dependency audit:
 
 - **Tolerance** for intersection tracing scales with part size and the
@@ -204,8 +297,10 @@ truck's booleans need a guard layer, measured during the dependency audit:
   extended by a sliver only where probes prove it changes nothing (empty space
   beyond a cut's cap, material beyond a join's), so pockets, through cuts and
   bosses sketched on faces are exact.
-- **Retries**: a finer tracing tolerance, then the tool inflated by a tiny
-  overshoot about its centre so coplanar or flush faces separate. That result
+- **Retries**: finer tracing tolerances, then a round body turned about its
+  own axis, which moves its seams and nothing else (bores of one size that
+  cross touch in two points, and truck only gets past those along a seam), and
+  last the tool inflated by a tiny overshoot about its centre so coplanar or flush faces separate. That result
   is approximate, so the feature gets a `warning` issue stating how far the
   tool was enlarged.
 - **Validation** of every result: closed shells, plausible volume, probe
@@ -225,12 +320,23 @@ truck's booleans need a guard layer, measured during the dependency audit:
 
 Push/pull tries, in order: the polyhedral path (every face planar, every edge
 straight: the face's vertices move to the nearest point on the moved plane and
-their other incident planes, rejecting collapses), the prism path (bodies that
-are extrusions along the face normal, such as drilled plates, re-extruded from
-their base face), and finally an overlapping join or cut with the extruded
-face. Chamfers subtract a triangular wedge whose sides overshoot outside the
-body so no face is coplanar with an existing one; they support straight convex
-edges between planar faces that end at convex corners.
+their other incident planes, rejecting collapses), sliding the face
+(`slide.rs`: faces whose neighbours all run along the normal, whose walls grow
+or shrink, with a step where a neighbour lies in the same plane), the prism path
+(bodies that are extrusions along the face normal, such as drilled plates,
+re-extruded from their base face), and finally an overlapping join or cut with
+the extruded face. Two sketch lines in a row stay two sides, so half of a side
+can be moved.
+
+Chamfers support straight convex edges between planar faces that end at convex
+corners. `chamfer.rs` cuts them into the faces beside the edge: every chamfer is
+a plane that trims the edges it crosses, so chamfers that meet at a corner are
+mitred exactly. Cutting them one after the other with booleans failed at random
+there, because each tool touches the face the last one left in a point. Where
+something else reaches into the slice, such as a hole near the edge, the chamfer
+is a boolean cut with a triangular wedge whose sides overshoot outside the body,
+so that no face is coplanar with an existing one. That is refused for edges that
+share a corner.
 
 Meshes become parts through `BaseBody::Mesh`: closed, consistently oriented
 manifold meshes only (`check_closed_manifold` explains failures before any
@@ -241,25 +347,42 @@ by baking: hole-free planar faces become single n-gons, curved faces stay
 triangles, and vertices are welded so polygon tools see one connected surface.
 
 STEP export bakes intersection curves (truck-stepio 0.3 writes raw boolean
-results that do not read back), converts metres to truck's millimetres, applies
-object world transforms and writes a fixed header timestamp, so output is
-deterministic. Import reads the length unit from the parsed unit entities (the
+results that do not read back), applies object world transforms, gives revolved
+faces the sense their surface has when read back (truck writes the opposite one,
+and mirroring turns it round again), writes round faces that were scaled
+unevenly as rational splines because STEP has no other form for them, and writes
+a fixed header timestamp, so output is deterministic. Import reads the length unit from the parsed unit entities (the
 unit `GLOBAL_UNIT_ASSIGNED_CONTEXT` assigns, with `SI_UNIT` prefixes and
 `CONVERSION_BASED_UNIT` factors evaluated — never from names in the file),
 keeps the document as a
 `BaseBody::Step` and regenerates from it; imported geometry renders and exports
-but cannot take part in booleans yet.
+but cannot take part in booleans yet. `imported.rs` turns the curves and surfaces
+of a file into the kernel's own, exact ones where they are planes, cylinders,
+cones, spheres or tori, so imported and modelled bodies share the tessellation
+below. Faces it cannot read are counted and reported on the part.
 
 ### Tessellation and display
 
 Each B-rep face is tessellated with a chord tolerance relative to the part's
-size, tightened by its smallest construction radius so a facet turns at most
-6–22° depending on `TessellationQuality`, within a 1.5 million triangle budget.
-Faces keep separate vertices, so the renderer's normal smoothing (which averages
-over shared vertices) gives crisp creases between B-rep faces and smooth shading
-within curved ones. Neighbouring faces whose exact surface normals agree within
-about 2° along their shared edge — such as the patches truck uses for a
-cylinder side — share a face group and welded vertices, hiding the seam.
+size, and each curve and face by its own radius so a facet turns at most 6–22°
+depending on `TessellationQuality`, within a 1.5 million triangle budget. Edges
+are divided once for both faces beside them, so meshes are closed by
+construction. `facets.rs` lays each face flat and triangulates its outline: a
+cylinder wall has two triangles per step and no rows along it. Where straight
+pieces of an outline cross because two curves come close, those edges are divided
+more finely. Curves that really cross by less than the kernel's tolerance get a
+corner where they do, and the face a fold too small to see. truck's own
+tessellator handles the few faces this cannot lay flat, between the same points.
+Afterwards points that are one in single precision merge and triangles without
+area are taken out in a way that keeps the mesh closed. What is still open is
+counted, and the part gets an issue that its surface has gaps.
+
+B-rep faces on one analytic surface, such as the patches truck uses for a
+cylinder side, share a face group and vertices, hiding the seam. Groups that
+meet at a crease keep separate vertices, so the renderer's normal smoothing
+(which averages over shared vertices) gives a crisp edge there. Groups that run
+into each other within about 2°, such as a rounded corner and the flat side
+beside it, stay separate faces to pick but share vertices.
 
 `Mesh::groups` (optional, one entry per polygon, omitted from older files)
 carries the face group. Picking a polygon resolves to its group;
@@ -270,11 +393,24 @@ Wireframe, edit overlays and selection highlights show B-rep edges, never
 tessellation diagonals. Ungrouped meshes keep exactly their previous edges, and
 the geometry-preparation oracle checks both.
 
+`MeshAttributes::corner_normals` can hold the exact surface normal at each face
+corner, packed into two 16-bit numbers. It belongs to one tessellation, so every
+polygon edit and conversion drops it, and a mesh without it derives its normals
+as before. Nothing writes or draws these yet.
+
+The protocol also has room for what editing needs to know about a result:
+`FaceInfo::shape` (the exact surface), `RegenResult::edges` (each edge with the
+faces it joins, whether it is convex, concave or tangent, and points along it),
+`planes` (where each plane feature ended up) and `limits` (the largest value a
+feature could take). `Request::Measure` asks for volume, area and centre of mass.
+All are optional in the JSON. The worker leaves the first four empty and answers
+the last with an error until the kernel supplies them.
+
 ### Worker process
 
 Kernel calls can panic, abort the process (stack overflow) or loop forever, so
-the editor never runs them in-process. `CadHost` (in `forma-cad`) owns a
-`forma --cad-worker` child process — the same executable, branching before the
+the editor never runs them in-process. `CadHost` (in `supersolid-cad`) owns a
+`supersolid --cad-worker` child process — the same executable, branching before the
 updater or any window starts — and talks to it with length-prefixed JSON frames
 behind an 8-byte magic, so stray text a dependency prints on stdout is skipped.
 One request runs at a time on the host thread; queued regenerations of the same
@@ -294,13 +430,23 @@ mid-computation, and `Studio::shutdown_cad` kills it from the app-quit hook.
 `WorkerMode::InProcess` runs the same request handler without isolation for
 tests.
 
-In the editor (`crates/forma-app/src/cad.rs`), every geometry invalidation calls
+Callers that do not care where the kernel runs use the `CadBackend` trait
+(`submit`, `regenerate`, `pending`, `shutdown`) and `default_backend(sink)`,
+which is the process host natively and `InProcessHost` in the browser, where
+there are no processes or threads. `InProcessHost` runs the same protocol and
+handler in the calling thread, one job per scheduled task (`setTimeout(0)` in
+the browser), coalescing queued regenerations of a part. It has no isolation:
+a kernel panic ends the WebAssembly instance, a hang freezes the page, and
+the per-feature timeout cannot apply. [WEB.md](WEB.md) covers the limits and
+the Web Worker that would restore isolation.
+
+In the editor (`crates/supersolid-app/src/cad.rs`), every geometry invalidation calls
 `sync_parts`, which submits each part whose cache is stale and not already
 requested. Results arrive through an async channel and are installed with
 `Scene::set_part_tessellation`, which drops stale stamps. Nothing waits on the
 UI thread; the status line reports regeneration results and issues.
 
-The startup and New project scene (`crates/forma-app/src/startup.rs`) puts
+The startup and New project scene (`crates/supersolid-app/src/startup.rs`) puts
 polygon meshes beside a bracket part whose history is built from sketches, and
 selects the part so its timeline shows. Its part arrives without a cache, like
 a hand-made file, so launch submits it at once; the first render request waits
@@ -311,7 +457,7 @@ smoke test checks the launched scene.
 
 ### Timeline, feature editing and associativity
 
-`crates/forma-app/src/timeline/` owns the history workflow; its views are
+`crates/supersolid-app/src/timeline/` owns the history workflow; its views are
 `ui/timeline.rs` (the dock) and `ui/feature_inspector.rs` (the Part section).
 
 - **State.** `TimelineState` lives in `PanelState`: the selected feature as a
@@ -355,7 +501,7 @@ smoke test checks the launched scene.
 
 ### Direct modelling tools
 
-`crates/forma-app/src/cad_tools/` holds Extrude, Revolve, Push/Pull, part edit
+`crates/supersolid-app/src/cad_tools/` holds Extrude, Revolve, Push/Pull, part edit
 mode with Chamfer, and the adjust-last-operation panel. Hooks in shared code are
 single calls: `cad_tool_key`, `cad_tool_mouse_down|move|up` (viewport and window
 input, before the generic handlers), `cad_tool_before_command` (in
@@ -468,7 +614,7 @@ Export still shares the physical GPU and can reduce viewport throughput.
 
 ## Editor appearance
 
-The workspace chrome lives in `crates/forma-app/src/ui/`. `tokens` holds the
+The workspace chrome lives in `crates/supersolid-app/src/ui/`. `tokens` holds the
 spacing, radius, control-height, type and motion scales; `assets` embeds the
 Lucide-based SVG icons and the Inter font; `components` builds every control from
 those tokens. Shell regions (`titlebar`, `hud`, `outliner`, `inspector`,
@@ -482,11 +628,12 @@ figures are `stat_tile`s (the part summary, mesh geometry and sketch
 inspector share them) or `readonly_row`s with plain text, while
 `disabled_field_row` is reserved for inputs that are temporarily unavailable.
 Commands that cannot run stay listed in the palette, dimmed, with the reason
-(`Studio::command_unavailable`) instead of disappearing. GPUI 0.2 measures
-no-wrap text once and caches that unconstrained size, so `text_ellipsis` only
-works when a text's width is known before layout; text in content-sized rows
+(`Studio::command_unavailable`) instead of disappearing. GPUI 0.2 measured
+no-wrap text once and cached that unconstrained size, so `text_ellipsis` only
+worked when a text's width is known before layout; text in content-sized rows
 (the status bar, the feature inspector's sketch link) is shortened with
-`components::fit_text`, which truncates with the font's real metrics.
+`components::fit_text`, which truncates with the font's real metrics. This has
+not been re-checked since the move to GPUI 0.3.
 
 The app's `theme` module defines semantic color tokens (surfaces, lines, ink tiers,
 accent, status and axis colors) and five built-in presets that map onto them.
@@ -496,16 +643,17 @@ Return commits it. Theme changes notify GPUI without invalidating the renderer o
 mutating the scene, dirty state, or undo history. Axis identities and material
 swatches retain their scene meaning across themes.
 
-The selected stable theme ID is saved atomically to `forma/color-theme` beneath
+The selected stable theme ID is saved atomically to `supersolid/color-theme` beneath
 macOS's `~/Library/Application Support`, Windows's `%APPDATA%`, or Linux's
-`$XDG_CONFIG_HOME` (falling back to `~/.config`). Missing or unknown IDs use Forma
+`$XDG_CONFIG_HOME` (falling back to `~/.config`). Missing or unknown IDs use Supersolid
 Dark. I/O failures retain the usable session theme and report through the status
 bar. Native smoke tests use a preference file inside their output directory.
 
 ## GPU pipeline and surface ownership
 
-A public `Renderer` selects native Metal on macOS by default, or wgpu using
-Metal, DirectX 12 or Vulkan. The application passes its selected backend to both
+A public `Renderer` selects wgpu by default on every platform (Metal, DirectX
+12, Vulkan, or WebGPU in the browser). The legacy native Metal renderer is still
+selectable on macOS but receives no new features. The application passes its selected backend to both
 the viewport worker and independent export workers. `RenderSettings`, geometry
 fingerprints, uniforms, BVH construction, bounded HDR decoding and built-in HDR
 rigs are shared across implementations. WGSL ports preserve the Metal shader
@@ -560,7 +708,7 @@ baking happens on the render worker only when a new light is selected. Custom
 HDR files are validated on a background executor before applying them; request
 identity guards reject stale completions after selecting another environment.
 
-For native Metal, GPUI 0.2.2's macOS surface compositor requires bi-planar NV12. Forma therefore
+For native Metal, GPUI's macOS surface compositor (0.2.2 and 0.3.0 alike) accepts only full-range bi-planar NV12. Supersolid therefore
 converts its RGB film to full-range BT.601 NV12 on the GPU and obtains output
 planes from a CoreVideo pixel-buffer pool. Normal display performs no CPU pixel
 copy. PNG export reads the RGB film, avoiding display chroma subsampling.
@@ -579,13 +727,18 @@ storage only after all consumers release it. These rules justify sending a
 completed frame between the worker and GPUI threads.
 
 Detailed BSDF, estimator, BVH and display behavior lives in the
-[renderer documentation](../crates/forma-render/README.md).
+[renderer documentation](../crates/supersolid-render/README.md).
 
 ## Documents and undo
 
-The `.forma` format is versioned JSON with `format`, `version` and `scene` fields.
+The `.supersolid` format is versioned JSON with `format`, `version` and `scene` fields.
+Version 5 adds the document's `units`, its named `parameters`, a `section` view
+and the feature kinds and fields described under [CAD parts](#cad-parts).
+Version-4 files open unchanged and keep their stamps, so only parts that had
+issues regenerate. A file without `units` was made in metres and stays that way.
+A document that uses none of this saves the same scene as before.
 Version 4 adds CAD part data blocks (`parts`) and part objects; version-3 files
-migrate by gaining an empty part list, and files from a newer Forma are refused
+migrate by gaining an empty part list, and files from a newer Supersolid are refused
 with a clear message. Version 3 stores shader settings, custom code and embedded texture images alongside
 the object graph, reusable mesh/material data blocks,
 collections, typed object payloads, camera, world and render preferences.
@@ -596,34 +749,64 @@ tool, viewport shading mode and preview environment controls are session state.
 
 Load checks finite values, camera/material ranges, unique IDs, polygon indices,
 triangulability and aggregate geometry limits before replacing the current scene.
+Sketch constraints, dimensions and projections that name missing curves do not
+make a file unreadable: they are removed, and `Scene::load_with_notes` and
+`Scene::from_bytes_with_notes` say how many. The app shows that in its status
+line, `solid` in its notes and the browser tools in their reply, because the
+next save makes the repair permanent.
 Save validates first, writes and syncs a temporary file beside the destination,
 then renames it atomically. A failed write leaves the previous document intact.
 The app asks before discarding a dirty document on new/open/close.
+
+`app/document.rs` holds the rules for replacing and losing documents. `mark_edited`
+is the one way to record an edit: it sets `dirty` and counts the edit, so a save
+clears `dirty` only if nothing changed while it ran. The render generation is no
+measure of that, because camera moves, playback and finished parts bump it too.
+The project epoch changes with the document, and dialogs, saves and imports check
+it before they use their result. An import merges into the scene as it is when the
+file has been read, after any running drag or tool has ended (`holds_earlier_scene`).
+It takes the selection only if nobody is working on it (`selection_in_use`).
 
 History stores up to 64 whole-scene checkpoints and trims older snapshots using
 an estimated 256 MiB geometry budget. Shared mesh data is counted once per scene
 rather than once per object instance. At least one transaction is retained even
 if its single scene exceeds that budget. A new edit clears the redo branch. This
 is a straightforward initial transaction model; large-scene editing would
-benefit from operation-level history and copy-on-write data blocks.
+benefit from operation-level history and copy-on-write data blocks. The section
+view is saved with a document but is not an edit: undo and redo keep whichever
+one is showing.
 
 OBJ is a geometry interchange path, not a project format. Import handles polygon
 faces, positive/negative indices, common `v/vt/vn` syntax and line continuations;
-groups become one editable object. Supplied UVs, normals and MTL data are not
-retained. Export bakes object transforms and reverses winding for reflections.
+groups become one editable object. Each `usemtl` group becomes a material
+slot, in first-use order. When a file is imported from disk, `.mtl` libraries
+beside it (never outside its folder) set base color from `Kd`, specular weight
+and tint from `Ks`, roughness from `Ns` and opacity from `d` or `Tr`, as
+Blender's importer maps them; byte imports create one default material per
+name. Supplied UVs and normals are not retained. Export bakes object
+transforms, reverses winding for reflections and writes a `usemtl` line for
+each run of faces with the same slot material; it does not write a `.mtl`. It
+covers visible objects, like the other formats, or a selection of them.
+
+Real files hold faces that are no use as geometry: slivers without area,
+repeated corners, polygons that cross themselves and, in OBJ, faces with one or
+two corners. OBJ and STL import leave those out, as glTF import does, and report
+how many in the import's notes; such faces fail a file only when no usable one is
+left. Corners repeated in a row are merged first. A line that cannot be read, or
+a corner that names a missing vertex, still fails the whole file.
 
 STL is a unitless triangle exchange path. The app asks for millimetres,
 centimetres, metres or inches before import/export; core APIs take an explicit
 positive finite metres-per-unit factor. Import multiplies file coordinates by
 that factor, and export divides world coordinates by it. Neither direction
-remaps axes: Forma's right-handed +Y-up coordinates are preserved. Materials and
-vendor color attributes are omitted. Supplied facet normals are checked for
-finite values but geometry winding determines editable normals.
+remaps axes: Supersolid's right-handed +Y-up coordinates are preserved. Materials and
+vendor color attributes are omitted. Supplied facet normals are not read:
+geometry winding determines editable normals.
 
 The STL reader supports binary and ASCII, including multiple ASCII solids and
 LF, CRLF or CR line endings. Exact binary record length and count take precedence
 over a `solid` header. The reader rejects truncated records, trailing binary
-data, malformed facets and degenerate or out-of-range converted geometry. Exact
+data, malformed facets and out-of-range converted geometry. Exact
 coordinate deduplication canonicalizes signed zero without proximity welding.
 File reads are bounded at 256 MiB; a mesh allows at most two million vertices and
 triangles. OBJ and STL share import capacity checks for objects, meshes,
@@ -640,6 +823,46 @@ destination. A same-directory temporary file and atomic rename protect existing
 exports. Import and export run on background executors with the document/snapshot
 guards used by the other exchange paths.
 
+3MF is the export for slicers (`threemf::encode`, `solid export part.3mf`). It
+always means millimetres with Z up, and holds each solid once with its name and
+material colours: linked copies become build items of one object, and objects
+parented to the same empty become components. Rotation and scale are applied to
+the corners and only the position is left to the build item. Coordinates are
+whole steps of 0.00001 mm, so corners of neighbouring part faces join exactly
+and the same scene always gives the same bytes. Open edges are reported, never
+refused. `print_check::check` reads that same mesh and looks for open edges,
+separate pieces, sealed hollows, thin walls, overhangs, a small footprint, a
+size the printer cannot take and a size that suggests the wrong unit. It
+returns a message and a place in the scene for each. Material is counted along
+a ray, so solids that overlap are as thick as both, and an inside-out piece is a
+sealed hollow only when a solid surrounds it.
+
+## Units and formulas
+
+Geometry is metres and radians everywhere. Units exist where text comes in or
+goes out:
+
+- `units` formats lengths, angles, areas and volumes for a document unit. The
+  text a field opens with is the shortest that reads back as the identical
+  `f32`, so opening and closing a field changes nothing. `Step` picks round
+  drag steps and lands on them. Kernel messages carry lengths as
+  `{len:<metres>}`, which `show_lengths` writes out.
+- `expression` is the one parser: arithmetic in `f64` with units, functions and
+  names, checked for dimensions. A bare number in a length means the document
+  unit. `1/8in` is an eighth of an inch wherever it stands, and `1/(8in)` is one
+  over eight inches. A stored `Expression` keeps the unit it was typed in, so
+  changing the document unit never changes a model. `evaluate_all` orders a set
+  by what it uses and names the members of a loop.
+- `params` holds the named parameters of a document. A formula that stops
+  working keeps its last good value and reports why. An edit, a new parameter or
+  a rename that would stop a working formula is refused.
+- `Scene::evaluate_parameters` applies them: parameters first, then the formulas
+  of sketch dimensions and features. It returns what failed and why, the parts
+  whose stamp moved and the sketches whose dimensions changed. A value the
+  feature refuses, such as a negative radius, is reported and the old one stays.
+  It updates dimensions but does not move curves, and it does not reach sketches
+  embedded in features. The editor does not call it yet.
+
 ## Current performance boundaries
 
 Wireframe, Solid and Material Preview render at the window's backing pixel density,
@@ -653,16 +876,45 @@ resource use but are not tested interactive-performance guarantees.
 
 Wireframe and Rendered use software BVH traversal; Solid and Material Preview can
 share native Metal ray-tracing acceleration structures. Opaque preview scenes
-use a specialized pipeline without glass continuation state. wgpu modes use the shared
-software BVH on the GPU. Geometry validation, triangulation, BVH construction,
+use a specialized pipeline without glass continuation state. wgpu modes pick a
+ray traversal per device (`accel.rs`): hardware ray queries where the adapter has
+them, over one acceleration structure per mesh and one over the objects
+(`hardware_scene.rs`), otherwise an eight-wide
+compressed BVH (`wide_bvh.rs`) collapsed from the binned-SAH binary BVH, which
+`SUPERSOLID_TRAVERSAL=binary` keeps as the reference. Every traversal returns
+the reference closest hit, so films match within noise. The wide BVH matches
+bit for bit in the regression test; on the shots, a few paths past the fourth
+bounce diverge where the shader compiler rounds the inlined triangle test
+differently. Ray queries match up to intersection rounding. Browsers use the
+wide BVH. While Sculpt mode shares a live mesh with the renderer, every
+device traces the binary BVH, whose nodes the patch pass refits in place
+under each stroke (`live.rs`, `patch.wgsl`); wgpu 31 can only rebuild a
+hardware acceleration structure, which costs far more than a frame at a
+million triangles. The binary kernels compile on the first attach, and
+leaving Sculpt returns to the device's own traversal.
+
+On Metal the renderer expands every WGSL function call before wgpu sees the
+kernels (`inline.rs`). Apple's compiler generates wrong code for a kernel this
+large once it keeps some functions as calls: lobes, outlines and traversals
+came out wrong, and some builds hung the GPU, which can take the desktop down.
+Which functions stay calls changes with unrelated edits. Create shader modules
+with `portable_source`, never from the text directly. A shader that cannot be
+expanded is an error on Metal. Vulkan, DirectX and browsers compile the WGSL as
+written; `SUPERSOLID_INLINE_SHADERS=1` expands it natively everywhere, to test
+the expansion on another driver.
+
+Geometry validation, triangulation, BVH construction,
 OBJ/STL I/O and history cloning remain CPU work. Project/OBJ/STL parsing and disk writes
-run on background executors. Snapshot cloning, picking, subdivision and transform
-validation still run on the UI thread and can pause on large meshes. B-rep
+run on background executors. Scenes share their meshes, so snapshots and undo steps
+copy no vertices, and picking walks one tree per mesh that moves with its objects.
+Subdivision and edits of a large mesh's own vertices still run on the UI thread and
+can pause. [PERFORMANCE.md](PERFORMANCE.md) has the budgets, the path from input to
+screen and the latency bench. B-rep
 regeneration never runs on the UI thread: it happens in the CAD worker, where
-boolean-heavy parts take about 0.5–2 s from scratch and edits to the last
-feature reuse the memoized bodies before it; tool previews stay at frame rate
-because drags draw ghosts rather than calling the kernel. Generation
-and document-identity guards reject stale loads and preserve edits made during
+parts with many booleans take a few tenths of a second from scratch and edits to
+the last feature reuse the memoized bodies before it; drags stay at frame rate
+because they draw the last exact solid bent into shape until the kernel answers.
+The edit count and the project epoch reject stale loads and preserve edits made during
 an asynchronous save. Material Preview produces deterministic IBL shading in one
 frame; its reflections use the environment and contact shading approximates
 occlusion. Rendered has optional Open Image Denoise reconstruction for the viewport

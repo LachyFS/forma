@@ -12,7 +12,7 @@ checked when a PR is opened, avoiding duplicate push and PR builds.
 | Update installation | Authenticated metadata, corrupted packages, preferences, and restart guards; package, install, upgrade and relaunch a fixture on all four release platforms, verifying both its executable and companion runtime. Uses an ephemeral signing key, never the production secret. |
 | Release | On version tags, requires a passing Security audit, tests and packages four native platforms, then publishes archives, checksums, and generated notes. Manual runs audit and build artifacts without publishing. See [releasing](RELEASING.md). |
 | Security | Audits `Cargo.lock` against the current RustSec database on each change and daily at 03:23 UTC. No application build or GPU is needed. |
-| Deploy Forma website | Tests and packages `site/`, then publishes to GitHub Pages after relevant changes on `main` or a manual run on `main`. |
+| Deploy Supersolid website | Tests and packages `site/`, then publishes to GitHub Pages after relevant changes on `main` or a manual run on `main`. |
 
 Download `renderer-linux` from the Platforms run's artifacts to inspect smoke
 images. They are retained for seven days; partial output is uploaded after a
@@ -23,8 +23,9 @@ described in [platform validation](PLATFORMS.md#validation-matrix).
 
 ## Toolchains and dependencies
 
-`rust-toolchain.toml` pins Rust 1.92.0, including rustfmt and Clippy, for local
-development and CI. Install [rustup](https://rust-lang.github.io/rustup/installation/index.html),
+`rust-toolchain.toml` pins Rust 1.100.0, including rustfmt and Clippy, for local
+development and CI. GPUI 0.3's `gpui_platform` uses `std::cfg_select!`, so the
+pin cannot go back to the 1.92 series. Install [rustup](https://rust-lang.github.io/rustup/installation/index.html),
 then run `rustup toolchain install` from the repository. Update the toolchain file
 deliberately and validate all platforms when upgrading Rust. CI uses `--locked`
 so dependency changes must include the resulting `Cargo.lock`.
@@ -42,11 +43,11 @@ transitive dependencies including `async-std`, `instant`, `paste`,
 requires updates in their parent dependencies; warning-free dependency health is
 not implied by a passing vulnerability audit. The truck CAD kernel adds
 informational advisories for `cgmath` 0.18 (unmaintained, and unsound
-`Matrix{2,3,4}::swap_columns` with equal indices, which neither truck nor Forma
+`Matrix{2,3,4}::swap_columns` with equal indices, which neither truck nor Supersolid
 calls) and `proc-macro-error` (unmaintained, build time only). truck's
 `truck-meshalgo` is vendored without its `vtk` default feature, which would
 otherwise add `lz4_flex` and `quick-xml` vulnerabilities; see
-`vendor/truck-meshalgo/FORMA-PATCH.md`. The lockfile updates `rustls` to
+`vendor/truck-meshalgo/SUPERSOLID-PATCH.md`. The lockfile updates `rustls` to
 0.23.45 to fix [RUSTSEC-2026-0285](https://rustsec.org/advisories/RUSTSEC-2026-0285.html).
 Release runs reuse this audit and block both packaging and publication if it fails.
 
@@ -91,7 +92,7 @@ rustup toolchain install
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --workspace --bins
-cargo test --locked -p forma-core -p forma-cad -p forma -p forma-update
+cargo test --locked -p supersolid-core -p supersolid-cad -p supersolid -p supersolid-update
 node --check site/app.js
 node --check site/releases.mjs
 node --test scripts/tests/*.test.mjs
@@ -113,14 +114,14 @@ linux-x86_64` (or `macos-arm64`, `macos-x86_64`, `windows-x64` on that host).
 For the same Linux software renderer used in CI:
 
 ```sh
-export FORMA_RENDERER=vulkan
+export SUPERSOLID_RENDERER=vulkan
 # Ubuntu 24.04; newer Mesa packages may name this lvp_icd.json.
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 export XDG_RUNTIME_DIR="$(mktemp -d)"
-cargo test --locked -p forma-render -- --test-threads=1
-cargo run --locked -p forma-render --bin render-smoke -- artifacts/render 4
+cargo test --locked -p supersolid-render -- --test-threads=1
+cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/render 4
 rmdir "$XDG_RUNTIME_DIR"
 ```
 
 Without a GPU or software Vulkan installation, shader translation can still run
-with `cargo test --locked -p forma-render --test shaders`.
+with `cargo test --locked -p supersolid-render --test shaders`.

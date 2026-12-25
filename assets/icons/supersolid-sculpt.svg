@@ -1,0 +1,7 @@
+<!-- Supersolid icon, drawn on the Lucide 24-unit grid. Part of Supersolid (MIT OR Apache-2.0). -->
+<!-- Sculpt mode: a brush ring hovering over a raised bump. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 20h3c3 0 4-7 7-7s4 7 7 7h3"/>
+  <ellipse cx="12" cy="7" rx="5.5" ry="2.5"/>
+  <path d="M12 9.5V11"/>
+</svg>

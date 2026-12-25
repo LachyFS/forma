@@ -1,0 +1,1757 @@
+{
+  "format": "supersolid",
+  "version": 4,
+  "scene": {
+    "camera": {
+      "distance": 9.5,
+      "fov_y": 0.7853981852531433,
+      "orthographic": false,
+      "pitch": 0.36000001430511475,
+      "target": [
+        0.0,
+        0.44999998807907104,
+        0.0
+      ],
+      "yaw": 0.6499999761581421
+    },
+    "collections": [
+      {
+        "id": 1,
+        "name": "Scene Collection",
+        "parent": null,
+        "visible": true
+      }
+    ],
+    "materials": [
+      {
+        "id": 3,
+        "material": {
+          "base_color": [
+            0.47999998927116394,
+            0.5299999713897705,
+            0.5899999737739563
+          ],
+          "base_diffuse_roughness": 0.0,
+          "base_metalness": 0.0,
+          "base_weight": 1.0,
+          "coat_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coat_darkening": 1.0,
+          "coat_ior": 1.600000023841858,
+          "coat_roughness": 0.0,
+          "coat_roughness_anisotropy": 0.0,
+          "coat_weight": 0.0,
+          "custom_code": "// Metal surface function body. Colors are scene-linear.\n// input: uv, generated, position, normal, view_direction\n// Textures have already been applied to surface.\nfloat bands = 0.5f + 0.5f * sin(input.uv.x * 30.0f);\nsurface.color = mix(float3(0.04f, 0.12f, 0.3f),\n                    float3(0.6f, 0.3f, 0.08f), bands);\nsurface.roughness = 0.28f;\n",
+          "custom_language": "metal",
+          "emission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "emission_luminance": 0.0,
+          "fuzz_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "fuzz_roughness": 0.5,
+          "fuzz_weight": 0.0,
+          "geometry_opacity": 1.0,
+          "geometry_tangent_rotation": 0.0,
+          "geometry_thin_walled": false,
+          "mapping": "box",
+          "normal_strength": 1.0,
+          "shader": "pbr",
+          "specular_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specular_ior": 1.5,
+          "specular_roughness": 0.36000001430511475,
+          "specular_roughness_anisotropy": 0.0,
+          "specular_weight": 1.0,
+          "subsurface_color": [
+            0.800000011920929,
+            0.800000011920929,
+            0.800000011920929
+          ],
+          "subsurface_radius": 1.0,
+          "subsurface_radius_scale": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "subsurface_scatter_anisotropy": 0.0,
+          "subsurface_weight": 0.0,
+          "texture_offset": [
+            0.0,
+            0.0
+          ],
+          "texture_scale": [
+            1.0,
+            1.0
+          ],
+          "textures": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "thin_film_ior": 1.399999976158142,
+          "thin_film_thickness": 0.5,
+          "thin_film_weight": 0.0,
+          "transmission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "transmission_depth": 0.0,
+          "transmission_dispersion_abbe_number": 20.0,
+          "transmission_dispersion_scale": 0.0,
+          "transmission_scatter": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "transmission_scatter_anisotropy": 0.0,
+          "transmission_weight": 0.0
+        },
+        "name": "Material"
+      },
+      {
+        "id": 9,
+        "material": {
+          "base_color": [
+            0.47999998927116394,
+            0.5299999713897705,
+            0.5899999737739563
+          ],
+          "base_diffuse_roughness": 0.0,
+          "base_metalness": 0.0,
+          "base_weight": 1.0,
+          "coat_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coat_darkening": 1.0,
+          "coat_ior": 1.600000023841858,
+          "coat_roughness": 0.0,
+          "coat_roughness_anisotropy": 0.0,
+          "coat_weight": 0.0,
+          "custom_code": "// Metal surface function body. Colors are scene-linear.\n// input: uv, generated, position, normal, view_direction\n// Textures have already been applied to surface.\nfloat bands = 0.5f + 0.5f * sin(input.uv.x * 30.0f);\nsurface.color = mix(float3(0.04f, 0.12f, 0.3f),\n                    float3(0.6f, 0.3f, 0.08f), bands);\nsurface.roughness = 0.28f;\n",
+          "custom_language": "metal",
+          "emission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "emission_luminance": 0.0,
+          "fuzz_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "fuzz_roughness": 0.5,
+          "fuzz_weight": 0.0,
+          "geometry_opacity": 1.0,
+          "geometry_tangent_rotation": 0.0,
+          "geometry_thin_walled": false,
+          "mapping": "box",
+          "normal_strength": 1.0,
+          "shader": "pbr",
+          "specular_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specular_ior": 1.5,
+          "specular_roughness": 0.36000001430511475,
+          "specular_roughness_anisotropy": 0.0,
+          "specular_weight": 1.0,
+          "subsurface_color": [
+            0.800000011920929,
+            0.800000011920929,
+            0.800000011920929
+          ],
+          "subsurface_radius": 1.0,
+          "subsurface_radius_scale": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "subsurface_scatter_anisotropy": 0.0,
+          "subsurface_weight": 0.0,
+          "texture_offset": [
+            0.0,
+            0.0
+          ],
+          "texture_scale": [
+            1.0,
+            1.0
+          ],
+          "textures": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "thin_film_ior": 1.399999976158142,
+          "thin_film_thickness": 0.5,
+          "thin_film_weight": 0.0,
+          "transmission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "transmission_depth": 0.0,
+          "transmission_dispersion_abbe_number": 20.0,
+          "transmission_dispersion_scale": 0.0,
+          "transmission_scatter": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "transmission_scatter_anisotropy": 0.0,
+          "transmission_weight": 0.0
+        },
+        "name": "Material.001"
+      },
+      {
+        "id": 13,
+        "material": {
+          "base_color": [
+            0.47999998927116394,
+            0.5299999713897705,
+            0.5899999737739563
+          ],
+          "base_diffuse_roughness": 0.0,
+          "base_metalness": 0.0,
+          "base_weight": 1.0,
+          "coat_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coat_darkening": 1.0,
+          "coat_ior": 1.600000023841858,
+          "coat_roughness": 0.0,
+          "coat_roughness_anisotropy": 0.0,
+          "coat_weight": 0.0,
+          "custom_code": "// Metal surface function body. Colors are scene-linear.\n// input: uv, generated, position, normal, view_direction\n// Textures have already been applied to surface.\nfloat bands = 0.5f + 0.5f * sin(input.uv.x * 30.0f);\nsurface.color = mix(float3(0.04f, 0.12f, 0.3f),\n                    float3(0.6f, 0.3f, 0.08f), bands);\nsurface.roughness = 0.28f;\n",
+          "custom_language": "metal",
+          "emission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "emission_luminance": 0.0,
+          "fuzz_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "fuzz_roughness": 0.5,
+          "fuzz_weight": 0.0,
+          "geometry_opacity": 1.0,
+          "geometry_tangent_rotation": 0.0,
+          "geometry_thin_walled": false,
+          "mapping": "box",
+          "normal_strength": 1.0,
+          "shader": "pbr",
+          "specular_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specular_ior": 1.5,
+          "specular_roughness": 0.36000001430511475,
+          "specular_roughness_anisotropy": 0.0,
+          "specular_weight": 1.0,
+          "subsurface_color": [
+            0.800000011920929,
+            0.800000011920929,
+            0.800000011920929
+          ],
+          "subsurface_radius": 1.0,
+          "subsurface_radius_scale": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "subsurface_scatter_anisotropy": 0.0,
+          "subsurface_weight": 0.0,
+          "texture_offset": [
+            0.0,
+            0.0
+          ],
+          "texture_scale": [
+            1.0,
+            1.0
+          ],
+          "textures": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "thin_film_ior": 1.399999976158142,
+          "thin_film_thickness": 0.5,
+          "thin_film_weight": 0.0,
+          "transmission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "transmission_depth": 0.0,
+          "transmission_dispersion_abbe_number": 20.0,
+          "transmission_dispersion_scale": 0.0,
+          "transmission_scatter": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "transmission_scatter_anisotropy": 0.0,
+          "transmission_weight": 0.0
+        },
+        "name": "Material.002"
+      },
+      {
+        "id": 17,
+        "material": {
+          "base_color": [
+            0.47999998927116394,
+            0.5299999713897705,
+            0.5899999737739563
+          ],
+          "base_diffuse_roughness": 0.0,
+          "base_metalness": 0.0,
+          "base_weight": 1.0,
+          "coat_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coat_darkening": 1.0,
+          "coat_ior": 1.600000023841858,
+          "coat_roughness": 0.0,
+          "coat_roughness_anisotropy": 0.0,
+          "coat_weight": 0.0,
+          "custom_code": "// Metal surface function body. Colors are scene-linear.\n// input: uv, generated, position, normal, view_direction\n// Textures have already been applied to surface.\nfloat bands = 0.5f + 0.5f * sin(input.uv.x * 30.0f);\nsurface.color = mix(float3(0.04f, 0.12f, 0.3f),\n                    float3(0.6f, 0.3f, 0.08f), bands);\nsurface.roughness = 0.28f;\n",
+          "custom_language": "metal",
+          "emission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "emission_luminance": 0.0,
+          "fuzz_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "fuzz_roughness": 0.5,
+          "fuzz_weight": 0.0,
+          "geometry_opacity": 1.0,
+          "geometry_tangent_rotation": 0.0,
+          "geometry_thin_walled": false,
+          "mapping": "box",
+          "normal_strength": 1.0,
+          "shader": "pbr",
+          "specular_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "specular_ior": 1.5,
+          "specular_roughness": 0.36000001430511475,
+          "specular_roughness_anisotropy": 0.0,
+          "specular_weight": 1.0,
+          "subsurface_color": [
+            0.800000011920929,
+            0.800000011920929,
+            0.800000011920929
+          ],
+          "subsurface_radius": 1.0,
+          "subsurface_radius_scale": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "subsurface_scatter_anisotropy": 0.0,
+          "subsurface_weight": 0.0,
+          "texture_offset": [
+            0.0,
+            0.0
+          ],
+          "texture_scale": [
+            1.0,
+            1.0
+          ],
+          "textures": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "thin_film_ior": 1.399999976158142,
+          "thin_film_thickness": 0.5,
+          "thin_film_weight": 0.0,
+          "transmission_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "transmission_depth": 0.0,
+          "transmission_dispersion_abbe_number": 20.0,
+          "transmission_dispersion_scale": 0.0,
+          "transmission_scatter": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "transmission_scatter_anisotropy": 0.0,
+          "transmission_weight": 0.0
+        },
+        "name": "Material.003"
+      }
+    ],
+    "meshes": [
+      {
+        "id": 2,
+        "mesh": {
+          "attributes": {
+            "uv_maps": [
+              {
+                "name": "UVMap",
+                "uvs": [
+                  [
+                    [
+                      0.0,
+                      1.0
+                    ],
+                    [
+                      0.0,
+                      0.0
+                    ],
+                    [
+                      1.0,
+                      0.0
+                    ],
+                    [
+                      1.0,
+                      1.0
+                    ]
+                  ]
+                ]
+              }
+            ]
+          },
+          "faces": [
+            [
+              0,
+              1,
+              2,
+              3
+            ]
+          ],
+          "positions": [
+            [
+              -1.0,
+              0.0,
+              -1.0
+            ],
+            [
+              -1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              -1.0
+            ]
+          ]
+        },
+        "name": "Plane"
+      },
+      {
+        "id": 11,
+        "mesh": {
+          "faces": [
+            [
+              0,
+              1,
+              2
+            ],
+            [
+              0,
+              2,
+              3
+            ]
+          ],
+          "groups": [
+            0,
+            0
+          ],
+          "positions": [
+            [
+              -1.0,
+              0.0,
+              -1.0
+            ],
+            [
+              -1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              -1.0
+            ]
+          ]
+        },
+        "name": "push pull and chamfer"
+      },
+      {
+        "id": 15,
+        "mesh": {
+          "faces": [
+            [
+              0,
+              1,
+              2
+            ],
+            [
+              0,
+              2,
+              3
+            ]
+          ],
+          "groups": [
+            0,
+            0
+          ],
+          "positions": [
+            [
+              -1.0,
+              0.0,
+              -1.0
+            ],
+            [
+              -1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              -1.0
+            ]
+          ]
+        },
+        "name": "nested combine"
+      }
+    ],
+    "next_id": 19,
+    "objects": [
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "materials": [
+            3
+          ],
+          "mesh": 2,
+          "type": "mesh"
+        },
+        "id": 4,
+        "name": "Plane",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "sketch": {
+            "entities": [
+              {
+                "construction": false,
+                "curve": {
+                  "center": [
+                    0.009999999776482582,
+                    0.0
+                  ],
+                  "radius": 0.004000000189989805,
+                  "type": "circle"
+                }
+              },
+              {
+                "construction": true,
+                "curve": {
+                  "end": [
+                    0.019999999552965164,
+                    0.0
+                  ],
+                  "start": [
+                    -0.019999999552965164,
+                    0.0
+                  ],
+                  "type": "line"
+                }
+              }
+            ],
+            "plane": {
+              "origin": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "x_axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "y_axis": [
+                0.0,
+                0.0,
+                -1.0
+              ]
+            }
+          },
+          "type": "sketch"
+        },
+        "id": 5,
+        "name": "Drawing",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "light": {
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "energy": 1000.0,
+            "height": 1.0,
+            "kind": "point",
+            "radius": 0.25,
+            "shape": "rectangle",
+            "spot_angle": 0.7853981852531433,
+            "spot_blend": 0.15000000596046448,
+            "sun_angle": 0.009180432185530663,
+            "width": 1.0
+          },
+          "type": "light"
+        },
+        "id": 6,
+        "name": "Lamp",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "camera": {
+            "far": 10000.0,
+            "focal_length_mm": 50.0,
+            "near": 0.009999999776482582,
+            "orthographic_scale": 10.0,
+            "projection": "perspective",
+            "sensor_width_mm": 36.0
+          },
+          "type": "camera"
+        },
+        "id": 7,
+        "name": "Shot",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "materials": [
+            9
+          ],
+          "mesh": 11,
+          "part": 8,
+          "type": "part"
+        },
+        "id": 10,
+        "name": "push pull and chamfer",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "materials": [
+            13
+          ],
+          "mesh": 15,
+          "part": 12,
+          "type": "part"
+        },
+        "id": 14,
+        "name": "nested combine",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      },
+      {
+        "collections": [
+          1
+        ],
+        "data": {
+          "materials": [
+            17
+          ],
+          "part": 16,
+          "type": "part"
+        },
+        "id": 18,
+        "name": "revolves",
+        "parent": null,
+        "parent_inverse": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "selectable": true,
+        "transform": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "translation": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "visible": true
+      }
+    ],
+    "parts": [
+      {
+        "evaluated": {
+          "stamp": 6163275916691353306
+        },
+        "features": [
+          {
+            "id": 1,
+            "kind": {
+              "operation": "join",
+              "placement": {
+                "origin": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "rotation": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              "shape": {
+                "kind": "box",
+                "size": [
+                  0.03999999910593033,
+                  0.004999999888241291,
+                  0.029999999329447746
+                ]
+              },
+              "type": "primitive"
+            },
+            "name": "Box"
+          },
+          {
+            "id": 2,
+            "kind": {
+              "distance": 0.001500000013038516,
+              "face": {
+                "normal": [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                "point": [
+                  0.0010000000474974513,
+                  0.0024999999441206455,
+                  0.0020000000949949026
+                ]
+              },
+              "type": "push_pull"
+            },
+            "name": "Push/pull"
+          },
+          {
+            "id": 3,
+            "kind": {
+              "distance": 0.0010000000474974513,
+              "edges": [
+                {
+                  "end": [
+                    0.019999999552965164,
+                    0.004000000189989805,
+                    0.014999999664723873
+                  ],
+                  "start": [
+                    -0.019999999552965164,
+                    0.004000000189989805,
+                    0.014999999664723873
+                  ]
+                },
+                {
+                  "end": [
+                    0.019999999552965164,
+                    0.004000000189989805,
+                    0.014999999664723873
+                  ],
+                  "start": [
+                    0.019999999552965164,
+                    -0.0024999999441206455,
+                    0.014999999664723873
+                  ]
+                }
+              ],
+              "type": "chamfer"
+            },
+            "name": "Chamfer"
+          }
+        ],
+        "id": 8,
+        "name": "push pull and chamfer",
+        "next_feature_id": 4,
+        "quality": "medium",
+        "stamp": 6163275916691353306
+      },
+      {
+        "evaluated": {
+          "issues": [
+            {
+              "feature": 10,
+              "message": "Cut tools: could not intersect these bodies",
+              "suggestion": "Move the tool slightly"
+            }
+          ],
+          "stamp": 13837073270524048990
+        },
+        "features": [
+          {
+            "id": 1,
+            "kind": {
+              "operation": "join",
+              "placement": {
+                "origin": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "rotation": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              "shape": {
+                "kind": "box",
+                "size": [
+                  0.03999999910593033,
+                  0.004999999888241291,
+                  0.029999999329447746
+                ]
+              },
+              "type": "primitive"
+            },
+            "name": "Box"
+          },
+          {
+            "id": 10,
+            "kind": {
+              "operation": "cut",
+              "tools": [
+                {
+                  "features": [
+                    {
+                      "id": 11,
+                      "kind": {
+                        "distance": 0.004000000189989805,
+                        "extent": {
+                          "mode": "one_side"
+                        },
+                        "flip": true,
+                        "operation": "join",
+                        "profiles": [
+                          [
+                            0.029999999329447746,
+                            0.009999999776482582
+                          ]
+                        ],
+                        "sketch": {
+                          "entities": [
+                            {
+                              "construction": false,
+                              "curve": {
+                                "end": [
+                                  0.03999999910593033,
+                                  0.0
+                                ],
+                                "start": [
+                                  0.0,
+                                  0.0
+                                ],
+                                "type": "line"
+                              }
+                            },
+                            {
+                              "construction": false,
+                              "curve": {
+                                "center": [
+                                  0.03999999910593033,
+                                  0.012500000186264515
+                                ],
+                                "radius": 0.012500000186264515,
+                                "start_angle": -1.5707963705062866,
+                                "sweep": 3.141592502593994,
+                                "type": "arc"
+                              }
+                            },
+                            {
+                              "construction": false,
+                              "curve": {
+                                "end": [
+                                  0.0,
+                                  0.02500000037252903
+                                ],
+                                "start": [
+                                  0.03999999910593033,
+                                  0.02500000037252903
+                                ],
+                                "type": "line"
+                              }
+                            },
+                            {
+                              "construction": false,
+                              "curve": {
+                                "end": [
+                                  0.0,
+                                  0.0
+                                ],
+                                "start": [
+                                  0.0,
+                                  0.02500000037252903
+                                ],
+                                "type": "line"
+                              }
+                            },
+                            {
+                              "construction": false,
+                              "curve": {
+                                "center": [
+                                  0.014999999664723873,
+                                  0.012500000186264515
+                                ],
+                                "radius": 0.004000000189989805,
+                                "type": "circle"
+                              }
+                            },
+                            {
+                              "construction": true,
+                              "curve": {
+                                "end": [
+                                  0.07000000029802322,
+                                  0.009999999776482582
+                                ],
+                                "start": [
+                                  -0.05000000074505806,
+                                  0.009999999776482582
+                                ],
+                                "type": "line"
+                              }
+                            }
+                          ],
+                          "plane": {
+                            "origin": [
+                              0.0,
+                              0.0,
+                              0.0
+                            ],
+                            "x_axis": [
+                              1.0,
+                              0.0,
+                              0.0
+                            ],
+                            "y_axis": [
+                              0.0,
+                              0.0,
+                              -1.0
+                            ]
+                          }
+                        },
+                        "type": "extrude"
+                      },
+                      "name": "Drawn",
+                      "source": 41
+                    },
+                    {
+                      "id": 12,
+                      "kind": {
+                        "operation": "join",
+                        "placement": {
+                          "origin": [
+                            0.0,
+                            0.0,
+                            0.0
+                          ],
+                          "rotation": [
+                            0.0,
+                            0.0,
+                            0.0
+                          ]
+                        },
+                        "shape": {
+                          "kind": "box",
+                          "size": [
+                            0.03999999910593033,
+                            0.004999999888241291,
+                            0.029999999329447746
+                          ]
+                        },
+                        "type": "primitive"
+                      },
+                      "name": "Hidden",
+                      "suppressed": true
+                    },
+                    {
+                      "id": 13,
+                      "kind": {
+                        "operation": "join",
+                        "tools": [
+                          {
+                            "features": [
+                              {
+                                "id": 20,
+                                "kind": {
+                                  "operation": "join",
+                                  "placement": {
+                                    "origin": [
+                                      0.009999999776482582,
+                                      -0.019999999552965164,
+                                      0.003000000026077032
+                                    ],
+                                    "rotation": [
+                                      0.0,
+                                      0.7853981852531433,
+                                      0.10000000149011612
+                                    ]
+                                  },
+                                  "shape": {
+                                    "height": 0.029999999329447746,
+                                    "kind": "cylinder",
+                                    "radius": 0.0020000000949949026
+                                  },
+                                  "type": "primitive"
+                                },
+                                "name": "Pin"
+                              }
+                            ],
+                            "name": "Pin",
+                            "transform": [
+                              1.0,
+                              0.0,
+                              0.0,
+                              0.0,
+                              0.0,
+                              1.0,
+                              0.0,
+                              0.0,
+                              0.0,
+                              0.0,
+                              1.0,
+                              0.0,
+                              0.0,
+                              0.009999999776482582,
+                              0.0,
+                              1.0
+                            ]
+                          }
+                        ],
+                        "type": "combine"
+                      },
+                      "name": "Join pin"
+                    }
+                  ],
+                  "name": "Knob",
+                  "transform": [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -0.0,
+                    2.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -0.0,
+                    0.5,
+                    0.0,
+                    0.009999999776482582,
+                    0.0,
+                    -0.019999999552965164,
+                    1.0
+                  ]
+                },
+                {
+                  "features": [
+                    {
+                      "id": 30,
+                      "kind": {
+                        "operation": "join",
+                        "placement": {
+                          "origin": [
+                            0.0,
+                            0.0,
+                            0.0
+                          ],
+                          "rotation": [
+                            0.0,
+                            0.0,
+                            0.0
+                          ]
+                        },
+                        "shape": {
+                          "kind": "box",
+                          "size": [
+                            0.03999999910593033,
+                            0.004999999888241291,
+                            0.029999999329447746
+                          ]
+                        },
+                        "type": "primitive"
+                      },
+                      "name": "Peg"
+                    }
+                  ],
+                  "name": "Peg",
+                  "transform": [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0
+                  ]
+                }
+              ],
+              "type": "combine"
+            },
+            "name": "Cut tools"
+          },
+          {
+            "id": 31,
+            "kind": {
+              "operation": "join",
+              "placement": {
+                "origin": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "rotation": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              "shape": {
+                "kind": "box",
+                "size": [
+                  0.03999999910593033,
+                  0.004999999888241291,
+                  0.029999999329447746
+                ]
+              },
+              "type": "primitive"
+            },
+            "name": "After"
+          }
+        ],
+        "id": 12,
+        "name": "nested combine",
+        "next_feature_id": 40,
+        "quality": "fine",
+        "rollback": 2,
+        "stamp": 13837073270524048990
+      },
+      {
+        "features": [
+          {
+            "id": 1,
+            "kind": {
+              "angle": 6.2831854820251465,
+              "axis_direction": [
+                0.0,
+                1.0
+              ],
+              "axis_origin": [
+                -0.009999999776482582,
+                0.0
+              ],
+              "operation": "join",
+              "sketch": {
+                "entities": [
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.03999999910593033,
+                        0.0
+                      ],
+                      "start": [
+                        0.0,
+                        0.0
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "center": [
+                        0.03999999910593033,
+                        0.012500000186264515
+                      ],
+                      "radius": 0.012500000186264515,
+                      "start_angle": -1.5707963705062866,
+                      "sweep": 3.141592502593994,
+                      "type": "arc"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.0,
+                        0.02500000037252903
+                      ],
+                      "start": [
+                        0.03999999910593033,
+                        0.02500000037252903
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.0,
+                        0.0
+                      ],
+                      "start": [
+                        0.0,
+                        0.02500000037252903
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "center": [
+                        0.014999999664723873,
+                        0.012500000186264515
+                      ],
+                      "radius": 0.004000000189989805,
+                      "type": "circle"
+                    }
+                  },
+                  {
+                    "construction": true,
+                    "curve": {
+                      "end": [
+                        0.07000000029802322,
+                        0.009999999776482582
+                      ],
+                      "start": [
+                        -0.05000000074505806,
+                        0.009999999776482582
+                      ],
+                      "type": "line"
+                    }
+                  }
+                ],
+                "plane": {
+                  "origin": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "x_axis": [
+                    1.0,
+                    0.0,
+                    0.0
+                  ],
+                  "y_axis": [
+                    0.0,
+                    1.0,
+                    0.0
+                  ]
+                }
+              },
+              "type": "revolve"
+            },
+            "name": "Turn"
+          },
+          {
+            "id": 2,
+            "kind": {
+              "angle": -1.2000000476837158,
+              "axis_direction": [
+                0.6000000238418579,
+                0.800000011920929
+              ],
+              "axis_origin": [
+                0.0,
+                0.0
+              ],
+              "operation": "cut",
+              "profiles": [
+                [
+                  0.029999999329447746,
+                  0.009999999776482582
+                ]
+              ],
+              "sketch": {
+                "entities": [
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.03999999910593033,
+                        0.0
+                      ],
+                      "start": [
+                        0.0,
+                        0.0
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "center": [
+                        0.03999999910593033,
+                        0.012500000186264515
+                      ],
+                      "radius": 0.012500000186264515,
+                      "start_angle": -1.5707963705062866,
+                      "sweep": 3.141592502593994,
+                      "type": "arc"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.0,
+                        0.02500000037252903
+                      ],
+                      "start": [
+                        0.03999999910593033,
+                        0.02500000037252903
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "end": [
+                        0.0,
+                        0.0
+                      ],
+                      "start": [
+                        0.0,
+                        0.02500000037252903
+                      ],
+                      "type": "line"
+                    }
+                  },
+                  {
+                    "construction": false,
+                    "curve": {
+                      "center": [
+                        0.014999999664723873,
+                        0.012500000186264515
+                      ],
+                      "radius": 0.004000000189989805,
+                      "type": "circle"
+                    }
+                  },
+                  {
+                    "construction": true,
+                    "curve": {
+                      "end": [
+                        0.07000000029802322,
+                        0.009999999776482582
+                      ],
+                      "start": [
+                        -0.05000000074505806,
+                        0.009999999776482582
+                      ],
+                      "type": "line"
+                    }
+                  }
+                ],
+                "plane": {
+                  "origin": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "x_axis": [
+                    0.0,
+                    0.0,
+                    -1.0
+                  ],
+                  "y_axis": [
+                    0.0,
+                    1.0,
+                    0.0
+                  ]
+                }
+              },
+              "type": "revolve"
+            },
+            "name": "Part turn"
+          }
+        ],
+        "id": 16,
+        "name": "revolves",
+        "next_feature_id": 3,
+        "quality": "medium",
+        "stamp": 9345390166980412530
+      }
+    ],
+    "render": {
+      "denoise": {
+        "fast_preview": true,
+        "quality": "balanced",
+        "render": true,
+        "start_sample": 8,
+        "viewport": true
+      },
+      "exposure": 0.0,
+      "indirect_clamp": 10.0,
+      "max_bounces": 8,
+      "max_samples": 128,
+      "noise_threshold": 0.029999999329447746,
+      "output": {
+        "file_name": "render",
+        "folder": "",
+        "format": "png8",
+        "jpeg_quality": 90
+      },
+      "output_height": 1080,
+      "output_width": 1920,
+      "view_transform": "agx"
+    },
+    "root_collection": 1,
+    "world": {
+      "color": [
+        0.47999998927116394,
+        0.5799999833106995,
+        0.7200000286102295
+      ],
+      "rotation": 0.0,
+      "source": "color",
+      "strength": 0.3499999940395355
+    }
+  }
+}

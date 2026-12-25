@@ -1,5 +1,209 @@
 # Implementation validation
 
+## Sculpt strokes with the wide BVH and ray queries (2026-12-14)
+
+Sculpt mode patches the GPU triangles and refits the binary BVH's nodes
+under each stroke. Rendered and Solid now trace hardware ray queries or the
+wide BVH, which those patches never reach, and wgpu 31 can only rebuild an
+acceleration structure (its update mode is not implemented). So while a live
+mesh is attached, the renderer traces the binary BVH on every device, with a
+second kernel set compiled on the first attach. The UV map took the vertex
+and normal `w` lanes the mask used, so the mask moved to `base_color.w`, one
+byte per corner, and patches now write seven `vec4`s per triangle, keeping
+UVs and base colour (`live::tests::patches_keep_uv_coordinates_and_base_color`).
+
+`tests/sculpt_live.rs`'s ignored benchmark, on an Apple M4 Pro, a sphere
+subdivided to 1,015,808 triangles, 1512 x 900 Solid with the sculpt matcap,
+60 frames of six Draw dabs each. Before is cook/supersolid at `0577ea4`, after
+is the merge. Each run started after the GPU had been under 10% busy for two
+seconds, alternating the two binaries: seven runs before and six after (a
+seventh after-run, which another process's render overlapped, is left out).
+
+| | Before | After |
+| --- | --- | --- |
+| Sculpt frame (patch, redraw around the brush, read back), median of run medians | 5.07 ms | 5.08 ms |
+| Sculpt frame, run medians | 4.92 to 6.81 ms | 4.89 to 7.45 ms |
+| Six dabs and live update, median | 1.02 to 1.15 ms | 1.03 to 1.15 ms |
+| Attach (rebuild with tracking) | 746 to 779 ms | 784 to 819 ms |
+| Full Solid frame without a live mesh, median | 6.37 to 6.54 ms | 2.79 ms |
+
+A six-dab frame is therefore about 6 ms, well inside the 16 ms budget. Attach
+costs about 35 ms more, for compiling the binary kernels from Metal's shader
+cache; the first attach after a shader change compiles from source and took
+1.7 s once. Solid frames without a live mesh are 2.3 times faster because they
+use the hardware ray queries.
+
+Rendered was spot-checked on two shots with release builds of the CLI before
+(`aa89c1c`) and after the merge, 1280 x 720, 128 samples, as in the table
+above. Clean runs only:
+
+| Shot | Before wall / kernel | After wall / kernel | Table above, wall min / kernel |
+| --- | --- | --- | --- |
+| S03 | 24.07 / 23.56 | 24.28 / 23.75 | 24.3 / 23.6 |
+| S05 | 21.92 / 21.76 | 22.20 / 22.04 | 22.0 / 21.8 |
+
+Milliseconds per sample. The after-merge kernel is 0.8% (S03) and 1.3% (S05)
+slower than before in the same session, at the edge of run-to-run noise, and
+the PNGs are bit for bit the same as before the merge on both shots.
+
+The shot harness now pins one view transform for both renderers
+(`view_transform` in `docs/shots/shots.json`, `aces`), because the shot scenes
+save a mix of AgX and ACES and Blender's AgX is an OCIO lookup table, close to
+ours but not identical. With ACES, Cycles writes linear light and the bridge
+applies Supersolid's exact curve, so the two images share one tone curve.
+
+Commands: `cargo fmt --all -- --check`, `cargo clippy --locked --workspace
+--all-targets -- -D warnings`, `cargo clippy --target wasm32-unknown-unknown
+-p supersolid-web -- -D warnings`, `cargo test -p supersolid-core -p
+supersolid -p supersolid-cli -p supersolid-web` (915 passed, 2 ignored) and
+`cargo test -p supersolid-render -- --test-threads=1` (100 passed, including
+`sculpt_live` and the live patch unit tests). UI captures with
+`--features offscreen-capture`: `shot-u7-sculpt`, `sculpt-brush`,
+`rendered-mode`, `rendered-fast-denoise`, `material-preview`, `shot-u6-uv`
+and `solid-mode`.
+
+## wgpu path tracing speed, UV textures and fast GPU denoising (2026-12-14)
+
+Measured on an Apple M4 Pro (24 GB) with release builds of `solid` on wgpu's
+Metal backend, comparing the renderer before this work (`93ff69b`) with this
+one. Each shot in `docs/shots/` was rendered at 1280 x 720 and 128 samples
+with `--noise-threshold 0` and the shot's world settings, alternating old and
+new binaries for two rounds. Each run started only after the GPU had been under
+10% busy for two seconds, because another process shared the GPU that day.
+"Wall" is the CLI's `gpu_ms_per_sample` (the wall time of the sampling loop
+divided by samples), and "kernel" is `kernel_ms_per_sample` (the sampling
+passes alone, from GPU timestamps). Cycles is the GPU time per sample from
+Round 02's shot renders on the same machine (4096 samples, same resolution).
+
+| Shot | Round 02 wall | Before wall, min / median | After wall, min / median | After kernel | Cycles | After / Cycles |
+| --- | --- | --- | --- | --- | --- | --- |
+| S01 material lineup | 84.2 | 73.4 / 76.3 | 35.7 / 35.7 | 35.4 | 27.6 | 1.29 |
+| S02 interior | 80.7 | 68.9 / 69.1 | 44.3 / 44.3 | 44.0 | 39.7 | 1.12 |
+| S03 V8 product hero | 56.0 | 51.3 / 52.1 | 24.3 / 24.6 | 23.6 | 30.6 | 0.80 |
+| S04 fog | 47.2 | 47.4 / 47.5 | 34.8 / 35.1 | 34.4 | 58.7 | 0.60 |
+| S05 caustics | 32.0 | 29.8 / 30.6 | 22.0 / 22.2 | 21.8 | 20.8 | 1.07 |
+| S06 | 39.0 | 38.7 / 39.5 | 24.2 / 24.3 | 23.7 | 22.9 | 1.06 |
+
+All times are milliseconds per sample. The median speed-up is 1.35x (S04) to
+2.14x (S01). S03 and S04 are now faster than Cycles per sample; S01, S02, S05
+and S06 are still 6% to 29% slower. With next-event estimation turned off in
+an experiment, the kernel took 35% to 45% less time on these shots, so most of
+the remaining time is light sampling and material evaluation rather than ray
+traversal.
+
+The time went down because of four changes:
+
+- On this machine Rendered uses hardware ray queries (`traversal: hardware`
+  in the CLI's report). Devices without them use an eight-wide compressed BVH
+  built from the binned-SAH binary BVH, and the binary BVH is kept as the
+  reference (`SUPERSOLID_TRAVERSAL=binary`).
+- Up to 32 samples go in one submission with one readback, instead of one
+  submission and readback per sample.
+- The denoising guides (albedo and normal) come from the path tracer's own
+  first hit instead of a second surface evaluation per pixel.
+- Custom-shader scenes build their Rendered and Material Preview pipelines
+  the first time each mode draws, so offline renders skip the Material
+  Preview pipeline.
+
+Removing the WGSL runtime bounds checks made the kernel about 4% faster in an
+ablation. We kept the checks, because a shader that reads out of bounds can
+hang or reset the GPU.
+
+### Image equality
+
+The binary BVH in the new build renders bit for bit the same film as the
+old renderer (checked on S03 and S05 at 128 samples). Comparing old and new
+PNGs at 128 samples, 0.26% (S01), 0.05% (S02), 0.01% (S04) and 0.06% (S06) of
+pixels differ, with a mean difference under 0.003 of 255. S03 (4.8%) and S05
+(23%) differ in more pixels because caustic and long glossy paths change when
+an intersection rounds differently. To check that these differences are only
+noise, the new S05 render was compared with 1024-sample references from the
+hardware and binary traversals. Its error against each reference (0.0692 and
+0.0671) is about the same as the old render's (0.0672 and 0.0692), so neither
+traversal is biased. The wide BVH matches the binary BVH bit for bit on S03 at
+1024 samples and in the regression test. On S05, paths past the fourth bounce
+diverge where the shader compiler rounds the inlined triangle test differently.
+
+One difference is not noise. In S03 the software traversals (binary, wide, and
+the old renderer) show faint grey horizontal streaks on the backdrop behind
+the engine, around x 1000 to 1280 and y 200 to 330. The hardware traversal and
+the Cycles reference do not have them. Two experiments on the binary traversal
+left them unchanged: removing the degenerate-triangle cutoff in
+`triangle_hit` (`scale * 1e-8`), and adding a 1e-4 barycentric tolerance to
+close gaps along shared edges. So the cause is neither skipped long, thin
+triangles nor rays slipping between triangles. Both traversals use the same
+1e-7 minimum hit distance. The cause is still open. A likely next step is to
+check whether the software test accepts sliver triangles that Metal's
+intersector rejects.
+
+### Fast GPU denoiser
+
+`gpu_denoise.wgsl` runs eight passes per Rendered frame: one prepare pass,
+which divides out albedo and packs albedo and normals; a 5 x 5 variance pass;
+five edge-aware a-trous levels; and one finish pass. At 1280 x 720 on the M4
+Pro, idle, it takes 4.52 ms per frame (three runs within 0.02 ms): prepare
+0.3 ms, variance 0.47 ms, each level 0.73 to 0.75 ms, finish 0.2 ms. On a 4-sample frame
+it reduced RMS error against a converged reference from 8.32 to 6.48 levels of
+255, and excess high-frequency energy from 9.11 to 1.93. The accumulated film
+is never filtered, so it stays bit for bit the same.
+
+### Tests
+
+- `cargo test -p supersolid-render -- --test-threads=1`: all suites pass,
+  including `every_traversal_renders_the_reference_film` (the hardware
+  traversal differs from binary in 0 of 6144 pixels),
+  `batched_samples_accumulate_the_same_film` (one sample per submission and
+  four per submission give the same film),
+  `gpu_denoiser_smooths_the_display_and_never_the_film`,
+  `uv_mapped_checker_renders_where_the_uvs_say` and
+  `uv_checker_paints_the_selected_mesh_in_material_preview`. The white
+  furnace, radiometry, materials and shader validation suites pass.
+- `cargo test -p supersolid-core`, `-p supersolid` and `-p supersolid-cli`
+  pass.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+  `cargo fmt --all --check` and
+  `cargo check -p supersolid-web --target wasm32-unknown-unknown` pass.
+
+Reproduce the denoiser cost with
+`cargo test --release -p supersolid-render --test denoise gpu_denoiser_cost_per_frame -- --ignored --nocapture`,
+and a shot's time per sample with:
+
+```sh
+solid --json render docs/shots/S03.supersolid -o S03.png --width 1280 --height 720 \
+  --camera "Shot camera" --noise-threshold 0 --samples 128 \
+  --world studio --world-strength 0.6 --indirect-clamp 10
+```
+
+`SUPERSOLID_TRAVERSAL=wide` or `binary` selects a software traversal.
+
+## GPUI 0.3 and Rust 1.100 (2026-12-12)
+
+`supersolid-app` moved from GPUI 0.2.2 to GPUI 0.3.0 with `gpui_platform`
+0.3.0, and the toolchain pin moved to Rust 1.100.0. Checked on macOS, Apple M4
+Pro, with debug builds:
+
+- `cargo test -p supersolid`: 173 library tests and 3 executable tests passed.
+  `cargo clippy -p supersolid --all-targets` reports nothing in the app crate
+  (one new lint remains in `supersolid-core`'s STL reader).
+- `supersolid --ui-capture` passed all 107 states with native Metal. Compared
+  pixel by pixel with the GPUI 0.2.2 build, 87 states differ in under 1% of
+  pixels and 97 in under 5%. The other 10 were inspected by eye: in each the
+  GPUI 0.2.2 capture showed a stale state (an overlay not drawn yet, or a
+  viewport frame from the previous theme) and the GPUI 0.3 capture showed the
+  requested one.
+- `--renderer wgpu` (wgpu on Metal) captured the workspace, Material Preview,
+  Rendered and Paper states with the viewport displayed through `RenderImage`.
+- A normal launch stayed up for 10 seconds and started its CAD worker.
+
+In that session the harness window, which opens unfocused, got no display-link
+frames: a trace showed `Studio::render` running only when a harness forced a
+draw. GPUI stops the display link while AppKit reports a window occluded. The unmodified smoke test therefore stopped at the panel-resize step in
+both the GPUI 0.2.2 and 0.3 builds. With an uncommitted patch that forced a
+draw every 16 ms, the GPUI 0.3 build passed the whole smoke test, including
+background image export with the Open Image Denoise 2.4.1 runtime. The denoise
+workflow (`SUPERSOLID_SMOKE_DENOISE`) was not run. Linux, Windows and the
+browser target were not built.
+
 ## CAD exchange and object editing (2026-10-15)
 
 Validated on Linux with Rust 1.92.0 and Mesa llvmpipe Vulkan:
@@ -159,7 +363,7 @@ box comparisons. Exact byte comparisons run before renderer timing as well.
 The full standard GPUI smoke workflow passes on Linux/X11 with llvmpipe,
 including cache reuse during camera movement, invalidation on hide/undo/redo,
 component selection, modelling, navigation, document I/O and concurrent image
-export. An earlier run with optional `FORMA_SMOKE_DENOISE=1` reached the first
+export. An earlier run with optional `SUPERSOLID_SMOKE_DENOISE=1` reached the first
 16-sample denoising wait and exceeded its 20-second limit; its cause is not
 established by the smoke log. The separate CPU denoiser test passes as noted
 above. Native macOS/Windows UI execution remains unverified here.
@@ -167,12 +371,14 @@ above. Native macOS/Windows UI execution remains unverified here.
 Reproduce the workloads with:
 
 ```sh
-cargo run --locked --release -p forma-core --bin picking-bench
-cargo run --locked --release -p forma-core --bin surface-query-bench
-cargo test --locked --release -p forma-render --lib geometry_preparation_benchmark -- --ignored --nocapture
+cargo run --locked --release -p supersolid-core --bin picking-bench
+cargo run --locked --release -p supersolid-core --bin surface-query-bench
+cargo test --locked --release -p supersolid-render --lib geometry_preparation_benchmark -- --ignored --nocapture
 ```
 
 Local timing logs and medians are in `artifacts/performance-round2/final/`.
+[PERFORMANCE.md](PERFORMANCE.md) describes the latency bench, which measures whole
+interactions in the app.
 
 ## Mesh processing allocations (2026-10-15)
 
@@ -212,7 +418,7 @@ meshes, including invalid polygons.
 Reproduce the timing workloads with:
 
 ```sh
-cargo run --locked --release -p forma-core --bin mesh-bench
+cargo run --locked --release -p supersolid-core --bin mesh-bench
 ```
 
 ## Rust 1.92.0 compatibility (2026-09-13)
@@ -239,7 +445,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   passed, as did formatting, actionlint, ShellCheck and all **8 website tests**.
   Cross-compilation does not establish native execution on macOS or Windows.
 - The full GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `FORMA_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
+  `SUPERSOLID_SMOKE_DENOISE=1`, including themes, material shaders, navigation,
   final-sample denoising, raw/denoised switching, undo and concurrent PNG export.
   The report and images are in `artifacts/app-denoise-merged/`; the full-window
   capture was inspected with the denoising controls in the compact render card.
@@ -248,7 +454,7 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
 
 - `cargo test --locked --workspace -- --test-threads=1`: **93 passed**; the
   runtime-dependent OIDN test is ignored by default and was executed separately.
-- `cargo test --locked -p forma-render --test denoise_runtime -- --ignored`:
+- `cargo test --locked -p supersolid-render --test denoise_runtime -- --ignored`:
   **passed on the automatically selected NVIDIA GPU and with
   `OIDN_DEFAULT_DEVICE=cpu`**. Covers all three quality modes, accurate guide
   prefiltering, HDR edge/noise behavior, cached buffers, resize, alpha, unchanged
@@ -265,13 +471,13 @@ themes, CI configuration and website on the pinned Rust 1.98.1 toolchain:
   took **6.4 ms** on this run. These observations are scene/device-specific.
   Raw, viewport-denoised, High-quality export and reference PNGs were inspected.
 - The complete real GPUI smoke passed on X11 with llvmpipe Vulkan and
-  `FORMA_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
+  `SUPERSOLID_SMOKE_DENOISE=1`. It additionally checked the final denoised viewport,
   restoring raw samples at the cap without retracing, undo, quality changes,
   navigation during inference and a separate denoised PNG export. A full X11
   capture of this app's window verified the inspector layout at 1120 × 760.
 - `scripts/bundle-linux.sh debug`: passed with the verified OIDN runtime and
   notices included. Loading the bundled library by its relocated path passed.
-  An explicitly missing `FORMA_OIDN_LIBRARY` returned an actionable error
+  An explicitly missing `SUPERSOLID_OIDN_LIBRARY` returned an actionable error
   without loading a different runtime. macOS/Windows package scripts were
   updated but not executed on this Linux host.
 
@@ -286,7 +492,7 @@ checks; no system packages were changed. Source setup and the design are in
 Validated the CI configuration locally on Linux with the repository's pinned
 Rust 1.98.1 toolchain:
 
-- All **103 workspace tests** passed with `FORMA_RENDERER=vulkan` and the Mesa
+- All **103 workspace tests** passed with `SUPERSOLID_RENDERER=vulkan` and the Mesa
   llvmpipe driver explicitly selected, including shader translation tests.
 - `cargo build --locked --workspace --bins` built the Linux application and
   renderer tools successfully.
@@ -310,8 +516,8 @@ Executed locally with Rust 1.98.1 on Linux, Mesa 26.0.3 and an AMD Ryzen 7
   integration tests and 3 shader translation/layout tests.
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`: passed.
 - `cargo fmt --all -- --check` and `git diff --check`: passed.
-- `cargo run --locked -p forma-render --bin render-smoke -- artifacts/linux-render-smoke 32`
-  with `FORMA_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
+- `cargo run --locked -p supersolid-render --bin render-smoke -- artifacts/linux-render-smoke 32`
+  with `SUPERSOLID_RENDERER=vulkan`: all four 640 × 480 modes completed and exported
   nonblank PNGs. Observed sample costs were 10.4 ms Wireframe, 6.4 ms Solid,
   149.0 ms initial Material Preview (including environment baking), and 29.2 ms
   Rendered at 32 samples. These observations are not performance guarantees.
@@ -330,7 +536,7 @@ The full live GPUI smoke workflow passed on **X11 with Mesa llvmpipe Vulkan**:
 
 ```sh
 env -u WAYLAND_DISPLAY VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
-  target/debug/forma --renderer vulkan --smoke-test artifacts/linux-app-smoke
+  target/debug/supersolid --renderer vulkan --smoke-test artifacts/linux-app-smoke
 ```
 
 It exercised all viewport modes, HDR/preview controls, invalid and stale imports,
@@ -385,7 +591,7 @@ compact workspace UI. Checks executed on Linux with Rust 1.98.1:
   local undo/redo, failed compilation with document retention, successful WGSL
   apply, scene undo, all viewport modes, preview/HDR controls, navigation,
   resizing, asynchronous project/OBJ operations and concurrent image export.
-  It reported `FORMA_NATIVE_SMOKE_PASS`.
+  It reported `SUPERSOLID_NATIVE_SMOKE_PASS`.
 
 Native Metal runtime compilation and DirectX 12 GPU execution still require
 validation on their respective operating systems. Cross-target Rust checks and
@@ -394,14 +600,14 @@ behavior. The earlier Mac validation below describes pre-existing functionality.
 
 ## Geometry and documents
 
-`cargo test -p forma-core` passed 30 tests covering primitive winding, closed topology,
+`cargo test -p supersolid-core` passed 30 tests covering primitive winding, closed topology,
 concave-polygon triangulation, Catmull–Clark interior and boundary rules,
 extrusion, perspective/orthographic ray agreement, picking, undo/redo,
 versioned scene persistence, invalid input rejection, and OBJ transforms.
 The suite also checks exact top/bottom camera bases, persisted render
 preferences and their undo/redo behavior, and legacy-document defaults.
 
-Independent cases in `crates/forma-core/tests/regression_review.rs` verify:
+Independent cases in `crates/supersolid-core/tests/regression_review.rs` verify:
 
 - An asymmetric crossing polygon with nonzero signed area is rejected.
 - A validated cube at a small nonsingular scale remains selectable.
@@ -413,7 +619,7 @@ Independent cases in `crates/forma-core/tests/regression_review.rs` verify:
 
 ## GPU rendering
 
-`cargo test -p forma-render` passes eight unit tests and fifteen integration
+`cargo test -p supersolid-render` passes eight unit tests and fifteen integration
 tests. These execute Metal, including floating-point white-furnace checks
 and linear world-intensity scaling. Other checks cover BVH leaf coverage,
 host/shader layouts, original polygon edge masks, nonuniform-scale smooth
@@ -483,7 +689,7 @@ with SIGSEGV in the material renderer tests; the complete suite passed with
 `cargo test --locked --workspace` passes **71 tests**. The full workspace passes
 strict Clippy (`--all-targets -- -D warnings`) and formatting checks.
 
-`cargo run -p forma -- --smoke-test artifacts/native-smoke` opens a real GPUI
+`cargo run -p supersolid -- --smoke-test artifacts/native-smoke` opens a real GPUI
 window and passes the following runtime checks:
 
 - Searchable command palette and four render modes through GPUI keyboard dispatch.
@@ -567,7 +773,7 @@ local and unsigned for distribution; notarization is outside this build.
 ## Release bundle
 
 `./scripts/bundle-macos.sh release` built the optimized ARM64 bundle at
-`target/release/Forma.app`. Its Info.plist validates and it contains the generated
+`target/release/Supersolid.app`. Its Info.plist validates and it contains the generated
 multi-resolution icon. Running the bundled executable with `--smoke-test
 artifacts/release-smoke` passes the complete native workflow suite, including
 continuous input, preview/HDR workflows and concurrent PNG export. The final
@@ -625,15 +831,15 @@ passes without weakening its tolerance.
 Validation: 237 workspace tests pass (two manual benchmarks and one runtime test
 are ignored by the default command); the ignored neural denoiser runtime test was
 then run successfully. Ten additional grid/material/preview-review tests pass
-with `FORMA_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
+with `SUPERSOLID_RENDERER=metal`. Strict workspace/all-target Clippy, formatting,
 release-version validation, Python release tests and website tests pass. A native
 optimized application bundle was built with the verified OIDN 2.4.1 runtime.
 
 Reproduce the renderer measurements with:
 
 ```sh
-cargo run --locked --release -p forma-render --bin navigation-bench -- artifacts/navigation
-cargo run --locked --release -p forma-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.forma 2560 1600
+cargo run --locked --release -p supersolid-render --bin navigation-bench -- artifacts/navigation
+cargo run --locked --release -p supersolid-render --bin navigation-bench -- artifacts/navigation-v8 docs/scenes/v8-engine.supersolid 2560 1600
 ```
 
 The benchmark accepts `OUTPUT [PROJECT|-] [WIDTH] [HEIGHT]`; `-` selects the
@@ -650,4 +856,4 @@ navigation delivered 79 of 80 sampled pointer presentations and 80 of 80 trackpa
 presentations. The run also exposed and fixed a GPUI ellipsis-layout crash on
 narrow fields containing the multibyte caret: numeric/name/search inputs now clip
 single-line text without mutating shaped text-run lengths. The complete rerun,
-including narrow-field and Unicode entry cases, ends in `FORMA_NATIVE_SMOKE_PASS`.
+including narrow-field and Unicode entry cases, ends in `SUPERSOLID_NATIVE_SMOKE_PASS`.

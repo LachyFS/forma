@@ -1,8 +1,11 @@
-# Forma application icon
+# Supersolid application icon
 
-The icon extends the editor's mint outline cube and charcoal palette. It uses an
-untextured rounded tile, three restrained face colors, and transparent margins.
-The cube's stroke is optically strengthened at 16 and 32 pixels.
+The icon is one solid with two natures: its left half is a hard-edged cube and
+its right half a smooth sphere, on the editor's charcoal tile. A supersolid is
+matter that is solid and fluid at once, and the app keeps exact CAD parts and
+freeform meshes in one scene. It uses an untextured rounded tile, near-white
+cube faces, a mint sphere and transparent margins. At 16 pixels the sphere's
+shaded rim is dropped.
 
 The canonical vector definition is `scripts/generate-icon.swift`. Regenerate all
 outputs with:
@@ -13,10 +16,10 @@ swift scripts/generate-icon.swift
 
 The generator uses only macOS CoreGraphics, ImageIO, and `iconutil`. It creates:
 
-- `Forma.svg`: editable 1024-unit vector master.
-- `Forma.png`: 1024-pixel preview with transparency.
-- `Forma-64.png`: native-size preview.
-- `Forma.icns`: complete macOS icon family, from 16 to 1024 pixels.
+- `Supersolid.svg`: editable 1024-unit vector master.
+- `Supersolid.png`: 1024-pixel preview with transparency.
+- `Supersolid-64.png`: native-size preview.
+- `Supersolid.icns`: complete macOS icon family, from 16 to 1024 pixels.
 
 The bundle script refreshes an absent or stale icon and installs it in
-`Forma.app/Contents/Resources`, with `CFBundleIconFile` in the application plist.
+`Supersolid.app/Contents/Resources`, with `CFBundleIconFile` in the application plist.

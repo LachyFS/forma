@@ -15,7 +15,7 @@ case "$profile" in
 esac
 
 if [[ "$(uname -s)" != Darwin ]]; then
-    printf 'Forma.app requires macOS and a Metal GPU.\n' >&2
+    printf 'Supersolid.app requires macOS and a Metal GPU.\n' >&2
     exit 1
 fi
 
@@ -23,7 +23,7 @@ script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repository="$(cd -- "$script_directory/.." && pwd -P)"
 target_directory="$repository/target"
 profile_directory="$target_directory/$profile"
-bundle="$profile_directory/Forma.app"
+bundle="$profile_directory/Supersolid.app"
 
 for directory in "$target_directory" "$profile_directory" "$bundle"; do
     if [[ -L "$directory" ]]; then
@@ -33,13 +33,13 @@ for directory in "$target_directory" "$profile_directory" "$bundle"; do
 done
 
 cd -- "$repository"
-build_arguments=(build --locked -p forma --target-dir "$target_directory")
+build_arguments=(build --locked -p supersolid --target-dir "$target_directory")
 if [[ "$profile" == release ]]; then
     build_arguments+=(--release)
 fi
 cargo "${build_arguments[@]}"
 
-executable="$profile_directory/forma"
+executable="$profile_directory/supersolid"
 if [[ ! -f "$executable" || ! -x "$executable" || -L "$executable" ]]; then
     printf 'Expected a native executable at %s\n' "$executable" >&2
     exit 1
@@ -55,7 +55,7 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-icon="$repository/assets/Forma.icns"
+icon="$repository/assets/Supersolid.icns"
 icon_generator="$script_directory/generate-icon.swift"
 if [[ ! -s "$icon" || "$icon_generator" -nt "$icon" ]]; then
     swift "$icon_generator" "$repository/assets"
@@ -65,7 +65,7 @@ if [[ ! -f "$icon" || -L "$icon" ]]; then
     exit 1
 fi
 
-staging="$(mktemp -d "$profile_directory/.Forma.app.XXXXXX")"
+staging="$(mktemp -d "$profile_directory/.Supersolid.app.XXXXXX")"
 cleanup() {
     if [[ -n "$staging" && -d "$staging" ]]; then
         rm -rf -- "$staging"
@@ -74,24 +74,24 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p -- "$staging/Contents/MacOS" "$staging/Contents/Resources" "$staging/Contents/Frameworks/oidn"
-install -m 755 "$executable" "$staging/Contents/MacOS/forma"
+install -m 755 "$executable" "$staging/Contents/MacOS/supersolid"
 python3 scripts/setup-denoiser.py --output-dir "$staging/Contents/Resources/oidn"
 # Keep native code in Frameworks and notices/docs in Resources. The upstream
 # CMake package contains a dotted directory that codesign mistakes for a bundle.
 mv -- "$staging/Contents/Resources/oidn/lib" "$staging/Contents/Frameworks/oidn/lib"
 rm -rf -- "$staging/Contents/Frameworks/oidn/lib/cmake" "$staging/Contents/Frameworks/oidn/lib/pkgconfig"
-install -m 644 "$icon" "$staging/Contents/Resources/Forma.icns"
-install -m 644 THIRD_PARTY_NOTICES.md "$staging/Contents/Resources/THIRD_PARTY_NOTICES.md"
+install -m 644 "$icon" "$staging/Contents/Resources/Supersolid.icns"
+python3 scripts/notices.py "$staging/Contents/Resources"
 cat > "$staging/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Forma</string>
-    <key>CFBundleDisplayName</key><string>Forma</string>
+    <key>CFBundleName</key><string>Supersolid</string>
+    <key>CFBundleDisplayName</key><string>Supersolid</string>
     <key>CFBundleIdentifier</key><string>studio.forma.editor</string>
-    <key>CFBundleExecutable</key><string>forma</string>
-    <key>CFBundleIconFile</key><string>Forma.icns</string>
+    <key>CFBundleExecutable</key><string>supersolid</string>
+    <key>CFBundleIconFile</key><string>Supersolid.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>$version</string>

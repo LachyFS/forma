@@ -1,0 +1,52 @@
+[package]
+name = "supersolid-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+supersolid-core = { path = "../supersolid-core" }
+anyhow.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+image.workspace = true
+# Backend features are selected per target below. Cargo unions the feature
+# lists of every matching declaration of the same dependency.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"] }
+
+# Native desktop: Vulkan, Metal and DirectX 12 through wgpu, blocking device
+# creation and readback on the render worker, and the dynamically loaded
+# Open Image Denoise runtime. `naga-ir` takes the modules inline.rs expands.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "metal", "dx12", "naga-ir"] }
+pollster = "0.4"
+libloading = "0.8"
+# Parses custom WGSL for editor diagnostics and expands shader calls for Metal;
+# wgpu already builds it.
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+
+# Browser: WebGPU only. Device creation and buffer mapping are asynchronous;
+# see `Renderer::new_async` and `Renderer::read_linear_pixels_async`.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["webgpu"] }
+web-time = "1.1"
+
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.29"
+core-video = { version = "0.4.3", features = ["metal"] }
+core-foundation = "0.10"
+foreign-types = "0.5"
+objc = "0.2"
+# Metal objects as wgpu holds them, for frames that share memory with the
+# compositor (src/surface.rs).
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+] }

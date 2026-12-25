@@ -56,7 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             platform: macos-arm64
           - os: macos-15-intel
             platform: macos-x86_64
@@ -69,7 +69,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
       RELEASE_PLATFORM: ${{ matrix.platform }}
-      FORMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      SUPERSOLID_RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,25 +97,25 @@ jobs:
             libzstd-dev libasound2-dev libfontconfig1-dev libwayland-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan-dev squashfs-tools
       - name: Test core, CAD kernel and application
-        run: cargo test --locked -p forma-core -p forma-cad -p forma -p forma-update
+        run: cargo test --locked -p supersolid-core -p supersolid-cad -p supersolid -p supersolid-update
       - name: Validate shaders
-        run: cargo test --locked -p forma-render --test shaders
+        run: cargo test --locked -p supersolid-render --test shaders
       - name: Package macOS application
         if: runner.os == 'macOS'
         run: |
           bash scripts/bundle-macos.sh release
-          python3 scripts/package-update.py "$RELEASE_TAG" "$RELEASE_PLATFORM" target/release/Forma.app
+          python3 scripts/package-update.py "$RELEASE_TAG" "$RELEASE_PLATFORM" target/release/Supersolid.app
       - name: Package Linux application
         if: runner.os == 'Linux'
         run: |
           bash scripts/bundle-linux.sh release
-          python3 scripts/package-update.py "$RELEASE_TAG" "$RELEASE_PLATFORM" target/release/forma-linux-x86_64/bin
+          python3 scripts/package-update.py "$RELEASE_TAG" "$RELEASE_PLATFORM" target/release/supersolid-linux-x86_64/bin
       - name: Package Windows application
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           ./scripts/bundle-windows.ps1 -Profile release
-          python scripts/package-update.py "$env:RELEASE_TAG" "$env:RELEASE_PLATFORM" target/release/forma-windows-x64
+          python scripts/package-update.py "$env:RELEASE_TAG" "$env:RELEASE_PLATFORM" target/release/supersolid-windows-x64
           if ($LASTEXITCODE -ne 0) { throw "Update packaging failed" }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -150,7 +150,7 @@ jobs:
           python3 scripts/release.py "$RELEASE_TAG" --assets dist --unsigned
       - name: Sign update metadata
         env:
-          FORMA_UPDATE_SIGNING_KEY: ${{ secrets.FORMA_UPDATE_SIGNING_KEY }}
+          SUPERSOLID_UPDATE_SIGNING_KEY: ${{ secrets.FORMA_UPDATE_SIGNING_KEY }}
         run: python3 scripts/sign-updates.py dist
       - name: Verify signed release
         run: |
@@ -175,14 +175,17 @@ jobs:
             }
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft \
-              --title "Forma $RELEASE_TAG" --generate-notes \
+              --title "Supersolid $RELEASE_TAG" --generate-notes \
               --notes-file .github/release-notes.md --prerelease="$PRERELEASE"
           fi
           gh release upload "$RELEASE_TAG" dist/* --clobber
-          # Leave latest selection to GitHub for stable releases, including
-          # backports; prereleases must never become the latest stable release.
-          if [[ "$PRERELEASE" == true ]]; then
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false
+          # GitHub makes whatever is published last the latest release, and the
+          # website offers the latest one. Neither a prerelease nor a backport
+          # to an older version may take that place.
+          latest=false
+          if [[ "$PRERELEASE" != true ]]; then
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' > published.txt
+            latest="$(python3 scripts/release.py "$RELEASE_TAG" --latest-among published.txt)"
           fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

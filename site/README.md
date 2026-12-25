@@ -1,4 +1,4 @@
-# Forma download site
+# Supersolid download site
 
 A standalone static site: HTML, CSS, JavaScript, and local images. No framework,
 package installation, build step, backend, analytics, or secrets are required.
@@ -25,7 +25,7 @@ validated artifact. Manual deployment is restricted to `main`.
 1. In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**.
 2. Merge the website and workflow into `main`. Changes under `site/`, the
    download tests, or the workflow trigger deployment automatically. You can
-   also run **Deploy Forma website** manually from the Actions tab.
+   also run **Deploy Supersolid website** manually from the Actions tab.
 3. The deployment's URL is shown in the `github-pages` environment. For this
    repository's default project URL, it will be `https://lachyfs.github.io/forma/`.
 
@@ -58,14 +58,14 @@ is guessed from the browser's user agent.
 
 For reliable recognition, name release assets clearly, for example:
 
-- `Forma-macos-universal.dmg`
-- `Forma-macos-arm64.dmg`
-- `Forma-x86_64-apple-darwin.zip`
-- `Forma.app.zip`
+- `Supersolid-macos-universal.dmg`
+- `Supersolid-macos-arm64.dmg`
+- `Supersolid-x86_64-apple-darwin.zip`
+- `Supersolid.app.zip`
 
 DMG and PKG packages are recognised as Mac packages. ZIP and TAR.GZ archives
 need a Mac marker (`macos`, `mac-`, `osx`, `darwin`, `.app`) in their names;
-the exact name `Forma.zip` is also accepted. Linux/Windows builds, source
+the exact name `Supersolid.zip` is also accepted. Linux/Windows builds, source
 archives, debug symbols, checksums, and incomplete uploads are excluded.
 Only HTTPS asset URLs under this repository's GitHub release path are used.
 
@@ -92,7 +92,7 @@ releases, source-only releases, and network/API failures.
 
 ## Assets and accessibility
 
-The site follows the editor's Forma Dark theme: charcoal shell `#1d1e20`,
+The site follows the editor's Supersolid Dark theme: charcoal shell `#1d1e20`,
 panels `#292a2d`, text `#e1e2e4`, and mint accent `#96d5c2`. The screenshot is
 presented square to the page with compact controls and technical typography.
 
@@ -103,7 +103,7 @@ Windows/Linux build instructions and documentation sit alongside it.
 
 The screenshot comparison shows the same exploded V8 engine in Material Preview
 and Wireframe, with Face mode, a selected cam-cover face, and the Move tool active.
-Both are real full-window captures from Forma. The draggable divider is a website
+Both are real full-window captures from Supersolid. The draggable divider is a website
 comparison control, not an editor split-viewport feature. Its native range input
 also supports arrow keys, Home, and End, with an accessible percentage value.
 With JavaScript disabled, the static split and full-size image links still work.

@@ -1,0 +1,7 @@
+<!-- Supersolid icon, drawn on the Lucide 24-unit grid. Part of Supersolid (MIT OR Apache-2.0). -->
+<!-- Crease brush: a deep, narrow groove cut into a surface. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M2 9h7.5L12 19l2.5-10H22v12H2Z" fill="currentColor" stroke="none" opacity=".4"/>
+  <path d="M2 9h7.5L12 19l2.5-10H22"/>
+  <path d="M7 4.5 9.5 7M17 4.5 14.5 7"/>
+</svg>

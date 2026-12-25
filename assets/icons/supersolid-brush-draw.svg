@@ -1,0 +1,6 @@
+<!-- Supersolid icon, drawn on the Lucide 24-unit grid. Part of Supersolid (MIT OR Apache-2.0). -->
+<!-- Draw brush: a round brush laying down a raised stroke. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 21c1.5-.5 2.5-1.6 2.9-3.2.5-1.9 2.4-2.9 4.1-2.2 1.6.7 2.1 2.8 1 4.1C9.9 21.2 6.4 21.6 3 21Z" fill="currentColor"/>
+  <path d="m11.5 14.5 8.3-8.3a1.8 1.8 0 0 0-2.6-2.6L8.9 11.9"/>
+</svg>

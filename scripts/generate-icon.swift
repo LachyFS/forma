@@ -1,7 +1,7 @@
 #!/usr/bin/env swift
-// The canonical, deterministic vector definition of the Forma app icon.
-// Run from any directory: swift /path/to/forma/scripts/generate-icon.swift [output-directory]
-// Only small raster sizes receive optical stroke adjustment. The SVG is the vector master.
+// The canonical, deterministic vector definition of the Supersolid app icon.
+// Run from any directory: swift /path/to/supersolid/scripts/generate-icon.swift [output-directory]
+// Only the 16-pixel raster is simplified. The SVG is the vector master.
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -18,27 +18,27 @@ let output = CommandLine.arguments.count == 2
     ? URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
     : source.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
 
-// These restrained colors and the three-edge cube extend the editor's native mark.
+// One outline, two natures: the left half is a hard-edged cube, the right half
+// a smooth sphere. A supersolid is matter that is solid and fluid at once, and
+// the app keeps exact CAD parts and freeform meshes in one scene. Charcoal
+// tile, near-white cube faces, the editor's mint for the sphere.
 let tile = "1B1E21"
 let tileEdge = "39413F"
-let mint = "8BC7B6"
-let topFill = "2C4740"
-let leftFill = "22342F"
-let rightFill = "273D35"
-let top = CGPoint(x: 512, y: 236)
-let upperRight = CGPoint(x: 744, y: 370)
-let lowerRight = CGPoint(x: 744, y: 638)
-let bottom = CGPoint(x: 512, y: 772)
-let lowerLeft = CGPoint(x: 280, y: 638)
-let upperLeft = CGPoint(x: 280, y: 370)
-let center = CGPoint(x: 512, y: 504)
-let faces: [([CGPoint], String)] = [
-    ([top, upperRight, center, upperLeft], topFill),
-    ([upperLeft, center, bottom, lowerLeft], leftFill),
-    ([center, upperRight, lowerRight, bottom], rightFill),
-]
-let silhouette = [top, upperRight, lowerRight, bottom, lowerLeft, upperLeft]
-let insideEdges = [[upperLeft, center, upperRight], [center, bottom]]
+let cubeTop = "F6F8F8"
+let cubeSide = "BFC7C9"
+let sphere = "6CCFB2"
+let sphereShade = "47A58B"
+let radius: CGFloat = 320
+/// The seam between the halves, left of centre so the mark is centred: the
+/// sphere is wider than the cube's projection.
+let half = radius * sqrt(3) / 2
+let seam: CGFloat = 512 - (radius - half) / 2
+let middle: CGFloat = 512
+/// Slight rounding of the cube's outer corners, as a stroke of its own color.
+let rounding: CGFloat = 14
+/// The lit part of the sphere: a circle of `litRadius` shifted up and left.
+let litOffset = radius * 0.16
+let litRadius = radius * 0.98
 
 func color(_ hex: String) -> CGColor {
     let bits = UInt32(hex, radix: 16)!
@@ -47,37 +47,50 @@ func color(_ hex: String) -> CGColor {
                    blue: CGFloat(bits & 255) / 255, alpha: 1)
 }
 
-func path(_ points: [CGPoint], closed: Bool = false) -> CGPath {
+let topFace = [CGPoint(x: seam, y: middle - radius), CGPoint(x: seam - half, y: middle - radius / 2),
+               CGPoint(x: seam, y: middle)]
+let cubeOutline = [CGPoint(x: seam, y: middle - radius), CGPoint(x: seam - half, y: middle - radius / 2),
+                   CGPoint(x: seam - half, y: middle + radius / 2), CGPoint(x: seam, y: middle + radius)]
+
+func polygon(_ points: [CGPoint]) -> CGPath {
     let path = CGMutablePath()
-    path.move(to: points[0])
-    for point in points.dropFirst() { path.addLine(to: point) }
-    if closed { path.closeSubpath() }
+    path.addLines(between: points)
+    path.closeSubpath()
     return path
 }
 
-func svgPath(_ points: [CGPoint], closed: Bool = false) -> String {
-    points.enumerated().map { index, p in
-        "\(index == 0 ? "M" : "L")\(Int(p.x)) \(Int(p.y))"
-    }.joined(separator: " ") + (closed ? " Z" : "")
+/// The right half of the sphere's outline.
+func hemisphere() -> CGPath {
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: seam, y: middle - radius))
+    path.addArc(center: CGPoint(x: seam, y: middle), radius: radius,
+                startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+    path.closeSubpath()
+    return path
+}
+
+func f(_ v: CGFloat) -> String { String(format: "%.1f", Double(v)) }
+
+func data(_ points: [CGPoint]) -> String {
+    "M" + points.map { "\(f($0.x)) \(f($0.y))" }.joined(separator: "L") + "Z"
 }
 
 func vectorMaster() -> String {
-    let facePaths = faces.map { points, fill in
-        "    <path d=\"\(svgPath(points, closed: true))\" fill=\"#\(fill)\"/>"
-    }.joined(separator: "\n")
-    let edges = insideEdges.map { points in
-        "    <path d=\"\(svgPath(points))\"/>"
-    }.joined(separator: "\n")
+    let dome = "M\(f(seam)) \(f(middle - radius))A\(f(radius)) \(f(radius)) 0 0 1 \(f(seam)) \(f(middle + radius))Z"
     return """
     <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
-      <title id="title">Forma</title>
-      <desc id="description">A mint geometric cube on a rounded charcoal tile.</desc>
+      <title id="title">Supersolid</title>
+      <desc id="description">One solid whose left half is a white cube and whose right half is a mint sphere, on a rounded charcoal tile.</desc>
       <!-- Generated by scripts/generate-icon.swift; the script is the canonical source. -->
+      <defs><clipPath id="dome"><path d="\(dome)"/></clipPath></defs>
       <rect x="64" y="64" width="896" height="896" rx="200" fill="#\(tile)" stroke="#\(tileEdge)" stroke-width="2"/>
-    \(facePaths)
-      <g fill="none" stroke="#\(mint)" stroke-width="24" stroke-linejoin="round" stroke-linecap="round">
-        <path d="\(svgPath(silhouette, closed: true))"/>
-    \(edges)
+      <g stroke-width="\(f(rounding))" stroke-linejoin="round">
+        <path d="\(data(cubeOutline))" fill="#\(cubeSide)" stroke="#\(cubeSide)"/>
+        <path d="\(data(topFace))" fill="#\(cubeTop)" stroke="#\(cubeTop)"/>
+      </g>
+      <g clip-path="url(#dome)">
+        <path d="\(dome)" fill="#\(sphereShade)"/>
+        <circle cx="\(f(seam - litOffset))" cy="\(f(middle - litOffset))" r="\(f(litRadius))" fill="#\(sphere)"/>
       </g>
     </svg>
 
@@ -105,21 +118,25 @@ func render(size: Int) throws -> CGImage {
     context.setStrokeColor(color(tileEdge))
     context.setLineWidth(max(2, 0.4 / scale))
     context.strokePath()
-    for (points, fill) in faces {
-        context.addPath(path(points, closed: true))
-        context.setFillColor(color(fill))
-        context.fillPath()
-    }
-    context.setStrokeColor(color(mint))
-    context.setLineWidth(max(24, 0.9 / scale))
     context.setLineJoin(.round)
-    context.setLineCap(.round)
-    context.addPath(path(silhouette, closed: true))
-    context.strokePath()
-    for points in insideEdges {
-        context.addPath(path(points))
-        context.strokePath()
+    context.setLineWidth(rounding)
+    for (points, fill) in [(cubeOutline, cubeSide), (topFace, cubeTop)] {
+        context.addPath(polygon(points))
+        context.setFillColor(color(fill))
+        context.setStrokeColor(color(fill))
+        context.drawPath(using: .fillStroke)
     }
+    context.addPath(hemisphere())
+    context.clip()
+    context.addPath(hemisphere())
+    context.setFillColor(color(sphereShade))
+    context.fillPath()
+    // At 16 pixels the shaded rim is under a pixel wide and only blurs the edge.
+    let lit = size >= 32 ? CGRect(x: seam - litOffset - litRadius, y: middle - litOffset - litRadius,
+                                  width: litRadius * 2, height: litRadius * 2)
+                         : CGRect(x: 0, y: 0, width: 1024, height: 1024)
+    context.setFillColor(color(sphere))
+    context.fillEllipse(in: size >= 32 ? lit : lit.insetBy(dx: -400, dy: -400))
     guard let image = context.makeImage() else { throw IconError("Could not finalize icon image") }
     return image
 }
@@ -134,8 +151,8 @@ func writePNG(_ image: CGImage, to url: URL) throws {
 func generate() throws {
     guard CommandLine.arguments.count <= 2 else { throw IconError("Usage: generate-icon.swift [output-directory]") }
     try fileManager.createDirectory(at: output, withIntermediateDirectories: true)
-    let temporary = fileManager.temporaryDirectory.appendingPathComponent("forma-icon-\(UUID().uuidString)", isDirectory: true)
-    let iconset = temporary.appendingPathComponent("Forma.iconset", isDirectory: true)
+    let temporary = fileManager.temporaryDirectory.appendingPathComponent("supersolid-icon-\(UUID().uuidString)", isDirectory: true)
+    let iconset = temporary.appendingPathComponent("Supersolid.iconset", isDirectory: true)
     try fileManager.createDirectory(at: iconset, withIntermediateDirectories: true)
     defer { try? fileManager.removeItem(at: temporary) }
     let sizes: [(String, Int)] = [
@@ -152,22 +169,22 @@ func generate() throws {
         else { image = try render(size: size); renders[size] = image }
         try writePNG(image, to: iconset.appendingPathComponent(name))
     }
-    let icns = temporary.appendingPathComponent("Forma.icns")
+    let icns = temporary.appendingPathComponent("Supersolid.icns")
     let iconutil = Process()
     iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
     iconutil.arguments = ["--convert", "icns", "--output", icns.path, iconset.path]
     try iconutil.run()
     iconutil.waitUntilExit()
     guard iconutil.terminationStatus == 0 else { throw IconError("iconutil exited with \(iconutil.terminationStatus)") }
-    try Data(contentsOf: icns).write(to: output.appendingPathComponent("Forma.icns"), options: .atomic)
+    try Data(contentsOf: icns).write(to: output.appendingPathComponent("Supersolid.icns"), options: .atomic)
     try Data(contentsOf: iconset.appendingPathComponent("icon_512x512@2x.png"))
-        .write(to: output.appendingPathComponent("Forma.png"), options: .atomic)
-    try vectorMaster().write(to: output.appendingPathComponent("Forma.svg"), atomically: true, encoding: .utf8)
+        .write(to: output.appendingPathComponent("Supersolid.png"), options: .atomic)
+    try vectorMaster().write(to: output.appendingPathComponent("Supersolid.svg"), atomically: true, encoding: .utf8)
     // A small native-size reference makes optical adjustments straightforward to inspect.
     try Data(contentsOf: iconset.appendingPathComponent("icon_32x32@2x.png"))
-        .write(to: output.appendingPathComponent("Forma-64.png"), options: .atomic)
-    print("Generated Forma.svg, Forma.png, Forma-64.png and Forma.icns in \(output.path)")
+        .write(to: output.appendingPathComponent("Supersolid-64.png"), options: .atomic)
+    print("Generated Supersolid.svg, Supersolid.png, Supersolid-64.png and Supersolid.icns in \(output.path)")
 }
 
 do { try generate() }
-catch { fputs("Forma icon: \(error)\n", stderr); exit(1) }
+catch { fputs("Supersolid icon: \(error)\n", stderr); exit(1) }

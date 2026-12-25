@@ -24,7 +24,7 @@ def run(platform, vpk, preview=False):
     packager = module("package_update", "package-update.py")
     signer = module("sign_updates", "sign-updates.py")
     before, after = ("1.0.1-beta.1", "1.0.1-beta.2") if preview else ("1.0.0", "1.0.1")
-    with tempfile.TemporaryDirectory(prefix="forma-upgrade-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="supersolid-upgrade-") as temporary:
         root = Path(temporary)
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "ED25519"])
         key_path = root / "key.pem"
@@ -34,18 +34,18 @@ def run(platform, vpk, preview=False):
         public_path = root / "public.txt"
         public_path.write_text(public)
         for version in (before, after):
-            subprocess.run(["cargo", "build", "--locked", "-p", "forma-update", "--example", "update_fixture"], env=dict(os.environ, FIXTURE_VERSION=version), check=True)
+            subprocess.run(["cargo", "build", "--locked", "-p", "supersolid-update", "--example", "update_fixture"], env=dict(os.environ, FIXTURE_VERSION=version), check=True)
             executable = "update_fixture.exe" if platform.startswith("windows") else "update_fixture"
             source = root / version / "stage"
             if platform.startswith("macos"):
-                source = source / "Forma.app"
+                source = source / "Supersolid.app"
                 binary_dir = source / "Contents/MacOS"
                 binary_dir.mkdir(parents=True)
                 resources = source / "Contents/Resources"
                 resources.mkdir()
-                shutil.copy2("assets/Forma.icns", resources / "Forma.icns")
+                shutil.copy2("assets/Supersolid.icns", resources / "Supersolid.icns")
                 with (source / "Contents/Info.plist").open("wb") as stream:
-                    plistlib.dump({"CFBundleName": "Forma", "CFBundleIdentifier": "studio.forma.update-fixture", "CFBundleExecutable": executable,
+                    plistlib.dump({"CFBundleName": "Supersolid", "CFBundleIdentifier": "studio.forma.update-fixture", "CFBundleExecutable": executable,
                                   "CFBundleVersion": version, "CFBundleShortVersionString": version, "CFBundlePackageType": "APPL"}, stream)
             else:
                 binary_dir = source
@@ -61,13 +61,13 @@ def run(platform, vpk, preview=False):
         initial = root / before / "dist"
         if platform.startswith("macos"):
             subprocess.run(["ditto", "-x", "-k", str(next(initial.glob("*.zip"))), str(installed)], check=True)
-            binary = installed / "Forma.app/Contents/MacOS/update_fixture"
+            binary = installed / "Supersolid.app/Contents/MacOS/update_fixture"
         elif platform.startswith("windows"):
             with zipfile.ZipFile(next((root / before / "vpk").glob("*Portable.zip"))) as archive:
                 archive.extractall(installed)
             binary = installed / "current/update_fixture.exe"
         else:
-            binary = installed / "Forma.AppImage"
+            binary = installed / "Supersolid.AppImage"
             shutil.copy2(next(initial.glob("*.AppImage")), binary)
             binary.chmod(0o755)
         result = root / "result.txt"

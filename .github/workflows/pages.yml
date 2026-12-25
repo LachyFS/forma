@@ -1,4 +1,4 @@
-name: Deploy Forma website
+name: Deploy Supersolid website
 
 on:
   push:
